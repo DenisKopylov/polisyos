@@ -11508,6 +11508,88 @@ class DistributionalHistogramPreview(BaseModel):
         return self
 
 
+class BenchmarkEvaluationAccountingAttemptPreview(BaseModel):
+    """One authorized, persisted benchmark attempt in an artifact preview."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    attempt_index: int = Field(ge=1)
+    outcome: Literal["success", "useful_limitation", "unsafe_assumption", "failed"]
+    model_invocations: int | None = Field(default=None, ge=0)
+    tool_invocations: int | None = Field(default=None, ge=0)
+    cas_reads: int | None = Field(default=None, ge=0)
+    cas_writes: int | None = Field(default=None, ge=0)
+    usage_source_ref: ArtifactRef | None = None
+    cost_event_ids: tuple[str, ...] = ()
+    cost_event_origins: tuple[Literal["reported", "estimated", "reuse", "unknown"], ...] = ()
+    cost_event_settlement_statuses: tuple[
+        Literal["pending", "committed", "unknown", "unmanaged"], ...
+    ] = ()
+    provider_cost_usd: Decimal | None = Field(default=None, ge=0)
+    provider_cost_status: Literal["candidate_amount_recorded", "not_applicable", "unknown"] = (
+        "unknown"
+    )
+
+
+class BenchmarkEvaluationAccountingPreview(BaseModel):
+    """Candidate-only accounting summary for one exactly selected CAS evaluation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.benchmark_evaluation_accounting_preview.v1"] = (
+        "policyos.benchmark_evaluation_accounting_preview.v1"
+    )
+    evaluation_ref: ArtifactRef
+    details_visibility: Literal["complete", "aggregate_only"]
+    suite_ref: ArtifactRef | None = None
+    split_manifest_ref: ArtifactRef | None = None
+    rule_ref: ArtifactRef | None = None
+    linked_evidence_refs: tuple[ArtifactRef, ...] = ()
+    suite_id: str | None = None
+    suite_version: str | None = None
+    run_mode: str | None = None
+    repeat_index: int | None = Field(default=None, ge=0)
+    code_revision: str | None = None
+    model_revision: str | None = None
+    evaluation_status: str
+    sample_count: int = Field(ge=0)
+    expected_attempt_count: int = Field(ge=0)
+    attempts: tuple[BenchmarkEvaluationAccountingAttemptPreview, ...] = ()
+    outcome_counts: dict[str, int] = Field(default_factory=dict)
+    accounting_completeness: Literal["recorded_complete", "recorded_incomplete", "not_recorded"]
+    provider_cost_usd: Decimal | None = Field(default=None, ge=0)
+    provider_cost_status: Literal["candidate_amount_recorded", "not_applicable", "unknown"]
+    unpriced_tool_or_cas_use: bool
+    hidden_access_status: Literal["not_established", "not_applicable"]
+    custody_status: Literal["persisted_candidate_only"] = "persisted_candidate_only"
+    independent_reconciliation_status: Literal["not_established"] = "not_established"
+    audit_api_surface_status: Literal["candidate_projection_only"] = "candidate_projection_only"
+
+    @model_validator(mode="after")
+    def _validate_details_visibility(self) -> BenchmarkEvaluationAccountingPreview:
+        if self.details_visibility == "complete":
+            if self.expected_attempt_count != len(self.attempts):
+                raise ValueError("benchmark_accounting_preview_attempt_count_mismatch")
+        elif (
+            self.attempts
+            or self.suite_ref is not None
+            or self.split_manifest_ref is not None
+            or self.rule_ref is not None
+            or self.linked_evidence_refs
+            or self.suite_id is not None
+            or self.suite_version is not None
+            or self.run_mode is not None
+            or self.repeat_index is not None
+            or self.code_revision is not None
+            or self.model_revision is not None
+            or self.provider_cost_usd is not None
+            or self.provider_cost_status != "unknown"
+            or not self.unpriced_tool_or_cas_use
+        ):
+            raise ValueError("benchmark_accounting_preview_aggregate_contains_details")
+        return self
+
+
 class ArtifactContentPreview(BaseModel):
     """Artifact content preview public type."""
 
@@ -11526,6 +11608,7 @@ class ArtifactContentPreview(BaseModel):
     decision_packet_preview: DecisionPacketPreview | None = None
     predictive_coverage_diagnostic: PredictiveCoverageDiagnosticPreview | None = None
     distributional_histogram: DistributionalHistogramPreview | None = None
+    benchmark_evaluation_accounting: BenchmarkEvaluationAccountingPreview | None = None
 
 
 class ArtifactLineageNode(BaseModel):

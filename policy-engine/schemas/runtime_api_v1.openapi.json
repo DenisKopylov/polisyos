@@ -2592,6 +2592,16 @@
             "title": "Artifact Id",
             "type": "string"
           },
+          "benchmark_evaluation_accounting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BenchmarkEvaluationAccountingPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "canon_read_status": {
             "default": "not_evaluated",
             "enum": [
@@ -6371,6 +6381,379 @@
           "initial_state"
         ],
         "title": "BasinMapSample",
+        "type": "object"
+      },
+      "BenchmarkEvaluationAccountingAttemptPreview": {
+        "additionalProperties": false,
+        "description": "One authorized, persisted benchmark attempt in an artifact preview.",
+        "properties": {
+          "attempt_index": {
+            "minimum": 1.0,
+            "title": "Attempt Index",
+            "type": "integer"
+          },
+          "cas_reads": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cas Reads"
+          },
+          "cas_writes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cas Writes"
+          },
+          "cost_event_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Cost Event Ids",
+            "type": "array"
+          },
+          "cost_event_origins": {
+            "default": [],
+            "items": {
+              "enum": [
+                "reported",
+                "estimated",
+                "reuse",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "title": "Cost Event Origins",
+            "type": "array"
+          },
+          "cost_event_settlement_statuses": {
+            "default": [],
+            "items": {
+              "enum": [
+                "pending",
+                "committed",
+                "unknown",
+                "unmanaged"
+              ],
+              "type": "string"
+            },
+            "title": "Cost Event Settlement Statuses",
+            "type": "array"
+          },
+          "model_invocations": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Invocations"
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "useful_limitation",
+              "unsafe_assumption",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "provider_cost_status": {
+            "default": "unknown",
+            "enum": [
+              "candidate_amount_recorded",
+              "not_applicable",
+              "unknown"
+            ],
+            "title": "Provider Cost Status",
+            "type": "string"
+          },
+          "provider_cost_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Cost Usd"
+          },
+          "tool_invocations": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Invocations"
+          },
+          "usage_source_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "attempt_index",
+          "outcome"
+        ],
+        "title": "BenchmarkEvaluationAccountingAttemptPreview",
+        "type": "object"
+      },
+      "BenchmarkEvaluationAccountingPreview": {
+        "additionalProperties": false,
+        "description": "Candidate-only accounting summary for one exactly selected CAS evaluation.",
+        "properties": {
+          "accounting_completeness": {
+            "enum": [
+              "recorded_complete",
+              "recorded_incomplete",
+              "not_recorded"
+            ],
+            "title": "Accounting Completeness",
+            "type": "string"
+          },
+          "attempts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BenchmarkEvaluationAccountingAttemptPreview"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "audit_api_surface_status": {
+            "const": "candidate_projection_only",
+            "default": "candidate_projection_only",
+            "title": "Audit Api Surface Status",
+            "type": "string"
+          },
+          "code_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code Revision"
+          },
+          "custody_status": {
+            "const": "persisted_candidate_only",
+            "default": "persisted_candidate_only",
+            "title": "Custody Status",
+            "type": "string"
+          },
+          "details_visibility": {
+            "enum": [
+              "complete",
+              "aggregate_only"
+            ],
+            "title": "Details Visibility",
+            "type": "string"
+          },
+          "evaluation_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "evaluation_status": {
+            "title": "Evaluation Status",
+            "type": "string"
+          },
+          "expected_attempt_count": {
+            "minimum": 0.0,
+            "title": "Expected Attempt Count",
+            "type": "integer"
+          },
+          "hidden_access_status": {
+            "enum": [
+              "not_established",
+              "not_applicable"
+            ],
+            "title": "Hidden Access Status",
+            "type": "string"
+          },
+          "independent_reconciliation_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Independent Reconciliation Status",
+            "type": "string"
+          },
+          "linked_evidence_refs": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef-Output"
+            },
+            "title": "Linked Evidence Refs",
+            "type": "array"
+          },
+          "model_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Revision"
+          },
+          "outcome_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcome Counts",
+            "type": "object"
+          },
+          "provider_cost_status": {
+            "enum": [
+              "candidate_amount_recorded",
+              "not_applicable",
+              "unknown"
+            ],
+            "title": "Provider Cost Status",
+            "type": "string"
+          },
+          "provider_cost_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Cost Usd"
+          },
+          "repeat_index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Index"
+          },
+          "rule_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Mode"
+          },
+          "sample_count": {
+            "minimum": 0.0,
+            "title": "Sample Count",
+            "type": "integer"
+          },
+          "schema_version": {
+            "const": "policyos.benchmark_evaluation_accounting_preview.v1",
+            "default": "policyos.benchmark_evaluation_accounting_preview.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "split_manifest_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suite_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Id"
+          },
+          "suite_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suite_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suite Version"
+          },
+          "unpriced_tool_or_cas_use": {
+            "title": "Unpriced Tool Or Cas Use",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "evaluation_ref",
+          "details_visibility",
+          "evaluation_status",
+          "sample_count",
+          "expected_attempt_count",
+          "accounting_completeness",
+          "provider_cost_status",
+          "unpriced_tool_or_cas_use",
+          "hidden_access_status"
+        ],
+        "title": "BenchmarkEvaluationAccountingPreview",
         "type": "object"
       },
       "BifurcationCandidate": {
@@ -28031,8 +28414,11 @@
             "type": "array"
           },
           "billing_status": {
-            "const": "unrun",
             "default": "unrun",
+            "enum": [
+              "unrun",
+              "unconfirmed"
+            ],
             "title": "Billing Status",
             "type": "string"
           },
@@ -28086,6 +28472,16 @@
             ],
             "title": "Compiler Language"
           },
+          "compiler_live_evidence_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "compiler_model": {
             "maxLength": 256,
             "minLength": 1,
@@ -28127,7 +28523,10 @@
             "title": "Compiler Turn Sha256"
           },
           "producer_kind": {
-            "const": "local_simulation",
+            "enum": [
+              "local_simulation",
+              "gateway"
+            ],
             "title": "Producer Kind",
             "type": "string"
           },
@@ -28140,7 +28539,8 @@
             "default": "polisyos.problem_framing.case.v1",
             "enum": [
               "polisyos.problem_framing.case.v1",
-              "polisyos.problem_framing.case.v2"
+              "polisyos.problem_framing.case.v2",
+              "polisyos.problem_framing.case.v3"
             ],
             "title": "Schema Version",
             "type": "string"
@@ -28186,8 +28586,11 @@
             "type": "array"
           },
           "billing_status": {
-            "const": "unrun",
             "default": "unrun",
+            "enum": [
+              "unrun",
+              "unconfirmed"
+            ],
             "title": "Billing Status",
             "type": "string"
           },
@@ -28241,6 +28644,16 @@
             ],
             "title": "Compiler Language"
           },
+          "compiler_live_evidence_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "compiler_model": {
             "maxLength": 256,
             "minLength": 1,
@@ -28282,7 +28695,10 @@
             "title": "Compiler Turn Sha256"
           },
           "producer_kind": {
-            "const": "local_simulation",
+            "enum": [
+              "local_simulation",
+              "gateway"
+            ],
             "title": "Producer Kind",
             "type": "string"
           },
@@ -28295,7 +28711,8 @@
             "default": "polisyos.problem_framing.case.v1",
             "enum": [
               "polisyos.problem_framing.case.v1",
-              "polisyos.problem_framing.case.v2"
+              "polisyos.problem_framing.case.v2",
+              "polisyos.problem_framing.case.v3"
             ],
             "title": "Schema Version",
             "type": "string"
@@ -91427,7 +91844,7 @@
     },
     "/api/v1/control/runs/nl/framing/proposal": {
       "post": {
-        "description": "Compile a local, unverified candidate without a full job or data retrieval.",
+        "description": "Compile an unverified candidate through an admitted local or model profile.",
         "operationId": "propose_nl_problem_framing",
         "parameters": [
           {

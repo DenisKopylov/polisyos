@@ -88,6 +88,8 @@ from polisyos.runtime.http.services.artifact_inspector import (
     INSPECTOR_MANIFEST_MAX_BYTES,
     SCHEMA_INSPECTION_POLICY_ID,
     ArtifactSurfaceAdmissionError,
+    BenchmarkEvaluationAccountingRefusedError,
+    is_benchmark_evaluation_artifact_kind,
 )
 from polisyos.runtime.http.services.bureaucratic_docx import (
     BureaucraticDocxUnavailableError,
@@ -825,6 +827,16 @@ if router is not None:
             )
             manifest = manifest_read.manifest
             declaration = manifest_read.declaration
+            benchmark_evaluation_selection = is_benchmark_evaluation_artifact_kind(manifest.kind)
+            if benchmark_evaluation_selection and (
+                manifest_profile_sha256 is None
+                or evidence_ref is not None
+                or temporary_read is not None
+            ):
+                raise conflict(
+                    "Benchmark accounting requires one exact selected CAS profile",
+                    code="benchmark_evaluation_exact_profile_required",
+                )
             if temporary_read is not None and not _accepts_raw_representation(
                 request, media_type=manifest.media_type
             ):
@@ -835,6 +847,11 @@ if router is not None:
             raw_representation = temporary_read is not None or _prefers_raw_representation(
                 request, media_type=manifest.media_type
             )
+            if benchmark_evaluation_selection and raw_representation:
+                raise not_acceptable(
+                    "Benchmark accounting uses a guarded JSON projection only",
+                    code="benchmark_evaluation_raw_unsupported",
+                )
             if candidate_causal_preview and raw_representation:
                 raise not_acceptable(
                     "The candidate causal preview is a JSON projection",
@@ -997,6 +1014,35 @@ if router is not None:
                     return False
                 return True
 
+            def can_read_benchmark_accounting_source(source_ref: ArtifactRef) -> bool:
+                if source_ref.manifest_profile_sha256 is None:
+                    return False
+                try:
+                    enforce_artifact_tenant_access(
+                        request, ctx=ctx, artifact_id=source_ref.artifact_id
+                    )
+                    source_read = _resolve_selected_artifact_manifest(
+                        ctx.store,
+                        source_ref.artifact_id,
+                        source_ref.manifest_profile_sha256,
+                        artifact_ref_or_route=(
+                            f"/api/v1/artifacts/{source_ref.artifact_id}/content"
+                        ),
+                    )
+                except RuntimeHTTPError as exc:
+                    if exc.status_code in {403, 404}:
+                        return False
+                    raise
+                except FileNotFoundError:
+                    return False
+                source_manifest = source_read.manifest
+                return (
+                    artifact_manifest_profile_sha256(source_manifest)
+                    == source_ref.manifest_profile_sha256
+                    and source_manifest.kind == source_ref.kind
+                    and source_manifest.media_type == source_ref.media_type
+                )
+
             view = ctx.artifacts.get_content_preview(
                 parsed_id,
                 max_bytes=max_bytes,
@@ -1010,6 +1056,9 @@ if router is not None:
                 allow_candidate_distributional_histogram_surface=histogram_candidate_admission,
                 can_read_causal_report=can_read_causal_report,
                 candidate_causal_preview=candidate_causal_preview,
+                can_read_benchmark_accounting_source=(
+                    can_read_benchmark_accounting_source if benchmark_evaluation_selection else None
+                ),
             )
             reads_current_export = manifest.kind == "scientist.decision_grade_export"
             current_card_etag: tuple[str, ...] = ()
@@ -1055,6 +1104,7 @@ if router is not None:
                 view = view.model_copy(
                     update={"preview": {**view.preview, "current_card": current_card}}
                 )
+            benchmark_accounting_sidecar = view.benchmark_evaluation_accounting
             packet_sidecar = view.decision_packet_preview
             reads_linked_causal_report = (
                 packet_sidecar is not None and packet_sidecar.causal_projection_status != "absent"
@@ -1070,6 +1120,19 @@ if router is not None:
                 else "untyped-preview@1"
             )
             schema = manifest.artifact_schema
+            benchmark_accounting_etag_part = ()
+            if benchmark_accounting_sidecar is not None:
+                benchmark_accounting_json = json.dumps(
+                    benchmark_accounting_sidecar.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+                benchmark_accounting_etag_part = (
+                    "benchmark-evaluation-accounting@1:sha256:"
+                    + hashlib.sha256(benchmark_accounting_json).hexdigest(),
+                )
             histogram_etag_part = ()
             if view.distributional_histogram is not None and evidence_ref is None:
                 histogram_json = json.dumps(
@@ -1087,7 +1150,15 @@ if router is not None:
                 str(parsed_id),
                 manifest.integrity.sha256,
                 "content",
-                "candidate-causal-preview@1" if candidate_causal_preview else "semantic-preview@1",
+                (
+                    "benchmark-evaluation-accounting@1"
+                    if benchmark_accounting_sidecar is not None
+                    else (
+                        "candidate-causal-preview@1"
+                        if candidate_causal_preview
+                        else "semantic-preview@1"
+                    )
+                ),
                 reader_policy,
                 f"kind:{manifest.kind}",
                 f"media-type:{manifest.media_type}",
@@ -1105,10 +1176,15 @@ if router is not None:
                 ),
                 selected_profile or "unqualified",
                 *histogram_etag_part,
+                *benchmark_accounting_etag_part,
                 *causal_etag_part,
                 *current_card_etag,
             )
-            if candidate_causal_preview or histogram_candidate_admission:
+            if (
+                candidate_causal_preview
+                or histogram_candidate_admission
+                or benchmark_accounting_sidecar is not None
+            ):
                 _ensure_candidate_descriptive_projection_admission_allowed(
                     view.model_dump(mode="json"),
                     artifact_ref_or_route=route_ref,
@@ -1118,7 +1194,11 @@ if router is not None:
                     refusal_detail=(
                         "Causal result is blocked by composed surface admission"
                         if candidate_causal_preview
-                        else "Distributional histogram is blocked by composed surface admission"
+                        else (
+                            "Benchmark accounting is blocked by composed surface admission"
+                            if benchmark_accounting_sidecar is not None
+                            else "Distributional histogram is blocked by composed surface admission"
+                        )
                     ),
                 )
             else:
@@ -1143,6 +1223,7 @@ if router is not None:
                     not candidate_causal_preview
                     and evidence_ref is None
                     and view.distributional_histogram is None
+                    and benchmark_accounting_sidecar is None
                     and not reads_linked_causal_report
                     and not reads_current_export
                 )
@@ -1157,6 +1238,11 @@ if router is not None:
                 return not_modified
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
+        except BenchmarkEvaluationAccountingRefusedError as exc:
+            raise conflict(
+                "Persisted benchmark accounting could not be verified",
+                code="benchmark_evaluation_accounting_readback_unverified",
+            ) from exc
         except CanonicalProfileRefusalError as exc:
             raise _canonical_profile_conflict(exc, artifact_ref_or_route=route_ref) from exc
         except ArtifactSurfaceAdmissionError as exc:
@@ -1173,6 +1259,7 @@ if router is not None:
         if (
             candidate_causal_preview
             or view.distributional_histogram is not None
+            or view.benchmark_evaluation_accounting is not None
             or reads_linked_causal_report
             or reads_current_export
         ):
@@ -1191,6 +1278,21 @@ if router is not None:
                 **(
                     {"representation": "candidate_causal_preview"}
                     if candidate_causal_preview
+                    else {}
+                ),
+                **(
+                    {
+                        "benchmark_evaluation_accounting_details_visibility": (
+                            view.benchmark_evaluation_accounting.details_visibility
+                        ),
+                        "benchmark_evaluation_accounting_completeness": (
+                            view.benchmark_evaluation_accounting.accounting_completeness
+                        ),
+                        "benchmark_evaluation_accounting_cost_status": (
+                            view.benchmark_evaluation_accounting.provider_cost_status
+                        ),
+                    }
+                    if view.benchmark_evaluation_accounting is not None
                     else {}
                 ),
                 **(
@@ -2167,6 +2269,11 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/download",
             )
             manifest = manifest_read.manifest
+            if is_benchmark_evaluation_artifact_kind(manifest.kind):
+                raise not_acceptable(
+                    "Benchmark evaluation artifacts have no raw download representation",
+                    code="benchmark_evaluation_raw_unsupported",
+                )
             selected_ref = _artifact_ref_for_manifest(manifest)
             _prepare_artifact_inspector_delivery(
                 request,

@@ -278,6 +278,12 @@ export type BasinMapRef = RuntimeApiComponents["schemas"]["BasinMapRef"];
 
 export type BasinMapSample = RuntimeApiComponents["schemas"]["BasinMapSample"];
 
+export type BenchmarkEvaluationAccountingAttemptPreview =
+  RuntimeApiComponents["schemas"]["BenchmarkEvaluationAccountingAttemptPreview"];
+
+export type BenchmarkEvaluationAccountingPreview =
+  RuntimeApiComponents["schemas"]["BenchmarkEvaluationAccountingPreview"];
+
 export type BifurcationCandidate =
   RuntimeApiComponents["schemas"]["BifurcationCandidate"];
 

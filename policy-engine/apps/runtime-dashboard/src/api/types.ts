@@ -1260,7 +1260,7 @@ export interface paths {
     put?: never;
     /**
      * Propose Nl Problem Framing
-     * @description Compile a local, unverified candidate without a full job or data retrieval.
+     * @description Compile an unverified candidate through an admitted local or model profile.
      */
     post: operations["propose_nl_problem_framing"];
     delete?: never;
@@ -4222,6 +4222,9 @@ export interface components {
     ArtifactContentPreview: {
       /** Artifact Id */
       artifact_id: string;
+      benchmark_evaluation_accounting?:
+        | components["schemas"]["BenchmarkEvaluationAccountingPreview"]
+        | null;
       /**
        * Canon Read Status
        * @default not_evaluated
@@ -5831,6 +5834,155 @@ export interface components {
       seed?: number | null;
       /** Terminal Residual Norm */
       terminal_residual_norm?: number | null;
+    };
+    /**
+     * BenchmarkEvaluationAccountingAttemptPreview
+     * @description One authorized, persisted benchmark attempt in an artifact preview.
+     */
+    BenchmarkEvaluationAccountingAttemptPreview: {
+      /** Attempt Index */
+      attempt_index: number;
+      /** Cas Reads */
+      cas_reads?: number | null;
+      /** Cas Writes */
+      cas_writes?: number | null;
+      /**
+       * Cost Event Ids
+       * @default []
+       */
+      cost_event_ids: string[];
+      /**
+       * Cost Event Origins
+       * @default []
+       */
+      cost_event_origins: ("reported" | "estimated" | "reuse" | "unknown")[];
+      /**
+       * Cost Event Settlement Statuses
+       * @default []
+       */
+      cost_event_settlement_statuses: (
+        | "pending"
+        | "committed"
+        | "unknown"
+        | "unmanaged"
+      )[];
+      /** Model Invocations */
+      model_invocations?: number | null;
+      /**
+       * Outcome
+       * @enum {string}
+       */
+      outcome: "success" | "useful_limitation" | "unsafe_assumption" | "failed";
+      /**
+       * Provider Cost Status
+       * @default unknown
+       * @enum {string}
+       */
+      provider_cost_status:
+        | "candidate_amount_recorded"
+        | "not_applicable"
+        | "unknown";
+      /** Provider Cost Usd */
+      provider_cost_usd?: string | null;
+      /** Tool Invocations */
+      tool_invocations?: number | null;
+      usage_source_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+    };
+    /**
+     * BenchmarkEvaluationAccountingPreview
+     * @description Candidate-only accounting summary for one exactly selected CAS evaluation.
+     */
+    BenchmarkEvaluationAccountingPreview: {
+      /**
+       * Accounting Completeness
+       * @enum {string}
+       */
+      accounting_completeness:
+        | "recorded_complete"
+        | "recorded_incomplete"
+        | "not_recorded";
+      /**
+       * Attempts
+       * @default []
+       */
+      attempts: components["schemas"]["BenchmarkEvaluationAccountingAttemptPreview"][];
+      /**
+       * Audit Api Surface Status
+       * @default candidate_projection_only
+       * @constant
+       */
+      audit_api_surface_status: "candidate_projection_only";
+      /** Code Revision */
+      code_revision?: string | null;
+      /**
+       * Custody Status
+       * @default persisted_candidate_only
+       * @constant
+       */
+      custody_status: "persisted_candidate_only";
+      /**
+       * Details Visibility
+       * @enum {string}
+       */
+      details_visibility: "complete" | "aggregate_only";
+      evaluation_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Evaluation Status */
+      evaluation_status: string;
+      /** Expected Attempt Count */
+      expected_attempt_count: number;
+      /**
+       * Hidden Access Status
+       * @enum {string}
+       */
+      hidden_access_status: "not_established" | "not_applicable";
+      /**
+       * Independent Reconciliation Status
+       * @default not_established
+       * @constant
+       */
+      independent_reconciliation_status: "not_established";
+      /**
+       * Linked Evidence Refs
+       * @default []
+       */
+      linked_evidence_refs: components["schemas"]["ArtifactRef-Output"][];
+      /** Model Revision */
+      model_revision?: string | null;
+      /** Outcome Counts */
+      outcome_counts?: {
+        [key: string]: number;
+      };
+      /**
+       * Provider Cost Status
+       * @enum {string}
+       */
+      provider_cost_status:
+        | "candidate_amount_recorded"
+        | "not_applicable"
+        | "unknown";
+      /** Provider Cost Usd */
+      provider_cost_usd?: string | null;
+      /** Repeat Index */
+      repeat_index?: number | null;
+      rule_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Run Mode */
+      run_mode?: string | null;
+      /** Sample Count */
+      sample_count: number;
+      /**
+       * Schema Version
+       * @default policyos.benchmark_evaluation_accounting_preview.v1
+       * @constant
+       */
+      schema_version: "policyos.benchmark_evaluation_accounting_preview.v1";
+      split_manifest_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Suite Id */
+      suite_id?: string | null;
+      suite_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Suite Version */
+      suite_version?: string | null;
+      /** Unpriced Tool Or Cas Use */
+      unpriced_tool_or_cas_use: boolean;
     };
     /**
      * BifurcationCandidate
@@ -14990,9 +15142,9 @@ export interface components {
       /**
        * Billing Status
        * @default unrun
-       * @constant
+       * @enum {string}
        */
-      billing_status?: "unrun";
+      billing_status?: "unrun" | "unconfirmed";
       /** Case Id */
       case_id: string;
       compiled_problem: components["schemas"]["DesignProblem-Input"];
@@ -15004,6 +15156,9 @@ export interface components {
       compiler_input_sha256: string;
       /** Compiler Language */
       compiler_language?: string | null;
+      compiler_live_evidence_ref?:
+        | components["schemas"]["ArtifactRef-Input"]
+        | null;
       /** Compiler Model */
       compiler_model: string;
       /** Compiler Output Sha256 */
@@ -15015,9 +15170,9 @@ export interface components {
       compiler_turn_sha256?: string | null;
       /**
        * Producer Kind
-       * @constant
+       * @enum {string}
        */
-      producer_kind: "local_simulation";
+      producer_kind: "local_simulation" | "gateway";
       /** Question Sha256 */
       question_sha256: string;
       /**
@@ -15027,7 +15182,8 @@ export interface components {
        */
       schema_version?:
         | "polisyos.problem_framing.case.v1"
-        | "polisyos.problem_framing.case.v2";
+        | "polisyos.problem_framing.case.v2"
+        | "polisyos.problem_framing.case.v3";
       /**
        * Status
        * @default candidate_unverified
@@ -15050,9 +15206,9 @@ export interface components {
       /**
        * Billing Status
        * @default unrun
-       * @constant
+       * @enum {string}
        */
-      billing_status: "unrun";
+      billing_status: "unrun" | "unconfirmed";
       /** Case Id */
       case_id: string;
       compiled_problem: components["schemas"]["DesignProblem-Output"];
@@ -15064,6 +15220,9 @@ export interface components {
       compiler_input_sha256: string;
       /** Compiler Language */
       compiler_language?: string | null;
+      compiler_live_evidence_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
       /** Compiler Model */
       compiler_model: string;
       /** Compiler Output Sha256 */
@@ -15075,9 +15234,9 @@ export interface components {
       compiler_turn_sha256?: string | null;
       /**
        * Producer Kind
-       * @constant
+       * @enum {string}
        */
-      producer_kind: "local_simulation";
+      producer_kind: "local_simulation" | "gateway";
       /** Question Sha256 */
       question_sha256: string;
       /**
@@ -15087,7 +15246,8 @@ export interface components {
        */
       schema_version:
         | "polisyos.problem_framing.case.v1"
-        | "polisyos.problem_framing.case.v2";
+        | "polisyos.problem_framing.case.v2"
+        | "polisyos.problem_framing.case.v3";
       /**
        * Status
        * @default candidate_unverified

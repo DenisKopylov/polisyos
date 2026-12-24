@@ -1,0 +1,44 @@
+id = "2026-12-24-benchmark-accounting-preview"
+title = "Inspect benchmark attempt costs within artifact access boundaries"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "Show recorded attempts and uncertain charges for the selected evaluation, withholding source details when access is incomplete."
+evidence = [
+  "tests/unit/runtime/http/test_artifact_inspector_api.py",
+  "tests/unit/runtime/quality/test_benchmark_universality_assurance_accounting.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "Benchmark evaluations require the exact manifest profile and JSON readback. Raw content and download are refused."
+migration = "Select the evaluation manifest and request JSON. Regenerate both clients. Show missing detail and unknown charges explicitly."
+limitations = "Candidate accounting has no independent settlement or release authority."
+generated_client_compatibility = "breaking_requires_consumer_action"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/README.md"]
+
+[[compatibility_change]]
+id = "evaluation-content"
+change_class = "schema-openapi-abi"
+impact = "breaking"
+surface = "GET /api/v1/artifacts/{artifact_id}/content and benchmark downloads"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "Raw access closes with this change to prevent disclosure of restricted evidence."
+release_note = "Select the benchmark profile explicitly and replace raw downloads with the access-scoped JSON preview."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/README.md"]
+
+[[compatibility_change]]
+id = "evaluation-preview-types"
+change_class = "js-package-api"
+impact = "additive"
+surface = "@polisyos/runtime-api-client"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Regenerate to consume optional benchmark accounting details and preserve unknown costs."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["src/polisyos/runtime/http/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/README.md"]

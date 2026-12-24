@@ -4,6 +4,7 @@ import hashlib
 from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -38,7 +39,8 @@ from polisyos.core.artifacts.manifest import (
     InputRef,
     ProducerInfo,
 )
-from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
+from polisyos.core.contracts import AgentPipelineCostEvent
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
@@ -56,6 +58,20 @@ from polisyos.runtime.quality.evaluation_safety import (
     EvalSafetyMetricsProjection,
     EvalSafetySurfaceDisposition,
     evaluation_safety_metrics_projection_identity,
+)
+from polisyos.scientist.methods.autotune.models import (
+    BenchmarkEvaluation,
+    BenchmarkEvaluationAttempt,
+    BenchmarkExecutionAccounting,
+    BenchmarkSplit,
+    BenchmarkSplitManifest,
+    BenchmarkSuite,
+    MutationArtifact,
+    persist_benchmark_evaluation,
+    persist_benchmark_suite,
+    persist_mutation_artifact,
+    persist_split_manifest,
+    read_benchmark_evaluation,
 )
 
 
@@ -1065,6 +1081,236 @@ def test_artifact_manifest_endpoint_returns_canonical_metadata(runtime_api_env) 
     assert artifact["artifact_id"] == artifact_id
     assert artifact["kind"] == "scientist.workflow_report"
     assert artifact["schema_name"] == "scientist.workflow_report"
+
+
+def test_benchmark_accounting_is_exact_and_withholds_inaccessible_sources(
+    runtime_api_env,
+) -> None:
+    """The content endpoint emits verified accounting only for an exact authorized view."""
+    ctx = runtime_api_env["app"].state.runtime_api_ctx
+    store = ctx.store
+    tenant_a, tenant_b = runtime_api_env["tenant_a"], runtime_api_env["tenant_b"]
+    cell = runtime_api_env["cell_a"]
+    loop_id = "http_scoped_accounting"
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell):
+        suite = BenchmarkSuite(suite_id="http_scoped_accounting")
+        suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+        candidate_ref = persist_mutation_artifact(
+            store,
+            MutationArtifact(loop_id=loop_id, notes=["private prompt: do not expose"]),
+            return_selected_profile=True,
+        )
+        split_ref = persist_split_manifest(
+            store,
+            BenchmarkSplitManifest(
+                suite_id=suite.suite_id,
+                hidden_holdout_ids=["private-hidden-case"],
+            ),
+            suite_ref=suite_ref,
+        )
+        rule_ref = store.put_json(
+            {"rule": "private-rule-r1"},
+            PutOptions(
+                kind="benchmark.rule",
+                media_type="application/json",
+                schema=SchemaInfo(name="tests.BenchmarkRule", version="1.0"),
+            ),
+            return_selected_profile=True,
+        )
+        event = AgentPipelineCostEvent(
+            event_id="private-event-id",
+            cost_origin="reported",
+            amount=Decimal("0.125"),
+            settlement_status="committed",
+            durability="ledger",
+            control_job_attempt=1,
+            receipts=("private-receipt",),
+            model="private-provider/model-r1",
+        )
+        usage_ref = store.put_json(
+            {"attempt": 1, "events": [event.model_dump(mode="json")]},
+            PutOptions(
+                kind="benchmark.usage_report",
+                media_type="application/json",
+                schema=SchemaInfo(name="tests.BenchmarkUsageReport", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        evaluation_ref = persist_benchmark_evaluation(
+            store,
+            BenchmarkEvaluation(
+                loop_id=loop_id,
+                suite_id=suite.suite_id,
+                candidate_ref=candidate_ref,
+                runtime_split_type=BenchmarkSplit.HIDDEN_HOLDOUT,
+                sample_counts={BenchmarkSplit.HIDDEN_HOLDOUT.value: 1},
+                status="limited",
+                notes=["private prompt: do not expose"],
+                benchmark_suite_ref=suite_ref,
+                split_manifest_ref=split_ref,
+                benchmark_rule_ref=rule_ref,
+                execution_accounting=BenchmarkExecutionAccounting(
+                    code_revision="b" * 40,
+                    model_revision="private-provider/model-r1",
+                    run_mode=BenchmarkSplit.HIDDEN_HOLDOUT,
+                    repeat_index=0,
+                    expected_attempt_count=1,
+                    attempts=(
+                        BenchmarkEvaluationAttempt(
+                            attempt_index=1,
+                            outcome="unsafe_assumption",
+                            model_invocations=1,
+                            tool_invocations=0,
+                            cas_reads=1,
+                            cas_writes=0,
+                            usage_source_ref=usage_ref,
+                            cost_events=(event,),
+                            cost_events_complete=True,
+                        ),
+                    ),
+                ),
+            ),
+        )
+    _record_fixture_owner(
+        store,
+        evaluation_ref,
+        suite_ref,
+        candidate_ref,
+        split_ref,
+        rule_ref,
+        tenant_id=tenant_a,
+        cell_id=cell,
+        runtime_api_env=runtime_api_env,
+    )
+    _record_fixture_owner(
+        store,
+        usage_ref,
+        tenant_id=tenant_b,
+        cell_id=cell,
+        runtime_api_env=runtime_api_env,
+    )
+
+    client = runtime_api_env["client"]
+    base_url = f"/api/v1/artifacts/{evaluation_ref.artifact_id}/content"
+    unselected = _runtime_api_request(runtime_api_env, client.get, base_url)
+    assert unselected.status_code == 409
+    assert unselected.json()["code"] == "benchmark_evaluation_exact_profile_required"
+
+    exact_params = {"manifest_profile_sha256": evaluation_ref.manifest_profile_sha256}
+    raw_content = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        base_url,
+        params=exact_params,
+        headers={"accept": "application/octet-stream"},
+    )
+    raw_download = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        f"/api/v1/artifacts/{evaluation_ref.artifact_id}/download",
+        params=exact_params,
+        headers={"accept": "application/octet-stream"},
+    )
+    assert raw_content.status_code == 406
+    assert raw_content.json()["code"] == "benchmark_evaluation_raw_unsupported"
+    assert raw_download.status_code == 406
+    assert raw_download.json()["code"] == "benchmark_evaluation_raw_unsupported"
+
+    response = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        base_url,
+        params=exact_params,
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()["artifact"]
+    sidecar = body["benchmark_evaluation_accounting"]
+    assert body["preview"] is None
+    assert sidecar["details_visibility"] == "aggregate_only"
+    assert sidecar["expected_attempt_count"] == 1
+    assert sidecar["outcome_counts"]["unsafe_assumption"] == 1
+    assert sum(sidecar["outcome_counts"].values()) == 1
+    assert sidecar["attempts"] == []
+    assert sidecar["provider_cost_usd"] is None
+    assert sidecar["provider_cost_status"] == "unknown"
+    assert sidecar["unpriced_tool_or_cas_use"] is True
+    for secret in (
+        "private prompt",
+        "private-hidden-case",
+        "private-rule-r1",
+        "private-event-id",
+        "private-receipt",
+        "private-provider/model-r1",
+    ):
+        assert secret not in response.text
+
+    with tenant_scope(None, tenant_id=tenant_a, cell_id=cell):
+        persisted = read_benchmark_evaluation(store, evaluation_ref)
+        accounting = persisted.execution_accounting
+        assert accounting is not None and len(accounting.attempts) == 1
+        authorized_usage_ref = store.put_json(
+            {
+                "attempt": 1,
+                "authorized_for_tenant": tenant_a,
+                "events": [event.model_dump(mode="json")],
+            },
+            PutOptions(
+                kind="benchmark.usage_report",
+                media_type="application/json",
+                schema=SchemaInfo(name="tests.BenchmarkUsageReport", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        authorized_attempt = accounting.attempts[0].model_copy(
+            update={"usage_source_ref": authorized_usage_ref}
+        )
+        authorized_evaluation = persisted.model_copy(
+            update={
+                "execution_accounting": accounting.model_copy(
+                    update={"attempts": (authorized_attempt,)}
+                )
+            }
+        )
+        authorized_evaluation_ref = persist_benchmark_evaluation(store, authorized_evaluation)
+    _record_fixture_owner(
+        store,
+        authorized_evaluation_ref,
+        authorized_usage_ref,
+        suite_ref,
+        candidate_ref,
+        split_ref,
+        rule_ref,
+        tenant_id=tenant_a,
+        cell_id=cell,
+        runtime_api_env=runtime_api_env,
+    )
+    authorized_params = {
+        "manifest_profile_sha256": authorized_evaluation_ref.manifest_profile_sha256
+    }
+    authorized = _runtime_api_request(
+        runtime_api_env,
+        client.get,
+        f"/api/v1/artifacts/{authorized_evaluation_ref.artifact_id}/content",
+        params=authorized_params,
+    )
+    assert authorized.status_code == 200, authorized.text
+    assert authorized.headers["cache-control"] == "no-store"
+    authorized_body = authorized.json()["artifact"]
+    authorized_sidecar = authorized_body["benchmark_evaluation_accounting"]
+    assert authorized_body["preview"] is None
+    assert authorized_sidecar["details_visibility"] == "complete"
+    assert authorized_sidecar["code_revision"] == "b" * 40
+    assert authorized_sidecar["model_revision"] == "private-provider/model-r1"
+    assert authorized_sidecar["attempts"][0]["cost_event_ids"] == ["private-event-id"]
+    assert authorized_sidecar["attempts"][0]["usage_source_ref"]["artifact_id"] == str(
+        authorized_usage_ref.artifact_id
+    )
+    assert Decimal(str(authorized_sidecar["provider_cost_usd"])) == Decimal("0.125")
+    assert "private prompt" not in authorized.text
+    assert "private-hidden-case" not in authorized.text
 
 
 def test_artifact_content_preview_enforces_max_bytes(runtime_api_env) -> None:

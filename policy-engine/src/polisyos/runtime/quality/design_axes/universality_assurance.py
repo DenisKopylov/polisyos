@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -434,7 +434,7 @@ class BenchmarkAttemptAccountingProjection(Layer2ReadinessModel):
     tool_invocations: int | None = Field(default=None, ge=0)
     cas_reads: int | None = Field(default=None, ge=0)
     cas_writes: int | None = Field(default=None, ge=0)
-    usage_source_ref: ArtifactRef
+    usage_source_ref: ArtifactRef | None = None
     cost_event_ids: list[str] = Field(default_factory=list)
     cost_event_origins: tuple[Literal["reported", "estimated", "reuse", "unknown"], ...] = ()
     cost_event_settlement_statuses: tuple[
@@ -454,8 +454,8 @@ class BenchmarkEvaluationAccountingProjection(Layer2ReadinessModel):
     split_manifest_ref: ArtifactRef | None = None
     rule_ref: ArtifactRef | None = None
     linked_evidence_refs: list[ArtifactRef] = Field(default_factory=list)
-    suite_id: str
-    suite_version: str
+    suite_id: str | None = None
+    suite_version: str | None = None
     run_mode: str | None = None
     repeat_index: int | None = Field(default=None, ge=0)
     code_revision: str | None = None
@@ -470,15 +470,34 @@ class BenchmarkEvaluationAccountingProjection(Layer2ReadinessModel):
     provider_cost_status: ProviderCostStatus
     unpriced_tool_or_cas_use: bool
     hidden_access_status: Literal["not_established", "not_applicable"]
+    details_visibility: Literal["complete", "aggregate_only"]
     custody_status: Literal["persisted_candidate_only"] = "persisted_candidate_only"
     independent_reconciliation_status: Literal["not_established"] = "not_established"
-    audit_api_surface_status: Literal["out_of_scope"] = "out_of_scope"
+    audit_api_surface_status: Literal["candidate_projection_only"] = "candidate_projection_only"
 
     @model_validator(mode="after")
     def _validate_accounting_projection(self) -> BenchmarkEvaluationAccountingProjection:
-        if self.expected_attempt_count != len(self.attempts):
-            raise ValueError("benchmark_projection_attempt_count_mismatch")
-        if self.accounting_completeness == "not_recorded":
+        if self.details_visibility == "complete":
+            if self.expected_attempt_count != len(self.attempts):
+                raise ValueError("benchmark_projection_attempt_count_mismatch")
+        elif (
+            self.attempts
+            or self.suite_ref is not None
+            or self.split_manifest_ref is not None
+            or self.rule_ref is not None
+            or self.linked_evidence_refs
+            or self.suite_id is not None
+            or self.suite_version is not None
+            or self.run_mode is not None
+            or self.repeat_index is not None
+            or self.code_revision is not None
+            or self.model_revision is not None
+            or self.provider_cost_usd is not None
+            or self.provider_cost_status != "unknown"
+            or not self.unpriced_tool_or_cas_use
+        ):
+            raise ValueError("benchmark_projection_aggregate_contains_details")
+        if self.accounting_completeness == "not_recorded" and self.expected_attempt_count == 0:
             if self.attempts or self.expected_attempt_count or self.outcome_counts:
                 raise ValueError("benchmark_projection_unrecorded_attempts_present")
         elif sum(self.outcome_counts.values()) != self.expected_attempt_count:
@@ -1347,6 +1366,7 @@ def build_benchmark_evaluation_accounting_projection(
     *,
     store: ArtifactStore,
     evaluation_ref: ArtifactRef,
+    can_read_source: Callable[[ArtifactRef], bool] | None = None,
 ) -> BenchmarkEvaluationAccountingProjection:
     """Read back one selected benchmark evaluation as a candidate-only audit view.
 
@@ -1360,16 +1380,39 @@ def build_benchmark_evaluation_accounting_projection(
     run_mode = evaluation.runtime_split_type
     sample_count = evaluation.sample_count(split=run_mode) if run_mode is not None else 0
     accounting = evaluation.execution_accounting
+    source_refs = [evaluation.candidate_ref]
+    source_refs.extend(
+        ref
+        for ref in (
+            evaluation.benchmark_suite_ref,
+            evaluation.split_manifest_ref,
+            evaluation.benchmark_rule_ref,
+            evaluation.method_result_ref,
+            evaluation.method_evidence_ref,
+            evaluation.execution_work_packet_ref,
+        )
+        if ref is not None
+    )
+    source_refs.extend(evaluation.linked_evidence_refs)
+    if accounting is not None:
+        source_refs.extend(
+            attempt.usage_source_ref
+            for attempt in accounting.attempts
+            if attempt.usage_source_ref is not None
+        )
+    details_visible = can_read_source is not None and all(
+        can_read_source(ref) for ref in source_refs
+    )
     if accounting is None:
         return BenchmarkEvaluationAccountingProjection(
             evaluation_ref=evaluation_ref,
-            suite_ref=evaluation.benchmark_suite_ref,
-            split_manifest_ref=evaluation.split_manifest_ref,
-            rule_ref=evaluation.benchmark_rule_ref,
-            linked_evidence_refs=list(evaluation.linked_evidence_refs),
-            suite_id=evaluation.suite_id,
-            suite_version=evaluation.suite_version,
-            run_mode=run_mode.value if run_mode is not None else None,
+            suite_ref=evaluation.benchmark_suite_ref if details_visible else None,
+            split_manifest_ref=evaluation.split_manifest_ref if details_visible else None,
+            rule_ref=evaluation.benchmark_rule_ref if details_visible else None,
+            linked_evidence_refs=list(evaluation.linked_evidence_refs) if details_visible else [],
+            suite_id=evaluation.suite_id if details_visible else None,
+            suite_version=evaluation.suite_version if details_visible else None,
+            run_mode=run_mode.value if details_visible and run_mode is not None else None,
             evaluation_status=evaluation.status,
             sample_count=sample_count,
             expected_attempt_count=0,
@@ -1377,6 +1420,7 @@ def build_benchmark_evaluation_accounting_projection(
             accounting_completeness="not_recorded",
             provider_cost_status="unknown",
             unpriced_tool_or_cas_use=True,
+            details_visibility="complete" if details_visible else "aggregate_only",
             hidden_access_status=(
                 "not_established"
                 if run_mode is not None and run_mode.value == "hidden_holdout"
@@ -1476,25 +1520,26 @@ def build_benchmark_evaluation_accounting_projection(
     )
     return BenchmarkEvaluationAccountingProjection(
         evaluation_ref=evaluation_ref,
-        suite_ref=evaluation.benchmark_suite_ref,
-        split_manifest_ref=evaluation.split_manifest_ref,
-        rule_ref=evaluation.benchmark_rule_ref,
-        linked_evidence_refs=list(evaluation.linked_evidence_refs),
-        suite_id=evaluation.suite_id,
-        suite_version=evaluation.suite_version,
-        run_mode=accounting.run_mode.value,
-        repeat_index=accounting.repeat_index,
-        code_revision=accounting.code_revision,
-        model_revision=accounting.model_revision,
+        suite_ref=evaluation.benchmark_suite_ref if details_visible else None,
+        split_manifest_ref=evaluation.split_manifest_ref if details_visible else None,
+        rule_ref=evaluation.benchmark_rule_ref if details_visible else None,
+        linked_evidence_refs=list(evaluation.linked_evidence_refs) if details_visible else [],
+        suite_id=evaluation.suite_id if details_visible else None,
+        suite_version=evaluation.suite_version if details_visible else None,
+        run_mode=accounting.run_mode.value if details_visible else None,
+        repeat_index=accounting.repeat_index if details_visible else None,
+        code_revision=accounting.code_revision if details_visible else None,
+        model_revision=accounting.model_revision if details_visible else None,
         evaluation_status=evaluation.status,
         sample_count=sample_count,
         expected_attempt_count=accounting.expected_attempt_count,
-        attempts=attempt_rows,
+        attempts=attempt_rows if details_visible else [],
         outcome_counts=outcome_counts,
         accounting_completeness=completeness,
-        provider_cost_usd=provider_cost_usd,
-        provider_cost_status=provider_cost_status,
-        unpriced_tool_or_cas_use=unpriced_tool_or_cas_use,
+        provider_cost_usd=provider_cost_usd if details_visible else None,
+        provider_cost_status=provider_cost_status if details_visible else "unknown",
+        unpriced_tool_or_cas_use=unpriced_tool_or_cas_use or not details_visible,
+        details_visibility="complete" if details_visible else "aggregate_only",
         hidden_access_status=(
             "not_established" if accounting.run_mode.value == "hidden_holdout" else "not_applicable"
         ),

@@ -124,6 +124,7 @@ def test_unknown_provider_price_stays_unknown_and_hidden_access_not_established(
     projection = build_benchmark_evaluation_accounting_projection(
         store=store,
         evaluation_ref=evaluation_ref,
+        can_read_source=lambda _ref: True,
     )
 
     payload = projection.model_dump(mode="json")
@@ -137,7 +138,7 @@ def test_unknown_provider_price_stays_unknown_and_hidden_access_not_established(
     assert projection.hidden_access_status == "not_established"
     assert projection.custody_status == "persisted_candidate_only"
     assert projection.independent_reconciliation_status == "not_established"
-    assert projection.audit_api_surface_status == "out_of_scope"
+    assert projection.audit_api_surface_status == "candidate_projection_only"
     assert "synthetic-case-1" not in str(payload)
     assert "synthetic-case-2" not in str(payload)
 
@@ -158,6 +159,7 @@ def test_cost_projection_is_candidate_only_even_for_committed_amount(tmp_path) -
     projection = build_benchmark_evaluation_accounting_projection(
         store=store,
         evaluation_ref=evaluation_ref,
+        can_read_source=lambda _ref: True,
     )
 
     assert projection.provider_cost_usd == Decimal("0.125")
@@ -165,3 +167,37 @@ def test_cost_projection_is_candidate_only_even_for_committed_amount(tmp_path) -
     assert projection.accounting_completeness == "recorded_complete"
     assert projection.attempts[0].cost_event_origins == ("reported",)
     assert projection.hidden_access_status == "not_established"
+
+
+def test_inaccessible_usage_source_returns_safe_aggregate_with_unknown_cost(tmp_path) -> None:
+    """A tenant-visible evaluation cannot reveal inaccessible attempt sources."""
+    event = AgentPipelineCostEvent(
+        event_id="restricted-event-id",
+        cost_origin="reported",
+        amount=Decimal("0.125"),
+        settlement_status="committed",
+        durability="ledger",
+        control_job_attempt=1,
+        receipts=("restricted-receipt",),
+    )
+    store, evaluation_ref = _persist_evaluation(tmp_path, event=event)
+
+    projection = build_benchmark_evaluation_accounting_projection(
+        store=store,
+        evaluation_ref=evaluation_ref,
+        can_read_source=lambda ref: ref.kind != "benchmark.usage_report",
+    )
+
+    assert projection.details_visibility == "aggregate_only"
+    assert projection.expected_attempt_count == 1
+    assert projection.outcome_counts["unsafe_assumption"] == 1
+    assert sum(projection.outcome_counts.values()) == 1
+    assert projection.attempts == []
+    assert projection.provider_cost_usd is None
+    assert projection.provider_cost_status == "unknown"
+    assert projection.unpriced_tool_or_cas_use
+    aggregate = str(projection.model_dump(mode="json"))
+    assert "restricted-event-id" not in aggregate
+    assert "restricted-receipt" not in aggregate
+    assert "provider/model-r1" not in aggregate
+    assert projection.audit_api_surface_status == "candidate_projection_only"

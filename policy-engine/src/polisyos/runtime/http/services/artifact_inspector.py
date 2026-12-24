@@ -44,6 +44,8 @@ from polisyos.core.contracts.runtime import (
     ArtifactLineageView,
     ArtifactManifestView,
     ArtifactSchemaView,
+    BenchmarkEvaluationAccountingAttemptPreview,
+    BenchmarkEvaluationAccountingPreview,
     CanonReadStatus,
     DecisionPacketAuthoredBlock,
     DecisionPacketCausalProjectionStatus,
@@ -100,6 +102,26 @@ _CAUSAL_REPORT_PREVIEW_FIELDS = frozenset(
     }
 )
 _CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE = "dashboard/public/export packets"
+_BENCHMARK_EVALUATION_KIND_PREFIX = "scientist.autotune."
+_BENCHMARK_EVALUATION_KIND_SUFFIX = ".evaluation"
+_BENCHMARK_EVALUATION_SCHEMA_NAME = "polisyos.scientist.methods.autotune.BenchmarkEvaluation"
+
+
+class BenchmarkEvaluationAccountingRefusedError(ValueError):
+    """The exact selected benchmark evaluation could not support safe accounting."""
+
+
+def is_benchmark_evaluation_artifact_kind(kind: str) -> bool:
+    """Return whether a CAS kind identifies the canonical benchmark-evaluation family."""
+    return (
+        kind.startswith(_BENCHMARK_EVALUATION_KIND_PREFIX)
+        and kind.endswith(_BENCHMARK_EVALUATION_KIND_SUFFIX)
+        and bool(
+            kind[len(_BENCHMARK_EVALUATION_KIND_PREFIX) : -len(_BENCHMARK_EVALUATION_KIND_SUFFIX)]
+        )
+    )
+
+
 INSPECTOR_JSON_MAX_DEPTH = 128
 INSPECTOR_JSON_MAX_ELEMENTS = 100_000
 INSPECTOR_MANIFEST_MAX_BYTES = 1_000_000
@@ -1265,6 +1287,7 @@ class ArtifactInspectorService:
         technical_inspection_evidence_ref: ArtifactRef | None = None,
         can_read_causal_report: Callable[[ArtifactID], bool] | None = None,
         candidate_causal_preview: bool = False,
+        can_read_benchmark_accounting_source: Callable[[ArtifactRef], bool] | None = None,
     ) -> ArtifactContentPreview:
         """Return a bounded, redacted content preview for an artifact payload.
 
@@ -1292,6 +1315,8 @@ class ArtifactInspectorService:
                 any linked causal source selected by the packet.
             candidate_causal_preview: Read only the reconciled causal result of a
                 selected candidate packet. Raw content and other sections are withheld.
+            can_read_benchmark_accounting_source: Tenant check for each exact source
+                ref before any attempt-level benchmark accounting is returned.
 
         Returns:
             A content preview DTO with mode, truncation metadata, and sanitized
@@ -1384,6 +1409,94 @@ class ArtifactInspectorService:
             preview = None
 
         decision_packet_preview = None
+        benchmark_evaluation_accounting = None
+        if is_benchmark_evaluation_artifact_kind(manifest.kind):
+            schema = manifest.artifact_schema
+            if (
+                mode != "json"
+                or truncated
+                or schema is None
+                or schema.name != _BENCHMARK_EVALUATION_SCHEMA_NAME
+                or schema.version is None
+            ):
+                raise BenchmarkEvaluationAccountingRefusedError(
+                    "benchmark_evaluation_accounting_selection_invalid"
+                )
+            from polisyos.runtime.quality.design_axes.universality_assurance import (
+                build_benchmark_evaluation_accounting_projection,
+            )
+
+            try:
+                projection = build_benchmark_evaluation_accounting_projection(
+                    store=self._store,
+                    evaluation_ref=selected_ref,
+                    can_read_source=can_read_benchmark_accounting_source,
+                )
+            except Exception as exc:
+                raise BenchmarkEvaluationAccountingRefusedError(
+                    "benchmark_evaluation_accounting_readback_unverified"
+                ) from exc
+            details_visible = projection.details_visibility == "complete"
+            benchmark_evaluation_accounting = BenchmarkEvaluationAccountingPreview(
+                evaluation_ref=selected_ref,
+                details_visibility=projection.details_visibility,
+                suite_ref=projection.suite_ref if details_visible else None,
+                split_manifest_ref=projection.split_manifest_ref if details_visible else None,
+                rule_ref=projection.rule_ref if details_visible else None,
+                linked_evidence_refs=tuple(projection.linked_evidence_refs)
+                if details_visible
+                else (),
+                suite_id=projection.suite_id if details_visible else None,
+                suite_version=projection.suite_version if details_visible else None,
+                run_mode=projection.run_mode if details_visible else None,
+                repeat_index=projection.repeat_index if details_visible else None,
+                code_revision=projection.code_revision if details_visible else None,
+                model_revision=projection.model_revision if details_visible else None,
+                evaluation_status=projection.evaluation_status,
+                sample_count=projection.sample_count,
+                expected_attempt_count=projection.expected_attempt_count,
+                attempts=(
+                    tuple(
+                        BenchmarkEvaluationAccountingAttemptPreview(
+                            attempt_index=row.attempt_index,
+                            outcome=row.outcome,
+                            model_invocations=row.model_invocations,
+                            tool_invocations=row.tool_invocations,
+                            cas_reads=row.cas_reads,
+                            cas_writes=row.cas_writes,
+                            usage_source_ref=row.usage_source_ref,
+                            cost_event_ids=tuple(row.cost_event_ids),
+                            cost_event_origins=row.cost_event_origins,
+                            cost_event_settlement_statuses=row.cost_event_settlement_statuses,
+                            provider_cost_usd=row.provider_cost_usd,
+                            provider_cost_status=row.provider_cost_status,
+                        )
+                        for row in projection.attempts
+                    )
+                    if details_visible
+                    else ()
+                ),
+                outcome_counts=dict(projection.outcome_counts),
+                accounting_completeness=projection.accounting_completeness,
+                provider_cost_usd=projection.provider_cost_usd if details_visible else None,
+                provider_cost_status=projection.provider_cost_status
+                if details_visible
+                else "unknown",
+                unpriced_tool_or_cas_use=(
+                    projection.unpriced_tool_or_cas_use or not details_visible
+                ),
+                hidden_access_status=projection.hidden_access_status,
+                custody_status=projection.custody_status,
+                independent_reconciliation_status=projection.independent_reconciliation_status,
+                audit_api_surface_status="candidate_projection_only",
+            )
+            self._assert_candidate_descriptive_surface_allowed(
+                benchmark_evaluation_accounting.model_dump(mode="json"),
+                artifact_id=artifact_id,
+                manifest=manifest,
+                representation="benchmark-evaluation-accounting",
+            )
+            preview = None
         if candidate_causal_preview:
             if (
                 manifest.kind != "scientist.decision_packet"
@@ -1428,6 +1541,9 @@ class ArtifactInspectorService:
                     scope=_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE,
                     technical_inspection_evidence_ref=technical_inspection_evidence_ref,
                 )
+        elif benchmark_evaluation_accounting is not None:
+            # The exact guarded candidate projection was admitted above.
+            pass
         else:
             self._assert_surface_admission_allowed(
                 preview if mode == "json" else data,
@@ -1457,6 +1573,7 @@ class ArtifactInspectorService:
             if (
                 distributional_histogram_projection is None
                 and allow_candidate_predictive_diagnostic_surface
+                and benchmark_evaluation_accounting is None
                 and mode == "json"
                 and not truncated
             )
@@ -1488,6 +1605,7 @@ class ArtifactInspectorService:
             decision_packet_preview=decision_packet_preview,
             predictive_coverage_diagnostic=predictive_coverage_diagnostic,
             distributional_histogram=distributional_histogram_projection,
+            benchmark_evaluation_accounting=benchmark_evaluation_accounting,
         )
 
     def get_schema_view(

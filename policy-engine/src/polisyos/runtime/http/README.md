@@ -449,6 +449,23 @@ assumptions. N4 resolves the exact selection under the authenticated run scope
 before using its population, measurement, jurisdiction and evidence needs.
 Discovery leads and unresolved questions retain their candidate status.
 
+## Inspecting benchmark costs
+
+For a benchmark evaluation, use the JSON response of
+`GET /api/v1/artifacts/{artifact_id}/content` with the exact
+`manifest_profile_sha256` and the caller's ordinary artifact access.
+Regenerate the runtime and dashboard clients together. Remove previous raw
+content and download requests for these evaluations. Do not fall back to a
+different manifest when access or profile resolution fails.
+
+Read `benchmark_evaluation_accounting.details_visibility` before displaying
+individual attempts. In the aggregate-only view, suppress attempt references
+and show unknown cost. Complete detail means the source references were
+readable. Repeated attempts, reuse and unknown settlements remain separate.
+Reported or estimated charges do not establish a provider invoice, independent
+reconciliation or release approval. Investigate receipt gaps through the
+original provider account without rerunning a paid evaluation.
+
 ## WorkspaceLoop selected MeasurementRoot profile
 
 `MeasurementRootProducer` persists the payload and returns the selected CAS manifest

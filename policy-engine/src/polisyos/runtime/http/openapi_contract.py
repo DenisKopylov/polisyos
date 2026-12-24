@@ -2636,6 +2636,8 @@ def _success_example_response_models() -> dict[str, Any]:
     from polisyos.core.contracts import ControlPreAdmissionAttemptResponse
     from polisyos.core.contracts.control import ControlJobResponse
     from polisyos.core.contracts.runtime import (
+        BureaucraticDraftExportResponse,
+        BureaucraticDraftVersionResponse,
         CompletedExAnteCandidateComparisonResponse,
         LineageBatchResponse,
         LineageExportResponse,
@@ -2658,6 +2660,10 @@ def _success_example_response_models() -> dict[str, Any]:
         ControlJobSupportStatusResponse,
     )
     from polisyos.runtime.http.services.cycle_board_health import CycleBoardHealthProjection
+    from polisyos.runtime.http.services.human_decision_contracts import (
+        HumanDecisionPositionReceipt,
+        HumanDecisionPositionSetReadback,
+    )
     from polisyos.runtime.http.services.predictive_calibration import (
         PredictiveCalibrationResponse,
     )
@@ -2672,6 +2678,11 @@ def _success_example_response_models() -> dict[str, Any]:
     from polisyos.runtime.quality.problem_framing import ProblemFramingReadback
 
     return {
+        "create_run_human_decision_position": HumanDecisionPositionReceipt,
+        "get_run_human_decision_positions": HumanDecisionPositionSetReadback,
+        "save_bureaucratic_draft_version": BureaucraticDraftVersionResponse,
+        "read_bureaucratic_draft_version": BureaucraticDraftVersionResponse,
+        "export_bureaucratic_draft_version": BureaucraticDraftExportResponse,
         "submit_nl_problem_framing": ProblemFramingReadback,
         "propose_nl_problem_framing": ProblemFramingReadback,
         "answer_nl_problem_framing": ProblemFramingReadback,
@@ -2981,6 +2992,196 @@ def _nl_problem_framing_documentation_payload() -> dict[str, Any]:
         },
         "frame_scope_refs": {draft.frame_id: draft.scope_ref() for draft in submission.frames},
     }
+
+
+def _draft_documentation_examples(operation: str) -> dict[str, Any]:
+    """Show one saved operator note and a byte-bound review copy."""
+    note = "Перевірити припущення про кількість заяв."
+    digest = "sha256:" + hashlib.sha256(note.encode()).hexdigest()
+    common = {
+        "meta": _META_NO_SOURCE,
+        "draft_ref": _source_documentation_ref("runtime.bureaucratic_draft", "b"),
+        "draft_version": 1,
+        "source_ref": _source_documentation_ref("scientist.decision_packet", "a"),
+        "source_packet_sha256": _ARTIFACT_ID_SAMPLE,
+        "template_ref": _BUREAUCRATIC_DOCUMENT_SAMPLE["template"],
+        "changed_fields": [
+            {
+                "block_id": "operator_note",
+                "field": "text",
+                "before_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+                "after_sha256": digest,
+                "language": "uk",
+            }
+        ],
+        "currentness": "current",
+        "recheck_status": "selected_source_rechecked",
+    }
+    if operation == "export_bureaucratic_draft_version":
+        watermark = _BUREAUCRATIC_DOCUMENT_SAMPLE["watermark"]
+        content = f'<article lang="uk"><p>{watermark}</p><p>{note}</p></article>'
+        return _synthetic_documentation_example(
+            operation,
+            {
+                **common,
+                "format": "html",
+                "filename": "review-v1.html",
+                "content_type": "text/html; charset=utf-8",
+                "content": content,
+                "content_sha256": "sha256:" + hashlib.sha256(content.encode()).hexdigest(),
+                "byte_size": len(content.encode()),
+            },
+            "Review copy of the selected draft",
+        )
+    return _synthetic_documentation_example(
+        operation,
+        {
+            **common,
+            "actor_sub": "fixture-analyst",
+            "actor_role": "analyst",
+            "authored_at": _TS_SAMPLE,
+            "created_at": _TS_SAMPLE,
+            "currentness_reason": "source_profile_matches",
+            "document": {
+                **_BUREAUCRATIC_DOCUMENT_SAMPLE,
+                "blocks": [
+                    {
+                        "id": "operator_note",
+                        "kind": "paragraph",
+                        "text": note,
+                        "epistemic_origin": "operator_filled",
+                        "authorship": {
+                            "author": "Operator",
+                            "author_role": "analyst",
+                            "timestamp": _TS_SAMPLE,
+                            "reviewed_by_human": False,
+                        },
+                    }
+                ],
+            },
+        },
+        "A versioned operator note pending review",
+    )
+
+
+def _position_documentation_examples(operation: str) -> dict[str, Any]:
+    """Separate the custody receipt from a text-redacted participant projection."""
+    framing = _nl_problem_framing_documentation_payload()
+    scope = {
+        "tenant_id": "fixture-tenant",
+        "cell_id": "fixture-cell",
+        "run_id": _RUN_ID_SAMPLE,
+        "case_id": "case-framing-sample",
+        "framing_revision_ref": framing["revision_ref"],
+        "framing_frame_id": "waiting_time",
+        "framing_scope_ref": framing["frame_scope_refs"]["waiting_time"],
+    }
+    identity = {"actor_ref": "actor://fixture-analyst", "actor_role": "domain_expert"}
+    valid_until = "2026-02-12T12:00:00Z"
+    record_ref = "sha256:" + "d" * 64
+    if operation == "get_run_human_decision_positions":
+        return _synthetic_documentation_example(
+            operation,
+            {
+                **scope,
+                "positions": [
+                    {
+                        **identity,
+                        "record_ref": record_ref,
+                        "position": "advice",
+                        "ordinal": 1,
+                        "framing_revision_ref": scope["framing_revision_ref"],
+                        "framing_frame_id": scope["framing_frame_id"],
+                        "framing_scope_ref": scope["framing_scope_ref"],
+                        "recorded_at": _TS_SAMPLE,
+                        "valid_until": valid_until,
+                        "currentness": "current",
+                    }
+                ],
+                "options": [],
+                "artifact_inventory_status": "complete",
+            },
+            "Recorded advice with an unknown participant denominator",
+        )
+    request_ref = "runtime://human-decisions/requests/openapi-sample"
+    rule = "policyos.runtime.human-decision.openapi.v1"
+    binding = {
+        "source_kind": "agent_action_authority",
+        "source_ref": _SHA_PLAN,
+        "principal_binding_ref": _SHA_BINDINGS,
+        "decision_request_digest": _SHA_REGISTRY,
+    }
+    return _synthetic_documentation_example(
+        operation,
+        {
+            "record": {
+                **scope,
+                **identity,
+                **binding,
+                "position_id": "position-sample",
+                "gate_input": {
+                    **binding,
+                    "tenant_id": scope["tenant_id"],
+                    "run_id": scope["run_id"],
+                    "action_kind": "review",
+                    "decision_request_ref": request_ref,
+                },
+                "human_decision_request_ref": request_ref,
+                "principal_binding_digest": _SHA_BINDINGS,
+                "actor_subject": "fixture-analyst",
+                "idempotency_key_digest": _SHA_METHOD,
+                "submission_digest": _SHA_LINEAGE,
+                "ordered_positions": [
+                    {
+                        "ordinal": 1,
+                        "position": "advice",
+                        "statement": "Check the denominator before comparing waiting times.",
+                    }
+                ],
+                "valid_from": _TS_SAMPLE,
+                "valid_until": valid_until,
+                "verifier_epoch": "example-epoch",
+                "rule_version_ref": rule,
+                "authority_boundary": {
+                    "authoritative_for": ["participant_position"],
+                    "may_not_use_for": [
+                        "human_decision_act",
+                        "protected_action_permission",
+                        "monitoring_consent",
+                        "publication_authority",
+                    ],
+                    "source_authority": "human_governance",
+                    "posture": "governed",
+                    "rule_version_refs": [rule],
+                },
+            },
+            "record_ref": record_ref,
+            "record_digest": record_ref,
+            "durable_event_id": "position-event-sample",
+            "custody_signer_identity": "fixture-custodian",
+            "custody_key_id": _SHA_DATA,
+            "recorded_at": _TS_SAMPLE,
+        },
+        "Custody of advice without permission to act",
+    )
+
+
+for _draft_operation in (
+    "save_bureaucratic_draft_version",
+    "read_bureaucratic_draft_version",
+    "export_bureaucratic_draft_version",
+):
+    _SUCCESS_EXAMPLE_SETS_BY_OPERATION[_draft_operation] = lambda operation=_draft_operation: (
+        _draft_documentation_examples(operation)
+    )
+
+for _position_operation in (
+    "create_run_human_decision_position",
+    "get_run_human_decision_positions",
+):
+    _SUCCESS_EXAMPLE_SETS_BY_OPERATION[_position_operation] = (
+        lambda operation=_position_operation: (_position_documentation_examples(operation))
+    )
 
 
 for _framing_operation in (

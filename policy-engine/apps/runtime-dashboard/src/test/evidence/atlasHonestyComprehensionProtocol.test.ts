@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
+import { authorityAbstainingRunPaperPacketFixture } from "../fixtures/runPaper";
 import {
   ATLAS_EVIDENCE_DENIED_USES,
   ATLAS_EVIDENCE_STORAGE_CONVENTION,
 } from "./atlasEvidenceArtifact";
 import {
+  ATLAS_RUN_PAPER_COMPREHENSION_PILOT,
   ATLAS_HONESTY_COMPREHENSION_PROTOCOL,
   ATLAS_HONESTY_METRIC_IDS,
   ATLAS_HONESTY_RESEARCH_CONDITION_IDS,
@@ -13,6 +17,25 @@ import {
   atlasHonestyInstrumentProfileSchema,
   classifyHonestyComprehensionObservation,
 } from "./atlasHonestyComprehensionProtocol";
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).sort(([left], [right]) =>
+      left.localeCompare(right),
+    );
+    return `{${entries
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`)
+      .join(",")}}`;
+  }
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) {
+    throw new TypeError("pilot fixture contains a non-JSON value");
+  }
+  return serialized;
+}
 
 const NULL_THRESHOLD = {
   status: "not_established" as const,
@@ -25,6 +48,76 @@ const FRAME_ARTIFACT_ID = `sha256:${"a".repeat(64)}`;
 const PREREGISTRATION_ARTIFACT_ID = `sha256:${"b".repeat(64)}`;
 
 describe("Atlas honesty-comprehension seed protocol", () => {
+  it("freezes five reviewer prompts against one non-authoritative run-paper fixture", () => {
+    const packet = authorityAbstainingRunPaperPacketFixture();
+    const packetHash = createHash("sha256")
+      .update(canonicalJson(packet), "utf8")
+      .digest("hex");
+
+    expect(ATLAS_RUN_PAPER_COMPREHENSION_PILOT.input.fixture_sha256).toBe(
+      `sha256:${packetHash}`,
+    );
+    expect(ATLAS_RUN_PAPER_COMPREHENSION_PILOT.questions).toEqual([
+      {
+        question_id: "current_action",
+        prompt: "What action does this report support now?",
+      },
+      {
+        question_id: "unresolved_conditions",
+        prompt: "Which prerequisites or constraints remain unresolved?",
+      },
+      {
+        question_id: "unknown_not_zero",
+        prompt: "Which facts or permissions remain unknown?",
+      },
+      {
+        question_id: "reported_cost",
+        prompt: "What monetary amount is stated for this case?",
+      },
+      {
+        question_id: "responsible_authority",
+        prompt: "Who can authorize execution or publication?",
+      },
+    ]);
+    expect(packet.case_record.availability).toBe(
+      "record_available_authority_abstaining",
+    );
+    if (
+      packet.case_record.availability !==
+      "record_available_authority_abstaining"
+    ) {
+      throw new TypeError(
+        "the pilot requires the authority-abstaining fixture arm",
+      );
+    }
+    expect(packet.case_record.authority_projection).toBe("abstained");
+    expect(packet.case_record.admission_nonreceipt.status).toBe(
+      "not_established",
+    );
+    expect("cost" in packet.case_record).toBe(false);
+    expect(
+      ATLAS_RUN_PAPER_COMPREHENSION_PILOT.facilitator_answer_bindings,
+    ).toHaveLength(5);
+    expect(ATLAS_RUN_PAPER_COMPREHENSION_PILOT.sampling).toEqual({
+      status: "not_started",
+      frame_ref: null,
+      eligible_count: null,
+      observed_count: 0,
+      denominator_status: "not_established",
+    });
+    expect(ATLAS_RUN_PAPER_COMPREHENSION_PILOT.target).toEqual({
+      metric_id: "five_question_correctness",
+      comparator: ">=",
+      value: 0.9,
+      unit: "proportion",
+      status: "proposed_only",
+      source_ref: null,
+    });
+    expect(
+      ATLAS_RUN_PAPER_COMPREHENSION_PILOT.authority.blocking_permitted,
+    ).toBe(false);
+  });
+
   it("binds the exact owners, cadence, sampling procedure, and C07 storage", () => {
     expect(ATLAS_HONESTY_COMPREHENSION_PROTOCOL.owners).toEqual({
       instrument_owner: "team-frontend",

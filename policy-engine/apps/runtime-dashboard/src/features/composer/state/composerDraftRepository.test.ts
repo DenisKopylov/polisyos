@@ -140,6 +140,28 @@ function deferred<Value>() {
 }
 
 describe("composerDraftRepository", () => {
+  it("round-trips only the exact framing pointer and keeps it on server readback", async () => {
+    const repository = createComposerDraftRepository({
+      database: createSharedDraftPort(),
+    });
+    const pointer = {
+      caseId: "case-1",
+      frameId: "eligible-reach",
+      frameScopeRef: `sha256:${"b".repeat(64)}`,
+      revisionRef: {
+        artifact_id: "revision-1",
+        kind: "polisyos.problem_framing.revision.v2",
+        manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+        media_type: "application/json",
+      },
+    };
+    const draft = { ...nlDraft, problemFramingSelection: pointer };
+
+    expect(await repository.save(scope, draft)).toBe(true);
+
+    const loaded = await repository.loadResult(scope, draft.key);
+    expect(loaded).toEqual({ status: "found", draft });
+  });
   it("builds stable logical keys for new and cloned drafts", () => {
     expect(buildComposerDraftKey("workflow", null)).toBe("workflow:new");
     expect(buildComposerDraftKey("nl", "run-7")).toBe("nl:run-7");

@@ -211,6 +211,7 @@ _OWNED_PATH_RESOLVERS = {
         "run_id",
     ): _ResolverKind.RUN,
     ("runtime.artifact.bureaucratic_render", "packet_id"): _ResolverKind.ARTIFACT,
+    ("runtime.artifact_bureaucratic_draft", "packet_id"): _ResolverKind.ARTIFACT,
     ("runtime.artifact.policy_view", "artifact_id"): _ResolverKind.ARTIFACT,
 }
 _OWNED_BATCH_RESOLVERS = {
@@ -1309,8 +1310,22 @@ def _bind_owned_existing_path(
     owned_run_binding: _OwnedRunBinding | None = None
     owned_path_selectors: tuple[tuple[str, str], ...] = ()
     if resolver_kind is _ResolverKind.ARTIFACT:
-        resource_id, tenant_id = _resolve_owned_artifact(ctx, scope, value)
-        selector_name = "artifact_id"
+        if spec.resource_kind == "runtime.artifact_bureaucratic_draft":
+            (
+                resource_id,
+                tenant_id,
+                selector_name,
+                owned_path_selectors,
+            ) = _resolve_bureaucratic_draft_path_binding(
+                request,
+                ctx,
+                scope,
+                packet_id=value,
+                body=body,
+            )
+        else:
+            resource_id, tenant_id = _resolve_owned_artifact(ctx, scope, value)
+            selector_name = "artifact_id"
     elif resolver_kind is _ResolverKind.RUN:
         if spec.resource_kind == "runtime.run.model_input_use_result":
             selection_run_id = _required_string(value, field_name="run_id")
@@ -2847,6 +2862,232 @@ def _resolve_owned_artifact(
             code="authorization_binding_artifact_unscoped",
         )
     return str(artifact_id), scope.tenant_id
+
+
+def _resolve_bureaucratic_draft_path_binding(
+    request: Request,
+    ctx: RuntimeApiContext,
+    scope: AccessScope,
+    *,
+    packet_id: str,
+    body: Mapping[str, Any],
+) -> tuple[str, str, str, tuple[tuple[str, str], ...]]:
+    """Bind draft writes or reads to owned source and exact immutable CAS profiles."""
+    from polisyos.core.contracts.runtime import BureaucraticDraftSaveRequest
+    from polisyos.core.security import tenant_scope
+
+    source_id, source_tenant_id = _resolve_owned_artifact(ctx, scope, packet_id)
+    draft_id_value = getattr(request, "path_params", {}).get("draft_id")
+    if draft_id_value is not None:
+        draft_id = _required_string(draft_id_value, field_name="path parameter draft_id")
+        draft_profile = _query_identifier(request, "manifest_profile_sha256")
+        draft_ref, draft, draft_tenant_id = _read_owned_bureaucratic_draft_ref(
+            ctx,
+            scope,
+            draft_id=draft_id,
+            manifest_profile_sha256=draft_profile,
+            expected_source_id=source_id,
+        )
+        if draft_tenant_id != source_tenant_id:
+            raise forbidden(
+                "Draft and source packet ownership do not match",
+                code="authorization_binding_bureaucratic_draft_scope_mismatch",
+            )
+        if draft.source_ref.manifest_profile_sha256 is None:
+            raise forbidden(
+                "Draft source requires an exact manifest profile",
+                code="authorization_binding_bureaucratic_source_profile_unresolved",
+            )
+        selectors = (
+            ("source_packet_id", _canonical_json(source_id)),
+            ("draft_manifest_profile_sha256", _canonical_json(draft_profile)),
+            (
+                "source_manifest_profile_sha256",
+                _canonical_json(draft.source_ref.manifest_profile_sha256),
+            ),
+        )
+        return str(draft_ref.artifact_id), draft_tenant_id, "draft_id", selectors
+
+    try:
+        save_request = BureaucraticDraftSaveRequest.model_validate(body)
+    except (TypeError, ValueError) as exc:
+        raise bad_request(
+            "Bureaucratic draft request is invalid",
+            code="authorization_binding_bureaucratic_draft_request_invalid",
+        ) from exc
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            source_manifest = ctx.store.get_manifest_by_profile(
+                source_id,
+                save_request.manifest_profile_sha256,
+            )
+    except (
+        artifacts.ArtifactOwnershipError,
+        FileNotFoundError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise forbidden(
+            "Selected source manifest profile is not owned or available",
+            code="authorization_binding_bureaucratic_source_profile_unresolved",
+        ) from exc
+    source_ref = artifacts.artifact_ref_for_manifest(source_manifest)
+    if str(source_ref.artifact_id) != source_id:
+        raise forbidden(
+            "Selected source artifact does not match the owned path",
+            code="authorization_binding_bureaucratic_source_id_mismatch",
+        )
+    if source_ref.manifest_profile_sha256 != save_request.manifest_profile_sha256:
+        raise forbidden(
+            "Selected source profile does not match the exact request profile",
+            code="authorization_binding_bureaucratic_source_profile_mismatch",
+        )
+    if source_ref.kind not in {"scientist.decision_packet", "decision_packet"}:
+        raise forbidden(
+            "Selected source is not a decision packet",
+            code="authorization_binding_bureaucratic_source_kind_mismatch",
+        )
+    if source_ref.media_type != "application/json":
+        raise forbidden(
+            "Selected decision packet is not JSON",
+            code="authorization_binding_bureaucratic_source_media_type_mismatch",
+        )
+
+    selectors: list[tuple[str, str]] = [
+        ("source_manifest_profile_sha256", _canonical_json(source_ref.manifest_profile_sha256))
+    ]
+    parent_ref = save_request.parent_draft_ref
+    if parent_ref is not None:
+        if parent_ref.manifest_profile_sha256 is None:
+            raise forbidden(
+                "Parent draft requires an exact manifest profile",
+                code="authorization_binding_bureaucratic_parent_profile_unresolved",
+            )
+        _resolved_parent_ref, parent, parent_tenant_id = _read_owned_bureaucratic_draft_ref(
+            ctx,
+            scope,
+            draft_id=str(parent_ref.artifact_id),
+            manifest_profile_sha256=parent_ref.manifest_profile_sha256,
+            expected_source_id=source_id,
+        )
+        if parent.source_ref != source_ref or parent_tenant_id != source_tenant_id:
+            raise forbidden(
+                "Parent draft does not share this exact source profile and owner",
+                code="authorization_binding_bureaucratic_parent_source_mismatch",
+            )
+        selectors.extend(
+            (
+                ("parent_draft_id", _canonical_json(str(parent_ref.artifact_id))),
+                (
+                    "parent_manifest_profile_sha256",
+                    _canonical_json(parent_ref.manifest_profile_sha256),
+                ),
+            )
+        )
+    return source_id, source_tenant_id, "packet_id", tuple(selectors)
+
+
+def _read_owned_bureaucratic_draft_ref(
+    ctx: RuntimeApiContext,
+    scope: AccessScope,
+    *,
+    draft_id: str,
+    manifest_profile_sha256: str,
+    expected_source_id: str,
+) -> tuple[artifacts.ArtifactRef, Any, str]:
+    """Resolve one exact draft CAS ref and verify its selected owned source profile."""
+    from polisyos.core.contracts.runtime import BureaucraticDraftArtifact
+    from polisyos.core.security import tenant_scope
+
+    try:
+        canonical_draft_id = artifacts.ArtifactID.model_validate(draft_id)
+    except (TypeError, ValueError) as exc:
+        raise bad_request(
+            "Draft resource identifier is invalid",
+            code="authorization_binding_bureaucratic_draft_invalid",
+        ) from exc
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            manifest = ctx.store.get_manifest_by_profile(
+                canonical_draft_id,
+                manifest_profile_sha256,
+            )
+    except (
+        artifacts.ArtifactOwnershipError,
+        FileNotFoundError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise forbidden(
+            "Selected draft manifest profile is not owned or available",
+            code="authorization_binding_bureaucratic_draft_profile_unresolved",
+        ) from exc
+    draft_ref = artifacts.artifact_ref_for_manifest(manifest)
+    if (
+        draft_ref.kind != "runtime.bureaucratic_draft"
+        or draft_ref.media_type != "application/json"
+        or draft_ref.manifest_profile_sha256 != manifest_profile_sha256
+    ):
+        raise forbidden(
+            "Selected artifact is not the exact bureaucratic draft profile",
+            code="authorization_binding_bureaucratic_draft_profile_mismatch",
+        )
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            loaded = artifacts.read_core_json_artifact(ctx.store, draft_ref)
+            draft = BureaucraticDraftArtifact.model_validate(loaded.value)
+    except (
+        artifacts.ArtifactOwnershipError,
+        FileNotFoundError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise forbidden(
+            "Selected draft payload is not a valid immutable version",
+            code="authorization_binding_bureaucratic_draft_payload_invalid",
+        ) from exc
+    if (
+        str(draft.source_ref.artifact_id) != expected_source_id
+        or draft.source_ref.kind not in {"scientist.decision_packet", "decision_packet"}
+        or draft.source_ref.media_type != "application/json"
+        or draft.source_ref.manifest_profile_sha256 is None
+    ):
+        raise forbidden(
+            "Draft is not bound to the path's exact source packet",
+            code="authorization_binding_bureaucratic_draft_source_mismatch",
+        )
+    _source_id, source_tenant_id = _resolve_owned_artifact(
+        ctx,
+        scope,
+        str(draft.source_ref.artifact_id),
+    )
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            source_manifest = ctx.store.get_manifest_by_profile(
+                str(draft.source_ref.artifact_id),
+                draft.source_ref.manifest_profile_sha256,
+            )
+    except (
+        artifacts.ArtifactOwnershipError,
+        FileNotFoundError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise forbidden(
+            "Draft source manifest profile is not owned or available",
+            code="authorization_binding_bureaucratic_source_profile_unresolved",
+        ) from exc
+    resolved_source_ref = artifacts.artifact_ref_for_manifest(source_manifest)
+    if (
+        resolved_source_ref != draft.source_ref
+        or source_tenant_id != scope.tenant_id
+        or draft.source_packet_sha256 != "sha256:" + source_manifest.integrity.sha256
+    ):
+        raise forbidden(
+            "Draft source ownership or profile binding is invalid",
+            code="authorization_binding_bureaucratic_source_profile_mismatch",
+        )
+    return draft_ref, draft, scope.tenant_id
 
 
 def _require_runtime_context(request: Request) -> RuntimeApiContext:

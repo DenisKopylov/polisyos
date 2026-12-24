@@ -12,6 +12,7 @@ import {
   updateComposerDraftRecord,
   type ComposerDraftStorageDecision,
 } from "@/app/offline/composerDraftDb";
+import type { ProblemFramingSelectionPointer } from "@/features/problemFraming";
 import {
   naturalLanguageLaunchSchema,
   workflowLaunchDraftSchema,
@@ -31,6 +32,7 @@ export type ComposerDraftRecord = {
   mode: ComposerDraftMode;
   updatedAt: number;
   values: ComposerDraftValues;
+  problemFramingSelection?: ProblemFramingSelectionPointer | null;
 };
 
 type StoredComposerDraft = Readonly<{ envelope: unknown; key: string }>;
@@ -96,11 +98,29 @@ const naturalLanguageDraftValuesSchema = z
     ),
   })
   .strict();
+const problemFramingSelectionSchema = z
+  .object({
+    caseId: z.string().min(1),
+    frameId: z.string().min(1),
+    frameScopeRef: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    revisionRef: z
+      .object({
+        artifact_id: z.string().min(1),
+        kind: z.string().min(1),
+        manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+        media_type: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
 const workflowDraftSchema = z
   .object({
     fromRunId: z.string().min(1).nullable(),
     key: z.string().min(1),
     mode: z.literal("workflow"),
+    problemFramingSelection: problemFramingSelectionSchema
+      .nullable()
+      .optional(),
     updatedAt: z.number().int().nonnegative(),
     values: workflowDraftValuesSchema,
   })
@@ -110,6 +130,9 @@ const naturalLanguageDraftSchema = z
     fromRunId: z.string().min(1).nullable(),
     key: z.string().min(1),
     mode: z.literal("nl"),
+    problemFramingSelection: problemFramingSelectionSchema
+      .nullable()
+      .optional(),
     updatedAt: z.number().int().nonnegative(),
     values: naturalLanguageDraftValuesSchema,
   })
@@ -749,6 +772,30 @@ export function createComposerDraftRepository(config?: {
             current.status === "found"
               ? current.draft.values
               : baseDraft.values;
+          const baseSelection = baseDraft.problemFramingSelection ?? null;
+          const localSelection = local.problemFramingSelection ?? null;
+          const storedSelection =
+            current.status === "found"
+              ? (current.draft.problemFramingSelection ?? null)
+              : baseSelection;
+          const localSelectionChanged = !valuesEqual(
+            baseSelection,
+            localSelection,
+          );
+          const storedSelectionChanged = !valuesEqual(
+            baseSelection,
+            storedSelection,
+          );
+          if (
+            localSelectionChanged &&
+            storedSelectionChanged &&
+            !valuesEqual(localSelection, storedSelection)
+          ) {
+            return { result: { status: "unavailable" } };
+          }
+          const mergedSelection = localSelectionChanged
+            ? localSelection
+            : storedSelection;
           const merged = valuesEqual(observedStored, stored)
             ? local.values
             : mergeConcurrentDraftValue(
@@ -769,7 +816,10 @@ export function createComposerDraftRepository(config?: {
               },
             };
           }
-          if (valuesEqual(storedValues, merged)) {
+          if (
+            valuesEqual(storedValues, merged) &&
+            valuesEqual(storedSelection, mergedSelection)
+          ) {
             return { result: { status: "unchanged", current } };
           }
 
@@ -777,6 +827,7 @@ export function createComposerDraftRepository(config?: {
             ...local,
             updatedAt: clock().getTime(),
             values: merged,
+            problemFramingSelection: mergedSelection,
           });
           const issued =
             next &&
@@ -820,6 +871,11 @@ export function createComposerDraftRepository(config?: {
       }
       const current = stored.status === "found" ? stored.draft : null;
       if (current && !sameDraftSlot(current, draftSnapshot)) {
+        return false;
+      }
+      const draftSelection = draftSnapshot.problemFramingSelection ?? null;
+      const currentSelection = current?.problemFramingSelection ?? null;
+      if (current && !valuesEqual(draftSelection, currentSelection)) {
         return false;
       }
       const merge = mergeComposerDraftValues(

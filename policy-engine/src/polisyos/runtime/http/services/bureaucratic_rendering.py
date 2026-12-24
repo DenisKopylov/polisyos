@@ -14,15 +14,25 @@ from typing import TYPE_CHECKING, Any, cast
 from polisyos.core.artifacts import (
     ArtifactManifest,
     ArtifactOwnershipError,
+    ArtifactRef,
+    ArtifactTenantContextInfo,
+    ArtifactWriteOptions,
+    ProducerInfo,
+    SchemaInfo,
     artifact_manifest_profile_sha256,
     artifact_ref_for_manifest,
+    input_ref_from_artifact_ref,
     read_core_json_artifact,
     resolve_manifest_by_profile,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.bureaucratic import (
     BureaucraticAuthorship,
     BureaucraticBlock,
     BureaucraticDocument,
+    BureaucraticDraftArtifact,
+    BureaucraticDraftChange,
+    BureaucraticDraftSaveRequest,
     BureaucraticEpistemicKind,
     BureaucraticEpistemicSummary,
     BureaucraticExportFormat,
@@ -37,6 +47,7 @@ from polisyos.core.contracts.bureaucratic import (
     TemporalRef,
     UnitRef,
 )
+from polisyos.core.security import tenant_scope
 from polisyos.runtime.http.services.citation_language import (
     citation_source_language,
     read_declared_language,
@@ -89,6 +100,7 @@ _DOCUMENT_COPY: dict[str, dict[str, str]] = {
         "template_language": "Template language",
         "jurisdiction": "Jurisdiction",
         "not_established": "Not established",
+        "date_not_set": "Date not set",
         "unmapped_value": "Unmapped value",
         "origins_heading": "Document block origins",
         "origins_note": (
@@ -197,6 +209,160 @@ _CALCULATION_WARNING_VALUES: dict[str, dict[str, str]] = {
         "ru": "Эффективный размер выборки не подтверждён.",
     },
 }
+_RENDER_COPY: dict[str, dict[str, str]] = {
+    "uk": {
+        "template_postanova": "Проєкт постанови Кабінету Міністрів України",
+        "template_law": "Проєкт Закону України",
+        "template_expert": "Експертний висновок",
+        "template_memo": "Аналітична записка",
+        "title_decision": "щодо рішення",
+        "title_implementation": "про реалізацію рішення",
+        "title_evidence": "щодо доказовості рішення",
+        "title_memo": "записка щодо рішення",
+        "header": "Матеріали до рішення для запуску {run_id}.",
+        "requisites": "Реквізити",
+        "draft_status": "Статус: проєкт, не є офіційним державним документом",
+        "decision_packet": "Пакет рішення",
+        "packet_hash": "Хеш пакета",
+        "verdict_audit": "Код governance.verdict для аудиту",
+        "rendered_at": "Час створення проєкту",
+        "author_declared_at": "Час правки, заявлений автором",
+        "preamble": "Преамбула",
+        "legal_basis": "Правові підстави та межі використання",
+        "operative": "Оперативна частина",
+        "signature": "Підпис",
+        "signature_limit": "Підпис, печатка та офіційне затвердження не виконуються у PolicyOS.",
+        "previous_version": "Попередня редакція",
+        "provenance": "Походження та відтворюваність",
+        "annex_1": "Додаток 1.",
+        "annex_2": "Додаток 2.",
+        "annex_3": "Додаток 3.",
+        "annex_4": "Додаток 4.",
+        "source_artifact": "Вихідний артефакт",
+        "valid_at": "Діє на дату",
+        "considered_at": "Відомості враховано станом на",
+        "raw_refs": "Посилання на вихідні джерела",
+        "warning_codes": "Технічні коди діагностичних попереджень",
+        "unverified_unit": "Одиниця не підтверджена первинним розрахунком. Позначення успадковане.",
+        "metric_value": "Показник рішення",
+        "change_direction": "Напрям зміни",
+        "decrease": "зменшення",
+        "increase": "збільшення",
+        "unchanged": "без змін",
+        "effective_sample_size": "Ефективний розмір вибірки",
+        "confidence_interval": "Довірчий інтервал",
+        "change_from_baseline": "зміна відносно бази",
+        "legal_status_done": "виконано",
+        "legal_status_not_done": "не виконано",
+        "legal_status_unknown": "не встановлено",
+        "operator_note": "Примітка оператора (лише чернетка)",
+        "legal_basis_draft": (
+            "Документ є проєктом для аналізу, обговорення та зовнішнього погодження."
+        ),
+        "external_signature": "Офіційне підписання та затвердження відбуваються поза PolicyOS.",
+        "source_refs": "Використані джерела/артефакти",
+        "preamble_postanova": (
+            "Кабінет Міністрів України пропонує розглянути матеріали запуску {run_id}."
+        ),
+        "preamble_law": (
+            "Цей проєкт Закону підготовлено на підставі пакета рішення запуску {run_id}."
+        ),
+        "preamble_expert": (
+            "Висновок описує доказову базу, припущення та ризики рішення запуску {run_id}."
+        ),
+        "preamble_memo": (
+            "Записка узагальнює питання політики, докази та ризики рішення запуску {run_id}."
+        ),
+        "approval": (
+            "Схвалити подальший розгляд матеріалів за умови усунення "
+            "відкритих зауважень з управління."
+        ),
+        "review_result": "Результат перевірки рекомендації",
+        "legal_review": "Правову перевірку",
+        "law_subject": (
+            "Визначити предмет регулювання, очікуваний вплив та обмеження "
+            "на підставі результату перевірки рекомендації"
+        ),
+        "memo_intro": "Аналітична записка подає контекст рекомендації. Результат перевірки",
+    },
+    "en": {
+        "template_postanova": "Draft Resolution of the Cabinet of Ministers of Ukraine",
+        "template_law": "Draft Law of Ukraine",
+        "template_expert": "Expert Opinion",
+        "template_memo": "Policy Analysis Note",
+        "title_decision": "on decision",
+        "title_implementation": "on implementation of decision",
+        "title_evidence": "on evidence for decision",
+        "title_memo": "policy note on decision",
+        "header": "Decision materials for run {run_id}.",
+        "requisites": "Document details",
+        "draft_status": "Status: draft; not an official state document",
+        "decision_packet": "Decision packet",
+        "packet_hash": "Packet hash",
+        "verdict_audit": "governance.verdict code for audit",
+        "rendered_at": "Draft rendered at",
+        "author_declared_at": "Author-declared edit time",
+        "preamble": "Preamble",
+        "legal_basis": "Legal basis and limits of use",
+        "operative": "Proposed action",
+        "signature": "Signature",
+        "signature_limit": "PolicyOS does not sign, seal, or officially approve this document.",
+        "previous_version": "Previous version",
+        "provenance": "Provenance and reproducibility",
+        "annex_1": "Annex 1.",
+        "annex_2": "Annex 2.",
+        "annex_3": "Annex 3.",
+        "annex_4": "Annex 4.",
+        "source_artifact": "Source artifact",
+        "valid_at": "Valid at",
+        "considered_at": "Information considered as of",
+        "raw_refs": "Links to source materials",
+        "warning_codes": "Diagnostic warning codes",
+        "unverified_unit": (
+            "The unit was not confirmed by the primary calculation; the label is inherited."
+        ),
+        "metric_value": "Decision metric",
+        "change_direction": "Change direction",
+        "decrease": "decrease",
+        "increase": "increase",
+        "unchanged": "no change",
+        "effective_sample_size": "Effective sample size",
+        "confidence_interval": "Confidence interval",
+        "change_from_baseline": "change from baseline",
+        "legal_status_done": "completed",
+        "legal_status_not_done": "not completed",
+        "legal_status_unknown": "not established",
+        "operator_note": "Operator note (draft only)",
+        "legal_basis_draft": (
+            "This document is a draft for analysis, discussion, and external review."
+        ),
+        "external_signature": "Official signing and approval take place outside PolicyOS.",
+        "source_refs": "Sources/artifacts used",
+        "preamble_postanova": (
+            "The Cabinet of Ministers of Ukraine is invited to review the materials "
+            "for run {run_id}."
+        ),
+        "preamble_law": "This draft law is prepared from the decision packet for run {run_id}.",
+        "preamble_expert": (
+            "This opinion describes the evidence, assumptions, and risks for the decision "
+            "in run {run_id}."
+        ),
+        "preamble_memo": (
+            "This note summarizes policy questions, evidence, and risks for the decision "
+            "in run {run_id}."
+        ),
+        "approval": (
+            "Continue reviewing the materials after open governance concerns are addressed."
+        ),
+        "review_result": "Recommendation review result",
+        "legal_review": "Legal review",
+        "law_subject": (
+            "Define the regulatory subject, expected effects, and limitations based on the "
+            "recommendation review result"
+        ),
+        "memo_intro": "This analysis note provides recommendation context. Review result",
+    },
+}
 
 _TEMPLATE_CATALOG: dict[BureaucraticGenre, tuple[str, str, str]] = {
     "postanova_kmu": (
@@ -214,6 +380,14 @@ class BureaucraticExportFormatUnavailableError(ValueError):
     """Report a requested document format without an available file renderer."""
 
 
+class BureaucraticDraftConflictError(ValueError):
+    """Refuse a draft edit whose exact source or parent no longer matches."""
+
+
+class BureaucraticDraftUnavailableError(ValueError):
+    """Refuse malformed or inaccessible saved draft content."""
+
+
 class BureaucraticRenderingService:
     """Map CAS decision packets to versioned bureaucratic document ASTs."""
 
@@ -226,6 +400,7 @@ class BureaucraticRenderingService:
         request: BureaucraticRenderRequest,
         *,
         manifest: ArtifactManifest | None = None,
+        rendered_at: datetime | None = None,
     ) -> BureaucraticDocument:
         """Render one exact selected artifact view into a bureaucratic AST."""
         manifest = manifest or (
@@ -247,7 +422,9 @@ class BureaucraticRenderingService:
             request.genre,
             payload=payload,
             fallback=_TEMPLATE_CATALOG[request.genre][2],
+            language=request.language,
         )
+        observed_at = rendered_at or datetime.now(UTC).replace(microsecond=0)
         blocks = _build_main_blocks(
             packet_id=str(packet_id),
             manifest=manifest,
@@ -255,6 +432,8 @@ class BureaucraticRenderingService:
             genre=request.genre,
             temporal_scope=request.temporal_scope,
             store=self._store,
+            language=request.language,
+            rendered_at=observed_at,
         )
         annexes = _build_annexes(
             packet_id=str(packet_id),
@@ -262,6 +441,7 @@ class BureaucraticRenderingService:
             payload=payload,
             temporal_scope=request.temporal_scope,
             trust_view=request.trust_view,
+            language=request.language,
         )
         summary = _epistemic_summary([*blocks, *annexes])
         packet_hash = manifest.integrity.sha256
@@ -275,8 +455,9 @@ class BureaucraticRenderingService:
             status="draft",
             title=title,
             watermark=DRAFT_WATERMARK,
-            render_timestamp=datetime.now(UTC).replace(microsecond=0),
+            render_timestamp=observed_at,
             packet_hash=packet_hash,
+            language=request.language,
             temporal_scope=request.temporal_scope,
             trust_view=request.trust_view,
             blocks=blocks,
@@ -289,10 +470,265 @@ class BureaucraticRenderingService:
                 "canon_read_status": canon_read_status,
                 "template_id": template.id,
                 "draft_disclaimer": DRAFT_WATERMARK,
-                "draft_notice": _DRAFT_NOTICE_UK,
+                "draft_notice": _draft_notice(request.language),
+                "timestamp_role": "render_observed_at",
                 "legal_review_status": template.legal_review_status,
             },
         )
+
+    def read_draft(self, selected_ref: ArtifactRef) -> BureaucraticDraftArtifact:
+        """Read and validate one exact CAS draft version."""
+        if (
+            selected_ref.kind != "runtime.bureaucratic_draft"
+            or selected_ref.media_type != "application/json"
+            or selected_ref.manifest_profile_sha256 is None
+        ):
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_ref_invalid")
+        try:
+            read = read_core_json_artifact(self._store, selected_ref)
+            draft = BureaucraticDraftArtifact.model_validate(read.value)
+        except (ArtifactOwnershipError, FileNotFoundError, TypeError, ValueError) as exc:
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_payload_invalid") from exc
+        if (
+            draft.source_ref.kind not in {"scientist.decision_packet", "decision_packet"}
+            or draft.source_ref.media_type != "application/json"
+            or draft.source_ref.manifest_profile_sha256 is None
+            or draft.document.packet_id != str(draft.source_ref.artifact_id)
+            or "sha256:" + draft.document.packet_hash != draft.source_packet_sha256
+            or draft.template_ref != draft.document.template
+            or draft.language != draft.document.language
+        ):
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_source_binding_invalid")
+        note_blocks = [block for block in draft.document.blocks if block.id == "operator_note"]
+        if len(note_blocks) != 1:
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_note_binding_invalid")
+        note = note_blocks[0]
+        note_sha256 = "sha256:" + sha256((note.text or "").encode("utf-8")).hexdigest()
+        changed = draft.changed_fields[0]
+        expected_empty_sha256 = "sha256:" + sha256(b"").hexdigest()
+        if (
+            changed.block_id != "operator_note"
+            or changed.field != "text"
+            or changed.after_sha256 != note_sha256
+            or changed.language != draft.language
+            or note.metadata.get("content_language") != draft.language
+            or (draft.parent_draft_ref is None and changed.before_sha256 != expected_empty_sha256)
+        ):
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_change_binding_invalid")
+        return draft
+
+    def with_operator_note_edit_surface(
+        self, document: BureaucraticDocument, *, actor_role: str
+    ) -> BureaucraticDocument:
+        """Add the single empty, non-authoritative note path to an authorized preview."""
+        if actor_role not in {"analyst", "admin"}:
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_author_scope_required")
+        preview = document.model_copy(deep=True)
+        if any(block.id == "operator_note" for block in preview.blocks):
+            return preview
+        preview.blocks.append(
+            BureaucraticBlock(
+                id="operator_note",
+                kind="paragraph",
+                title=_operator_note_title(preview.language),
+                text="",
+                epistemic_origin="operator_filled",
+                authorship=BureaucraticAuthorship(author="Operator", author_role=actor_role),
+                provenance=[
+                    LineageCompactSummaryItem(kind="artifact", label=preview.packet_id),
+                    LineageCompactSummaryItem(
+                        kind="agent", label="Empty user-editable draft note; no evidence"
+                    ),
+                ],
+                raw_source_refs=[preview.packet_id],
+                metadata={
+                    "content_language": preview.language,
+                    "draft_only": True,
+                    "authority_effect": "none",
+                },
+            )
+        )
+        preview.epistemic_summary = _epistemic_summary([*preview.blocks, *preview.annexes])
+        return preview
+
+    def save_draft(
+        self,
+        packet_id: ArtifactID,
+        request: BureaucraticDraftSaveRequest,
+        *,
+        source_manifest: ArtifactManifest,
+        actor_sub: str,
+        actor_role: str,
+        tenant_id: str,
+        cell_id: str | None,
+    ) -> tuple[ArtifactRef, BureaucraticDraftArtifact]:
+        """Persist one deterministic, author-attributed draft version in the shared CAS."""
+        if actor_role not in {"analyst", "admin"} or not actor_sub:
+            raise BureaucraticDraftUnavailableError("bureaucratic_draft_author_scope_required")
+        source_ref = artifact_ref_for_manifest(source_manifest)
+        if (
+            source_ref.manifest_profile_sha256 is None
+            or source_ref.manifest_profile_sha256 != request.manifest_profile_sha256
+            or source_manifest.kind not in {"scientist.decision_packet", "decision_packet"}
+            or source_manifest.media_type != "application/json"
+        ):
+            raise BureaucraticDraftConflictError("bureaucratic_draft_source_profile_conflict")
+
+        parent: BureaucraticDraftArtifact | None = None
+        if request.parent_draft_ref is not None:
+            parent_ref = request.parent_draft_ref
+            if (
+                parent_ref.kind != "runtime.bureaucratic_draft"
+                or parent_ref.media_type != "application/json"
+                or parent_ref.manifest_profile_sha256 is None
+            ):
+                raise BureaucraticDraftConflictError("bureaucratic_draft_parent_ref_invalid")
+            parent = self.read_draft(parent_ref)
+            if parent.source_ref != source_ref:
+                raise BureaucraticDraftConflictError("bureaucratic_draft_parent_source_conflict")
+
+        render_request = BureaucraticRenderRequest(
+            genre=request.genre,
+            jurisdiction=request.jurisdiction,
+            template_version=request.template_version,
+            manifest_profile_sha256=request.manifest_profile_sha256,
+            temporal_scope=request.temporal_scope,
+            trust_view=request.trust_view,
+            language=request.language,
+        )
+        document = self.render_document(
+            packet_id,
+            render_request,
+            manifest=source_manifest,
+            rendered_at=request.authored_at,
+        )
+        copy = _RENDER_COPY[request.language]
+        requisites = next(block for block in document.blocks if block.id == "requisites")
+        requisites.items = [
+            (
+                f"{copy['author_declared_at']}: {request.authored_at.isoformat()}"
+                if item.startswith(f"{copy['rendered_at']}: ")
+                else item
+            )
+            for item in requisites.items
+        ]
+        previous_text = ""
+        if parent is not None:
+            previous = next(
+                (block for block in parent.document.blocks if block.id == "operator_note"), None
+            )
+            previous_text = previous.text or "" if previous is not None else ""
+        previous_sha256 = "sha256:" + sha256(previous_text.encode("utf-8")).hexdigest()
+        if request.edit.base_sha256 != previous_sha256:
+            raise BureaucraticDraftConflictError("bureaucratic_draft_edit_base_conflict")
+
+        note = BureaucraticBlock(
+            id="operator_note",
+            kind="paragraph",
+            title=_operator_note_title(request.language),
+            text=request.edit.text,
+            epistemic_origin="operator_filled",
+            authorship=BureaucraticAuthorship(
+                author="Operator",
+                author_role=actor_role,
+                timestamp=request.authored_at,
+                reviewed_by_human=False,
+            ),
+            provenance=[
+                LineageCompactSummaryItem(kind="artifact", label=str(source_ref.artifact_id)),
+                LineageCompactSummaryItem(
+                    kind="agent", label="Operator-authored note; not source evidence"
+                ),
+            ],
+            raw_source_refs=[str(source_ref.artifact_id)],
+            metadata={
+                "content_language": request.edit.language,
+                "draft_only": True,
+                "authority_effect": "none",
+            },
+        )
+        document.blocks = [block for block in document.blocks if block.id != note.id] + [note]
+        document.id = (
+            "doc_"
+            + request.genre
+            + "_"
+            + sha256(
+                (
+                    str(source_ref.manifest_profile_sha256)
+                    + request.language
+                    + request.edit.text
+                    + (
+                        str(request.parent_draft_ref.artifact_id)
+                        if request.parent_draft_ref
+                        else ""
+                    )
+                ).encode("utf-8")
+            ).hexdigest()[:24]
+        )
+        document.epistemic_summary = _epistemic_summary([*document.blocks, *document.annexes])
+        draft_version = (parent.draft_version + 1) if parent is not None else 1
+        source_packet_sha256 = "sha256:" + source_manifest.integrity.sha256
+        document.metadata = {
+            **document.metadata,
+            "draft_only": True,
+            "draft_schema_version": "bureaucratic-draft.v1",
+            "draft_version": draft_version,
+            "source_packet_sha256": source_packet_sha256,
+            "rule_version_status": "not_established",
+            "author_role": actor_role,
+            "timestamp_role": "client_declared_operation_time",
+            "authored_at_role": "client_declared_operation_time",
+            "source_manifest_profile_sha256": source_ref.manifest_profile_sha256,
+        }
+        after_sha256 = "sha256:" + sha256(request.edit.text.encode("utf-8")).hexdigest()
+        artifact = BureaucraticDraftArtifact(
+            draft_version=draft_version,
+            source_ref=source_ref,
+            source_packet_sha256=source_packet_sha256,
+            parent_draft_ref=request.parent_draft_ref,
+            document=document,
+            template_ref=document.template,
+            language=request.language,
+            actor_sub=actor_sub,
+            actor_role=actor_role,
+            authored_at=request.authored_at,
+            recheck_status="selected_source_rechecked",
+            changed_fields=(
+                BureaucraticDraftChange(
+                    block_id="operator_note",
+                    field="text",
+                    before_sha256=previous_sha256,
+                    after_sha256=after_sha256,
+                    language=request.edit.language,
+                ),
+            ),
+        )
+        options = ArtifactWriteOptions(
+            kind="runtime.bureaucratic_draft",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.runtime.BureaucraticDraftArtifact", version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.http.services.bureaucratic_rendering",
+                version="1.0.0",
+            ),
+            inputs=[
+                input_ref_from_artifact_ref(source_ref, role="source_decision_packet"),
+                *(
+                    [input_ref_from_artifact_ref(request.parent_draft_ref, role="predecessor")]
+                    if request.parent_draft_ref is not None
+                    else []
+                ),
+            ],
+            tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+        )
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            draft_ref = self._store.put_json(
+                artifact.model_dump(mode="json"),
+                options,
+                canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
+                return_selected_profile=True,
+            )
+        return draft_ref, artifact
 
     def export_document(
         self,
@@ -336,8 +772,24 @@ class BureaucraticRenderingService:
 
 
 def _presentation_language(language: str) -> str:
-    code = language.strip().lower().split("-", 1)[0]
-    return code if code in _DOCUMENT_COPY else "en"
+    """Return a supported canonical document language or refuse the projection."""
+    if language == "uk-UA":
+        return "uk"
+    if language in {"uk", "en"}:
+        return language
+    raise ValueError("bureaucratic_document_language_not_supported")
+
+
+def _draft_notice(language: str) -> str:
+    return (
+        _DRAFT_NOTICE_UK
+        if _presentation_language(language) == "uk"
+        else "Created by PolicyOS / Draft / Not an official state document"
+    )
+
+
+def _operator_note_title(language: str) -> str:
+    return _RENDER_COPY[_presentation_language(language)]["operator_note"]
 
 
 def _document_presentation(document: BureaucraticDocument) -> dict[str, str]:
@@ -404,6 +856,13 @@ def render_document_html(document: BureaucraticDocument) -> str:
         "packet-hash": document.packet_hash,
         "document-status": document.status,
         "document-language": document.language,
+        "render-timestamp-role": document.metadata.get("timestamp_role", "render_observed_at"),
+        "draft-schema-version": document.metadata.get("draft_schema_version", "not_saved"),
+        "draft-version": document.metadata.get("draft_version", "not_saved"),
+        "source-packet-sha256": document.metadata.get(
+            "source_packet_sha256", "sha256:" + document.packet_hash
+        ),
+        "rule-version-status": document.metadata.get("rule_version_status", "not_established"),
         "template-id": document.template.id,
         "template-version": document.template.version,
         "template-review-status": document.template.legal_review_status,
@@ -482,6 +941,7 @@ def render_document_html(document: BureaucraticDocument) -> str:
 </body>
 </html>"""
 
+
 def _load_json_payload(
     store: ArtifactStore,
     manifest: ArtifactManifest,
@@ -509,6 +969,16 @@ def _template_for(
         locale="uk-UA" if jurisdiction == "ua" else "en",
         legal_review_status=_legal_review_status(template_id, version),
     )
+
+
+def _template_title(genre: BureaucraticGenre, language: str) -> str:
+    copy = _RENDER_COPY[_presentation_language(language)]
+    return {
+        "postanova_kmu": copy["template_postanova"],
+        "zakonoproekt": copy["template_law"],
+        "expert_vysnovok": copy["template_expert"],
+        "analitichna_zapyska": copy["template_memo"],
+    }[genre]
 
 
 def _legal_review_status(template_id: str, version: str) -> str:
@@ -545,15 +1015,18 @@ def _document_title(
     *,
     payload: dict[str, Any],
     fallback: str,
+    language: str,
 ) -> str:
+    language = _presentation_language(language)
+    copy = _RENDER_COPY[language]
     run_id = _as_str(payload.get("run_id"))
     if genre == "postanova_kmu":
-        return f"{fallback} щодо рішення {run_id or 'PolicyOS'}"
+        return f"{copy['template_postanova']} {copy['title_decision']} {run_id or 'PolicyOS'}"
     if genre == "zakonoproekt":
-        return f"{fallback} про реалізацію рішення {run_id or 'PolicyOS'}"
+        return f"{copy['template_law']} {copy['title_implementation']} {run_id or 'PolicyOS'}"
     if genre == "expert_vysnovok":
-        return f"{fallback} щодо доказовості рішення {run_id or 'PolicyOS'}"
-    return f"{fallback}: {run_id or 'PolicyOS decision packet'}"
+        return f"{copy['template_expert']} {copy['title_evidence']} {run_id or 'PolicyOS'}"
+    return f"{copy['template_memo']} {run_id or 'PolicyOS decision packet'}"
 
 
 def _build_main_blocks(
@@ -564,7 +1037,11 @@ def _build_main_blocks(
     genre: BureaucraticGenre,
     temporal_scope: TemporalScope | None,
     store: ArtifactStore,
+    language: str,
+    rendered_at: datetime,
 ) -> list[BureaucraticBlock]:
+    language = _presentation_language(language)
+    copy = _RENDER_COPY[language]
     run_id = _as_str(payload.get("run_id")) or "unknown-run"
     governance = _as_dict(payload.get("governance"))
     governance_verdict_code = _as_str(governance.get("verdict"))
@@ -573,8 +1050,8 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="header",
             kind="header",
-            title=_TEMPLATE_CATALOG[genre][2],
-            text=f"Матеріали до рішення для запуску {run_id}.",
+            title=_template_title(genre, language),
+            text=copy["header"].format(run_id=run_id),
             epistemic_origin="imported",
             provenance=_artifact_provenance(packet_id, manifest),
             raw_source_refs=[packet_id],
@@ -588,17 +1065,17 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="requisites",
             kind="requisites",
-            title="Реквізити",
+            title=copy["requisites"],
             items=[
-                "Статус: проект, не є офіційним державним документом",
-                f"Пакет рішення: {packet_id}",
-                f"Хеш пакета: {manifest.integrity.sha256}",
+                copy["draft_status"],
+                f"{copy['decision_packet']}: {packet_id}",
+                f"{copy['packet_hash']}: {manifest.integrity.sha256}",
                 *(
-                    [f"Код governance.verdict для аудиту: {governance_verdict_code}"]
+                    [f"{copy['verdict_audit']}: {governance_verdict_code}"]
                     if governance_verdict_code is not None
                     else []
                 ),
-                f"Дата формування: {datetime.now(UTC).replace(microsecond=0).isoformat()}",
+                f"{copy['rendered_at']}: {rendered_at.isoformat()}",
             ],
             epistemic_origin="imported",
             provenance=_artifact_provenance(packet_id, manifest),
@@ -607,8 +1084,8 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="preamble",
             kind="preamble",
-            title="Преамбула",
-            text=_preamble_text(genre, run_id=run_id),
+            title=copy["preamble"],
+            text=_preamble_text(genre, run_id=run_id, language=language),
             epistemic_origin="model_generated",
             provenance=[
                 LineageCompactSummaryItem(kind="agent", label="PolicyOS bureaucratic renderer"),
@@ -619,8 +1096,8 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="legal_basis",
             kind="legal_basis",
-            title="Правові підстави та межі використання",
-            items=_legal_basis_items(payload),
+            title=copy["legal_basis"],
+            items=_legal_basis_items(payload, language=language),
             epistemic_origin="imported",
             provenance=_source_refs(payload),
             raw_source_refs=_raw_refs(payload),
@@ -628,8 +1105,10 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="operative",
             kind="section",
-            title="Оперативна частина",
-            text=_operative_text(genre, governance=governance, diagnostics=diagnostics),
+            title=copy["operative"],
+            text=_operative_text(
+                genre, governance=governance, diagnostics=diagnostics, language=language
+            ),
             epistemic_origin="operator_filled",
             metadata={"governance_verdict_code": governance_verdict_code},
             provenance=[
@@ -639,13 +1118,14 @@ def _build_main_blocks(
             raw_source_refs=[packet_id],
         ),
     ]
-    blocks.extend(_calculation_warning_blocks(diagnostics, packet_id=packet_id))
+    blocks.extend(_calculation_warning_blocks(diagnostics, packet_id=packet_id, language=language))
     blocks.extend(
         _metric_blocks(
             payload=payload,
             packet_id=packet_id,
             packet_hash=manifest.integrity.sha256,
             temporal_scope=temporal_scope,
+            language=language,
         )
     )
     blocks.extend(_authored_blocks(payload, manifest=manifest, store=store))
@@ -653,8 +1133,8 @@ def _build_main_blocks(
         BureaucraticBlock(
             id="signature_placeholders",
             kind="signature",
-            title="Підпис",
-            text="Підпис, печатка та офіційне затвердження не виконуються у PolicyOS.",
+            title=copy["signature"],
+            text=copy["signature_limit"],
             epistemic_origin="operator_filled",
             authorship=BureaucraticAuthorship(author="PolicyOS", author_role="system"),
             provenance=[LineageCompactSummaryItem(kind="agent", label="PolicyOS")],
@@ -671,9 +1151,12 @@ def _build_annexes(
     payload: dict[str, Any],
     temporal_scope: TemporalScope | None,
     trust_view: bool,
+    language: str,
 ) -> list[BureaucraticBlock]:
+    language = _presentation_language(language)
+    copy = _RENDER_COPY[language]
     predecessors = [
-        f"Попередня редакція: {item.artifact_id} / {item.manifest_profile_sha256}"
+        f"{copy['previous_version']}: {item.artifact_id} / {item.manifest_profile_sha256}"
         for item in manifest.inputs
         if item.role == "predecessor" and item.manifest_profile_sha256 is not None
     ]
@@ -681,12 +1164,9 @@ def _build_annexes(
         BureaucraticBlock(
             id="annex_epistemic_appendix",
             kind="annex",
-            title="Походження блоків документа",
-            number="Додаток 1.",
-            text=(
-                "Позначки описують походження блоків документа. Вони не оцінюють силу або "
-                "повноту доказів та не засвідчують людську перевірку."
-            ),
+            title=_DOCUMENT_COPY[language]["origins_heading"],
+            number=copy["annex_1"],
+            text=_DOCUMENT_COPY[language]["origins_note"],
             epistemic_origin="model_generated",
             provenance=[
                 LineageCompactSummaryItem(kind="method", label="PolicyOS epistemic map"),
@@ -696,13 +1176,13 @@ def _build_annexes(
         BureaucraticBlock(
             id="annex_provenance",
             kind="annex",
-            title="Походження та відтворюваність",
-            number="Додаток 2.",
+            title=copy["provenance"],
+            number=copy["annex_2"],
             items=[
-                f"Вихідний артефакт {packet_id}",
-                f"Хеш пакета {manifest.integrity.sha256}",
-                f"Діє на дату: {_scope_valid_at(temporal_scope)}",
-                f"Відомості враховано станом на: {_scope_tx_at(temporal_scope)}",
+                f"{copy['source_artifact']} {packet_id}",
+                f"{copy['packet_hash']}: {manifest.integrity.sha256}",
+                f"{copy['valid_at']}: {_scope_valid_at(temporal_scope, language=language)}",
+                f"{copy['considered_at']}: {_scope_tx_at(temporal_scope, language=language)}",
                 *predecessors,
             ],
             epistemic_origin="imported",
@@ -716,8 +1196,8 @@ def _build_annexes(
             BureaucraticBlock(
                 id="annex_raw_refs",
                 kind="annex",
-                title="Посилання на вихідні джерела",
-                number="Додаток 3.",
+                title=copy["raw_refs"],
+                number=copy["annex_3"],
                 items=_raw_refs(payload) or [packet_id],
                 epistemic_origin="imported",
                 provenance=_source_refs(payload) or _artifact_provenance(packet_id, manifest),
@@ -730,8 +1210,8 @@ def _build_annexes(
             BureaucraticBlock(
                 id="annex_contract_warning_codes",
                 kind="annex",
-                title="Технічні коди діагностичних попереджень",
-                number=f"Додаток {4 if trust_view else 3}.",
+                title=copy["warning_codes"],
+                number=copy["annex_4" if trust_view else "annex_3"],
                 items=warning_codes,
                 epistemic_origin="imported",
                 provenance=[
@@ -753,7 +1233,9 @@ def _metric_blocks(
     packet_id: str,
     packet_hash: str,
     temporal_scope: TemporalScope | None,
+    language: str,
 ) -> list[BureaucraticBlock]:
+    language = _presentation_language(language)
     simulation = _as_dict(payload.get("simulation_results"))
     declared_units = _as_dict(simulation.get("metric_units"))
     comparison_field = "metric_validation_comparisons"
@@ -771,17 +1253,13 @@ def _metric_blocks(
             if declared_unit is not None
             else _unit_for_metric(key)
         )
-        unit_notice = (
-            []
-            if declared_unit
-            else ["Одиниця не підтверджена первинним розрахунком. Позначення успадковане."]
-        )
+        unit_notice = [] if declared_unit else [_RENDER_COPY[language]["unverified_unit"]]
         blocks.append(
             BureaucraticBlock(
                 id=f"quantity_{_slug(key)}",
                 kind="quantity",
                 title=_label(key),
-                text=f"Показник рішення {_label(key)}.",
+                text=f"{_RENDER_COPY[language]['metric_value']} {_label(key)}.",
                 items=unit_notice,
                 quantity=_quantity(
                     metric_id=key,
@@ -814,6 +1292,7 @@ def _metric_blocks(
                     packet_id=packet_id,
                     packet_hash=packet_hash,
                     temporal_scope=temporal_scope,
+                    language=language,
                 )
             )
     return blocks
@@ -830,12 +1309,17 @@ def _comparison_block(
     packet_id: str,
     packet_hash: str,
     temporal_scope: TemporalScope | None,
+    language: str,
 ) -> BureaucraticBlock:
-    direction = "зменшення" if delta < 0 else "збільшення" if delta > 0 else "без змін"
-    items = [f"Напрям зміни: {direction}.", *unit_notice]
+    language = _presentation_language(language)
+    copy = _RENDER_COPY[language]
+    direction = (
+        copy["decrease"] if delta < 0 else copy["increase"] if delta > 0 else copy["unchanged"]
+    )
+    items = [f"{copy['change_direction']}: {direction}.", *unit_notice]
     effective_n = comparison.get("sample_size_effective")
     if type(effective_n) is int and effective_n > 0:
-        items.append(f"Ефективний розмір вибірки: {effective_n}.")
+        items.append(f"{copy['effective_sample_size']}: {effective_n}.")
     for key in ("assumption_warnings", "calibration_warnings"):
         items.extend(item for value in _as_list(comparison.get(key)) if (item := _as_str(value)))
 
@@ -854,8 +1338,8 @@ def _comparison_block(
     ):
         bounds = (low, high)
         if level not in {0.8, 0.95}:
-            items.append(f"Довірчий інтервал ({level:.2%}): [{low} … {high}].")
-    label = f"{_label(metric_id)} — зміна відносно бази"
+            items.append(f"{copy['confidence_interval']} ({level:.2%}): [{low} … {high}].")
+    label = f"{_label(metric_id)} — {copy['change_from_baseline']}"
     quantity = _quantity(
         metric_id=f"{metric_id}.delta",
         label=label,
@@ -929,7 +1413,7 @@ def _authored_blocks(
             ]
             source_refs = [ref for ref in source_refs if ref]
             language = citation_source_language(item_dict)
-            metadata: dict[str, Any] = {}
+            metadata: dict[str, Any] = {"content_language": language or "und"}
             if language:
                 metadata["citation_language"] = language
                 exact_source = _exact_quotation_ref(
@@ -1039,6 +1523,8 @@ def _epistemic_summary(blocks: list[BureaucraticBlock]) -> BureaucraticEpistemic
     }
 
     def visit(block: BureaucraticBlock) -> None:
+        if block.id == "operator_note" and not block.text:
+            return
         counts[block.epistemic_origin] += 1
         for child in block.children:
             visit(child)
@@ -1067,13 +1553,19 @@ def _block_to_html(block: BureaucraticBlock, document_language: str) -> str:
         else ""
     )
     text_number = "" if block.title else number
-    language = read_declared_language(block.metadata.get("citation_language"))
+    language = read_declared_language(block.metadata.get("content_language"))
+    if language is None and block.authorship.author_role == "citation":
+        language = read_declared_language(block.metadata.get("citation_language"))
     language_attr = f' lang="{escape(language)}"' if language else ""
     text = f"<p{language_attr}>{text_number}{escape(block.text)}</p>" if block.text else ""
     quantity = ""
     if block.quantity is not None:
         unit = block.quantity.unit.display or block.quantity.unit.code
-        value = "-" if block.quantity.point is None else str(block.quantity.point)
+        value = (
+            "-" if block.quantity.point is None else str(block.quantity.point).removesuffix(".0")
+        )
+        if document_language == "uk":
+            value = value.replace(".", ",")
         quantity = (
             f'<p data-quantity-metric="{escape(block.quantity.metric_id or "")}" '
             f'data-lineage-id="{escape(block.quantity.lineage.id)}">'
@@ -1127,14 +1619,15 @@ def _raw_refs(payload: dict[str, Any]) -> list[str]:
     return refs
 
 
-def _legal_basis_items(payload: dict[str, Any]) -> list[str]:
+def _legal_basis_items(payload: dict[str, Any], *, language: str) -> list[str]:
     refs = _raw_refs(payload)
+    copy = _RENDER_COPY[_presentation_language(language)]
     items = [
-        "Документ є проектом, сформованим для аналізу, обговорення та зовнішнього погодження.",
-        "Офіційне підписання та затвердження відбуваються поза PolicyOS.",
+        copy["legal_basis_draft"],
+        copy["external_signature"],
     ]
     if refs:
-        items.append(f"Використані джерела/артефакти: {', '.join(refs[:5])}.")
+        items.append(f"{copy['source_refs']}: {', '.join(refs[:5])}.")
     return items
 
 
@@ -1144,20 +1637,21 @@ def _contract_warning_codes(payload: dict[str, Any]) -> list[str]:
 
 
 def _calculation_warning_blocks(
-    diagnostics: dict[str, Any], *, packet_id: str
+    diagnostics: dict[str, Any], *, packet_id: str, language: str
 ) -> list[BureaucraticBlock]:
+    language = _presentation_language(language)
     warning_codes = [str(item) for item in _as_list(diagnostics.get("contract_warnings"))]
     if not warning_codes:
         return []
     known_messages = [
-        _CALCULATION_WARNING_VALUES[code]["uk"]
+        _CALCULATION_WARNING_VALUES[code][language]
         for code in warning_codes
         if code in _CALCULATION_WARNING_VALUES
     ]
     unknown_codes = [code for code in warning_codes if code not in _CALCULATION_WARNING_VALUES]
     items = known_messages
     if unknown_codes:
-        copy = _DOCUMENT_COPY["uk"]
+        copy = _DOCUMENT_COPY[language]
         items = (
             [*items, copy["unmapped_warnings"]]
             if known_messages
@@ -1167,7 +1661,7 @@ def _calculation_warning_blocks(
         BureaucraticBlock(
             id="calculation_limitations",
             kind="section",
-            title=_DOCUMENT_COPY["uk"]["calculation_limitations"],
+            title=_DOCUMENT_COPY[language]["calculation_limitations"],
             items=items,
             epistemic_origin="imported",
             provenance=[
@@ -1184,14 +1678,15 @@ def _calculation_warning_blocks(
     ]
 
 
-def _preamble_text(genre: BureaucraticGenre, *, run_id: str) -> str:
+def _preamble_text(genre: BureaucraticGenre, *, run_id: str, language: str) -> str:
+    copy = _RENDER_COPY[_presentation_language(language)]
     if genre == "postanova_kmu":
-        return f"Кабінет Міністрів України постановляє розглянути матеріали запуску {run_id}."
+        return copy["preamble_postanova"].format(run_id=run_id)
     if genre == "zakonoproekt":
-        return f"Цей проєкт Закону підготовлено на підставі пакета рішення запуску {run_id}."
+        return copy["preamble_law"].format(run_id=run_id)
     if genre == "expert_vysnovok":
-        return f"Висновок описує доказову базу, припущення та ризики рішення запуску {run_id}."
-    return f"Записка узагальнює питання політики, докази та ризики рішення запуску {run_id}."
+        return copy["preamble_expert"].format(run_id=run_id)
+    return copy["preamble_memo"].format(run_id=run_id)
 
 
 def _operative_text(
@@ -1199,30 +1694,33 @@ def _operative_text(
     *,
     governance: dict[str, Any],
     diagnostics: dict[str, Any],
+    language: str,
 ) -> str:
+    language = _presentation_language(language)
+    copy = _RENDER_COPY[language]
     verdict_code = _as_str(governance.get("verdict"))
-    verdict = _governance_verdict_label(verdict_code, language="uk")
+    verdict = _governance_verdict_label(verdict_code, language=language)
     legal_executed = diagnostics.get("legal_executed")
     if genre == "postanova_kmu":
         legal_status = (
-            "виконано"
+            copy["legal_status_done"]
             if legal_executed is True
-            else ("не виконано" if legal_executed is False else "не встановлено")
+            else (
+                copy["legal_status_not_done"]
+                if legal_executed is False
+                else copy["legal_status_unknown"]
+            )
         )
         return (
-            "Схвалити подальший розгляд матеріалів за умови усунення відкритих "
-            "зауважень з управління. "
-            f"Результат перевірки рекомендації: {verdict}. "
-            f"Правову перевірку {legal_status}."
+            f"{copy['approval']} "
+            f"{copy['review_result']}: {verdict}. "
+            f"{copy['legal_review']} {legal_status}."
         )
     if genre == "zakonoproekt":
-        return (
-            "Визначити предмет регулювання, очікуваний вплив та обмеження "
-            f"на підставі результату перевірки рекомендації: {verdict}."
-        )
+        return f"{copy['law_subject']}: {verdict}."
     if genre == "expert_vysnovok":
-        return f"Результат перевірки рекомендації: {verdict}."
-    return f"Аналітична записка подає контекст рекомендації. Результат перевірки: {verdict}."
+        return f"{copy['review_result']}: {verdict}."
+    return f"{copy['memo_intro']}: {verdict}."
 
 
 def _governance_verdict_label(verdict_code: str | None, *, language: str) -> str:
@@ -1273,15 +1771,15 @@ def _unit_for_metric(metric_id: str) -> UnitRef:
     return UnitRef(code="1", system="unverified", display="value")
 
 
-def _scope_valid_at(temporal_scope: TemporalScope | None) -> str:
+def _scope_valid_at(temporal_scope: TemporalScope | None, *, language: str) -> str:
     if temporal_scope is None or temporal_scope.valid_at is None:
-        return _DOCUMENT_COPY["uk"]["date_not_set"]
+        return _DOCUMENT_COPY[_presentation_language(language)]["date_not_set"]
     return temporal_scope.valid_at.isoformat()
 
 
-def _scope_tx_at(temporal_scope: TemporalScope | None) -> str:
+def _scope_tx_at(temporal_scope: TemporalScope | None, *, language: str) -> str:
     if temporal_scope is None or temporal_scope.tx_at is None:
-        return _DOCUMENT_COPY["uk"]["date_not_set"]
+        return _DOCUMENT_COPY[_presentation_language(language)]["date_not_set"]
     return temporal_scope.tx_at.isoformat()
 
 

@@ -9,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement, type ReactNode } from "react";
 
 import { runtimeApiClient } from "@/api/client";
+import type { components } from "@/api/types";
 import { readAuthSessionGeneration } from "@/app/auth/authSession";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { AlertDialogProvider } from "@/app/providers/AlertDialogProvider";
@@ -329,6 +330,87 @@ function savedNaturalLanguageDraft(
       ],
     },
   };
+}
+
+const FRAMING_PROFILE_HASH = `sha256:${"f".repeat(64)}`;
+const FRAMING_SCOPE_HASH = `sha256:${"e".repeat(64)}`;
+const FRAMING_POINTER = {
+  caseId: "case-composer-1",
+  frameId: "eligible-reach",
+  frameScopeRef: FRAMING_SCOPE_HASH,
+  revisionRef: {
+    artifact_id: "framing-revision-1",
+    kind: "polisyos.problem_framing.revision.v2",
+    manifest_profile_sha256: FRAMING_PROFILE_HASH,
+    media_type: "application/json",
+  },
+};
+
+function savedFramedNaturalLanguageDraft(): ComposerDraftRecord {
+  return {
+    ...savedNaturalLanguageDraft("Restore the income support policy."),
+    problemFramingSelection: FRAMING_POINTER,
+  };
+}
+
+function restoredProblemFramingReadback(): components["schemas"]["ProblemFramingReadback"] {
+  return {
+    frame_scope_refs: { [FRAMING_POINTER.frameId]: FRAMING_SCOPE_HASH },
+    revision: {
+      actor_subject: "reviewer-a",
+      cell_id: "cell-a",
+      change: "initial",
+      created_at: "2026-12-15T12:00:00Z",
+      original_language: "en",
+      original_question: "Restore the income support policy.",
+      revision_number: 1,
+      rule_version: "polisyos.problem_framing.explicit_scope.v2",
+      schema_version: "polisyos.problem_framing.revision.v2",
+      submission: {
+        case_context: {
+          answers: [],
+          billing_status: "unrun",
+          case_id: FRAMING_POINTER.caseId,
+          compiler_model: "policyos-framing-local-v1",
+          producer_kind: "local_simulation",
+          status: "candidate_unverified",
+          targets: [],
+        },
+        frames: [
+          {
+            constraints: [],
+            domain: "public finance",
+            evidence_leads: [],
+            evidence_needs: [],
+            frame_id: FRAMING_POINTER.frameId,
+            jurisdiction_time: {
+              as_of: "2026-12-15",
+              data_time: "2026-12-15",
+              policy_time: "2026-12-15",
+              region: "example jurisdiction",
+              valid_time: "2026-12-15",
+            },
+            objectives: [],
+            outcome: {
+              direction: "increase",
+              estimand: "Change in eligible reach",
+              measurement_unit: "people",
+              metric_id: "eligible_reach",
+              target_variable: "eligible_reach",
+            },
+            problem_statement: "Increase the reach of income support.",
+            source_excerpt: "Restore the income support policy.",
+            target_population: [],
+            unknowns: [],
+          },
+        ],
+        language: "en",
+        question: "Restore the income support policy.",
+      },
+      tenant_id: "tenant-a",
+    },
+    revision_ref: FRAMING_POINTER.revisionRef,
+  } as unknown as components["schemas"]["ProblemFramingReadback"];
 }
 
 describe("LaunchRunPage", () => {
@@ -1935,6 +2017,137 @@ describe("LaunchRunPage", () => {
       { tenantId: "tenant-a", userId: "reviewer-a" },
       "nl:new",
     );
+  }, 15_000);
+
+  it("restores an exact server framing pointer and binds it only after fresh Composer confirmation", async () => {
+    const framedDraft = savedFramedNaturalLanguageDraft();
+    loadComposerDraftMock.mockResolvedValue(framedDraft);
+    const serverReadback = restoredProblemFramingReadback();
+    const get = vi
+      .spyOn(runtimeApiClient, "GET")
+      .mockImplementation(async (path) => {
+        if (path !== "/api/v1/control/runs/nl/framing/{revision_id}") {
+          throw new Error(`Unexpected framing GET: ${path}`);
+        }
+        return {
+          data: serverReadback,
+          error: undefined,
+          response: new Response(JSON.stringify(serverReadback), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never;
+      });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    expect(
+      await screen.findByText("Increase the reach of income support."),
+    ).toBeVisible();
+    expect(get).toHaveBeenCalledWith(
+      "/api/v1/control/runs/nl/framing/{revision_id}",
+      expect.objectContaining({
+        cache: "no-store",
+        params: {
+          path: { revision_id: FRAMING_POINTER.revisionRef.artifact_id },
+          query: {
+            manifest_profile_sha256:
+              FRAMING_POINTER.revisionRef.manifest_profile_sha256,
+          },
+        },
+      }),
+    );
+
+    const confirm = screen.getByRole("button", {
+      name: "clerk.framing.confirmFrame",
+    });
+    expect(
+      screen.queryByRole("button", { name: "clerk.framing.launch" }),
+    ).not.toBeInTheDocument();
+    confirm.focus();
+    await user.keyboard("{Enter}");
+    const launchWithFraming = await screen.findByRole("button", {
+      name: "clerk.framing.launch",
+    });
+    await user.click(launchWithFraming);
+
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        context: expect.objectContaining({
+          policy_problem_framing: {
+            frame_id: FRAMING_POINTER.frameId,
+            frame_scope_ref: FRAMING_POINTER.frameScopeRef,
+            revision_ref: FRAMING_POINTER.revisionRef,
+          },
+        }),
+        request: "Restore the income support policy.",
+      }),
+      expect.any(Object),
+    );
+    get.mockRestore();
+  }, 15_000);
+
+  it("drops the saved frame binding when the Composer question changes", async () => {
+    loadComposerDraftMock.mockResolvedValue(savedFramedNaturalLanguageDraft());
+    const serverReadback = restoredProblemFramingReadback();
+    const get = vi
+      .spyOn(runtimeApiClient, "GET")
+      .mockImplementation(async (path) => {
+        if (path !== "/api/v1/control/runs/nl/framing/{revision_id}") {
+          throw new Error(`Unexpected framing GET: ${path}`);
+        }
+        return {
+          data: serverReadback,
+          error: undefined,
+          response: new Response(JSON.stringify(serverReadback), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never;
+      });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    const confirm = await screen.findByRole("button", {
+      name: "clerk.framing.confirmFrame",
+    });
+    await user.click(confirm);
+    expect(
+      await screen.findByRole("button", { name: "clerk.framing.launch" }),
+    ).toBeEnabled();
+
+    const brief = screen.getByTestId("composer-nl-brief");
+    await user.clear(brief);
+    await user.type(brief, "Assess a different policy question.");
+    await waitFor(() => {
+      expect(saveComposerDraftMock).toHaveBeenCalledWith(
+        { tenantId: "tenant-a", userId: "reviewer-a" },
+        expect.objectContaining({ problemFramingSelection: null }),
+      );
+    });
+    expect(
+      screen.queryByRole("button", { name: "clerk.framing.launch" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId("composer-launch-nl"));
+    const body = mutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body.request).toBe("Assess a different policy question.");
+    expect(body).not.toHaveProperty("context.policy_problem_framing");
+    get.mockRestore();
   }, 15_000);
 
   it("opens recovered A only on click and keeps the newer working draft B", async () => {

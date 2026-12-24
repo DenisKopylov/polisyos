@@ -13,6 +13,52 @@ getter returns a value only for one owner. Runtime artifact guards check the req
 tenant's membership. CAS reads enforce tenant, cell and selected-view ownership. This index does not grant access to standalone CAS owners
 without a linked run or replace configured authorization.
 
+## Runtime 1.3 decision and draft readback
+
+Regenerate both TypeScript clients from the same OpenAPI snapshot. Deploy the
+reader before enabling new writes. Strict consumers must handle the additional
+response fields and framing variants. Keep previous source profiles and
+revision references available for history. On rollback, suspend draft and
+position writes and retain immutable versions for a compatible reader.
+
+- A framing edit invalidates the earlier selection. Reopen the exact revision
+  as the acting subject. A refusal to source a fact leaves the need unresolved.
+  A simulated compiler turn carries no external usage or billing proof.
+- Read the current render's `editable_paths` before sending an edit to
+  `POST /api/v1/artifacts/{packet_id}/drafts`. Only the language-specific
+  operator note can be edited. Keep the selected source and parent draft
+  references, the author's time and the server's creation time distinct.
+  Read `/{draft_id}` and `/{draft_id}/export` on that collection with the
+  exact returned identifiers and profiles. If the source has changed, retain
+  the text for review and request a fresh render before exporting.
+- A human position expresses support, advice, objection or recusal in one
+  framing scope. Preserve order and expiry when displaying it. An unknown
+  participant count cannot establish consensus. Positions and proposed
+  monitoring terms confer no permission to publish, subscribe or spend.
+- Candidate simulation evidence and the selected receipt remain scoped
+  to the evaluated inputs. Missing measurements, stale validity or an
+  unverified receipt require a limited or blocked reading. A newly persisted
+  context record stores observed token quantities in schema 2. Schema 1
+  records retain unknown usage. Only independent billing evidence can
+  establish the amount charged.
+- Check the selected packet, draft profile, template, change digest and
+  exported bytes together. Preserve the draft’s unresolved rule status when
+  the service cannot resolve a rule version. Keep the original source and
+  the human note distinct when constructing downstream documents.
+- Read the Run Paper basis at the selected packet and current claim head.
+  A missing appointment or a stale head limits the projection. Even a
+  complete linkage cannot confer decision or publication authority.
+- Accept the new `decision_monitoring` job kind when reading the control
+  queue. Treat it as a request for a future check. Its presence establishes
+  neither collection nor expenditure. The worker must recheck consent and
+  cost before fetching a fresh observation. A missing source adapter
+  blocks dispatch. Never present an earlier packet as a new observation.
+- For a reissue with changed evidence, supply the exact profiled
+  `data_snapshot_ref`. Keep the source run immutable and compare the returned
+  `basis_update_ref` with the submitted selection. An absent execution
+  profile blocks the request. A queued run still requires a separate result
+  read. Keep feedback coverage, monitoring consent and billed cost separate.
+
 ## Runtime 1.3 model selection and candidate confirmation
 
 Send one enabled registry ID in `llm_profile_ids` for an explicitly selected

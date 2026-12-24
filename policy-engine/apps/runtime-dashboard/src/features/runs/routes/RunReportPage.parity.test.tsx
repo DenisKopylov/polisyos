@@ -8,6 +8,7 @@ import { decodeRunPaperDom } from "@/test/runPaperDomTwin";
 import { formatDate } from "@/shared/i18n/formatters/date";
 import {
   availableRunPaperCaseFixture,
+  runPaperBasisBindingFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
@@ -115,6 +116,29 @@ describe("RunReportPage MACHINE/rendered-DOM parity", () => {
       const { container } = renderPacket(packet);
       expect(screen.getByTestId("run-paper-document")).toBeInTheDocument();
       expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+    },
+  );
+
+  it.each(["current", "limited"] as const)(
+    "renders the %s basis binding as nonauthorizing linkage",
+    (status) => {
+      const packet = runPaperPacketFixture({
+        basis_binding: runPaperBasisBindingFixture(status),
+      });
+      const { container } = renderPacket(packet);
+      const authorityNode = required(
+        container,
+        '[data-run-paper-path="/basisBinding/may_authorize"]',
+      );
+
+      expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+      expect(
+        required(
+          container,
+          '[data-run-paper-path="/basisBinding/binding_status"]',
+        ),
+      ).toHaveTextContent(status);
+      expect(authorityNode).toHaveTextContent("false");
     },
   );
 

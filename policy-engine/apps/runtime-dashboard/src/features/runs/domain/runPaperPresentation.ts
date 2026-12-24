@@ -2,6 +2,7 @@ import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 
 export type RunPaperPresentation = Readonly<{
   artifactLinks: RunPaperPacket["artifact_links"];
+  basisBinding?: RunPaperPacket["basis_binding"];
   caseRecord: RunPaperPacket["case_record"];
   intendedAudiences: RunPaperPacket["intended_audiences"];
   packetSchemaVersion: RunPaperPacket["packet_schema_version"];
@@ -87,6 +88,9 @@ export function buildRunPaperSemanticRoster(
 export function presentRunPaper(packet: RunPaperPacket): RunPaperPresentation {
   return Object.freeze({
     artifactLinks: packet.artifact_links,
+    ...(packet.basis_binding === undefined
+      ? {}
+      : { basisBinding: packet.basis_binding }),
     caseRecord: packet.case_record,
     intendedAudiences: packet.intended_audiences,
     packetSchemaVersion: packet.packet_schema_version,

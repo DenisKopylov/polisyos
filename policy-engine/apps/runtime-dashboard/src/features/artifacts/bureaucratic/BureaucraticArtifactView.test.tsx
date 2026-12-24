@@ -36,6 +36,11 @@ const { exportCapturedResponseBytesMock, printBureaucraticHtmlMock } =
 vi.mock("@/api/hooks/useBureaucraticRender", () => ({
   useBureaucraticRender: (...args: unknown[]) =>
     useBureaucraticRenderMock(...args),
+  useBureaucraticDraftVersion: () => ({
+    data: undefined,
+    isError: false,
+    isLoading: false,
+  }),
   fetchBureaucraticEditableDocx: (...args: unknown[]) =>
     fetchEditableDocxMock(...args),
   fetchBureaucraticRender: (...args: unknown[]) =>
@@ -130,6 +135,7 @@ describe("BureaucraticArtifactView", () => {
     expect(useBureaucraticRenderMock).toHaveBeenCalledWith("sha256:abc", {
       genre: "postanova_kmu",
       jurisdiction: "ua",
+      language: "uk",
       temporalScope: {
         txAt: "2026-02-11T12:05:00Z",
         validAt: "2026-02-11T12:00:00Z",
@@ -373,6 +379,7 @@ describe("BureaucraticArtifactView", () => {
     expect(useBureaucraticRenderMock).toHaveBeenLastCalledWith(artifactRef, {
       genre: "zakonoproekt",
       jurisdiction: "ua",
+      language: "uk",
       temporalScope: {
         txAt: "2026-02-11T12:05:00Z",
         validAt: "2026-02-11T12:00:00Z",
@@ -395,6 +402,7 @@ describe("BureaucraticArtifactView", () => {
     expect(useBureaucraticRenderMock).toHaveBeenLastCalledWith("sha256:abc", {
       genre: "zakonoproekt",
       jurisdiction: "ua",
+      language: "uk",
       temporalScope: {
         txAt: "2026-02-11T12:05:00Z",
         validAt: "2026-02-11T12:00:00Z",
@@ -489,7 +497,8 @@ describe("BureaucraticArtifactView", () => {
       {
         genre: "postanova_kmu",
         jurisdiction: "ua",
-        templateVersion: "ua.kmu.postanova.v1",
+        templateVersion: "1.0.0",
+        language: "uk",
         temporalScope: null,
         trustView: false,
       },
@@ -655,6 +664,7 @@ describe("BureaucraticArtifactView", () => {
     expect(useBureaucraticRenderMock).toHaveBeenCalledWith(artifactRef, {
       genre: "postanova_kmu",
       jurisdiction: "ua",
+      language: "uk",
       temporalScope: {
         txAt: "2026-02-11T12:05:00Z",
         validAt: "2026-02-11T12:00:00Z",

@@ -47,6 +47,18 @@ describe("agents domain", () => {
     });
   });
 
+  it("preserves exact whitespace in opaque owner verdict fields", () => {
+    const model = normalizeAgentPipeline({
+      attempts: [{ attempt: 1, verdict: " APPROVE " }],
+      evaluator: { verdict: " REVIEW " },
+      latest_verdict: " warn ",
+    });
+
+    expect(model.latestVerdict).toBe(" warn ");
+    expect(model.evaluator?.verdict).toBe(" REVIEW ");
+    expect(model.attempts[0]?.verdict).toBe(" APPROVE ");
+  });
+
   it("requires the complete observed phase list for a within-budget status", () => {
     const valid = {
       budget_ms: 100,

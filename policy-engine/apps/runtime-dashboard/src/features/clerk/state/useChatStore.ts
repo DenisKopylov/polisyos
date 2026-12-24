@@ -6,20 +6,11 @@ import {
   createAuthorityLocalStateEnvelopeFamily,
   type AuthorityLocalScope,
 } from "@/app/offline/authorityLocalState";
+import type { ProblemFramingSelectionPointer } from "@/features/problemFraming";
 
 export type ChatRole = "user" | "system";
 
-export type FramingSelectionPointer = {
-  caseId: string;
-  revisionRef: {
-    artifact_id: string;
-    kind: string;
-    manifest_profile_sha256: string;
-    media_type: string;
-  };
-  frameId: string;
-  frameScopeRef: string;
-};
+export type FramingSelectionPointer = ProblemFramingSelectionPointer;
 
 export type SourceCitation = {
   id: string;

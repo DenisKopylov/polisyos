@@ -1,7 +1,8 @@
-"""Verify the five source/cancellation/comparison documentation examples."""
+"""Verify route-specific documentation examples and their authority boundaries."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 
@@ -151,3 +152,49 @@ def test_source_and_comparison_examples_are_typed_limited_and_validator_bound(
         assert (
             f"{method.upper()} {path}: missing 2xx success response example"
         ) in missing_violations
+
+
+def test_documented_positions_and_drafts_cannot_confer_authority(runtime_openapi_app) -> None:
+    """Exercise both HTTP codes, the redacted projection and immutable draft linkage."""
+    schema = export_runtime_openapi_schema(app=runtime_openapi_app)
+    assert validate_runtime_openapi_contract(schema) == []
+    positions = "/api/v1/runs/{run_id}/human-decision-positions"
+    drafts = "/api/v1/artifacts/{packet_id}/drafts"
+    selected = drafts + "/{draft_id}"
+
+    def value(path: str, method: str = "get") -> dict:
+        status = "201" if method == "post" else "200"
+        media = schema["paths"][path][method]["responses"][status]["content"]["application/json"]
+        return media["examples"]["synthetic_documentation"]["value"]
+
+    receipt = value(positions, "post")
+    projection = value(positions)
+    assert receipt["record_ref"] == projection["positions"][0]["record_ref"]
+    assert receipt["record"]["ordered_positions"][0]["statement"]
+    assert "statement" not in projection["positions"][0]
+    assert not projection["operational_authority"]
+    assert projection["participant_denominator_status"] == "not_established"
+    draft = value(drafts, "post")
+    assert draft == value(selected)
+    review = value(selected + "/export")
+    assert draft["draft_ref"] == review["draft_ref"]
+    assert draft["changed_fields"] == review["changed_fields"]
+    assert review["rule_version_status"] == "not_established"
+    body = review["content"].encode()
+    assert len(body) == review["byte_size"]
+    assert "sha256:" + hashlib.sha256(body).hexdigest() == review["content_sha256"]
+
+    receipt["record"]["operational_authority"] = True
+    projection["operational_authority"] = True
+    draft["draft_version"] = 0
+    value(selected)["rule_version_status"] = "verified"
+    review["byte_size"] = 0
+    failures = validate_runtime_openapi_contract(schema)
+    for path, method in (
+        (positions, "POST"),
+        (positions, "GET"),
+        (drafts, "POST"),
+        (selected, "GET"),
+        (selected + "/export", "GET"),
+    ):
+        assert any(f"{method} {path}:" in issue for issue in failures), failures

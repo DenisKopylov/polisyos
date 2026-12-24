@@ -7,6 +7,7 @@ import { presentRunPaper } from "@/features/runs/domain/runPaperPresentation";
 import { decodeRunPaperDom } from "@/test/runPaperDomTwin";
 import {
   availableRunPaperCaseFixture,
+  runPaperBasisBindingFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
@@ -113,6 +114,29 @@ describe("CaseWorkspacePage MACHINE/rendered-DOM parity", () => {
     const { container } = renderPacket(packet);
     expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
   });
+
+  it.each(["current", "limited"] as const)(
+    "renders the %s basis binding as nonauthorizing linkage",
+    (status) => {
+      const packet = runPaperPacketFixture({
+        basis_binding: runPaperBasisBindingFixture(status),
+      });
+      const { container } = renderPacket(packet);
+      const authorityNode = required(
+        container,
+        '[data-run-paper-path="/basisBinding/may_authorize"]',
+      );
+
+      expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+      expect(
+        required(
+          container,
+          '[data-run-paper-path="/basisBinding/binding_status"]',
+        ),
+      ).toHaveTextContent(status);
+      expect(authorityNode).toHaveTextContent("false");
+    },
+  );
 
   it("rejects a removed rendered authority fact", () => {
     const packet = runPaperPacketFixture();

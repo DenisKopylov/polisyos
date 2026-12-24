@@ -22,29 +22,29 @@ type AgentPipelinePanelProps = {
   payload: unknown;
 };
 
-function OwnerVerdictLabel({
+function AgentPipelineStatusLabel({
   className,
   fallback,
-  ownerValue,
+  ownerStatus,
 }: {
   className?: string;
   fallback: string;
-  ownerValue: unknown;
+  ownerStatus: unknown;
 }) {
   const { t } = useI18n();
-  const verdict =
-    typeof ownerValue === "string" && ownerValue.trim() ? ownerValue : null;
-  const isWarning = verdict === "warn";
+  const statusValue =
+    typeof ownerStatus === "string" && ownerStatus.trim() ? ownerStatus : null;
+  const isWarning = statusValue === "warn";
 
   return (
     <span
       className={className}
       data-owner-verdict-caution={isWarning ? "true" : undefined}
-      data-owner-verdict-diagnostic={verdict ?? undefined}
+      data-owner-verdict-diagnostic={statusValue ?? undefined}
     >
       {isWarning
         ? t("panels.agentPipeline.verdictWarning")
-        : (verdict ?? fallback)}
+        : (statusValue ?? fallback)}
     </span>
   );
 }
@@ -319,9 +319,9 @@ export default function AgentPipelinePanel({
             {t("panels.agentPipeline.latestVerdict")}
           </p>
           <p className="font-semibold">
-            <OwnerVerdictLabel
+            <AgentPipelineStatusLabel
               fallback={t("common.unknown")}
-              ownerValue={pipeline.latestVerdict}
+              ownerStatus={pipeline.latestVerdict}
             />
           </p>
         </div>
@@ -703,9 +703,9 @@ export default function AgentPipelinePanel({
               {t("panels.agentPipeline.evaluatorVerdict")}
             </h4>
             <Badge kind="neutral">
-              <OwnerVerdictLabel
+              <AgentPipelineStatusLabel
                 fallback={t("common.unknown")}
-                ownerValue={pipeline.evaluator.verdict}
+                ownerStatus={pipeline.evaluator.verdict}
               />
             </Badge>
           </div>
@@ -927,10 +927,10 @@ export default function AgentPipelinePanel({
                     {attempt.status}
                   </Badge>
                   {attempt.verdict ? (
-                    <OwnerVerdictLabel
+                    <AgentPipelineStatusLabel
                       className="bg-canvas/60 border-line rounded-full border px-2 py-0.5 text-xs"
                       fallback={t("common.unknown")}
-                      ownerValue={attempt.verdict}
+                      ownerStatus={attempt.verdict}
                     />
                   ) : null}
                 </div>

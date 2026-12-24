@@ -1,0 +1,61 @@
+id = "2026-12-24-decision-draft-readback"
+title = "Keep framing revisions, review positions and saved draft versions distinct"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "Expose scoped decisions, candidate evidence boundaries and exact draft versions for review."
+evidence = [
+  "tests/unit/runtime/http/test_bureaucratic_rendering_api.py",
+  "tests/integration/runtime/http/test_context_candidate_v32.py",
+  "tests/integration/runtime/http/test_nl_problem_framing_three_open_controls.py",
+  "tests/unit/runtime/http/test_source_and_comparison_openapi_examples.py",
+  "tests/unit/runtime/http/routes/test_human_decision_positions.py",
+  "tests/unit/runtime/http/test_run_paper_api.py",
+  "tests/unit/runtime/http/test_runs_api.py",
+  "tests/unit/runtime/mirror_contracts/test_control.py",
+  "tests/unit/runtime/http/test_human_decision_monitoring_consent.py",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "Existing readers must recognize new framing and evidence variants, new draft fields and the decision_monitoring job kind."
+migration = "Regenerate both clients together. Reopen exact packet, source and draft versions before a write, reissue or export."
+limitations = "A position is advisory. A saved note has no publication authority and observed token counts do not certify billing."
+generated_client_compatibility = "breaking_requires_consumer_action"
+public_surface_inventory_reviewed = true
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+
+[[compatibility_change]]
+id = "decision-simulation-and-replay-facades"
+change_class = "python-public-api"
+impact = "additive"
+surface = "polisyos.core.contracts, polisyos.scientist, polisyos.scientist.governance.continuous, polisyos.scientist.methods.research_dag and the Foundry method facades"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Read simulation boundaries, monitoring terms, legal scope and method-search history through the declared facades. A replay establishes only the predicates recomputed from the selected inputs."
+generated_client_compatibility = "not_applicable"
+
+[[compatibility_change]]
+id = "decision-and-draft-http"
+change_class = "schema-openapi-abi"
+impact = "breaking"
+surface = "Problem framing, drafts, human positions, Run Paper basis, simulation evidence and reissue"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "Legacy framing cases and context records remain readable with their original limits."
+release_note = "Clients must keep revision and source profiles and respect explicit refusal, stale and advisory states."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/services/README.md"]
+
+[[compatibility_change]]
+id = "decision-and-draft-client"
+change_class = "js-package-api"
+impact = "breaking"
+surface = "@polisyos/runtime-api-client"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "The v1 routes remain available with expanded response shapes."
+release_note = "Rebuild strict readers and validators for draft, framing, human position and decision_monitoring job variants."
+generated_client_compatibility = "breaking_requires_consumer_action"
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/services/README.md"]

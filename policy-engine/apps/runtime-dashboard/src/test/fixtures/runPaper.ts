@@ -296,6 +296,67 @@ export function runPaperPacketFixture(
   } as RunPaperPacket;
 }
 
+export function runPaperBasisBindingFixture(
+  status: "current" | "limited" = "current",
+): NonNullable<RunPaperPacket["basis_binding"]> {
+  const basisBinding: NonNullable<RunPaperPacket["basis_binding"]> = {
+    authority_purpose: "decision_packet_claim_head_linkage",
+    binding_status: "current",
+    cell_id: "cell-a",
+    claim_bridge_pending: false,
+    claim_currentness: "current",
+    claim_head_content_hash: digest("8"),
+    claim_head_generation: 4,
+    claim_head_ref: {
+      artifact_id: digest("8"),
+      kind: "scientist.claim_ledger_head",
+      media_type: "application/json",
+    },
+    claim_ledger_content_hash: digest("9"),
+    claim_ledger_ref: {
+      artifact_id: digest("9"),
+      kind: "scientist.claim_ledger",
+      media_type: "application/json",
+    },
+    claim_lifecycle_limitations: [],
+    claim_predicate_class: "independently_reconciled",
+    completed_batch_denominator_established: true,
+    decision_packet_content_hash: digest("c"),
+    decision_packet_ref: {
+      artifact_id: digest("c"),
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+    },
+    decision_validity_evaluated_at: "2026-08-21T10:00:45Z",
+    decision_validity_review_required: false,
+    decision_validity_status: "active",
+    issues: [],
+    may_authorize: false,
+    predicate_class: "recomputed",
+    run_id: "run-1",
+    schema_version: "policyos.runtime.run_paper_basis_binding.v1",
+    tenant_id: "tenant-a",
+  };
+  if (status === "current") {
+    return basisBinding;
+  }
+  return {
+    ...basisBinding,
+    binding_status: "limited",
+    claim_currentness: "not_established",
+    claim_head_content_hash: null,
+    claim_head_generation: null,
+    claim_head_ref: null,
+    claim_ledger_content_hash: null,
+    claim_ledger_ref: null,
+    claim_lifecycle_limitations: ["claim_head_not_established"],
+    claim_predicate_class: null,
+    completed_batch_denominator_established: null,
+    issues: ["claim_head_not_established"],
+    predicate_class: "not_established",
+  };
+}
+
 export function authorityAbstainingRunPaperPacketFixture(): RunPaperPacket {
   const caseRecord = authorityAbstainingRunPaperCaseFixture();
   const requiredRefs = [

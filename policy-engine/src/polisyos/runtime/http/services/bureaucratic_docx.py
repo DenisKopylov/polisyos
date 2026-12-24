@@ -167,11 +167,9 @@ def _block_paragraphs(
         )
     paragraphs.append(_paragraph(_text(_block_origin_label(block, language))))
     if block.text:
-        citation_language = (
-            read_declared_language(block.metadata.get("citation_language"))
-            if block.authorship.author_role == "citation"
-            else None
-        )
+        citation_language = read_declared_language(block.metadata.get("content_language"))
+        if citation_language is None and block.authorship.author_role == "citation":
+            citation_language = read_declared_language(block.metadata.get("citation_language"))
         paragraphs.append(_paragraph(_text(block.text, language=citation_language)))
     paragraphs.extend(_paragraph(_text(item)) for item in block.items)
     if block.quantity is not None:
@@ -192,10 +190,29 @@ def _block_paragraphs(
 def _custom_properties(document: BureaucraticDocument, presentation: dict[str, str]) -> str:
     values = (
         ("PolicyOSDocumentStatus", document.status),
+        (
+            "PolicyOSDraftSchemaVersion",
+            str(document.metadata.get("draft_schema_version", "not_saved")),
+        ),
+        ("PolicyOSDraftVersion", str(document.metadata.get("draft_version", "not_saved"))),
+        (
+            "PolicyOSSourcePacketSha256",
+            str(document.metadata.get("source_packet_sha256", "sha256:" + document.packet_hash)),
+        ),
+        (
+            "PolicyOSRuleVersionStatus",
+            str(document.metadata.get("rule_version_status", "not_established")),
+        ),
         ("PolicyOSSourceManifestProfileStatus", presentation["profile_status"]),
         ("PolicyOSSourceManifestProfileRaw", presentation["profile_raw"]),
         ("PolicyOSTemplateReviewStatus", document.template.legal_review_status),
+        ("PolicyOSTemplateId", document.template.id),
+        ("PolicyOSTemplateVersion", document.template.version),
         ("PolicyOSDocumentLanguage", document.language),
+        (
+            "PolicyOSDocumentTimeRole",
+            str(document.metadata.get("timestamp_role", "render_observed_at")),
+        ),
         ("PolicyOSTemplateLocale", document.template.locale),
         ("PolicyOSJurisdiction", document.jurisdiction),
     )

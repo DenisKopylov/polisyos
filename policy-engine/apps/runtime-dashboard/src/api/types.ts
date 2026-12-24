@@ -265,6 +265,57 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/artifacts/{packet_id}/drafts": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Save Bureaucratic Draft Version */
+    post: operations["save_bureaucratic_draft_version"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/artifacts/{packet_id}/drafts/{draft_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Read Bureaucratic Draft Version */
+    get: operations["read_bureaucratic_draft_version"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** Export Bureaucratic Draft Version */
+    get: operations["export_bureaucratic_draft_version"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/artifacts/{packet_id}/export": {
     parameters: {
       query?: never;
@@ -1227,7 +1278,7 @@ export interface paths {
     };
     /**
      * Read an exact candidate policy framing revision
-     * @description Read an exact selected CAS view within the current principal's tenant and cell.
+     * @description Read a shared draft or the author's exact managed conversation revision.
      */
     get: operations["get_nl_problem_framing"];
     put?: never;
@@ -2628,6 +2679,30 @@ export interface paths {
     get: operations["get_run_human_decision_gate"];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/runs/{run_id}/human-decision-positions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Run Human Decision Positions
+     * @description Read every verified position summary while withholding participant text.
+     */
+    get: operations["get_run_human_decision_positions"];
+    put?: never;
+    /**
+     * Create Run Human Decision Position
+     * @description Record a participant position without selecting a protected action.
+     */
+    post: operations["create_run_human_decision_position"];
     delete?: never;
     options?: never;
     head?: never;
@@ -5957,6 +6032,227 @@ export interface components {
       watermark: string;
     };
     /**
+     * BureaucraticDraftChange
+     * @description Content-bound history entry for one operator-authored block field.
+     */
+    BureaucraticDraftChange: {
+      /** After Sha256 */
+      after_sha256: string;
+      /** Before Sha256 */
+      before_sha256: string;
+      /**
+       * Block Id
+       * @constant
+       */
+      block_id: "operator_note";
+      /**
+       * Field
+       * @constant
+       */
+      field: "text";
+      /**
+       * Language
+       * @enum {string}
+       */
+      language: "en" | "uk";
+    };
+    /**
+     * BureaucraticDraftEdit
+     * @description A bounded operator-authored note edit against one exact text digest.
+     */
+    BureaucraticDraftEdit: {
+      /** Base Sha256 */
+      base_sha256: string;
+      /**
+       * Block Id
+       * @constant
+       */
+      block_id: "operator_note";
+      /**
+       * Field
+       * @constant
+       */
+      field: "text";
+      /**
+       * Language
+       * @enum {string}
+       */
+      language: "en" | "uk";
+      /** Text */
+      text: string;
+    };
+    /**
+     * BureaucraticDraftExportResponse
+     * @description One parity-checked HTML or DOCX rendition of an exact saved draft.
+     */
+    BureaucraticDraftExportResponse: {
+      /** Byte Size */
+      byte_size: number;
+      /** Changed Fields */
+      changed_fields: components["schemas"]["BureaucraticDraftChange"][];
+      /** Content */
+      content?: string | null;
+      /** Content Base64 */
+      content_base64?: string | null;
+      /** Content Sha256 */
+      content_sha256: string;
+      /** Content Type */
+      content_type: string;
+      /**
+       * Currentness
+       * @default current
+       * @constant
+       */
+      currentness: "current";
+      draft_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Draft Version */
+      draft_version: number;
+      /** Filename */
+      filename: string;
+      /**
+       * Format
+       * @enum {string}
+       */
+      format: "html" | "docx";
+      meta: components["schemas"]["ApiMeta"];
+      /**
+       * Recheck Status
+       * @default selected_source_rechecked
+       * @constant
+       */
+      recheck_status: "selected_source_rechecked";
+      /** Rule Version Ref */
+      rule_version_ref?: null;
+      /**
+       * Rule Version Status
+       * @default not_established
+       * @constant
+       */
+      rule_version_status: "not_established";
+      /**
+       * Schema Version
+       * @default bureaucratic-draft.v1
+       * @constant
+       */
+      schema_version: "bureaucratic-draft.v1";
+      /** Source Packet Sha256 */
+      source_packet_sha256: string;
+      source_ref: components["schemas"]["ArtifactRef-Output"];
+      template_ref: components["schemas"]["BureaucraticTemplateRef"];
+    };
+    /**
+     * BureaucraticDraftSaveRequest
+     * @description Request one append-only operator-note version against an exact source view.
+     */
+    BureaucraticDraftSaveRequest: {
+      /**
+       * Authored At
+       * Format: date-time
+       */
+      authored_at: string;
+      edit: components["schemas"]["BureaucraticDraftEdit"];
+      /**
+       * Genre
+       * @enum {string}
+       */
+      genre:
+        | "postanova_kmu"
+        | "zakonoproekt"
+        | "expert_vysnovok"
+        | "analitichna_zapyska";
+      /**
+       * Jurisdiction
+       * @default ua
+       */
+      jurisdiction?: string;
+      /**
+       * Language
+       * @default uk
+       * @enum {string}
+       */
+      language?: "en" | "uk" | "uk-UA";
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      parent_draft_ref?: components["schemas"]["ArtifactRef-Input"] | null;
+      /** Template Version */
+      template_version?: string | null;
+      temporal_scope?: _RuntimeApiRequestView_54_65_6d_70_6f_72_61_6c_53_63_6f_70_65 | null;
+      /**
+       * Trust View
+       * @default false
+       */
+      trust_view?: boolean;
+    };
+    /**
+     * BureaucraticDraftVersionResponse
+     * @description Exact saved draft version and its non-authoritative currentness projection.
+     */
+    BureaucraticDraftVersionResponse: {
+      /**
+       * Actor Role
+       * @enum {string}
+       */
+      actor_role: "analyst" | "admin";
+      /** Actor Sub */
+      actor_sub: string;
+      /**
+       * Authored At
+       * Format: date-time
+       */
+      authored_at: string;
+      /** Changed Fields */
+      changed_fields: components["schemas"]["BureaucraticDraftChange"][];
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /**
+       * Currentness
+       * @enum {string}
+       */
+      currentness: "current" | "stale";
+      /**
+       * Currentness Reason
+       * @enum {string}
+       */
+      currentness_reason: "source_profile_matches" | "source_profile_changed";
+      document: components["schemas"]["BureaucraticDocument"];
+      draft_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Draft Version */
+      draft_version: number;
+      /**
+       * Editable Paths
+       * @default []
+       */
+      editable_paths: components["schemas"]["BureaucraticEditablePath"][];
+      meta: components["schemas"]["ApiMeta"];
+      parent_draft_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /**
+       * Recheck Status
+       * @enum {string}
+       */
+      recheck_status: "selected_source_rechecked" | "source_profile_changed";
+      /** Rule Version Ref */
+      rule_version_ref?: null;
+      /**
+       * Rule Version Status
+       * @default not_established
+       * @constant
+       */
+      rule_version_status: "not_established";
+      /**
+       * Schema Version
+       * @default bureaucratic-draft.v1
+       * @constant
+       */
+      schema_version: "bureaucratic-draft.v1";
+      /** Source Packet Sha256 */
+      source_packet_sha256: string;
+      source_ref: components["schemas"]["ArtifactRef-Output"];
+      template_ref: components["schemas"]["BureaucraticTemplateRef"];
+    };
+    /**
      * BureaucraticEditableDocx
      * @description Editable OOXML draft bound to the selected document beside it.
      */
@@ -5974,6 +6270,29 @@ export interface components {
       content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
       /** Filename */
       filename: string;
+    };
+    /**
+     * BureaucraticEditablePath
+     * @description One server-authorized text path in a rendered draft.
+     */
+    BureaucraticEditablePath: {
+      /** Base Sha256 */
+      base_sha256: string;
+      /**
+       * Block Id
+       * @constant
+       */
+      block_id: "operator_note";
+      /**
+       * Field
+       * @constant
+       */
+      field: "text";
+      /**
+       * Language
+       * @enum {string}
+       */
+      language: "en" | "uk";
     };
     /**
      * BureaucraticEpistemicSummary
@@ -6053,6 +6372,13 @@ export interface components {
        */
       jurisdiction?: string;
       /**
+       * Language
+       * @description Document language. `uk-UA` is accepted and canonicalized to `uk`.
+       * @default uk
+       * @enum {string}
+       */
+      language?: "en" | "uk" | "uk-UA";
+      /**
        * Manifest Profile Sha256
        * @description Optional exact manifest profile for the source artifact.
        */
@@ -6073,6 +6399,11 @@ export interface components {
     BureaucraticRenderResponse: {
       document: components["schemas"]["BureaucraticDocument"];
       editable_docx?: components["schemas"]["BureaucraticEditableDocx"] | null;
+      /**
+       * Editable Paths
+       * @default []
+       */
+      editable_paths: components["schemas"]["BureaucraticEditablePath"][];
       meta: components["schemas"]["ApiMeta"];
     };
     /**
@@ -8946,7 +9277,8 @@ export interface components {
         | "workflow_run"
         | "natural_language_run"
         | "lex_pipeline"
-        | "acquisition";
+        | "acquisition"
+        | "decision_monitoring";
       meta: components["schemas"]["ApiMeta"];
       /** Next Diagnostic Commands */
       next_diagnostic_commands?: string[];
@@ -10370,8 +10702,14 @@ export interface components {
        * @enum {string}
        */
       job_kind: "evaluation" | "scheduled_monitoring";
+      monitoring_consent_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
       /** Monitoring Contract Ref */
       monitoring_contract_ref?: string | null;
+      monitoring_cost_assessment_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
       /** Packet Ref */
       packet_ref: string;
       /** Payload */
@@ -11392,7 +11730,31 @@ export interface components {
      * DesignConstraint
      * @description Represent a constraint with explicit admissibility provenance.
      */
-    DesignConstraint: {
+    "DesignConstraint-Input": {
+      /** Admissibility Basis */
+      admissibility_basis: string;
+      /** Constraint Id */
+      constraint_id: string;
+      /** Description */
+      description: string;
+      /** Evidence Ref */
+      evidence_ref?: string | null;
+      /**
+       * Hard
+       * @default true
+       */
+      hard?: boolean;
+      source_refusal_binding?:
+        | components["schemas"]["UserSourceRefusalBinding-Input"]
+        | null;
+      /** Source Text */
+      source_text?: string | null;
+    };
+    /**
+     * DesignConstraint
+     * @description Represent a constraint with explicit admissibility provenance.
+     */
+    "DesignConstraint-Output": {
       /** Admissibility Basis */
       admissibility_basis: string;
       /** Constraint Id */
@@ -11406,6 +11768,9 @@ export interface components {
        * @default true
        */
       hard: boolean;
+      source_refusal_binding?:
+        | components["schemas"]["UserSourceRefusalBinding-Output"]
+        | null;
       /** Source Text */
       source_text?: string | null;
     };
@@ -11459,7 +11824,7 @@ export interface components {
       authority_profile: _RuntimeApiRequestView_41_75_74_68_6f_72_69_74_79_50_72_6f_66_69_6c_65;
       candidate_lever_space: _RuntimeApiRequestView_43_61_6e_64_69_64_61_74_65_4c_65_76_65_72_53_70_61_63_65;
       /** Constraints */
-      constraints?: _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74[];
+      constraints?: components["schemas"]["DesignConstraint-Input"][];
       /** Design Problem Id */
       design_problem_id: string;
       /** Domain */
@@ -11525,7 +11890,7 @@ export interface components {
       authority_profile: components["schemas"]["AuthorityProfile"];
       candidate_lever_space: components["schemas"]["CandidateLeverSpace"];
       /** Constraints */
-      constraints?: components["schemas"]["DesignConstraint"][];
+      constraints?: components["schemas"]["DesignConstraint-Output"][];
       /** Design Problem Id */
       design_problem_id: string;
       /** Domain */
@@ -13963,6 +14328,7 @@ export interface components {
        * @enum {string}
        */
       action: "evaluate_feedback" | "reissue";
+      basis_update_ref?: components["schemas"]["DataSnapshotRef-Output"] | null;
       compare_report_ref?: components["schemas"]["ArtifactRef-Output"] | null;
       /** Message */
       message: string;
@@ -14537,16 +14903,18 @@ export interface components {
     };
     /**
      * FramingAnswer
-     * @description Select an offered interpretation or decline to choose one.
+     * @description Select an offered interpretation, decline it, or refuse one evidence need.
      */
     "FramingAnswer-Input": {
       /**
        * Action
        * @enum {string}
        */
-      action: "select" | "decline";
+      action: "select" | "decline" | "refuse_source";
       /** Case Id */
       case_id: string;
+      /** Evidence Need Id */
+      evidence_need_id?: string | null;
       /** Frame Id */
       frame_id: string;
       /** Frame Scope Ref */
@@ -14559,16 +14927,18 @@ export interface components {
     };
     /**
      * FramingAnswer
-     * @description Select an offered interpretation or decline to choose one.
+     * @description Select an offered interpretation, decline it, or refuse one evidence need.
      */
     "FramingAnswer-Output": {
       /**
        * Action
        * @enum {string}
        */
-      action: "select" | "decline";
+      action: "select" | "decline" | "refuse_source";
       /** Case Id */
       case_id: string;
+      /** Evidence Need Id */
+      evidence_need_id?: string | null;
       /** Frame Id */
       frame_id: string;
       /** Frame Scope Ref */
@@ -14626,10 +14996,23 @@ export interface components {
       /** Case Id */
       case_id: string;
       compiled_problem: components["schemas"]["DesignProblem-Input"];
+      /** Compiler Actor Subject */
+      compiler_actor_subject?: string | null;
+      /** Compiler Completed At */
+      compiler_completed_at?: string | null;
       /** Compiler Input Sha256 */
       compiler_input_sha256: string;
+      /** Compiler Language */
+      compiler_language?: string | null;
       /** Compiler Model */
       compiler_model: string;
+      /** Compiler Output Sha256 */
+      compiler_output_sha256?: string | null;
+      compiler_parent_revision_ref?:
+        | components["schemas"]["ArtifactRef-Input"]
+        | null;
+      /** Compiler Turn Sha256 */
+      compiler_turn_sha256?: string | null;
       /**
        * Producer Kind
        * @constant
@@ -14640,9 +15023,11 @@ export interface components {
       /**
        * Schema Version
        * @default polisyos.problem_framing.case.v1
-       * @constant
+       * @enum {string}
        */
-      schema_version?: "polisyos.problem_framing.case.v1";
+      schema_version?:
+        | "polisyos.problem_framing.case.v1"
+        | "polisyos.problem_framing.case.v2";
       /**
        * Status
        * @default candidate_unverified
@@ -14671,10 +15056,23 @@ export interface components {
       /** Case Id */
       case_id: string;
       compiled_problem: components["schemas"]["DesignProblem-Output"];
+      /** Compiler Actor Subject */
+      compiler_actor_subject?: string | null;
+      /** Compiler Completed At */
+      compiler_completed_at?: string | null;
       /** Compiler Input Sha256 */
       compiler_input_sha256: string;
+      /** Compiler Language */
+      compiler_language?: string | null;
       /** Compiler Model */
       compiler_model: string;
+      /** Compiler Output Sha256 */
+      compiler_output_sha256?: string | null;
+      compiler_parent_revision_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
+      /** Compiler Turn Sha256 */
+      compiler_turn_sha256?: string | null;
       /**
        * Producer Kind
        * @constant
@@ -14685,9 +15083,11 @@ export interface components {
       /**
        * Schema Version
        * @default polisyos.problem_framing.case.v1
-       * @constant
+       * @enum {string}
        */
-      schema_version: "polisyos.problem_framing.case.v1";
+      schema_version:
+        | "polisyos.problem_framing.case.v1"
+        | "polisyos.problem_framing.case.v2";
       /**
        * Status
        * @default candidate_unverified
@@ -15818,6 +16218,41 @@ export interface components {
       source_ref?: string | null;
     };
     /**
+     * HumanDecisionPA2GateInput
+     * @description Pre-action S7 source selector; it carries no caller-authored authority.
+     */
+    HumanDecisionPA2GateInput: {
+      /** Action Kind */
+      action_kind: string;
+      /** Basis Digest */
+      basis_digest?: string | null;
+      /** Basis Ref */
+      basis_ref?: string | null;
+      /** Decision Request Digest */
+      decision_request_digest?: string | null;
+      /** Decision Request Ref */
+      decision_request_ref?: string | null;
+      /** Exposure Session Ref */
+      exposure_session_ref?: string | null;
+      /** Presentation Contract Ref */
+      presentation_contract_ref?: string | null;
+      /** Principal Binding Ref */
+      principal_binding_ref?: string | null;
+      /** Reviewer Separation Ref */
+      reviewer_separation_ref?: string | null;
+      /** Run Id */
+      run_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      source_kind: "agent_action_authority";
+      /** Source Ref */
+      source_ref: string;
+      /** Tenant Id */
+      tenant_id: string;
+    };
+    /**
      * HumanDecisionPA2ReplaySelector
      * @description Verified selector arm for one S7 delegation decision.
      */
@@ -15853,6 +16288,324 @@ export interface components {
       source_kind: "agent_action_authority";
       /** Source Ref */
       source_ref: string;
+    };
+    /**
+     * HumanDecisionPositionEntry
+     * @description One ordered, non-operational participant position on a framing option.
+     */
+    HumanDecisionPositionEntry: {
+      /** Option Id */
+      option_id?: string | null;
+      /** Ordinal */
+      ordinal: number;
+      /**
+       * Position
+       * @enum {string}
+       */
+      position: "support" | "advice" | "objection" | "recusal";
+      /** Statement */
+      statement?: string | null;
+      /** Unknown Id */
+      unknown_id?: string | null;
+    };
+    /**
+     * HumanDecisionPositionMutationRequest
+     * @description Participant position fields, isolated from protected-action selection.
+     */
+    HumanDecisionPositionMutationRequest: {
+      /** Action Kind */
+      action_kind?: string | null;
+      /** Basis Digest */
+      basis_digest?: string | null;
+      /** Basis Ref */
+      basis_ref?: string | null;
+      /** Decision Request Digest */
+      decision_request_digest: string;
+      /** Decision Request Ref */
+      decision_request_ref: string;
+      /** Framing Frame Id */
+      framing_frame_id: string;
+      framing_revision_ref: components["schemas"]["ArtifactRef-Input"];
+      /** Framing Scope Ref */
+      framing_scope_ref: string;
+      /** Idempotency Key */
+      idempotency_key: string;
+      /** Ordered Positions */
+      ordered_positions: _RuntimeApiRequestView_48_75_6d_61_6e_44_65_63_69_73_69_6f_6e_50_6f_73_69_74_69_6f_6e_45_6e_74_72_79[];
+      /** Presentation Contract Ref */
+      presentation_contract_ref: string;
+      /** Principal Binding Ref */
+      principal_binding_ref: string;
+      /** Production Packet Ref */
+      production_packet_ref?: string | null;
+      /** Reviewer Separation Ref */
+      reviewer_separation_ref: string;
+      /**
+       * Source Kind
+       * @enum {string}
+       */
+      source_kind: "agent_action_authority" | "production_approval";
+      /** Source Ref */
+      source_ref?: string | null;
+    };
+    /**
+     * HumanDecisionPositionOptionSummary
+     * @description Evidence-bearing option status that never treats silence as consent.
+     */
+    HumanDecisionPositionOptionSummary: {
+      /** Current Advice Count */
+      current_advice_count: number;
+      /** Current Objection Count */
+      current_objection_count: number;
+      /** Current Recusal Count */
+      current_recusal_count: number;
+      /** Current Support Count */
+      current_support_count: number;
+      /**
+       * Operational Authority
+       * @default false
+       * @constant
+       */
+      operational_authority: false;
+      /** Option Id */
+      option_id: string;
+      /**
+       * Participant Denominator Status
+       * @default not_established
+       * @constant
+       */
+      participant_denominator_status: "not_established";
+      /** Stale Position Count */
+      stale_position_count: number;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "contested" | "not_established";
+      /** Unknown Id */
+      unknown_id: string;
+    };
+    /**
+     * HumanDecisionPositionProjection
+     * @description Text-redacted summary of one authenticated participant position.
+     */
+    HumanDecisionPositionProjection: {
+      /** Actor Ref */
+      actor_ref: string;
+      /**
+       * Actor Role
+       * @enum {string}
+       */
+      actor_role:
+        | "principal"
+        | "mandate_owner"
+        | "legal_approver"
+        | "budget_owner"
+        | "data_steward"
+        | "affected_person_representative"
+        | "domain_expert"
+        | "governance_board"
+        | "policy_design_governance_reviewer"
+        | "technical_reviewer";
+      /**
+       * Currentness
+       * @enum {string}
+       */
+      currentness: "current" | "expired" | "revalidation_required";
+      /** Framing Frame Id */
+      framing_frame_id: string;
+      framing_revision_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Framing Scope Ref */
+      framing_scope_ref: string;
+      /**
+       * Operational Authority
+       * @default false
+       * @constant
+       */
+      operational_authority: false;
+      /** Option Id */
+      option_id?: string | null;
+      /** Ordinal */
+      ordinal: number;
+      /**
+       * Position
+       * @enum {string}
+       */
+      position: "support" | "advice" | "objection" | "recusal";
+      /** Record Ref */
+      record_ref: string;
+      /**
+       * Recorded At
+       * Format: date-time
+       */
+      recorded_at: string;
+      /**
+       * Text Withheld
+       * @default true
+       * @constant
+       */
+      text_withheld: true;
+      /** Unknown Id */
+      unknown_id?: string | null;
+      /**
+       * Valid Until
+       * Format: date-time
+       */
+      valid_until: string;
+    };
+    /**
+     * HumanDecisionPositionReceipt
+     * @description Custody and durable-event readback returned to the position author.
+     */
+    HumanDecisionPositionReceipt: {
+      /** Custody Key Id */
+      custody_key_id: string;
+      /** Custody Signer Identity */
+      custody_signer_identity: string;
+      /** Durable Event Id */
+      durable_event_id: string;
+      record: components["schemas"]["HumanDecisionPositionRecord"];
+      /** Record Digest */
+      record_digest: string;
+      /** Record Ref */
+      record_ref: string;
+      /**
+       * Recorded At
+       * Format: date-time
+       */
+      recorded_at: string;
+    };
+    /**
+     * HumanDecisionPositionRecord
+     * @description Immutable evidence of one participant's scoped position, never action permission.
+     */
+    HumanDecisionPositionRecord: {
+      /** Actor Ref */
+      actor_ref: string;
+      /**
+       * Actor Role
+       * @enum {string}
+       */
+      actor_role:
+        | "principal"
+        | "mandate_owner"
+        | "legal_approver"
+        | "budget_owner"
+        | "data_steward"
+        | "affected_person_representative"
+        | "domain_expert"
+        | "governance_board"
+        | "policy_design_governance_reviewer"
+        | "technical_reviewer";
+      /** Actor Subject */
+      actor_subject: string;
+      authority_boundary: components["schemas"]["AuthorityBoundary"];
+      /** Case Id */
+      case_id: string;
+      /** Cell Id */
+      cell_id?: string | null;
+      /** Decision Request Digest */
+      decision_request_digest: string;
+      /** Framing Frame Id */
+      framing_frame_id: string;
+      framing_revision_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Framing Scope Ref */
+      framing_scope_ref: string;
+      /** Gate Input */
+      gate_input:
+        | components["schemas"]["HumanDecisionPA2GateInput"]
+        | components["schemas"]["HumanDecisionProductionGateInput"];
+      /** Human Decision Request Ref */
+      human_decision_request_ref: string;
+      /** Idempotency Key Digest */
+      idempotency_key_digest: string;
+      /**
+       * Operational Authority
+       * @default false
+       * @constant
+       */
+      operational_authority: false;
+      /** Ordered Positions */
+      ordered_positions: components["schemas"]["HumanDecisionPositionEntry"][];
+      /** Position Id */
+      position_id: string;
+      /** Principal Binding Digest */
+      principal_binding_digest: string;
+      /** Principal Binding Ref */
+      principal_binding_ref: string;
+      /** Rule Version Ref */
+      rule_version_ref: string;
+      /** Run Id */
+      run_id: string;
+      /**
+       * Schema Version
+       * @default policyos.runtime.human_decision_position.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.human_decision_position.v1";
+      /**
+       * Source Kind
+       * @enum {string}
+       */
+      source_kind: "agent_action_authority" | "production_approval";
+      /** Source Ref */
+      source_ref: string;
+      /** Submission Digest */
+      submission_digest: string;
+      /** Tenant Id */
+      tenant_id: string;
+      /**
+       * Valid From
+       * Format: date-time
+       */
+      valid_from: string;
+      /**
+       * Valid Until
+       * Format: date-time
+       */
+      valid_until: string;
+      /** Verifier Epoch */
+      verifier_epoch: string;
+    };
+    /**
+     * HumanDecisionPositionSetReadback
+     * @description Complete artifact-inventory readback for a framing scope, with private text withheld.
+     */
+    HumanDecisionPositionSetReadback: {
+      /**
+       * Artifact Inventory Status
+       * @enum {string}
+       */
+      artifact_inventory_status: "complete" | "not_established";
+      /** Case Id */
+      case_id: string;
+      /** Cell Id */
+      cell_id?: string | null;
+      /** Framing Frame Id */
+      framing_frame_id: string;
+      framing_revision_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Framing Scope Ref */
+      framing_scope_ref: string;
+      /**
+       * Operational Authority
+       * @default false
+       * @constant
+       */
+      operational_authority: false;
+      /** Options */
+      options: components["schemas"]["HumanDecisionPositionOptionSummary"][];
+      /**
+       * Participant Denominator Status
+       * @default not_established
+       * @constant
+       */
+      participant_denominator_status: "not_established";
+      /** Positions */
+      positions: components["schemas"]["HumanDecisionPositionProjection"][];
+      /** Run Id */
+      run_id: string;
+      /** Tenant Id */
+      tenant_id: string;
     };
     /**
      * HumanDecisionPredicateReceipt
@@ -15891,6 +16644,41 @@ export interface components {
        * @constant
        */
       satisfied: true;
+    };
+    /**
+     * HumanDecisionProductionGateInput
+     * @description Production selector whose positive producer is intentionally foreign.
+     */
+    HumanDecisionProductionGateInput: {
+      /** Basis Digest */
+      basis_digest?: string | null;
+      /** Basis Ref */
+      basis_ref?: string | null;
+      /** Decision Request Digest */
+      decision_request_digest?: string | null;
+      /** Decision Request Ref */
+      decision_request_ref?: string | null;
+      /** Exposure Session Ref */
+      exposure_session_ref?: string | null;
+      /** Presentation Contract Ref */
+      presentation_contract_ref?: string | null;
+      /** Principal Binding Ref */
+      principal_binding_ref?: string | null;
+      /** Production Packet Ref */
+      production_packet_ref?: string | null;
+      /** Reviewer Separation Ref */
+      reviewer_separation_ref?: string | null;
+      /** Run Id */
+      run_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      source_kind: "production_approval";
+      /** Source Ref */
+      source_ref?: string | null;
+      /** Tenant Id */
+      tenant_id: string;
     };
     /**
      * HumanDecisionProductionReplaySelector
@@ -18005,6 +18793,8 @@ export interface components {
      * @description Candidate decision read from an activated observation and its selected world.
      */
     MeasurementAcquisitionOutcome: {
+      /** Acquisition Target Digest */
+      acquisition_target_digest?: string | null;
       activation_ref: components["schemas"]["ArtifactRef-Output"];
       /**
        * Authority
@@ -18105,6 +18895,8 @@ export interface components {
      * @description Recomputed advisory request and its separately priced connector offer.
      */
     MeasurementAcquisitionRequestProjection: {
+      /** Acquisition Target Digest */
+      acquisition_target_digest?: string | null;
       /**
        * Authority
        * @default recommendation_only
@@ -22420,7 +23212,7 @@ export interface components {
        * Constraints
        * @default []
        */
-      constraints?: _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74[];
+      constraints?: components["schemas"]["DesignConstraint-Input"][];
       /** Domain */
       domain: string;
       /**
@@ -22476,7 +23268,7 @@ export interface components {
        * Constraints
        * @default []
        */
-      constraints: components["schemas"]["DesignConstraint"][];
+      constraints: components["schemas"]["DesignConstraint-Output"][];
       /** Domain */
       domain: string;
       /**
@@ -23782,6 +24574,13 @@ export interface components {
      */
     RegisteredSQLWithdrawalResponse: {
       receipt: components["schemas"]["SourceAdmissionReceipt"];
+    };
+    /**
+     * ReissueRunRequest
+     * @description Submit one separately selected data snapshot as a reissue basis update.
+     */
+    ReissueRunRequest: {
+      data_snapshot_ref: components["schemas"]["DataSnapshotRef-Input"];
     };
     RelatedArtifactBinding:
       | components["schemas"]["ProjectionOwnerBinding"]
@@ -25288,6 +26087,106 @@ export interface components {
       selected_ncm_ref: components["schemas"]["ArtifactRef-Output"];
     };
     /**
+     * RunCandidateSimulationN5EvidenceBoundary
+     * @description Display-only receipt and limitation facts for one resolved N5 result.
+     */
+    RunCandidateSimulationN5EvidenceBoundary: {
+      /**
+       * Acquisition Reason Codes
+       * @default []
+       */
+      acquisition_reason_codes: string[];
+      /**
+       * Acquisition Status
+       * @default no_requests_recorded
+       * @enum {string}
+       */
+      acquisition_status:
+        | "no_requests_recorded"
+        | "reason_codes_projected"
+        | "details_not_established";
+      /**
+       * Authority Blockers
+       * @default []
+       */
+      authority_blockers: string[];
+      /** Observed Replication Seed Count */
+      observed_replication_seed_count?: number | null;
+      /**
+       * Projection Authority
+       * @default api_display_only
+       * @constant
+       */
+      projection_authority: "api_display_only";
+      /**
+       * Publication Authority
+       * @default false
+       * @constant
+       */
+      publication_authority: false;
+      /**
+       * Refinement Reason Codes
+       * @default []
+       */
+      refinement_reason_codes: string[];
+      /**
+       * Refinement Status
+       * @default no_decisions_recorded
+       * @enum {string}
+       */
+      refinement_status:
+        | "no_decisions_recorded"
+        | "reason_codes_projected"
+        | "details_not_established";
+      /** Requested Replication Count */
+      requested_replication_count?: number | null;
+      /**
+       * Schema Version
+       * @default policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1";
+      /** Selected Engine Kind */
+      selected_engine_kind: string;
+      /** Selected Method Fqn */
+      selected_method_fqn?: string | null;
+      /**
+       * Simulation Receipt Authoritative For
+       * @default []
+       */
+      simulation_receipt_authoritative_for: string[];
+      /**
+       * Simulation Receipt Calibration Status
+       * @constant
+       */
+      simulation_receipt_calibration_status: "content_bound_run_receipt";
+      /** Simulation Receipt Diagnostics Hash */
+      simulation_receipt_diagnostics_hash: string;
+      /**
+       * Simulation Receipt May Not Use For
+       * @default []
+       */
+      simulation_receipt_may_not_use_for: string[];
+      /** Simulation Receipt Metrics Hash */
+      simulation_receipt_metrics_hash: string;
+      /** Simulation Receipt Payload Hash */
+      simulation_receipt_payload_hash: string;
+      /** Simulation Receipt Trajectory Count */
+      simulation_receipt_trajectory_count: number;
+      /** Simulation Receipt Trajectory Hash */
+      simulation_receipt_trajectory_hash: string;
+      /**
+       * Unsupported Reason Codes
+       * @default []
+       */
+      unsupported_reason_codes: string[];
+      /**
+       * World Uncertainty Relation
+       * @enum {string}
+       */
+      world_uncertainty_relation: "unchanged" | "changed" | "not_established";
+    };
+    /**
      * RunCandidateSimulationN5Observation
      * @description One typed N5 observation projected from a persisted recursive run.
      */
@@ -25571,6 +26470,9 @@ export interface components {
        * @constant
        */
       currentness_status: "not_established";
+      evidence_boundary?:
+        | components["schemas"]["RunCandidateSimulationN5EvidenceBoundary"]
+        | null;
       horizon: components["schemas"]["RunGenericCycleSimulationN5Horizon"];
       model_declaration_ref?:
         | components["schemas"]["ArtifactRef-Output"]
@@ -26542,6 +27444,74 @@ export interface components {
       source_ref?: components["schemas"]["ArtifactRef-Output"] | null;
     };
     /**
+     * RunFeedbackMetricCoverage
+     * @description Count monitoring metrics with enough observed rows for a verdict.
+     */
+    RunFeedbackMetricCoverage: {
+      /** Expected Metric Count */
+      expected_metric_count: number;
+      /** Insufficient Metric Ids */
+      insufficient_metric_ids?: string[];
+      /** Ratio */
+      ratio?: number | null;
+      /** Sufficient Observation Metric Count */
+      sufficient_observation_metric_count: number;
+    };
+    /**
+     * RunFeedbackReadout
+     * @description Expose available feedback status and leave unmeasured lifecycle facts unknown.
+     */
+    RunFeedbackReadout: {
+      /** Actual Cost */
+      actual_cost?: string | null;
+      /**
+       * Actual Cost Status
+       * @default not_established
+       * @constant
+       */
+      actual_cost_status: "not_established";
+      /**
+       * Affected Claims Status
+       * @default not_established
+       * @constant
+       */
+      affected_claims_status: "not_established";
+      /** Affected Metric Ids */
+      affected_metric_ids?: string[];
+      /** Last Checked At */
+      last_checked_at?: string | null;
+      /** Limitations */
+      limitations?: string[];
+      metric_observation_coverage?:
+        | components["schemas"]["RunFeedbackMetricCoverage"]
+        | null;
+      /**
+       * Monitoring Subscription Status
+       * @default not_established
+       * @constant
+       */
+      monitoring_subscription_status: "not_established";
+      /** Next Actions */
+      next_actions?: string[];
+      /** Next Review At */
+      next_review_at?: string | null;
+      /**
+       * Status
+       * @default unknown
+       * @enum {string}
+       */
+      status:
+        | "unknown"
+        | "current"
+        | "stale"
+        | "degraded"
+        | "review_required"
+        | "superseded"
+        | "reissued"
+        | "withdrawn"
+        | "revoked";
+    };
+    /**
      * RunFeedbackResponse
      * @description Response envelope returned by the run feedback endpoint.
      */
@@ -26555,6 +27525,7 @@ export interface components {
      */
     RunFeedbackView: {
       compare_report?: components["schemas"]["DecisionCompareReport"] | null;
+      compare_report_ref?: components["schemas"]["ArtifactRef-Output"] | null;
       decision_packet_ref?: components["schemas"]["ArtifactRef-Output"] | null;
       /** Decision Validity */
       decision_validity?: {
@@ -26567,12 +27538,20 @@ export interface components {
       monitoring_contract?:
         | components["schemas"]["DecisionMonitoringContract"]
         | null;
+      monitoring_contract_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
       monitoring_report?:
         | components["schemas"]["DecisionMonitoringReport"]
         | null;
+      monitoring_report_ref?:
+        | components["schemas"]["ArtifactRef-Output"]
+        | null;
       /** Notes */
       notes?: string[];
+      readout?: components["schemas"]["RunFeedbackReadout"];
       reissue_plan?: components["schemas"]["DecisionReissuePlan"] | null;
+      reissue_plan_ref?: components["schemas"]["ArtifactRef-Output"] | null;
       /** Run Id */
       run_id: string;
       /**
@@ -28446,6 +29425,109 @@ export interface components {
        */
       status: "not_established";
     };
+    /**
+     * RunPaperBasisBinding
+     * @description Exact Decision Packet and Claim Ledger linkage, without decision authority.
+     */
+    RunPaperBasisBinding: {
+      /**
+       * Authority Purpose
+       * @default decision_packet_claim_head_linkage
+       * @constant
+       */
+      authority_purpose: "decision_packet_claim_head_linkage";
+      /**
+       * Binding Status
+       * @enum {string}
+       */
+      binding_status: "current" | "limited" | "not_established";
+      /** Cell Id */
+      cell_id: string | null;
+      /** Claim Bridge Pending */
+      claim_bridge_pending?: boolean | null;
+      /** Claim Currentness */
+      claim_currentness?: ("current" | "not_established") | null;
+      /** Claim Head Content Hash */
+      claim_head_content_hash?: string | null;
+      /** Claim Head Generation */
+      claim_head_generation?: number | null;
+      claim_head_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Claim Ledger Content Hash */
+      claim_ledger_content_hash?: string | null;
+      claim_ledger_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /**
+       * Claim Lifecycle Limitations
+       * @default []
+       */
+      claim_lifecycle_limitations: string[];
+      /** Claim Predicate Class */
+      claim_predicate_class?: "independently_reconciled" | null;
+      /** Completed Batch Denominator Established */
+      completed_batch_denominator_established?: boolean | null;
+      /** Decision Packet Content Hash */
+      decision_packet_content_hash?: string | null;
+      decision_packet_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+      /** Decision Validity Evaluated At */
+      decision_validity_evaluated_at?: string | null;
+      /** Decision Validity Review Required */
+      decision_validity_review_required?: boolean | null;
+      /**
+       * Decision Validity Status
+       * @default not_established
+       * @enum {string}
+       */
+      decision_validity_status:
+        | "active"
+        | "warning"
+        | "stale"
+        | "review_required"
+        | "superseded"
+        | "reissued"
+        | "withdrawn"
+        | "revoked"
+        | "requires_human_review"
+        | "not_established";
+      /** Decision Validity Superseded By Ref */
+      decision_validity_superseded_by_ref?: string | null;
+      /**
+       * Issues
+       * @default []
+       */
+      issues: (
+        | "decision_packet_absent"
+        | "decision_packet_ambiguous"
+        | "basis_owner_unavailable"
+        | "decision_packet_content_unverified"
+        | "decision_packet_not_registered"
+        | "decision_validity_not_established"
+        | "decision_validity_not_current"
+        | "claim_head_not_established"
+        | "claim_head_not_current"
+        | "claim_packet_binding_mismatch"
+        | "basis_scope_mismatch"
+      )[];
+      /**
+       * May Authorize
+       * @default false
+       * @constant
+       */
+      may_authorize: false;
+      /**
+       * Predicate Class
+       * @enum {string}
+       */
+      predicate_class: "recomputed" | "not_established";
+      /** Run Id */
+      run_id: string;
+      /**
+       * Schema Version
+       * @default policyos.runtime.run_paper_basis_binding.v1
+       * @constant
+       */
+      schema_version: "policyos.runtime.run_paper_basis_binding.v1";
+      /** Tenant Id */
+      tenant_id: string;
+    };
     /** RunPaperBlocker */
     RunPaperBlocker: {
       /** Code */
@@ -28595,6 +29677,7 @@ export interface components {
     RunPaperPacket: {
       /** Artifact Links */
       artifact_links: components["schemas"]["RunPaperArtifactLink"][];
+      basis_binding?: components["schemas"]["RunPaperBasisBinding"] | null;
       /** Case Record */
       case_record:
         | components["schemas"]["AvailableRunPaperCase"]
@@ -31211,6 +32294,44 @@ export interface components {
       /** Status */
       status: string;
     };
+    /**
+     * UserSourceRefusalBinding
+     * @description Bind a restrictive candidate constraint to one persisted case answer.
+     */
+    "UserSourceRefusalBinding-Input": {
+      /** Actor Subject */
+      actor_subject: string;
+      answer_revision_ref: components["schemas"]["ArtifactRef-Input"];
+      /** Case Id */
+      case_id: string;
+      /** Evidence Need Id */
+      evidence_need_id: string;
+      /** Frame Id */
+      frame_id: string;
+      /** Frame Scope Ref */
+      frame_scope_ref: string;
+      /** Unknown Id */
+      unknown_id: string;
+    };
+    /**
+     * UserSourceRefusalBinding
+     * @description Bind a restrictive candidate constraint to one persisted case answer.
+     */
+    "UserSourceRefusalBinding-Output": {
+      /** Actor Subject */
+      actor_subject: string;
+      answer_revision_ref: components["schemas"]["ArtifactRef-Output"];
+      /** Case Id */
+      case_id: string;
+      /** Evidence Need Id */
+      evidence_need_id: string;
+      /** Frame Id */
+      frame_id: string;
+      /** Frame Scope Ref */
+      frame_scope_ref: string;
+      /** Unknown Id */
+      unknown_id: string;
+    };
     /** ValidationError */
     ValidationError: {
       /** Context */
@@ -33316,6 +34437,275 @@ export interface operations {
       };
     };
   };
+  save_bureaucratic_draft_version: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        packet_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BureaucraticDraftSaveRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BureaucraticDraftVersionResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  read_bureaucratic_draft_version: {
+    parameters: {
+      query: {
+        manifest_profile_sha256: string;
+      };
+      header?: never;
+      path: {
+        packet_id: string;
+        draft_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BureaucraticDraftVersionResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  export_bureaucratic_draft_version: {
+    parameters: {
+      query: {
+        manifest_profile_sha256: string;
+        format?: "html" | "docx";
+      };
+      header?: never;
+      path: {
+        packet_id: string;
+        draft_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["BureaucraticDraftExportResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   export_bureaucratic_artifact: {
     parameters: {
       query?: {
@@ -33328,6 +34718,7 @@ export interface operations {
           | "analitichna_zapyska";
         jurisdiction?: string;
         template_version?: string | null;
+        language?: "en" | "uk" | "uk-UA";
         /** @description Optional exact manifest profile. Supply at most once; repeated values are ambiguous and rejected. */
         manifest_profile_sha256?: string | null;
         trust_view?: boolean;
@@ -39050,7 +40441,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody?: {
+      content: {
+        "application/json": components["schemas"]["ReissueRunRequest"] | null;
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {
@@ -46152,6 +47547,190 @@ export interface operations {
       };
     };
   };
+  get_run_human_decision_positions: {
+    parameters: {
+      query: {
+        case_id: string;
+        framing_revision_id: string;
+        manifest_profile_sha256: string;
+        framing_frame_id: string;
+        framing_scope_ref: string;
+      };
+      header?: never;
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HumanDecisionPositionSetReadback"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  create_run_human_decision_position: {
+    parameters: {
+      query?: never;
+      header: {
+        "X-PolicyOS-Human-Decision-Exposure": string;
+      };
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["HumanDecisionPositionMutationRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HumanDecisionPositionReceipt"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   get_run_human_decision_record: {
     parameters: {
       query: {
@@ -47855,7 +49434,9 @@ export interface operations {
           | "governed_public_record"
           | "governed_public_record_candidate";
       };
-      header?: never;
+      header: {
+        "Idempotency-Key": string;
+      };
       path: {
         run_id: string;
       };
@@ -49346,23 +50927,6 @@ type _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_56_61_6c_69_64_69_74_79_53_7
     | "withdrawn"
     | "revoked"
     | "requires_human_review";
-type _RuntimeApiRequestView_44_65_73_69_67_6e_43_6f_6e_73_74_72_61_69_6e_74 = {
-  /** Admissibility Basis */
-  admissibility_basis: string;
-  /** Constraint Id */
-  constraint_id: string;
-  /** Description */
-  description: string;
-  /** Evidence Ref */
-  evidence_ref?: string | null;
-  /**
-   * Hard
-   * @default true
-   */
-  hard?: boolean;
-  /** Source Text */
-  source_text?: string | null;
-};
 type _RuntimeApiRequestView_44_65_73_69_67_6e_4f_62_6a_65_63_74_69_76_65 = {
   /** Description */
   description: string;
@@ -49554,6 +51118,22 @@ type _RuntimeApiRequestView_46_72_61_6d_69_6e_67_55_6e_6b_6e_6f_77_6e = {
   /** Unknown Id */
   unknown_id: string;
 };
+type _RuntimeApiRequestView_48_75_6d_61_6e_44_65_63_69_73_69_6f_6e_50_6f_73_69_74_69_6f_6e_45_6e_74_72_79 =
+  {
+    /** Option Id */
+    option_id?: string | null;
+    /** Ordinal */
+    ordinal: number;
+    /**
+     * Position
+     * @enum {string}
+     */
+    position: "support" | "advice" | "objection" | "recusal";
+    /** Statement */
+    statement?: string | null;
+    /** Unknown Id */
+    unknown_id?: string | null;
+  };
 type _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_65_6d_61_6e_74_69_63_73 =
   {
     /** As Of */

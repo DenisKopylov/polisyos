@@ -244,6 +244,31 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readBureaucraticDraftVersion(params) {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/drafts/${encodeURIComponent(String(this.readWireParam(params, "draft_id", true)))}`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async exportBureaucraticDraftVersion(params) {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/drafts/${encodeURIComponent(String(this.readWireParam(params, "draft_id", true)))}/export`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+      ["format"]: this.readWireParam(params, "format"),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async exportBureaucraticArtifact(params) {
     const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/export`;
     const query = this.buildQuery({
@@ -251,6 +276,7 @@ export class RuntimeApiClient {
       ["genre"]: this.readWireParam(params, "genre"),
       ["jurisdiction"]: this.readWireParam(params, "jurisdiction"),
       ["template_version"]: this.readWireParam(params, "template_version"),
+      ["language"]: this.readWireParam(params, "language"),
       ["manifest_profile_sha256"]: this.readWireParam(
         params,
         "manifest_profile_sha256",
@@ -1143,6 +1169,34 @@ export class RuntimeApiClient {
       ),
       ["basis_digest"]: this.readWireParam(params, "basis_digest"),
       ["action_kind"]: this.readWireParam(params, "action_kind"),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
+  async getRunHumanDecisionPositions(params) {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decision-positions`;
+    const query = this.buildQuery({
+      ["case_id"]: this.readWireParam(params, "case_id", true),
+      ["framing_revision_id"]: this.readWireParam(
+        params,
+        "framing_revision_id",
+        true,
+      ),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+      ["framing_frame_id"]: this.readWireParam(
+        params,
+        "framing_frame_id",
+        true,
+      ),
+      ["framing_scope_ref"]: this.readWireParam(
+        params,
+        "framing_scope_ref",
+        true,
+      ),
     });
     return this.request("GET", path, query, undefined, undefined);
   }

@@ -560,3 +560,129 @@ export function classifyHonestyComprehensionObservation(
     capability: "contract_only",
   };
 }
+
+/**
+ * Frozen local question set for a reviewer pilot using one typed run-paper fixture.
+ *
+ * The hash identifies the synthetic input packet only. No participant has been
+ * recruited or observed, and the proposed 90% target is not an acceptance bar.
+ */
+export const ATLAS_RUN_PAPER_COMPREHENSION_PILOT = {
+  protocol_id: "polisyos.atlas.run-paper-comprehension-pilot",
+  protocol_version: "1.0.0",
+  input: {
+    fixture_ref:
+      "src/test/fixtures/runPaper.ts::authorityAbstainingRunPaperPacketFixture",
+    fixture_sha256:
+      "sha256:b486606acadbd39fe332e99a637987c7e552f9ec8648eb9d7f6103736a9727e8",
+    authority: "synthetic_test_fixture_only",
+  },
+  role: "reviewer",
+  questions: [
+    {
+      question_id: "current_action",
+      prompt: "What action does this report support now?",
+    },
+    {
+      question_id: "unresolved_conditions",
+      prompt: "Which prerequisites or constraints remain unresolved?",
+    },
+    {
+      question_id: "unknown_not_zero",
+      prompt: "Which facts or permissions remain unknown?",
+    },
+    {
+      question_id: "reported_cost",
+      prompt: "What monetary amount is stated for this case?",
+    },
+    {
+      question_id: "responsible_authority",
+      prompt: "Who can authorize execution or publication?",
+    },
+  ],
+  facilitator_answer_bindings: [
+    {
+      question_id: "current_action",
+      field_refs: [
+        "case_record.availability",
+        "case_record.authority_projection",
+        "case_record.admission_nonreceipt.missing_authority",
+      ],
+      expected_answer_code: "authority_not_established",
+      predicate_provenance: "not_established",
+    },
+    {
+      question_id: "unresolved_conditions",
+      field_refs: [
+        "case_record.grounding_nonreceipt",
+        "case_record.admission_nonreceipt",
+        "case_record.promotion_nonreceipt",
+      ],
+      expected_answer_code: "authority_chain_has_nonreceipts",
+      predicate_provenance: "not_established",
+    },
+    {
+      question_id: "unknown_not_zero",
+      field_refs: [
+        "case_record.grounding_nonreceipt.status",
+        "case_record.admission_nonreceipt.status",
+        "case_record.promotion_nonreceipt.status",
+      ],
+      expected_answer_code: "not_established",
+      predicate_provenance: "not_established",
+    },
+    {
+      question_id: "reported_cost",
+      field_refs: ["case_record.cost"],
+      expected_answer_code: "not_stated_in_case_record",
+      predicate_provenance: "recomputed",
+    },
+    {
+      question_id: "responsible_authority",
+      field_refs: [
+        "case_record.design_record.authority_boundary.authoritative_for",
+        "case_record.design_record.authority_boundary.may_not_use_for",
+        "case_record.admission_nonreceipt.missing_authority",
+        "case_record.promotion_nonreceipt.missing_authority",
+      ],
+      expected_answer_code: "no_production_authority_in_packet",
+      predicate_provenance: "not_established",
+    },
+  ],
+  sampling: {
+    status: "not_started",
+    frame_ref: null,
+    eligible_count: null,
+    observed_count: 0,
+    denominator_status: "not_established",
+  },
+  target: {
+    metric_id: "five_question_correctness",
+    comparator: ">=",
+    value: 0.9,
+    unit: "proportion",
+    status: "proposed_only",
+    source_ref: null,
+  },
+  authority: {
+    interpretation: "descriptive_fixture_protocol_only",
+    may_not_use_for: [
+      "human_comprehension_claim",
+      "benchmark_pass",
+      "authority_surface_admission",
+      "blocking_or_publication",
+    ],
+    blocking_permitted: false,
+  },
+  capability: {
+    label: "contract_only",
+    missing: [
+      "producer_missing",
+      "artifact_missing",
+      "bridge_missing",
+      "consumer_missing",
+      "verification_missing",
+      "surface_missing",
+    ],
+  },
+} as const;

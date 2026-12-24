@@ -22,6 +22,10 @@ export type AgentSettlementStatus =
   | "unknown"
   | "unmanaged";
 
+function readOpaqueOwnerStatus(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
 export type AgentCostEventView = {
   eventId: string;
   eventIdentityPresent?: boolean;
@@ -811,7 +815,7 @@ function normalizeEvaluator(raw: unknown): EvaluatorModel | null {
   }
   const scores = asRecord(payload.scores);
   return {
-    verdict: asString(payload.verdict),
+    verdict: readOpaqueOwnerStatus(payload.verdict),
     scores: {
       kpiScore: asNumber(scores?.kpi_score) ?? 0,
       uncertaintyScore: asNumber(scores?.uncertainty_score) ?? 0,
@@ -1140,7 +1144,7 @@ function normalizeAttempt(
   return {
     attempt: Math.max(1, asNumber(attempt.attempt) ?? 1),
     status: asString(attempt.status) ?? "unknown",
-    verdict: asString(attempt.verdict),
+    verdict: readOpaqueOwnerStatus(attempt.verdict),
     startedAt,
     finishedAt: hasObservedSpan ? finishedAt : null,
     durationMs: hasObservedSpan
@@ -1214,7 +1218,7 @@ export function normalizeAgentPipeline(payload: unknown): AgentPipelineModel {
     runId: asString(pipeline.run_id) ?? "unknown",
     ownerControlJobAttempt,
     totalAttempts: asNumber(pipeline.total_attempts) ?? attempts.length,
-    latestVerdict: asString(pipeline.latest_verdict),
+    latestVerdict: readOpaqueOwnerStatus(pipeline.latest_verdict),
     source: asString(pipeline.source),
     hasPromptData,
     costUsd: costSummary.costUsd,

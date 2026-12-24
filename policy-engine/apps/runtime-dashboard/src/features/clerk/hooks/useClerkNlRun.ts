@@ -11,6 +11,7 @@ import {
   type NaturalLanguageLaunchFormValues,
 } from "@/features/composer";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { bindProblemFramingSelection } from "@/features/problemFraming";
 import { buildClerkFormDefaults } from "../domain/clerkDefaults";
 import {
   hasProducerFinishedAt,
@@ -134,23 +135,10 @@ export function useClerkNlRun() {
           maxParallelConstraint: 1,
           maxIterationsConstraint: 10,
         });
-        if (framingSelection) {
-          const existingContext =
-            typeof body.context === "object" &&
-            body.context !== null &&
-            !Array.isArray(body.context)
-              ? body.context
-              : {};
-          body.context = {
-            ...existingContext,
-            policy_problem_framing: {
-              revision_ref: framingSelection.revisionRef,
-              frame_id: framingSelection.frameId,
-              frame_scope_ref: framingSelection.frameScopeRef,
-            },
-          };
-        }
-        const result = await launchMutation.mutateAsync(body);
+        const launchBody = framingSelection
+          ? bindProblemFramingSelection(body, framingSelection)
+          : body;
+        const result = await launchMutation.mutateAsync(launchBody);
         if (!isCurrentActivity()) return false;
 
         if (result.status !== "accepted" || !result.run_id) {

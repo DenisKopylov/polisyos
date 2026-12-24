@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import type { components } from "@/api/types";
 import type { FramingSelectionPointer } from "../state/useChatStore";
@@ -51,7 +52,11 @@ function answerRecord(action: "select" | "decline"): AnswerRecord {
   };
 }
 
-function makeReadback(answers: AnswerRecord[] = []): Readback {
+function makeReadback(
+  answers: AnswerRecord[] = [],
+  currentQuestion = question,
+  originalQuestion = question,
+): Readback {
   const unknown = {
     affected_scope_ids: [],
     allow_refusal: true,
@@ -142,7 +147,7 @@ function makeReadback(answers: AnswerRecord[] = []): Readback {
       change: "initial",
       created_at: "2026-12-15T12:00:00Z",
       original_language: "en",
-      original_question: question,
+      original_question: originalQuestion,
       revision_number: 2,
       rule_version: "polisyos.problem_framing.explicit_scope.v2",
       schema_version: "polisyos.problem_framing.revision.v2",
@@ -166,7 +171,7 @@ function makeReadback(answers: AnswerRecord[] = []): Readback {
         },
         frames,
         language: "en",
-        question,
+        question: currentQuestion,
       },
       tenant_id: "tenant-a",
     },
@@ -202,6 +207,27 @@ function renderFraming(
 }
 
 describe("ClerkProblemFraming", () => {
+  it("shows the current submitted question while retaining the original in revision history", () => {
+    const revisedQuestion = "Raise the rate by five points for rural clinics.";
+    const previousReadback = makeReadback();
+    const readback = makeReadback([], revisedQuestion, question);
+    readback.revision.revision_number = 2;
+
+    renderFraming({
+      draftQuestion: revisedQuestion,
+      previousReadback,
+      readback,
+    });
+
+    expect(
+      screen.getByText("clerk.framing.questionChanged"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(revisedQuestion, { exact: true })).toHaveLength(
+      2,
+    );
+    expect(screen.getByText(question, { exact: true })).toBeInTheDocument();
+  });
+
   it("submits a manual interpretation and shows its exact scope without launching", () => {
     const onAnswer = vi.fn();
     renderFraming({ onAnswer });
@@ -225,6 +251,55 @@ describe("ClerkProblemFraming", () => {
     expect(
       screen.queryByRole("button", { name: "clerk.framing.launch" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps wrapped answer options spaced and independently reachable by mouse and keyboard", async () => {
+    const readback = makeReadback();
+    const firstUnknown = readback.revision.submission.frames[0]!.unknowns[0]!;
+    firstUnknown.options[0]!.label =
+      "Relative change across the full eligible population and each local area";
+    firstUnknown.options[0]!.action_effect =
+      "Increase each eligible rate by ten percent relative to its observed baseline.";
+    firstUnknown.options[1]!.label =
+      "Percentage points applied to the observed baseline in every eligible area";
+    firstUnknown.options[1]!.action_effect =
+      "Add ten points to the observed rate while retaining the stated population scope.";
+    const onAnswer = vi.fn();
+    const user = userEvent.setup();
+    renderFraming({ onAnswer, readback });
+
+    const relativeOption = screen.getByRole("button", {
+      name: /Relative change across the full eligible population/u,
+    });
+    const pointsOption = screen.getByRole("button", {
+      name: /Percentage points applied to the observed baseline/u,
+    });
+    for (const option of [relativeOption, pointsOption]) {
+      expect(option).toHaveClass(
+        "h-auto",
+        "whitespace-normal",
+        "break-words",
+        "py-2",
+        "w-full",
+      );
+    }
+
+    await user.click(relativeOption);
+    pointsOption.focus();
+    await user.keyboard("{Enter}");
+
+    expect(onAnswer).toHaveBeenNthCalledWith(
+      1,
+      "percent_interpretation",
+      "select",
+      "relative_percent_change",
+    );
+    expect(onAnswer).toHaveBeenNthCalledWith(
+      2,
+      "percent_interpretation",
+      "select",
+      "percentage_point_change",
+    );
   });
 
   it("does not expose a launch after decline, even if a stale selection is supplied", () => {

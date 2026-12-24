@@ -918,6 +918,17 @@ describe("decision-grade presentation", () => {
     expect(decisionGradeBypasses(adversarialSource)).toHaveLength(4);
   });
 
+  it("does not treat a named agent-pipeline warning status as a decision grade", () => {
+    const source = [
+      "function renderAgentPipelineStatus(ownerStatus: string | null) {",
+      '  const statusValue = typeof ownerStatus === "string" && ownerStatus.trim() ? ownerStatus : null;',
+      '  return statusValue === "warn";',
+      "}",
+    ].join("\n");
+
+    expect(decisionGradeBypasses(source)).toEqual([]);
+  });
+
   it("tracks real grades even when the local alias is called verdict", () => {
     for (const binding of [
       "const verdict = packet.decision_grade",

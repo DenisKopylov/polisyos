@@ -472,6 +472,11 @@ NON_NUMERIC_VARIABLE_REASONS.set(
   "Opaque graph node identifier used for selection.",
 );
 
+NON_NUMERIC_VARIABLE_REASONS.set(
+  "endpoint",
+  "Provider destination displayed to the reviewer before sending the request.",
+);
+
 const NON_NUMERIC_VARIABLE_KEY_SET_SHA256 =
   "d2dd694a72a00a58b03e5bc576e9f86fa9814ee13fd17efee986301efca347ce";
 const INTERPOLATION_VARIABLE_KEY_SET_SHA256 =
@@ -710,6 +715,32 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shell.header.myAccess.issuer",
   "shell.header.myAccess.verifier",
   ...E02_CLOSEOUT_LOCALE_KEYS,
+  "pages.artifacts.bureaucratic.cancelDraftEdits",
+  "pages.artifacts.bureaucratic.documentLanguage",
+  "pages.artifacts.bureaucratic.documentLanguageOptions.en",
+  "pages.artifacts.bureaucratic.documentLanguageOptions.uk",
+  "pages.artifacts.bureaucratic.draftAccessRevoked",
+  "pages.artifacts.bureaucratic.draftConflict",
+  "pages.artifacts.bureaucratic.draftExportAuthorityBlocked",
+  "pages.artifacts.bureaucratic.draftFieldUnavailable",
+  "pages.artifacts.bureaucratic.draftForbidden",
+  "pages.artifacts.bureaucratic.draftInvalid",
+  "pages.artifacts.bureaucratic.draftLanguageReentry",
+  "pages.artifacts.bureaucratic.draftNetworkError",
+  "pages.artifacts.bureaucratic.draftNotFound",
+  "pages.artifacts.bureaucratic.draftReopenError",
+  "pages.artifacts.bureaucratic.draftSaveError",
+  "pages.artifacts.bureaucratic.draftSaved",
+  "pages.artifacts.bureaucratic.draftSourceStale",
+  "pages.artifacts.bureaucratic.draftVersion",
+  "pages.artifacts.bureaucratic.editableText",
+  "pages.artifacts.bureaucratic.editableTitle",
+  "pages.artifacts.bureaucratic.editorTitle",
+  "pages.artifacts.bureaucratic.exportUnsavedDraft",
+  "pages.artifacts.bureaucratic.noEditableFields",
+  "pages.artifacts.bureaucratic.savingDraft",
+  "pages.artifacts.bureaucratic.saveDraft",
+  "pages.artifacts.bureaucratic.unsavedDraft",
   "epochChrome.perturbation.semantic_basis_change",
   "clerk.historyRetainedNotice",
   "panels.agentPipeline.observedActivitySpan",
@@ -1312,7 +1343,203 @@ const PRESENTATION_ADDITIONS = new Set([
   "sourceClaims.publishability.unknown",
 ]);
 
+// Later profile, framing and measurement labels must not enlarge the V32 cohort.
+const FRAMING_AND_MEASUREMENT_KEYS = new Set([
+  "clerk.contextCandidate.billedUsd",
+  "clerk.contextCandidate.billedUsdUnknown",
+  "clerk.contextCandidate.billingSettled",
+  "clerk.contextCandidate.billingStatus",
+  "clerk.contextCandidate.billingUnknown",
+  "clerk.contextCandidate.cancel",
+  "clerk.contextCandidate.cancelAccepted",
+  "clerk.contextCandidate.cancelLimit",
+  "clerk.contextCandidate.cancelPending",
+  "clerk.contextCandidate.cancelUnconfirmed",
+  "clerk.contextCandidate.capUsd",
+  "clerk.contextCandidate.caseId",
+  "clerk.contextCandidate.confirmAndSend",
+  "clerk.contextCandidate.contextDigest",
+  "clerk.contextCandidate.endpoint",
+  "clerk.contextCandidate.exactConfirmation",
+  "clerk.contextCandidate.expiresAt",
+  "clerk.contextCandidate.gatewayRequestId",
+  "clerk.contextCandidate.grantDigest",
+  "clerk.contextCandidate.inputDigest",
+  "clerk.contextCandidate.invalidProposalTerms",
+  "clerk.contextCandidate.maxRequestUsd",
+  "clerk.contextCandidate.model",
+  "clerk.contextCandidate.noHiddenRetry",
+  "clerk.contextCandidate.noneReported",
+  "clerk.contextCandidate.operationBindingDigest",
+  "clerk.contextCandidate.operationBindingStatus",
+  "clerk.contextCandidate.physicalAttemptId",
+  "clerk.contextCandidate.previewDataLimit",
+  "clerk.contextCandidate.producerEventId",
+  "clerk.contextCandidate.profileId",
+  "clerk.contextCandidate.proposalDigest",
+  "clerk.contextCandidate.proposalExpired",
+  "clerk.contextCandidate.proposalId",
+  "clerk.contextCandidate.proposalLoading",
+  "clerk.contextCandidate.proposalTitle",
+  "clerk.contextCandidate.provider",
+  "clerk.contextCandidate.providerResponseId",
+  "clerk.contextCandidate.purpose",
+  "clerk.contextCandidate.refreshProposal",
+  "clerk.contextCandidate.ruleVersion",
+  "clerk.contextCandidate.sending",
+  "clerk.contextCandidate.sourceClasses",
+  "clerk.contextCandidate.tariffDigest",
+  "clerk.contextCandidate.tools",
+  "clerk.contextCandidate.unexpectedTools",
+  "clerk.contextCandidate.unknownProcessingTerms",
+  "clerk.framing.admissibilityEffect",
+  "clerk.framing.answerBeforeLaunch",
+  "clerk.framing.answerMismatch",
+  "clerk.framing.answerRecorded",
+  "clerk.framing.answerScopeUnavailable",
+  "clerk.framing.asOf",
+  "clerk.framing.baseRate",
+  "clerk.framing.baselineExcerpt",
+  "clerk.framing.candidateAndCost",
+  "clerk.framing.candidateFrame",
+  "clerk.framing.candidateNotice",
+  "clerk.framing.candidateTargets",
+  "clerk.framing.caseId",
+  "clerk.framing.changeExcerpt",
+  "clerk.framing.compiler",
+  "clerk.framing.confirmFrame",
+  "clerk.framing.constraints",
+  "clerk.framing.costEffect",
+  "clerk.framing.costUnknown",
+  "clerk.framing.currentInterpretation",
+  "clerk.framing.currentQuestion",
+  "clerk.framing.currentRevision",
+  "clerk.framing.dataTime",
+  "clerk.framing.declineChoice",
+  "clerk.framing.declined",
+  "clerk.framing.domain",
+  "clerk.framing.domainNotInProtocol",
+  "clerk.framing.draftChanged",
+  "clerk.framing.editQuestion",
+  "clerk.framing.evidenceLeads",
+  "clerk.framing.evidenceNeeds",
+  "clerk.framing.externalFact",
+  "clerk.framing.frame",
+  "clerk.framing.frameRemoved",
+  "clerk.framing.groupEffect",
+  "clerk.framing.hardConstraint",
+  "clerk.framing.launch",
+  "clerk.framing.loading",
+  "clerk.framing.localPreview",
+  "clerk.framing.measurementUnit",
+  "clerk.framing.nextWork",
+  "clerk.framing.noFrames",
+  "clerk.framing.noHiddenRetry",
+  "clerk.framing.objectives",
+  "clerk.framing.optIn",
+  "clerk.framing.outcome",
+  "clerk.framing.policyTime",
+  "clerk.framing.population",
+  "clerk.framing.previousInterpretation",
+  "clerk.framing.previousQuestion",
+  "clerk.framing.previousRevision",
+  "clerk.framing.profileOptionalForPreview",
+  "clerk.framing.proposalMismatch",
+  "clerk.framing.questionChanged",
+  "clerk.framing.replayExact",
+  "clerk.framing.request",
+  "clerk.framing.requiredFor",
+  "clerk.framing.restoreExactQuestion",
+  "clerk.framing.revision",
+  "clerk.framing.revisionChanges",
+  "clerk.framing.savedReferenceMismatch",
+  "clerk.framing.scopeChanged",
+  "clerk.framing.scopeRef",
+  "clerk.framing.selectFrame",
+  "clerk.framing.selectedFrame",
+  "clerk.framing.selectionRecorded",
+  "clerk.framing.softConstraint",
+  "clerk.framing.sourceExcerpt",
+  "clerk.framing.statusUnverified",
+  "clerk.framing.targetRate",
+  "clerk.framing.timeScope",
+  "clerk.framing.title",
+  "clerk.framing.unavailable",
+  "clerk.framing.unknowns",
+  "clerk.framing.unspecifiedUnknown",
+  "clerk.framing.validTime",
+  "clerk.modelProfileLabel",
+  "clerk.modelProfilePlaceholder",
+  "clerk.modelProfileRequired",
+  "clerk.modelProfilesLoading",
+  "pages.composer.inputCostUnknown",
+  "pages.composer.modelOutputCandidate",
+  "pages.composer.outputCostUnknown",
+  "pages.composer.profileIdPlaceholder",
+  "pages.composer.profileRecipient",
+  "pages.composer.profileRecipientUnavailable",
+  "pages.composer.profileSelectionUnavailable",
+  "pages.composer.selectProfile",
+  "pages.composer.totalCostCapNotEnforced",
+  "pages.cycleBoard.acquisition.route.measurement.action.blocked",
+  "pages.cycleBoard.acquisition.route.measurement.action.not_applicable",
+  "pages.cycleBoard.acquisition.route.measurement.action.review_required",
+  "pages.cycleBoard.acquisition.route.measurement.choiceEffect",
+  "pages.cycleBoard.acquisition.route.measurement.choiceMayChange",
+  "pages.cycleBoard.acquisition.route.measurement.choiceStable",
+  "pages.cycleBoard.acquisition.route.measurement.currentRecommendation",
+  "pages.cycleBoard.acquisition.route.measurement.currentWorldReadback",
+  "pages.cycleBoard.acquisition.route.measurement.days",
+  "pages.cycleBoard.acquisition.route.measurement.denominator",
+  "pages.cycleBoard.acquisition.route.measurement.estimand",
+  "pages.cycleBoard.acquisition.route.measurement.grossValue",
+  "pages.cycleBoard.acquisition.route.measurement.handlingReview",
+  "pages.cycleBoard.acquisition.route.measurement.horizon",
+  "pages.cycleBoard.acquisition.route.measurement.measurementCostCapExceeded",
+  "pages.cycleBoard.acquisition.route.measurement.measurementDeadlineElapsed",
+  "pages.cycleBoard.acquisition.route.measurement.measurementEvidenceUnverified",
+  "pages.cycleBoard.acquisition.route.measurement.measurementRecommendationNotPositive",
+  "pages.cycleBoard.acquisition.route.measurement.measurementScopeOrSupplierMismatch",
+  "pages.cycleBoard.acquisition.route.measurement.methodPlanReview",
+  "pages.cycleBoard.acquisition.route.measurement.netValue",
+  "pages.cycleBoard.acquisition.route.measurement.nextStep",
+  "pages.cycleBoard.acquisition.route.measurement.noMeasurementRequest",
+  "pages.cycleBoard.acquisition.route.measurement.noResponse",
+  "pages.cycleBoard.acquisition.route.measurement.requestOriginReview",
+  "pages.cycleBoard.acquisition.route.measurement.requiredPrecision",
+  "pages.cycleBoard.acquisition.route.measurement.sourceBasisReview",
+  "pages.cycleBoard.acquisition.route.measurement.sourceComparisonReview",
+  "pages.cycleBoard.acquisition.route.measurement.status.blocked",
+  "pages.cycleBoard.acquisition.route.measurement.status.candidate",
+  "pages.cycleBoard.acquisition.route.measurement.status.current",
+  "pages.cycleBoard.acquisition.route.measurement.status.not_applicable",
+  "pages.cycleBoard.acquisition.route.measurement.status.review_required",
+  "pages.cycleBoard.acquisition.route.measurement.status.stale",
+]);
+const RU_FRAMING_AND_MEASUREMENT_KEYS = new Set([
+  ...FRAMING_AND_MEASUREMENT_KEYS,
+  "clerk.contextCandidate.audit",
+  "clerk.contextCandidate.blocked",
+  "clerk.contextCandidate.calculation",
+  "clerk.contextCandidate.complete",
+  "clerk.contextCandidate.contextAudit",
+  "clerk.contextCandidate.contextLimit",
+  "clerk.contextCandidate.excluded",
+  "clerk.contextCandidate.loading",
+  "clerk.contextCandidate.materialOmission",
+  "clerk.contextCandidate.nextStep",
+  "clerk.contextCandidate.partial",
+  "clerk.contextCandidate.request",
+  "clerk.contextCandidate.selectedExcerpt",
+  "clerk.contextCandidate.source",
+  "clerk.contextCandidate.sources",
+  "clerk.contextCandidate.title",
+  "clerk.contextCandidate.unavailable",
+  "clerk.contextCandidate.unverified",
+]);
+
 const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
+  ...FRAMING_AND_MEASUREMENT_KEYS,
   ...INTERVENING_BASE_ACTIVE_LOCALE_KEYS,
   ...V32_ACTIVE_LOCALE_ADDITIONS,
   ...R07_ACTIVE_LOCALE_ADDITIONS,
@@ -1334,6 +1561,7 @@ function isV32ActiveLocalePath(path: string): boolean {
 
 const ACTIVE_LOCALE_LEAF_COUNT =
   BASE_ACTIVE_LOCALE_LEAF_COUNT +
+  FRAMING_AND_MEASUREMENT_KEYS.size +
   ADDITIVE_ACTIVE_LOCALE_KEYS.size +
   V32_ACTIVE_LOCALE_LEAF_COUNT +
   INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
@@ -1546,6 +1774,9 @@ const NON_COUNT_MESSAGE_COUNT =
   MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
+    "pages.artifacts.bureaucratic.draftSaved",
+    "pages.artifacts.bureaucratic.draftVersion",
+    "pages.composer.profileRecipient",
     "pages.evidence.degraded.artifactProfileAmbiguous",
     "sourceClaims.publishability.unknown",
     "causal.canvas.svgAccessibleName",
@@ -1571,6 +1802,7 @@ const NON_COUNT_MESSAGE_COUNT =
     "pages.cycleBoard.acquisition.backlog.tiedScoreGroups",
   ]).size;
 const ADDITIVE_VARIABLE_NAMES = new Set([
+  "endpoint",
   "id",
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
@@ -1585,6 +1817,9 @@ const ADDITIVE_VARIABLE_NAMES = new Set([
   "years",
 ]);
 const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
+  "pages.artifacts.bureaucratic.draftSaved#{version}",
+  "pages.artifacts.bureaucratic.draftVersion#{version}",
+  "pages.composer.profileRecipient#{endpoint}",
   "causal.canvas.svgAccessibleName#{edges}",
   "causal.canvas.selectNode#{id}",
   "causal.canvas.selectNode#{label}",
@@ -2453,8 +2688,9 @@ const RU_HTML_ADDITION_VALUES =
 const LEGACY_CONTINUITY_RU_KEY_COUNT = 2485;
 const LEGACY_CONTINUITY_RU_KEY_SET_SHA256 =
   "246672ca2e2a483b99142b0b00b6918ff66519b16a5963a0cdc52c9b55a88de0";
+// pages.composer.nlHelp now requires one enabled profile. All other legacy values are unchanged.
 const LEGACY_CONTINUITY_RU_LEAF_VALUE_SHA256 =
-  "f94fe1c0a4f7fe62c8d38378eab689ac46fb8370cefe8a149e1614696459fdc7";
+  "ae5ca8e7d3af17b42f240c765d47a4a66bb9da234cd9bee47410d8bc4beeeac7";
 const RU_E02_EXTENSION_ROOTS = [
   "common.admissionRecovery",
   "pages.composer.dataSource.profileSha256",
@@ -3128,8 +3364,20 @@ describe("locale catalogs", () => {
       comparePaths,
     );
     const ukKeys = collectPaths(uk).sort(comparePaths);
-    const ruLeaves = collectLeafPairs(ru).sort(([left], [right]) =>
+    const allRuLeaves = collectLeafPairs(ru).sort(([left], [right]) =>
       comparePaths(left, right),
+    );
+    const added = allRuLeaves.filter(([path]) =>
+      RU_FRAMING_AND_MEASUREMENT_KEYS.has(path),
+    );
+    expect(added.map(([path]) => path)).toEqual(
+      [...RU_FRAMING_AND_MEASUREMENT_KEYS].sort(comparePaths),
+    );
+    expect(
+      crypto.createHash("sha256").update(JSON.stringify(added)).digest("hex"),
+    ).toBe("4b03b85dac4daa4c6de9965dadb8fdc3aaae0db2a14d22d54a73178a6fa03146");
+    const ruLeaves = allRuLeaves.filter(
+      ([path]) => !RU_FRAMING_AND_MEASUREMENT_KEYS.has(path),
     );
     const htmlAdditions = ruLeaves.filter(([path]) =>
       RU_HTML_ADDITIONS.has(path),
@@ -4299,7 +4547,7 @@ describe("locale catalogs", () => {
     expect(paths.size).toBe(29);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(48);
     expect(NUMERIC_VARIABLE_REASONS.size).toBe(106);
-    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(140);
+    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(141);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
@@ -4310,8 +4558,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(246);
-    expect(new Set(declaredVariableNames).size).toBe(246);
+    expect(declaredVariableNames).toHaveLength(247);
+    expect(new Set(declaredVariableNames).size).toBe(247);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(v32ActiveLocaleKeys).toHaveLength(V32_ACTIVE_LOCALE_LEAF_COUNT);
@@ -4323,7 +4571,8 @@ describe("locale catalogs", () => {
     ).toBe(V32_ACTIVE_LOCALE_KEY_SET_SHA256);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
     expect(RECONCILED_ACTIVE_LOCALE_KEYS.size).toBe(
-      INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
+      FRAMING_AND_MEASUREMENT_KEYS.size +
+        INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
         V32_ACTIVE_LOCALE_ADDITIONS.size +
         R07_ACTIVE_LOCALE_ADDITIONS.size +
         PRESENTATION_ADDITIONS.size,

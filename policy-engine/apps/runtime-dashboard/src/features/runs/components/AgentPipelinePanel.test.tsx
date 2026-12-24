@@ -229,6 +229,17 @@ describe("AgentPipelinePanel owner verdict labels", () => {
     ).not.toBeInTheDocument();
     expect(verdict).not.toHaveTextContent(/approved|passed|publishable/i);
   });
+
+  it("does not normalize a padded warning into the registered caution label", async () => {
+    await mountPipeline({ latest_verdict: " warn " });
+
+    expect(screen.queryByText("Warning recorded")).not.toBeInTheDocument();
+    const status = screen.getByText(
+      (_content, element) =>
+        element?.getAttribute("data-owner-verdict-diagnostic") === " warn ",
+    );
+    expect(status).not.toHaveAttribute("data-owner-verdict-caution");
+  });
 });
 
 describe("AgentPipelinePanel observed timing", () => {

@@ -30,7 +30,12 @@ import {
   finitePoint,
 } from "@/shared/ui/quantity/quantity-format";
 
-type BureaucraticExportLabels = typeof en.pages.artifacts.bureaucratic;
+const exportCatalogs = { en, ru, uk };
+
+type BureaucraticExportLabels = Pick<
+  typeof en.pages.artifacts.bureaucratic,
+  keyof (typeof exportCatalogs)[Locale]["pages"]["artifacts"]["bureaucratic"]
+>;
 
 export const BUREAUCRATIC_PRINT_CSS = `
   body { margin: 0; font: 11pt/1.25 serif; overflow-wrap: anywhere; }
@@ -60,7 +65,7 @@ function exportLocale(language: string): Locale {
 }
 
 function exportLabels(locale: Locale): BureaucraticExportLabels {
-  return { en, ru, uk }[locale].pages.artifacts.bureaucratic;
+  return exportCatalogs[locale].pages.artifacts.bureaucratic;
 }
 
 function selectedArtifactHref(candidate: unknown, reference: string) {
@@ -130,7 +135,7 @@ function supplementHeading(
 }
 
 function catalogString(locale: Locale, path: string): string {
-  const catalog = { en, ru, uk }[locale] as unknown as Record<string, unknown>;
+  const catalog = exportCatalogs[locale] as unknown as Record<string, unknown>;
   let value: unknown = catalog;
   for (const segment of path.split(".")) {
     if (

@@ -6892,6 +6892,449 @@
         "title": "BureaucraticDocument",
         "type": "object"
       },
+      "BureaucraticDraftChange": {
+        "additionalProperties": false,
+        "description": "Content-bound history entry for one operator-authored block field.",
+        "properties": {
+          "after_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "After Sha256",
+            "type": "string"
+          },
+          "before_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Before Sha256",
+            "type": "string"
+          },
+          "block_id": {
+            "const": "operator_note",
+            "title": "Block Id",
+            "type": "string"
+          },
+          "field": {
+            "const": "text",
+            "title": "Field",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "uk"
+            ],
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "field",
+          "before_sha256",
+          "after_sha256",
+          "language"
+        ],
+        "title": "BureaucraticDraftChange",
+        "type": "object"
+      },
+      "BureaucraticDraftEdit": {
+        "additionalProperties": false,
+        "description": "A bounded operator-authored note edit against one exact text digest.",
+        "properties": {
+          "base_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Base Sha256",
+            "type": "string"
+          },
+          "block_id": {
+            "const": "operator_note",
+            "title": "Block Id",
+            "type": "string"
+          },
+          "field": {
+            "const": "text",
+            "title": "Field",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "uk"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 20000,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "field",
+          "base_sha256",
+          "text",
+          "language"
+        ],
+        "title": "BureaucraticDraftEdit",
+        "type": "object"
+      },
+      "BureaucraticDraftExportResponse": {
+        "additionalProperties": false,
+        "description": "One parity-checked HTML or DOCX rendition of an exact saved draft.",
+        "properties": {
+          "byte_size": {
+            "exclusiveMinimum": 0.0,
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "changed_fields": {
+            "items": {
+              "$ref": "#/components/schemas/BureaucraticDraftChange"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "Changed Fields",
+            "type": "array"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Base64"
+          },
+          "content_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Content Sha256",
+            "type": "string"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "currentness": {
+            "const": "current",
+            "default": "current",
+            "title": "Currentness",
+            "type": "string"
+          },
+          "draft_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "draft_version": {
+            "minimum": 1.0,
+            "title": "Draft Version",
+            "type": "integer"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "html",
+              "docx"
+            ],
+            "title": "Format",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ApiMeta"
+          },
+          "recheck_status": {
+            "const": "selected_source_rechecked",
+            "default": "selected_source_rechecked",
+            "title": "Recheck Status",
+            "type": "string"
+          },
+          "rule_version_ref": {
+            "title": "Rule Version Ref",
+            "type": "null"
+          },
+          "rule_version_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Rule Version Status",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "bureaucratic-draft.v1",
+            "default": "bureaucratic-draft.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_packet_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Packet Sha256",
+            "type": "string"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "template_ref": {
+            "$ref": "#/components/schemas/BureaucraticTemplateRef"
+          }
+        },
+        "required": [
+          "meta",
+          "draft_ref",
+          "draft_version",
+          "source_ref",
+          "source_packet_sha256",
+          "template_ref",
+          "changed_fields",
+          "format",
+          "content_type",
+          "filename",
+          "content_sha256",
+          "byte_size"
+        ],
+        "title": "BureaucraticDraftExportResponse",
+        "type": "object"
+      },
+      "BureaucraticDraftSaveRequest": {
+        "additionalProperties": false,
+        "description": "Request one append-only operator-note version against an exact source view.",
+        "properties": {
+          "authored_at": {
+            "format": "date-time",
+            "title": "Authored At",
+            "type": "string"
+          },
+          "edit": {
+            "$ref": "#/components/schemas/BureaucraticDraftEdit"
+          },
+          "genre": {
+            "enum": [
+              "postanova_kmu",
+              "zakonoproekt",
+              "expert_vysnovok",
+              "analitichna_zapyska"
+            ],
+            "title": "Genre",
+            "type": "string"
+          },
+          "jurisdiction": {
+            "default": "ua",
+            "minLength": 1,
+            "title": "Jurisdiction",
+            "type": "string"
+          },
+          "language": {
+            "default": "uk",
+            "enum": [
+              "en",
+              "uk",
+              "uk-UA"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "parent_draft_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "template_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Version"
+          },
+          "temporal_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TemporalScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trust_view": {
+            "default": false,
+            "title": "Trust View",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "genre",
+          "manifest_profile_sha256",
+          "authored_at",
+          "edit"
+        ],
+        "title": "BureaucraticDraftSaveRequest",
+        "type": "object"
+      },
+      "BureaucraticDraftVersionResponse": {
+        "additionalProperties": false,
+        "description": "Exact saved draft version and its non-authoritative currentness projection.",
+        "properties": {
+          "actor_role": {
+            "enum": [
+              "analyst",
+              "admin"
+            ],
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "actor_sub": {
+            "title": "Actor Sub",
+            "type": "string"
+          },
+          "authored_at": {
+            "format": "date-time",
+            "title": "Authored At",
+            "type": "string"
+          },
+          "changed_fields": {
+            "items": {
+              "$ref": "#/components/schemas/BureaucraticDraftChange"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "Changed Fields",
+            "type": "array"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "currentness": {
+            "enum": [
+              "current",
+              "stale"
+            ],
+            "title": "Currentness",
+            "type": "string"
+          },
+          "currentness_reason": {
+            "enum": [
+              "source_profile_matches",
+              "source_profile_changed"
+            ],
+            "title": "Currentness Reason",
+            "type": "string"
+          },
+          "document": {
+            "$ref": "#/components/schemas/BureaucraticDocument"
+          },
+          "draft_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "draft_version": {
+            "minimum": 1.0,
+            "title": "Draft Version",
+            "type": "integer"
+          },
+          "editable_paths": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BureaucraticEditablePath"
+            },
+            "title": "Editable Paths",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ApiMeta"
+          },
+          "parent_draft_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recheck_status": {
+            "enum": [
+              "selected_source_rechecked",
+              "source_profile_changed"
+            ],
+            "title": "Recheck Status",
+            "type": "string"
+          },
+          "rule_version_ref": {
+            "title": "Rule Version Ref",
+            "type": "null"
+          },
+          "rule_version_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Rule Version Status",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "bureaucratic-draft.v1",
+            "default": "bureaucratic-draft.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_packet_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Packet Sha256",
+            "type": "string"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "template_ref": {
+            "$ref": "#/components/schemas/BureaucraticTemplateRef"
+          }
+        },
+        "required": [
+          "meta",
+          "draft_ref",
+          "draft_version",
+          "source_ref",
+          "source_packet_sha256",
+          "document",
+          "template_ref",
+          "changed_fields",
+          "actor_sub",
+          "actor_role",
+          "authored_at",
+          "created_at",
+          "currentness",
+          "currentness_reason",
+          "recheck_status"
+        ],
+        "title": "BureaucraticDraftVersionResponse",
+        "type": "object"
+      },
       "BureaucraticEditableDocx": {
         "additionalProperties": false,
         "description": "Editable OOXML draft bound to the selected document beside it.",
@@ -6929,6 +7372,43 @@
           "byte_size"
         ],
         "title": "BureaucraticEditableDocx",
+        "type": "object"
+      },
+      "BureaucraticEditablePath": {
+        "additionalProperties": false,
+        "description": "One server-authorized text path in a rendered draft.",
+        "properties": {
+          "base_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Base Sha256",
+            "type": "string"
+          },
+          "block_id": {
+            "const": "operator_note",
+            "title": "Block Id",
+            "type": "string"
+          },
+          "field": {
+            "const": "text",
+            "title": "Field",
+            "type": "string"
+          },
+          "language": {
+            "enum": [
+              "en",
+              "uk"
+            ],
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "block_id",
+          "field",
+          "base_sha256",
+          "language"
+        ],
+        "title": "BureaucraticEditablePath",
         "type": "object"
       },
       "BureaucraticEpistemicSummary": {
@@ -7047,6 +7527,17 @@
             "title": "Jurisdiction",
             "type": "string"
           },
+          "language": {
+            "default": "uk",
+            "description": "Document language. `uk-UA` is accepted and canonicalized to `uk`.",
+            "enum": [
+              "en",
+              "uk",
+              "uk-UA"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
           "manifest_profile_sha256": {
             "anyOf": [
               {
@@ -7109,6 +7600,14 @@
                 "type": "null"
               }
             ]
+          },
+          "editable_paths": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BureaucraticEditablePath"
+            },
+            "title": "Editable Paths",
+            "type": "array"
           },
           "meta": {
             "$ref": "#/components/schemas/ApiMeta"
@@ -13942,7 +14441,8 @@
               "workflow_run",
               "natural_language_run",
               "lex_pipeline",
-              "acquisition"
+              "acquisition",
+              "decision_monitoring"
             ],
             "title": "Kind",
             "type": "string"
@@ -17237,6 +17737,16 @@
             "title": "Job Kind",
             "type": "string"
           },
+          "monitoring_consent_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "monitoring_contract_ref": {
             "anyOf": [
               {
@@ -17247,6 +17757,16 @@
               }
             ],
             "title": "Monitoring Contract Ref"
+          },
+          "monitoring_cost_assessment_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "packet_ref": {
             "title": "Packet Ref",
@@ -19989,7 +20509,7 @@
         "title": "DerivedArtifact",
         "type": "object"
       },
-      "DesignConstraint": {
+      "DesignConstraint-Input": {
         "additionalProperties": false,
         "description": "Represent a constraint with explicit admissibility provenance.",
         "properties": {
@@ -20023,6 +20543,81 @@
             "default": true,
             "title": "Hard",
             "type": "boolean"
+          },
+          "source_refusal_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserSourceRefusalBinding-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Text"
+          }
+        },
+        "required": [
+          "constraint_id",
+          "description",
+          "admissibility_basis"
+        ],
+        "title": "DesignConstraint",
+        "type": "object"
+      },
+      "DesignConstraint-Output": {
+        "additionalProperties": false,
+        "description": "Represent a constraint with explicit admissibility provenance.",
+        "properties": {
+          "admissibility_basis": {
+            "minLength": 1,
+            "title": "Admissibility Basis",
+            "type": "string"
+          },
+          "constraint_id": {
+            "pattern": "^[a-z][a-z0-9_]*$",
+            "title": "Constraint Id",
+            "type": "string"
+          },
+          "description": {
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Ref"
+          },
+          "hard": {
+            "default": true,
+            "title": "Hard",
+            "type": "boolean"
+          },
+          "source_refusal_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserSourceRefusalBinding-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_text": {
             "anyOf": [
@@ -20155,7 +20750,7 @@
           },
           "constraints": {
             "items": {
-              "$ref": "#/components/schemas/DesignConstraint"
+              "$ref": "#/components/schemas/DesignConstraint-Input"
             },
             "title": "Constraints",
             "type": "array"
@@ -20341,7 +20936,7 @@
           },
           "constraints": {
             "items": {
-              "$ref": "#/components/schemas/DesignConstraint"
+              "$ref": "#/components/schemas/DesignConstraint-Output"
             },
             "title": "Constraints",
             "type": "array"
@@ -25948,6 +26543,16 @@
             "title": "Action",
             "type": "string"
           },
+          "basis_update_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DataSnapshotRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "compare_report_ref": {
             "anyOf": [
               {
@@ -27216,12 +27821,13 @@
       },
       "FramingAnswer-Input": {
         "additionalProperties": false,
-        "description": "Select an offered interpretation or decline to choose one.",
+        "description": "Select an offered interpretation, decline it, or refuse one evidence need.",
         "properties": {
           "action": {
             "enum": [
               "select",
-              "decline"
+              "decline",
+              "refuse_source"
             ],
             "title": "Action",
             "type": "string"
@@ -27230,6 +27836,18 @@
             "pattern": "^[a-zA-Z0-9_-]{1,100}$",
             "title": "Case Id",
             "type": "string"
+          },
+          "evidence_need_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Need Id"
           },
           "frame_id": {
             "pattern": "^[a-z][a-z0-9_]{0,127}$",
@@ -27275,12 +27893,13 @@
       },
       "FramingAnswer-Output": {
         "additionalProperties": false,
-        "description": "Select an offered interpretation or decline to choose one.",
+        "description": "Select an offered interpretation, decline it, or refuse one evidence need.",
         "properties": {
           "action": {
             "enum": [
               "select",
-              "decline"
+              "decline",
+              "refuse_source"
             ],
             "title": "Action",
             "type": "string"
@@ -27289,6 +27908,18 @@
             "pattern": "^[a-zA-Z0-9_-]{1,100}$",
             "title": "Case Id",
             "type": "string"
+          },
+          "evidence_need_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Need Id"
           },
           "frame_id": {
             "pattern": "^[a-z][a-z0-9_]{0,127}$",
@@ -27413,16 +28044,87 @@
           "compiled_problem": {
             "$ref": "#/components/schemas/DesignProblem-Input"
           },
+          "compiler_actor_subject": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Actor Subject"
+          },
+          "compiler_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Completed At"
+          },
           "compiler_input_sha256": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Compiler Input Sha256",
             "type": "string"
+          },
+          "compiler_language": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Language"
           },
           "compiler_model": {
             "maxLength": 256,
             "minLength": 1,
             "title": "Compiler Model",
             "type": "string"
+          },
+          "compiler_output_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Output Sha256"
+          },
+          "compiler_parent_revision_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Input"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compiler_turn_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Turn Sha256"
           },
           "producer_kind": {
             "const": "local_simulation",
@@ -27435,8 +28137,11 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "polisyos.problem_framing.case.v1",
             "default": "polisyos.problem_framing.case.v1",
+            "enum": [
+              "polisyos.problem_framing.case.v1",
+              "polisyos.problem_framing.case.v2"
+            ],
             "title": "Schema Version",
             "type": "string"
           },
@@ -27494,16 +28199,87 @@
           "compiled_problem": {
             "$ref": "#/components/schemas/DesignProblem-Output"
           },
+          "compiler_actor_subject": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Actor Subject"
+          },
+          "compiler_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Completed At"
+          },
           "compiler_input_sha256": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Compiler Input Sha256",
             "type": "string"
+          },
+          "compiler_language": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z]{2,8}(?:-[a-zA-Z0-9]{1,8}){0,3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Language"
           },
           "compiler_model": {
             "maxLength": 256,
             "minLength": 1,
             "title": "Compiler Model",
             "type": "string"
+          },
+          "compiler_output_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Output Sha256"
+          },
+          "compiler_parent_revision_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compiler_turn_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compiler Turn Sha256"
           },
           "producer_kind": {
             "const": "local_simulation",
@@ -27516,8 +28292,11 @@
             "type": "string"
           },
           "schema_version": {
-            "const": "polisyos.problem_framing.case.v1",
             "default": "polisyos.problem_framing.case.v1",
+            "enum": [
+              "polisyos.problem_framing.case.v1",
+              "polisyos.problem_framing.case.v2"
+            ],
             "title": "Schema Version",
             "type": "string"
           },
@@ -30226,6 +31005,147 @@
         "title": "HumanDecisionMutationRequest",
         "type": "object"
       },
+      "HumanDecisionPA2GateInput": {
+        "additionalProperties": false,
+        "description": "Pre-action S7 source selector; it carries no caller-authored authority.",
+        "properties": {
+          "action_kind": {
+            "maxLength": 120,
+            "pattern": "^[a-z][a-z0-9_.:-]*$",
+            "title": "Action Kind",
+            "type": "string"
+          },
+          "basis_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Digest"
+          },
+          "basis_ref": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Ref"
+          },
+          "decision_request_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Digest"
+          },
+          "decision_request_ref": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Ref"
+          },
+          "exposure_session_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Session Ref"
+          },
+          "presentation_contract_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentation Contract Ref"
+          },
+          "principal_binding_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Principal Binding Ref"
+          },
+          "reviewer_separation_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Separation Ref"
+          },
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "const": "agent_action_authority",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Ref",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "run_id",
+          "source_kind",
+          "source_ref",
+          "action_kind"
+        ],
+        "title": "HumanDecisionPA2GateInput",
+        "type": "object"
+      },
       "HumanDecisionPA2ReplaySelector": {
         "additionalProperties": false,
         "description": "Verified selector arm for one S7 delegation decision.",
@@ -30311,6 +31231,801 @@
         "title": "HumanDecisionPA2ReplaySelector",
         "type": "object"
       },
+      "HumanDecisionPositionEntry": {
+        "additionalProperties": false,
+        "description": "One ordered, non-operational participant position on a framing option.",
+        "properties": {
+          "option_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Id"
+          },
+          "ordinal": {
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "position": {
+            "enum": [
+              "support",
+              "advice",
+              "objection",
+              "recusal"
+            ],
+            "title": "Position",
+            "type": "string"
+          },
+          "statement": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement"
+          },
+          "unknown_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Id"
+          }
+        },
+        "required": [
+          "ordinal",
+          "position"
+        ],
+        "title": "HumanDecisionPositionEntry",
+        "type": "object"
+      },
+      "HumanDecisionPositionMutationRequest": {
+        "additionalProperties": false,
+        "description": "Participant position fields, isolated from protected-action selection.",
+        "properties": {
+          "action_kind": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "pattern": "^[a-z][a-z0-9_.:-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Kind"
+          },
+          "basis_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Digest"
+          },
+          "basis_ref": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Ref"
+          },
+          "decision_request_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Decision Request Digest",
+            "type": "string"
+          },
+          "decision_request_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Decision Request Ref",
+            "type": "string"
+          },
+          "framing_frame_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Framing Frame Id",
+            "type": "string"
+          },
+          "framing_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "framing_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Framing Scope Ref",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "ordered_positions": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionPositionEntry"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "title": "Ordered Positions",
+            "type": "array"
+          },
+          "presentation_contract_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Presentation Contract Ref",
+            "type": "string"
+          },
+          "principal_binding_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Principal Binding Ref",
+            "type": "string"
+          },
+          "production_packet_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Packet Ref"
+          },
+          "reviewer_separation_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Reviewer Separation Ref",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "agent_action_authority",
+              "production_approval"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          }
+        },
+        "required": [
+          "source_kind",
+          "decision_request_ref",
+          "decision_request_digest",
+          "principal_binding_ref",
+          "reviewer_separation_ref",
+          "presentation_contract_ref",
+          "framing_revision_ref",
+          "framing_frame_id",
+          "framing_scope_ref",
+          "idempotency_key",
+          "ordered_positions"
+        ],
+        "title": "HumanDecisionPositionMutationRequest",
+        "type": "object"
+      },
+      "HumanDecisionPositionOptionSummary": {
+        "additionalProperties": false,
+        "description": "Evidence-bearing option status that never treats silence as consent.",
+        "properties": {
+          "current_advice_count": {
+            "minimum": 0.0,
+            "title": "Current Advice Count",
+            "type": "integer"
+          },
+          "current_objection_count": {
+            "minimum": 0.0,
+            "title": "Current Objection Count",
+            "type": "integer"
+          },
+          "current_recusal_count": {
+            "minimum": 0.0,
+            "title": "Current Recusal Count",
+            "type": "integer"
+          },
+          "current_support_count": {
+            "minimum": 0.0,
+            "title": "Current Support Count",
+            "type": "integer"
+          },
+          "operational_authority": {
+            "const": false,
+            "default": false,
+            "title": "Operational Authority",
+            "type": "boolean"
+          },
+          "option_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Option Id",
+            "type": "string"
+          },
+          "participant_denominator_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Participant Denominator Status",
+            "type": "string"
+          },
+          "stale_position_count": {
+            "minimum": 0.0,
+            "title": "Stale Position Count",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "contested",
+              "not_established"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unknown_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Unknown Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unknown_id",
+          "option_id",
+          "status",
+          "current_support_count",
+          "current_advice_count",
+          "current_objection_count",
+          "current_recusal_count",
+          "stale_position_count"
+        ],
+        "title": "HumanDecisionPositionOptionSummary",
+        "type": "object"
+      },
+      "HumanDecisionPositionProjection": {
+        "additionalProperties": false,
+        "description": "Text-redacted summary of one authenticated participant position.",
+        "properties": {
+          "actor_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Actor Ref",
+            "type": "string"
+          },
+          "actor_role": {
+            "enum": [
+              "principal",
+              "mandate_owner",
+              "legal_approver",
+              "budget_owner",
+              "data_steward",
+              "affected_person_representative",
+              "domain_expert",
+              "governance_board",
+              "policy_design_governance_reviewer",
+              "technical_reviewer"
+            ],
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "currentness": {
+            "enum": [
+              "current",
+              "expired",
+              "revalidation_required"
+            ],
+            "title": "Currentness",
+            "type": "string"
+          },
+          "framing_frame_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Framing Frame Id",
+            "type": "string"
+          },
+          "framing_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "framing_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Framing Scope Ref",
+            "type": "string"
+          },
+          "operational_authority": {
+            "const": false,
+            "default": false,
+            "title": "Operational Authority",
+            "type": "boolean"
+          },
+          "option_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Option Id"
+          },
+          "ordinal": {
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "position": {
+            "enum": [
+              "support",
+              "advice",
+              "objection",
+              "recusal"
+            ],
+            "title": "Position",
+            "type": "string"
+          },
+          "record_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Record Ref",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "text_withheld": {
+            "const": true,
+            "default": true,
+            "title": "Text Withheld",
+            "type": "boolean"
+          },
+          "unknown_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unknown Id"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_ref",
+          "actor_ref",
+          "actor_role",
+          "position",
+          "ordinal",
+          "framing_revision_ref",
+          "framing_frame_id",
+          "framing_scope_ref",
+          "recorded_at",
+          "valid_until",
+          "currentness"
+        ],
+        "title": "HumanDecisionPositionProjection",
+        "type": "object"
+      },
+      "HumanDecisionPositionReceipt": {
+        "additionalProperties": false,
+        "description": "Custody and durable-event readback returned to the position author.",
+        "properties": {
+          "custody_key_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Custody Key Id",
+            "type": "string"
+          },
+          "custody_signer_identity": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Custody Signer Identity",
+            "type": "string"
+          },
+          "durable_event_id": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Durable Event Id",
+            "type": "string"
+          },
+          "record": {
+            "$ref": "#/components/schemas/HumanDecisionPositionRecord"
+          },
+          "record_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Record Digest",
+            "type": "string"
+          },
+          "record_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Record Ref",
+            "type": "string"
+          },
+          "recorded_at": {
+            "format": "date-time",
+            "title": "Recorded At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record",
+          "record_ref",
+          "record_digest",
+          "durable_event_id",
+          "custody_signer_identity",
+          "custody_key_id",
+          "recorded_at"
+        ],
+        "title": "HumanDecisionPositionReceipt",
+        "type": "object"
+      },
+      "HumanDecisionPositionRecord": {
+        "additionalProperties": false,
+        "description": "Immutable evidence of one participant's scoped position, never action permission.",
+        "properties": {
+          "actor_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Actor Ref",
+            "type": "string"
+          },
+          "actor_role": {
+            "enum": [
+              "principal",
+              "mandate_owner",
+              "legal_approver",
+              "budget_owner",
+              "data_steward",
+              "affected_person_representative",
+              "domain_expert",
+              "governance_board",
+              "policy_design_governance_reviewer",
+              "technical_reviewer"
+            ],
+            "title": "Actor Role",
+            "type": "string"
+          },
+          "actor_subject": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Actor Subject",
+            "type": "string"
+          },
+          "authority_boundary": {
+            "$ref": "#/components/schemas/AuthorityBoundary"
+          },
+          "case_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "cell_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell Id"
+          },
+          "decision_request_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Decision Request Digest",
+            "type": "string"
+          },
+          "framing_frame_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Framing Frame Id",
+            "type": "string"
+          },
+          "framing_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "framing_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Framing Scope Ref",
+            "type": "string"
+          },
+          "gate_input": {
+            "discriminator": {
+              "mapping": {
+                "agent_action_authority": "#/components/schemas/HumanDecisionPA2GateInput",
+                "production_approval": "#/components/schemas/HumanDecisionProductionGateInput"
+              },
+              "propertyName": "source_kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionPA2GateInput"
+              },
+              {
+                "$ref": "#/components/schemas/HumanDecisionProductionGateInput"
+              }
+            ],
+            "title": "Gate Input"
+          },
+          "human_decision_request_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Human Decision Request Ref",
+            "type": "string"
+          },
+          "idempotency_key_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Idempotency Key Digest",
+            "type": "string"
+          },
+          "operational_authority": {
+            "const": false,
+            "default": false,
+            "title": "Operational Authority",
+            "type": "boolean"
+          },
+          "ordered_positions": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionPositionEntry"
+            },
+            "maxItems": 40,
+            "minItems": 1,
+            "title": "Ordered Positions",
+            "type": "array"
+          },
+          "position_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Position Id",
+            "type": "string"
+          },
+          "principal_binding_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Principal Binding Digest",
+            "type": "string"
+          },
+          "principal_binding_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Principal Binding Ref",
+            "type": "string"
+          },
+          "rule_version_ref": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Rule Version Ref",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.human_decision_position.v1",
+            "default": "policyos.runtime.human_decision_position.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "agent_action_authority",
+              "production_approval"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Source Ref",
+            "type": "string"
+          },
+          "submission_digest": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Submission Digest",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "valid_from": {
+            "format": "date-time",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "title": "Valid Until",
+            "type": "string"
+          },
+          "verifier_epoch": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Verifier Epoch",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position_id",
+          "tenant_id",
+          "run_id",
+          "case_id",
+          "source_kind",
+          "source_ref",
+          "gate_input",
+          "human_decision_request_ref",
+          "decision_request_digest",
+          "framing_revision_ref",
+          "framing_frame_id",
+          "framing_scope_ref",
+          "actor_subject",
+          "actor_ref",
+          "actor_role",
+          "principal_binding_ref",
+          "principal_binding_digest",
+          "idempotency_key_digest",
+          "submission_digest",
+          "ordered_positions",
+          "valid_from",
+          "valid_until",
+          "verifier_epoch",
+          "rule_version_ref",
+          "authority_boundary"
+        ],
+        "title": "HumanDecisionPositionRecord",
+        "type": "object"
+      },
+      "HumanDecisionPositionSetReadback": {
+        "additionalProperties": false,
+        "description": "Complete artifact-inventory readback for a framing scope, with private text withheld.",
+        "properties": {
+          "artifact_inventory_status": {
+            "enum": [
+              "complete",
+              "not_established"
+            ],
+            "title": "Artifact Inventory Status",
+            "type": "string"
+          },
+          "case_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Case Id",
+            "type": "string"
+          },
+          "cell_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell Id"
+          },
+          "framing_frame_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Framing Frame Id",
+            "type": "string"
+          },
+          "framing_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "framing_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Framing Scope Ref",
+            "type": "string"
+          },
+          "operational_authority": {
+            "const": false,
+            "default": false,
+            "title": "Operational Authority",
+            "type": "boolean"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionPositionOptionSummary"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "participant_denominator_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Participant Denominator Status",
+            "type": "string"
+          },
+          "positions": {
+            "items": {
+              "$ref": "#/components/schemas/HumanDecisionPositionProjection"
+            },
+            "title": "Positions",
+            "type": "array"
+          },
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "tenant_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "run_id",
+          "case_id",
+          "framing_revision_ref",
+          "framing_frame_id",
+          "framing_scope_ref",
+          "positions",
+          "options",
+          "artifact_inventory_status"
+        ],
+        "title": "HumanDecisionPositionSetReadback",
+        "type": "object"
+      },
       "HumanDecisionPredicateReceipt": {
         "additionalProperties": false,
         "description": "One recomputed or independently reconciled pre-action predicate.",
@@ -30381,6 +32096,158 @@
           "rule_version_ref"
         ],
         "title": "HumanDecisionPredicateReceipt",
+        "type": "object"
+      },
+      "HumanDecisionProductionGateInput": {
+        "additionalProperties": false,
+        "description": "Production selector whose positive producer is intentionally foreign.",
+        "properties": {
+          "basis_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Digest"
+          },
+          "basis_ref": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis Ref"
+          },
+          "decision_request_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Digest"
+          },
+          "decision_request_ref": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Request Ref"
+          },
+          "exposure_session_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exposure Session Ref"
+          },
+          "presentation_contract_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentation Contract Ref"
+          },
+          "principal_binding_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Principal Binding Ref"
+          },
+          "production_packet_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Production Packet Ref"
+          },
+          "reviewer_separation_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewer Separation Ref"
+          },
+          "run_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "const": "production_approval",
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "tenant_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "run_id",
+          "source_kind"
+        ],
+        "title": "HumanDecisionProductionGateInput",
         "type": "object"
       },
       "HumanDecisionProductionReplaySelector": {
@@ -34792,6 +36659,18 @@
         "additionalProperties": false,
         "description": "Candidate decision read from an activated observation and its selected world.",
         "properties": {
+          "acquisition_target_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Target Digest"
+          },
           "activation_ref": {
             "$ref": "#/components/schemas/ArtifactRef-Output"
           },
@@ -35092,6 +36971,18 @@
         "additionalProperties": false,
         "description": "Recomputed advisory request and its separately priced connector offer.",
         "properties": {
+          "acquisition_target_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acquisition Target Digest"
+          },
           "authority": {
             "const": "recommendation_only",
             "default": "recommendation_only",
@@ -45118,7 +47009,7 @@
           "constraints": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/DesignConstraint"
+              "$ref": "#/components/schemas/DesignConstraint-Input"
             },
             "maxItems": 40,
             "title": "Constraints",
@@ -45267,7 +47158,7 @@
           "constraints": {
             "default": [],
             "items": {
-              "$ref": "#/components/schemas/DesignConstraint"
+              "$ref": "#/components/schemas/DesignConstraint-Output"
             },
             "maxItems": 40,
             "title": "Constraints",
@@ -48476,6 +50367,20 @@
           "receipt"
         ],
         "title": "RegisteredSQLWithdrawalResponse",
+        "type": "object"
+      },
+      "ReissueRunRequest": {
+        "additionalProperties": false,
+        "description": "Submit one separately selected data snapshot as a reissue basis update.",
+        "properties": {
+          "data_snapshot_ref": {
+            "$ref": "#/components/schemas/DataSnapshotRef-Input"
+          }
+        },
+        "required": [
+          "data_snapshot_ref"
+        ],
+        "title": "ReissueRunRequest",
         "type": "object"
       },
       "RelatedArtifactBinding": {
@@ -51773,6 +53678,190 @@
         "title": "RunCandidateSimulationModelRevision",
         "type": "object"
       },
+      "RunCandidateSimulationN5EvidenceBoundary": {
+        "additionalProperties": false,
+        "description": "Display-only receipt and limitation facts for one resolved N5 result.",
+        "properties": {
+          "acquisition_reason_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Acquisition Reason Codes",
+            "type": "array"
+          },
+          "acquisition_status": {
+            "default": "no_requests_recorded",
+            "enum": [
+              "no_requests_recorded",
+              "reason_codes_projected",
+              "details_not_established"
+            ],
+            "title": "Acquisition Status",
+            "type": "string"
+          },
+          "authority_blockers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Authority Blockers",
+            "type": "array"
+          },
+          "observed_replication_seed_count": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Replication Seed Count"
+          },
+          "projection_authority": {
+            "const": "api_display_only",
+            "default": "api_display_only",
+            "title": "Projection Authority",
+            "type": "string"
+          },
+          "publication_authority": {
+            "const": false,
+            "default": false,
+            "title": "Publication Authority",
+            "type": "boolean"
+          },
+          "refinement_reason_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Refinement Reason Codes",
+            "type": "array"
+          },
+          "refinement_status": {
+            "default": "no_decisions_recorded",
+            "enum": [
+              "no_decisions_recorded",
+              "reason_codes_projected",
+              "details_not_established"
+            ],
+            "title": "Refinement Status",
+            "type": "string"
+          },
+          "requested_replication_count": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Replication Count"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1",
+            "default": "policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "selected_engine_kind": {
+            "minLength": 1,
+            "title": "Selected Engine Kind",
+            "type": "string"
+          },
+          "selected_method_fqn": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Method Fqn"
+          },
+          "simulation_receipt_authoritative_for": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Simulation Receipt Authoritative For",
+            "type": "array"
+          },
+          "simulation_receipt_calibration_status": {
+            "const": "content_bound_run_receipt",
+            "title": "Simulation Receipt Calibration Status",
+            "type": "string"
+          },
+          "simulation_receipt_diagnostics_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Simulation Receipt Diagnostics Hash",
+            "type": "string"
+          },
+          "simulation_receipt_may_not_use_for": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Simulation Receipt May Not Use For",
+            "type": "array"
+          },
+          "simulation_receipt_metrics_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Simulation Receipt Metrics Hash",
+            "type": "string"
+          },
+          "simulation_receipt_payload_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Simulation Receipt Payload Hash",
+            "type": "string"
+          },
+          "simulation_receipt_trajectory_count": {
+            "minimum": 1.0,
+            "title": "Simulation Receipt Trajectory Count",
+            "type": "integer"
+          },
+          "simulation_receipt_trajectory_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Simulation Receipt Trajectory Hash",
+            "type": "string"
+          },
+          "unsupported_reason_codes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsupported Reason Codes",
+            "type": "array"
+          },
+          "world_uncertainty_relation": {
+            "enum": [
+              "unchanged",
+              "changed",
+              "not_established"
+            ],
+            "title": "World Uncertainty Relation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "simulation_receipt_payload_hash",
+          "simulation_receipt_trajectory_hash",
+          "simulation_receipt_metrics_hash",
+          "simulation_receipt_diagnostics_hash",
+          "simulation_receipt_calibration_status",
+          "simulation_receipt_trajectory_count",
+          "selected_engine_kind",
+          "world_uncertainty_relation"
+        ],
+        "title": "RunCandidateSimulationN5EvidenceBoundary",
+        "type": "object"
+      },
       "RunCandidateSimulationN5Observation": {
         "additionalProperties": false,
         "description": "One typed N5 observation projected from a persisted recursive run.",
@@ -52560,6 +54649,16 @@
             "default": "not_established",
             "title": "Currentness Status",
             "type": "string"
+          },
+          "evidence_boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunCandidateSimulationN5EvidenceBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "horizon": {
             "$ref": "#/components/schemas/RunGenericCycleSimulationN5Horizon"
@@ -55098,6 +57197,157 @@
         "title": "RunFailedCandidateSimulationProjection",
         "type": "object"
       },
+      "RunFeedbackMetricCoverage": {
+        "additionalProperties": false,
+        "description": "Count monitoring metrics with enough observed rows for a verdict.",
+        "properties": {
+          "expected_metric_count": {
+            "minimum": 0.0,
+            "title": "Expected Metric Count",
+            "type": "integer"
+          },
+          "insufficient_metric_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Insufficient Metric Ids",
+            "type": "array"
+          },
+          "ratio": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratio"
+          },
+          "sufficient_observation_metric_count": {
+            "minimum": 0.0,
+            "title": "Sufficient Observation Metric Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_metric_count",
+          "sufficient_observation_metric_count"
+        ],
+        "title": "RunFeedbackMetricCoverage",
+        "type": "object"
+      },
+      "RunFeedbackReadout": {
+        "additionalProperties": false,
+        "description": "Expose available feedback status and leave unmeasured lifecycle facts unknown.",
+        "properties": {
+          "actual_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual Cost"
+          },
+          "actual_cost_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Actual Cost Status",
+            "type": "string"
+          },
+          "affected_claims_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Affected Claims Status",
+            "type": "string"
+          },
+          "affected_metric_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affected Metric Ids",
+            "type": "array"
+          },
+          "last_checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Checked At"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "metric_observation_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunFeedbackMetricCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monitoring_subscription_status": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Monitoring Subscription Status",
+            "type": "string"
+          },
+          "next_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Actions",
+            "type": "array"
+          },
+          "next_review_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Review At"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "unknown",
+              "current",
+              "stale",
+              "degraded",
+              "review_required",
+              "superseded",
+              "reissued",
+              "withdrawn",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "RunFeedbackReadout",
+        "type": "object"
+      },
       "RunFeedbackResponse": {
         "additionalProperties": false,
         "description": "Response envelope returned by the run feedback endpoint.",
@@ -55124,6 +57374,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DecisionCompareReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "compare_report_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
               },
               {
                 "type": "null"
@@ -55174,10 +57434,30 @@
               }
             ]
           },
+          "monitoring_contract_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "monitoring_report": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DecisionMonitoringReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monitoring_report_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
               },
               {
                 "type": "null"
@@ -55191,10 +57471,23 @@
             "title": "Notes",
             "type": "array"
           },
+          "readout": {
+            "$ref": "#/components/schemas/RunFeedbackReadout"
+          },
           "reissue_plan": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DecisionReissuePlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reissue_plan_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
               },
               {
                 "type": "null"
@@ -59213,6 +61506,284 @@
         "title": "RunPaperAuthorityNonReceipt",
         "type": "object"
       },
+      "RunPaperBasisBinding": {
+        "additionalProperties": false,
+        "description": "Exact Decision Packet and Claim Ledger linkage, without decision authority.",
+        "properties": {
+          "authority_purpose": {
+            "const": "decision_packet_claim_head_linkage",
+            "default": "decision_packet_claim_head_linkage",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "binding_status": {
+            "enum": [
+              "current",
+              "limited",
+              "not_established"
+            ],
+            "title": "Binding Status",
+            "type": "string"
+          },
+          "cell_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell Id"
+          },
+          "claim_bridge_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Bridge Pending"
+          },
+          "claim_currentness": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "not_established"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Currentness"
+          },
+          "claim_head_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Head Content Hash"
+          },
+          "claim_head_generation": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Head Generation"
+          },
+          "claim_head_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "claim_ledger_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Ledger Content Hash"
+          },
+          "claim_ledger_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "claim_lifecycle_limitations": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Claim Lifecycle Limitations",
+            "type": "array"
+          },
+          "claim_predicate_class": {
+            "anyOf": [
+              {
+                "const": "independently_reconciled",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Predicate Class"
+          },
+          "completed_batch_denominator_established": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Batch Denominator Established"
+          },
+          "decision_packet_content_hash": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Packet Content Hash"
+          },
+          "decision_packet_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision_validity_evaluated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Validity Evaluated At"
+          },
+          "decision_validity_review_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Validity Review Required"
+          },
+          "decision_validity_status": {
+            "default": "not_established",
+            "enum": [
+              "active",
+              "warning",
+              "stale",
+              "review_required",
+              "superseded",
+              "reissued",
+              "withdrawn",
+              "revoked",
+              "requires_human_review",
+              "not_established"
+            ],
+            "title": "Decision Validity Status",
+            "type": "string"
+          },
+          "decision_validity_superseded_by_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Validity Superseded By Ref"
+          },
+          "issues": {
+            "default": [],
+            "items": {
+              "enum": [
+                "decision_packet_absent",
+                "decision_packet_ambiguous",
+                "basis_owner_unavailable",
+                "decision_packet_content_unverified",
+                "decision_packet_not_registered",
+                "decision_validity_not_established",
+                "decision_validity_not_current",
+                "claim_head_not_established",
+                "claim_head_not_current",
+                "claim_packet_binding_mismatch",
+                "basis_scope_mismatch"
+              ],
+              "type": "string"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "may_authorize": {
+            "const": false,
+            "default": false,
+            "title": "May Authorize",
+            "type": "boolean"
+          },
+          "predicate_class": {
+            "enum": [
+              "recomputed",
+              "not_established"
+            ],
+            "title": "Predicate Class",
+            "type": "string"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.run_paper_basis_binding.v1",
+            "default": "policyos.runtime.run_paper_basis_binding.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "tenant_id": {
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding_status",
+          "predicate_class",
+          "run_id",
+          "tenant_id",
+          "cell_id"
+        ],
+        "title": "RunPaperBasisBinding",
+        "type": "object"
+      },
       "RunPaperBlocker": {
         "additionalProperties": false,
         "properties": {
@@ -59523,6 +62094,16 @@
             },
             "title": "Artifact Links",
             "type": "array"
+          },
+          "basis_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunPaperBasisBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "case_record": {
             "discriminator": {
@@ -65572,6 +68153,108 @@
           "status"
         ],
         "title": "UnresolvedEquilibriumStart",
+        "type": "object"
+      },
+      "UserSourceRefusalBinding-Input": {
+        "additionalProperties": false,
+        "description": "Bind a restrictive candidate constraint to one persisted case answer.",
+        "properties": {
+          "actor_subject": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Actor Subject",
+            "type": "string"
+          },
+          "answer_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "case_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "evidence_need_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Evidence Need Id",
+            "type": "string"
+          },
+          "frame_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "frame_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Frame Scope Ref",
+            "type": "string"
+          },
+          "unknown_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Unknown Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer_revision_ref",
+          "case_id",
+          "frame_id",
+          "frame_scope_ref",
+          "unknown_id",
+          "evidence_need_id",
+          "actor_subject"
+        ],
+        "title": "UserSourceRefusalBinding",
+        "type": "object"
+      },
+      "UserSourceRefusalBinding-Output": {
+        "additionalProperties": false,
+        "description": "Bind a restrictive candidate constraint to one persisted case answer.",
+        "properties": {
+          "actor_subject": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Actor Subject",
+            "type": "string"
+          },
+          "answer_revision_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "case_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "evidence_need_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Evidence Need Id",
+            "type": "string"
+          },
+          "frame_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "frame_scope_ref": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Frame Scope Ref",
+            "type": "string"
+          },
+          "unknown_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Unknown Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer_revision_ref",
+          "case_id",
+          "frame_id",
+          "frame_scope_ref",
+          "unknown_id",
+          "evidence_need_id",
+          "actor_subject"
+        ],
+        "title": "UserSourceRefusalBinding",
         "type": "object"
       },
       "ValidationError": {
@@ -71746,6 +74429,1041 @@
         ]
       }
     },
+    "/api/v1/artifacts/{packet_id}/drafts": {
+      "post": {
+        "operationId": "save_bureaucratic_draft_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "packet_id",
+            "required": true,
+            "schema": {
+              "title": "Packet Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BureaucraticDraftSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "A versioned operator note pending review",
+                    "value": {
+                      "actor_role": "analyst",
+                      "actor_sub": "fixture-analyst",
+                      "authored_at": "2026-02-11T12:00:00Z",
+                      "changed_fields": [
+                        {
+                          "after_sha256": "sha256:4d0718b701d0dc95674311e8b6a57885d0e26c8de33eebc07f3a4e8a6e08fbce",
+                          "before_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                          "block_id": "operator_note",
+                          "field": "text",
+                          "language": "uk"
+                        }
+                      ],
+                      "created_at": "2026-02-11T12:00:00Z",
+                      "currentness": "current",
+                      "currentness_reason": "source_profile_matches",
+                      "document": {
+                        "annexes": [],
+                        "blocks": [
+                          {
+                            "authorship": {
+                              "agent_version": null,
+                              "author": "Operator",
+                              "author_role": "analyst",
+                              "reviewed_by_human": false,
+                              "timestamp": "2026-02-11T12:00:00Z"
+                            },
+                            "children": [],
+                            "epistemic_origin": "operator_filled",
+                            "id": "operator_note",
+                            "items": [],
+                            "kind": "paragraph",
+                            "level": 1,
+                            "metadata": {},
+                            "number": null,
+                            "provenance": [],
+                            "quantity": null,
+                            "raw_source_refs": [],
+                            "text": "Перевірити припущення про кількість заяв.",
+                            "title": null
+                          }
+                        ],
+                        "epistemic_summary": {
+                          "evidence_filled": 0.54,
+                          "imported": 0.06,
+                          "model_generated": 0.22,
+                          "operator_filled": 0.18
+                        },
+                        "genre": "postanova_kmu",
+                        "id": "doc_fixture_001",
+                        "jurisdiction": "ua",
+                        "language": "uk",
+                        "metadata": {
+                          "template_version": "ua.kmu.postanova.v1"
+                        },
+                        "packet_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "packet_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "render_timestamp": "2026-02-11T12:00:00Z",
+                        "status": "draft",
+                        "template": {
+                          "genre": "postanova_kmu",
+                          "id": "ua.kmu.postanova.v1",
+                          "jurisdiction": "ua",
+                          "legal_review_status": "pending_external_review",
+                          "locale": "uk-UA",
+                          "version": "1.0.0"
+                        },
+                        "temporal_scope": {
+                          "branch": "main",
+                          "scenario_id": null,
+                          "snapshot_id": null,
+                          "tx_at": "2026-02-11T12:01:00Z",
+                          "valid_at": "2026-02-11T12:00:00Z"
+                        },
+                        "title": "Draft policy artifact",
+                        "trust_view": true,
+                        "watermark": "Generated by PolicyOS / Draft / Not an official state document"
+                      },
+                      "draft_ref": {
+                        "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "kind": "runtime.bureaucratic_draft",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "draft_version": 1,
+                      "editable_paths": [],
+                      "meta": {
+                        "generated_at": "2026-02-11T12:00:00Z",
+                        "request_id": "req_0123456789abcdef",
+                        "source_kinds": []
+                      },
+                      "parent_draft_ref": null,
+                      "recheck_status": "selected_source_rechecked",
+                      "rule_version_ref": null,
+                      "rule_version_status": "not_established",
+                      "schema_version": "bureaucratic-draft.v1",
+                      "source_packet_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "source_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "scientist.decision_packet",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "template_ref": {
+                        "genre": "postanova_kmu",
+                        "id": "ua.kmu.postanova.v1",
+                        "jurisdiction": "ua",
+                        "legal_review_status": "pending_external_review",
+                        "locale": "uk-UA",
+                        "version": "1.0.0"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/BureaucraticDraftVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Save Bureaucratic Draft Version",
+        "tags": [
+          "runtime-artifacts"
+        ],
+        "x-polisyos-action-permission": "artifacts.render",
+        "x-polisyos-resource-binding": {
+          "path_parameter": "packet_id",
+          "resource_kind": "runtime.artifact_bureaucratic_draft",
+          "source": "owned_existing_path"
+        }
+      }
+    },
+    "/api/v1/artifacts/{packet_id}/drafts/{draft_id}": {
+      "get": {
+        "operationId": "read_bureaucratic_draft_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "packet_id",
+            "required": true,
+            "schema": {
+              "title": "Packet Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "title": "Draft Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "maxLength": 71,
+              "minLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "A versioned operator note pending review",
+                    "value": {
+                      "actor_role": "analyst",
+                      "actor_sub": "fixture-analyst",
+                      "authored_at": "2026-02-11T12:00:00Z",
+                      "changed_fields": [
+                        {
+                          "after_sha256": "sha256:4d0718b701d0dc95674311e8b6a57885d0e26c8de33eebc07f3a4e8a6e08fbce",
+                          "before_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                          "block_id": "operator_note",
+                          "field": "text",
+                          "language": "uk"
+                        }
+                      ],
+                      "created_at": "2026-02-11T12:00:00Z",
+                      "currentness": "current",
+                      "currentness_reason": "source_profile_matches",
+                      "document": {
+                        "annexes": [],
+                        "blocks": [
+                          {
+                            "authorship": {
+                              "agent_version": null,
+                              "author": "Operator",
+                              "author_role": "analyst",
+                              "reviewed_by_human": false,
+                              "timestamp": "2026-02-11T12:00:00Z"
+                            },
+                            "children": [],
+                            "epistemic_origin": "operator_filled",
+                            "id": "operator_note",
+                            "items": [],
+                            "kind": "paragraph",
+                            "level": 1,
+                            "metadata": {},
+                            "number": null,
+                            "provenance": [],
+                            "quantity": null,
+                            "raw_source_refs": [],
+                            "text": "Перевірити припущення про кількість заяв.",
+                            "title": null
+                          }
+                        ],
+                        "epistemic_summary": {
+                          "evidence_filled": 0.54,
+                          "imported": 0.06,
+                          "model_generated": 0.22,
+                          "operator_filled": 0.18
+                        },
+                        "genre": "postanova_kmu",
+                        "id": "doc_fixture_001",
+                        "jurisdiction": "ua",
+                        "language": "uk",
+                        "metadata": {
+                          "template_version": "ua.kmu.postanova.v1"
+                        },
+                        "packet_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "packet_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "render_timestamp": "2026-02-11T12:00:00Z",
+                        "status": "draft",
+                        "template": {
+                          "genre": "postanova_kmu",
+                          "id": "ua.kmu.postanova.v1",
+                          "jurisdiction": "ua",
+                          "legal_review_status": "pending_external_review",
+                          "locale": "uk-UA",
+                          "version": "1.0.0"
+                        },
+                        "temporal_scope": {
+                          "branch": "main",
+                          "scenario_id": null,
+                          "snapshot_id": null,
+                          "tx_at": "2026-02-11T12:01:00Z",
+                          "valid_at": "2026-02-11T12:00:00Z"
+                        },
+                        "title": "Draft policy artifact",
+                        "trust_view": true,
+                        "watermark": "Generated by PolicyOS / Draft / Not an official state document"
+                      },
+                      "draft_ref": {
+                        "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "kind": "runtime.bureaucratic_draft",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "draft_version": 1,
+                      "editable_paths": [],
+                      "meta": {
+                        "generated_at": "2026-02-11T12:00:00Z",
+                        "request_id": "req_0123456789abcdef",
+                        "source_kinds": []
+                      },
+                      "parent_draft_ref": null,
+                      "recheck_status": "selected_source_rechecked",
+                      "rule_version_ref": null,
+                      "rule_version_status": "not_established",
+                      "schema_version": "bureaucratic-draft.v1",
+                      "source_packet_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "source_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "scientist.decision_packet",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "template_ref": {
+                        "genre": "postanova_kmu",
+                        "id": "ua.kmu.postanova.v1",
+                        "jurisdiction": "ua",
+                        "legal_review_status": "pending_external_review",
+                        "locale": "uk-UA",
+                        "version": "1.0.0"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/BureaucraticDraftVersionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read Bureaucratic Draft Version",
+        "tags": [
+          "runtime-artifacts"
+        ],
+        "x-polisyos-action-permission": "artifacts.render",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "path_parameter": "packet_id",
+          "resource_kind": "runtime.artifact_bureaucratic_draft",
+          "source": "owned_existing_path"
+        }
+      }
+    },
+    "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export": {
+      "get": {
+        "operationId": "export_bureaucratic_draft_version",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "packet_id",
+            "required": true,
+            "schema": {
+              "title": "Packet Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "draft_id",
+            "required": true,
+            "schema": {
+              "title": "Draft Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "maxLength": 71,
+              "minLength": 71,
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "html",
+              "enum": [
+                "html",
+                "docx"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Review copy of the selected draft",
+                    "value": {
+                      "byte_size": 182,
+                      "changed_fields": [
+                        {
+                          "after_sha256": "sha256:4d0718b701d0dc95674311e8b6a57885d0e26c8de33eebc07f3a4e8a6e08fbce",
+                          "before_sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                          "block_id": "operator_note",
+                          "field": "text",
+                          "language": "uk"
+                        }
+                      ],
+                      "content": "<article lang=\"uk\"><p>Generated by PolicyOS / Draft / Not an official state document</p><p>Перевірити припущення про кількість заяв.</p></article>",
+                      "content_base64": null,
+                      "content_sha256": "sha256:5eb446fde8817eda4ddd053870bc77732cdf07c3cbf4a419b837804d2a8aeccd",
+                      "content_type": "text/html; charset=utf-8",
+                      "currentness": "current",
+                      "draft_ref": {
+                        "artifact_id": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                        "kind": "runtime.bureaucratic_draft",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "draft_version": 1,
+                      "filename": "review-v1.html",
+                      "format": "html",
+                      "meta": {
+                        "generated_at": "2026-02-11T12:00:00Z",
+                        "request_id": "req_0123456789abcdef",
+                        "source_kinds": []
+                      },
+                      "recheck_status": "selected_source_rechecked",
+                      "rule_version_ref": null,
+                      "rule_version_status": "not_established",
+                      "schema_version": "bureaucratic-draft.v1",
+                      "source_packet_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "source_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "scientist.decision_packet",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "template_ref": {
+                        "genre": "postanova_kmu",
+                        "id": "ua.kmu.postanova.v1",
+                        "jurisdiction": "ua",
+                        "legal_review_status": "pending_external_review",
+                        "locale": "uk-UA",
+                        "version": "1.0.0"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/BureaucraticDraftExportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Export Bureaucratic Draft Version",
+        "tags": [
+          "runtime-artifacts"
+        ],
+        "x-polisyos-action-permission": "artifacts.render",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "path_parameter": "packet_id",
+          "resource_kind": "runtime.artifact_bureaucratic_draft",
+          "source": "owned_existing_path"
+        }
+      }
+    },
     "/api/v1/artifacts/{packet_id}/export": {
       "get": {
         "operationId": "export_bureaucratic_artifact",
@@ -71817,6 +75535,21 @@
                 }
               ],
               "title": "Template Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "language",
+            "required": false,
+            "schema": {
+              "default": "uk",
+              "enum": [
+                "en",
+                "uk",
+                "uk-UA"
+              ],
+              "title": "Language",
+              "type": "string"
             }
           },
           {
@@ -88120,7 +91853,7 @@
     },
     "/api/v1/control/runs/nl/framing/{revision_id}": {
       "get": {
-        "description": "Read an exact selected CAS view within the current principal's tenant and cell.",
+        "description": "Read a shared draft or the author's exact managed conversation revision.",
         "operationId": "get_nl_problem_framing",
         "parameters": [
           {
@@ -89684,6 +93417,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReissueRunRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
@@ -116968,6 +120718,676 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/human-decision-positions": {
+      "get": {
+        "description": "Read every verified position summary while withholding participant text.",
+        "operationId": "get_run_human_decision_positions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "framing_revision_id",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Framing Revision Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "framing_frame_id",
+            "required": true,
+            "schema": {
+              "maxLength": 120,
+              "minLength": 1,
+              "title": "Framing Frame Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "framing_scope_ref",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Framing Scope Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Recorded advice with an unknown participant denominator",
+                    "value": {
+                      "artifact_inventory_status": "complete",
+                      "case_id": "case-framing-sample",
+                      "cell_id": "fixture-cell",
+                      "framing_frame_id": "waiting_time",
+                      "framing_revision_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "runtime.quality.problem_framing_revision",
+                        "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                        "media_type": "application/json"
+                      },
+                      "framing_scope_ref": "sha256:257dc91b8ea8102fe56252768a268c6b515da40c5144ba3f6cdf17d767bf09ea",
+                      "operational_authority": false,
+                      "options": [],
+                      "participant_denominator_status": "not_established",
+                      "positions": [
+                        {
+                          "actor_ref": "actor://fixture-analyst",
+                          "actor_role": "domain_expert",
+                          "currentness": "current",
+                          "framing_frame_id": "waiting_time",
+                          "framing_revision_ref": {
+                            "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "kind": "runtime.quality.problem_framing_revision",
+                            "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                            "media_type": "application/json"
+                          },
+                          "framing_scope_ref": "sha256:257dc91b8ea8102fe56252768a268c6b515da40c5144ba3f6cdf17d767bf09ea",
+                          "operational_authority": false,
+                          "option_id": null,
+                          "ordinal": 1,
+                          "position": "advice",
+                          "record_ref": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                          "recorded_at": "2026-02-11T12:00:00Z",
+                          "text_withheld": true,
+                          "unknown_id": null,
+                          "valid_until": "2026-02-12T12:00:00Z"
+                        }
+                      ],
+                      "run_id": "R_core_api_001",
+                      "tenant_id": "fixture-tenant"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HumanDecisionPositionSetReadback"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Get Run Human Decision Positions",
+        "tags": [
+          "human-decisions"
+        ],
+        "x-polisyos-action-permission": "runs.review",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "path_parameter": "run_id",
+          "query_selector_parameters": [
+            "case_id",
+            "framing_revision_id",
+            "manifest_profile_sha256",
+            "framing_frame_id",
+            "framing_scope_ref"
+          ],
+          "resource_kind": "runtime.run.human_decision_positions",
+          "source": "owned_existing_path"
+        }
+      },
+      "post": {
+        "description": "Record a participant position without selecting a protected action.",
+        "operationId": "create_run_human_decision_position",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-PolicyOS-Human-Decision-Exposure",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "X-Policyos-Human-Decision-Exposure",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HumanDecisionPositionMutationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Custody of advice without permission to act",
+                    "value": {
+                      "custody_key_id": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                      "custody_signer_identity": "fixture-custodian",
+                      "durable_event_id": "position-event-sample",
+                      "record": {
+                        "actor_ref": "actor://fixture-analyst",
+                        "actor_role": "domain_expert",
+                        "actor_subject": "fixture-analyst",
+                        "authority_boundary": {
+                          "authoritative_for": [
+                            "participant_position"
+                          ],
+                          "boundary_id": null,
+                          "decision_grade": null,
+                          "evidence_basis": null,
+                          "evidence_kind": null,
+                          "known_limits": [],
+                          "may_not_use_for": [
+                            "human_decision_act",
+                            "protected_action_permission",
+                            "monitoring_consent",
+                            "publication_authority"
+                          ],
+                          "posture": "governed",
+                          "rule_version_refs": [
+                            "policyos.runtime.human-decision.openapi.v1"
+                          ],
+                          "source_authority": "human_governance"
+                        },
+                        "case_id": "case-framing-sample",
+                        "cell_id": "fixture-cell",
+                        "decision_request_digest": "sha256:bdedb5a6471e6a1b3bd16ef5065570d33157d96788e0ebc2ca17a569f03921b8",
+                        "framing_frame_id": "waiting_time",
+                        "framing_revision_ref": {
+                          "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "kind": "runtime.quality.problem_framing_revision",
+                          "manifest_profile_sha256": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                          "media_type": "application/json"
+                        },
+                        "framing_scope_ref": "sha256:257dc91b8ea8102fe56252768a268c6b515da40c5144ba3f6cdf17d767bf09ea",
+                        "gate_input": {
+                          "action_kind": "review",
+                          "basis_digest": null,
+                          "basis_ref": null,
+                          "decision_request_digest": "sha256:bdedb5a6471e6a1b3bd16ef5065570d33157d96788e0ebc2ca17a569f03921b8",
+                          "decision_request_ref": "runtime://human-decisions/requests/openapi-sample",
+                          "exposure_session_ref": null,
+                          "presentation_contract_ref": null,
+                          "principal_binding_ref": "sha256:e823430756f9bab004490a705c8baa7b2e0f441d82d5703239b2cfff3bf264e4",
+                          "reviewer_separation_ref": null,
+                          "run_id": "R_core_api_001",
+                          "source_kind": "agent_action_authority",
+                          "source_ref": "sha256:79b64d4f43928e6cd7f7ad678c195d07fc61be69d672e768c82958761c869e1d",
+                          "tenant_id": "fixture-tenant"
+                        },
+                        "human_decision_request_ref": "runtime://human-decisions/requests/openapi-sample",
+                        "idempotency_key_digest": "sha256:08622409c86efbeb945e4bdbdea7585e8eaff6e380c450273bc5b41bcf3f0073",
+                        "operational_authority": false,
+                        "ordered_positions": [
+                          {
+                            "option_id": null,
+                            "ordinal": 1,
+                            "position": "advice",
+                            "statement": "Check the denominator before comparing waiting times.",
+                            "unknown_id": null
+                          }
+                        ],
+                        "position_id": "position-sample",
+                        "principal_binding_digest": "sha256:e823430756f9bab004490a705c8baa7b2e0f441d82d5703239b2cfff3bf264e4",
+                        "principal_binding_ref": "sha256:e823430756f9bab004490a705c8baa7b2e0f441d82d5703239b2cfff3bf264e4",
+                        "rule_version_ref": "policyos.runtime.human-decision.openapi.v1",
+                        "run_id": "R_core_api_001",
+                        "schema_version": "policyos.runtime.human_decision_position.v1",
+                        "source_kind": "agent_action_authority",
+                        "source_ref": "sha256:79b64d4f43928e6cd7f7ad678c195d07fc61be69d672e768c82958761c869e1d",
+                        "submission_digest": "sha256:0713f136ea316c8f3e274d55012e3bf10d05b5263837187a39593ff0d8838dfa",
+                        "tenant_id": "fixture-tenant",
+                        "valid_from": "2026-02-11T12:00:00Z",
+                        "valid_until": "2026-02-12T12:00:00Z",
+                        "verifier_epoch": "example-epoch"
+                      },
+                      "record_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                      "record_ref": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                      "recorded_at": "2026-02-11T12:00:00Z"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/HumanDecisionPositionReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/runs/{run_id}/human-decision-positions",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Create Run Human Decision Position",
+        "tags": [
+          "human-decisions"
+        ],
+        "x-polisyos-action-permission": "runs.human_decisions.create",
+        "x-polisyos-resource-binding": {
+          "path_parameter": "run_id",
+          "resource_kind": "runtime.run.human_decision",
+          "source": "owned_existing_path"
+        },
+        "x-polisyos-step-up-class": "human_decision"
+      }
+    },
     "/api/v1/runs/{run_id}/human-decisions": {
       "get": {
         "operationId": "get_run_human_decision_record",
@@ -123771,6 +128191,17 @@
                 "governed_public_record_candidate"
               ],
               "title": "Publication Class",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 16,
+              "title": "Idempotency-Key",
               "type": "string"
             }
           }

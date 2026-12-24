@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, FileCheck2, Printer } from "lucide-react";
 
 import {
@@ -29,6 +29,7 @@ import { decodeBureaucraticDocx } from "./export/export-docx";
 import { exportBureaucraticHtml } from "./export/export-html";
 import { printBureaucraticHtml } from "./export/export-pdf";
 import { checkBureaucraticExportParity } from "./export/parity-check";
+import { BureaucraticDraftEditor } from "./BureaucraticDraftEditor";
 import { AnalitichnaZapyskaRenderer } from "./renderers/AnalitichnaZapyskaRenderer";
 import { ExpertVysnovokRenderer } from "./renderers/ExpertVysnovokRenderer";
 import { PostanovaKMURenderer } from "./renderers/PostanovaKMURenderer";
@@ -46,17 +47,43 @@ export function BureaucraticArtifactView({
   const sourceArtifactId =
     typeof renderSource === "string" ? renderSource : renderSource.artifact_id;
   const [genre, setGenre] = useState<BureaucraticGenre>("postanova_kmu");
+  const [language, setLanguage] = useState<"en" | "uk">("uk");
   const [trustView, setTrustView] = useState(false);
+  const [selectedDraftDocument, setSelectedDraftDocument] = useState<{
+    key: string;
+    document: BureaucraticDocumentAST;
+  } | null>(null);
   const { t } = useOptionalI18n();
   const readScope = useArtifactReadScope();
   const temporal = useMaybeTemporalCursor();
   const query = useBureaucraticRender(renderSource, {
     genre,
     jurisdiction: "ua",
+    language,
     temporalScope: temporal?.effectiveScope ?? null,
     trustView,
   });
-  const document = query.data?.document as BureaucraticDocumentAST | undefined;
+  const renderedDocument = query.data?.document as
+    | BureaucraticDocumentAST
+    | undefined;
+  const editorKey = JSON.stringify([
+    typeof renderSource === "string"
+      ? [renderSource, null, null, null]
+      : [
+          renderSource.artifact_id,
+          renderSource.kind ?? null,
+          renderSource.media_type ?? null,
+          renderSource.manifest_profile_sha256 ?? null,
+        ],
+    genre,
+    language,
+    temporal?.effectiveScope ?? null,
+    trustView,
+  ]);
+  const document =
+    selectedDraftDocument?.key === editorKey
+      ? selectedDraftDocument.document
+      : renderedDocument;
   const printTargetId = `bureaucratic-document-${sourceArtifactId.replace(/[^a-z0-9_-]+/gi, "-")}`;
   const htmlSource = useMemo(
     () => (document ? exportBureaucraticHtml(document) : ""),
@@ -83,13 +110,21 @@ export function BureaucraticArtifactView({
           request: {
             genre,
             jurisdiction: "ua",
-            templateVersion: document.template.id,
+            templateVersion: document.template.version,
+            language,
             temporalScope: fromApiTemporalScope(document.temporal_scope),
             trustView,
           },
           reader: readScope,
         }
       : null;
+  const onDraftDocumentChange = useCallback(
+    (nextDocument: BureaucraticDocumentAST | null) =>
+      setSelectedDraftDocument(
+        nextDocument ? { key: editorKey, document: nextDocument } : null,
+      ),
+    [editorKey],
+  );
 
   return (
     <section className="border-line bg-panel space-y-4 rounded-xl border p-4">
@@ -152,6 +187,22 @@ export function BureaucraticArtifactView({
           >
             <RendererForGenre document={document} />
           </div>
+          {query.data ? (
+            <BureaucraticDraftEditor
+              sourceRef={artifactRef}
+              rendered={query.data}
+              request={{
+                genre,
+                jurisdiction: "ua",
+                templateVersion: renderedDocument?.template.version,
+                language,
+                temporalScope: temporal?.effectiveScope ?? null,
+                trustView,
+              }}
+              onLanguageChange={setLanguage}
+              onDraftDocumentChange={onDraftDocumentChange}
+            />
+          ) : null}
         </>
       ) : null}
     </section>

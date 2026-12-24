@@ -101,6 +101,16 @@
     word-break: break-all;
   }
 
+  .atlas-deck-slide {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .atlas-deck-slide:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
   a[href^="/public/decisions/"]::after {
     content: none;
   }

@@ -7,6 +7,11 @@ const { useBureaucraticRenderMock } = vi.hoisted(() => ({
 vi.mock("@/api/hooks/useBureaucraticRender", () => ({
   useBureaucraticRender: (...args: unknown[]) =>
     useBureaucraticRenderMock(...args),
+  useBureaucraticDraftVersion: () => ({
+    data: undefined,
+    isError: false,
+    isLoading: false,
+  }),
 }));
 
 vi.mock("@/shared/ui/temporal/TemporalRuntimeBridge", () => ({

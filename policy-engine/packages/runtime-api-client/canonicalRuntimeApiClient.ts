@@ -299,8 +299,26 @@ export type BureaucraticBlock =
 export type BureaucraticDocument =
   RuntimeApiComponents["schemas"]["BureaucraticDocument"];
 
+export type BureaucraticDraftChange =
+  RuntimeApiComponents["schemas"]["BureaucraticDraftChange"];
+
+export type BureaucraticDraftEdit =
+  RuntimeApiComponents["schemas"]["BureaucraticDraftEdit"];
+
+export type BureaucraticDraftExportResponse =
+  RuntimeApiComponents["schemas"]["BureaucraticDraftExportResponse"];
+
+export type BureaucraticDraftSaveRequest =
+  RuntimeApiComponents["schemas"]["BureaucraticDraftSaveRequest"];
+
+export type BureaucraticDraftVersionResponse =
+  RuntimeApiComponents["schemas"]["BureaucraticDraftVersionResponse"];
+
 export type BureaucraticEditableDocx =
   RuntimeApiComponents["schemas"]["BureaucraticEditableDocx"];
+
+export type BureaucraticEditablePath =
+  RuntimeApiComponents["schemas"]["BureaucraticEditablePath"];
 
 export type BureaucraticEpistemicSummary =
   RuntimeApiComponents["schemas"]["BureaucraticEpistemicSummary"];
@@ -867,8 +885,11 @@ export type DepthNDomainRunProjection =
 export type DerivedArtifact =
   RuntimeApiComponents["schemas"]["DerivedArtifact"];
 
-export type DesignConstraint =
-  RuntimeApiComponents["schemas"]["DesignConstraint"];
+export type DesignConstraintInput =
+  RuntimeApiComponents["schemas"]["DesignConstraint-Input"];
+
+export type DesignConstraintOutput =
+  RuntimeApiComponents["schemas"]["DesignConstraint-Output"];
 
 export type DesignObjective =
   RuntimeApiComponents["schemas"]["DesignObjective"];
@@ -1291,11 +1312,38 @@ export type HumanDecisionMandateSurface =
 export type HumanDecisionMutationRequest =
   RuntimeApiComponents["schemas"]["HumanDecisionMutationRequest"];
 
+export type HumanDecisionPA2GateInput =
+  RuntimeApiComponents["schemas"]["HumanDecisionPA2GateInput"];
+
 export type HumanDecisionPA2ReplaySelector =
   RuntimeApiComponents["schemas"]["HumanDecisionPA2ReplaySelector"];
 
+export type HumanDecisionPositionEntry =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionEntry"];
+
+export type HumanDecisionPositionMutationRequest =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionMutationRequest"];
+
+export type HumanDecisionPositionOptionSummary =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionOptionSummary"];
+
+export type HumanDecisionPositionProjection =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionProjection"];
+
+export type HumanDecisionPositionReceipt =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionReceipt"];
+
+export type HumanDecisionPositionRecord =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionRecord"];
+
+export type HumanDecisionPositionSetReadback =
+  RuntimeApiComponents["schemas"]["HumanDecisionPositionSetReadback"];
+
 export type HumanDecisionPredicateReceipt =
   RuntimeApiComponents["schemas"]["HumanDecisionPredicateReceipt"];
+
+export type HumanDecisionProductionGateInput =
+  RuntimeApiComponents["schemas"]["HumanDecisionProductionGateInput"];
 
 export type HumanDecisionProductionReplaySelector =
   RuntimeApiComponents["schemas"]["HumanDecisionProductionReplaySelector"];
@@ -2023,6 +2071,9 @@ export type RegisteredSQLWithdrawalRequest =
 export type RegisteredSQLWithdrawalResponse =
   RuntimeApiComponents["schemas"]["RegisteredSQLWithdrawalResponse"];
 
+export type ReissueRunRequest =
+  RuntimeApiComponents["schemas"]["ReissueRunRequest"];
+
 export type RelatedArtifactBinding =
   RuntimeApiComponents["schemas"]["RelatedArtifactBinding"];
 
@@ -2100,6 +2151,9 @@ export type RunCandidateSimulationFirstAcquiredEvaluation =
 export type RunCandidateSimulationModelRevision =
   RuntimeApiComponents["schemas"]["RunCandidateSimulationModelRevision"];
 
+export type RunCandidateSimulationN5EvidenceBoundary =
+  RuntimeApiComponents["schemas"]["RunCandidateSimulationN5EvidenceBoundary"];
+
 export type RunCandidateSimulationN5Observation =
   RuntimeApiComponents["schemas"]["RunCandidateSimulationN5Observation"];
 
@@ -2168,6 +2222,12 @@ export type RunEvidencePromotionView =
 
 export type RunFailedCandidateSimulationProjection =
   RuntimeApiComponents["schemas"]["RunFailedCandidateSimulationProjection"];
+
+export type RunFeedbackMetricCoverage =
+  RuntimeApiComponents["schemas"]["RunFeedbackMetricCoverage"];
+
+export type RunFeedbackReadout =
+  RuntimeApiComponents["schemas"]["RunFeedbackReadout"];
 
 export type RunFeedbackResponse =
   RuntimeApiComponents["schemas"]["RunFeedbackResponse"];
@@ -2275,6 +2335,9 @@ export type RunPaperArtifactLink =
 
 export type RunPaperAuthorityNonReceipt =
   RuntimeApiComponents["schemas"]["RunPaperAuthorityNonReceipt"];
+
+export type RunPaperBasisBinding =
+  RuntimeApiComponents["schemas"]["RunPaperBasisBinding"];
 
 export type RunPaperBlocker =
   RuntimeApiComponents["schemas"]["RunPaperBlocker"];
@@ -2568,6 +2631,12 @@ export type UnitRefInput = RuntimeApiComponents["schemas"]["UnitRef-Input"];
 
 export type UnresolvedEquilibriumStart =
   RuntimeApiComponents["schemas"]["UnresolvedEquilibriumStart"];
+
+export type UserSourceRefusalBindingInput =
+  RuntimeApiComponents["schemas"]["UserSourceRefusalBinding-Input"];
+
+export type UserSourceRefusalBindingOutput =
+  RuntimeApiComponents["schemas"]["UserSourceRefusalBinding-Output"];
 
 export type ValidationError =
   RuntimeApiComponents["schemas"]["ValidationError"];
@@ -2999,6 +3068,52 @@ export class RuntimeApiClient {
     );
   }
 
+  async readBureaucraticDraftVersion(params: {
+    packet_id: string;
+    draft_id: string;
+    manifest_profile_sha256: string;
+  }): Promise<BureaucraticDraftVersionResponse> {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/drafts/${encodeURIComponent(String(this.readWireParam(params, "draft_id", true)))}`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+    });
+    return this.request<BureaucraticDraftVersionResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async exportBureaucraticDraftVersion(params: {
+    packet_id: string;
+    draft_id: string;
+    manifest_profile_sha256: string;
+    format?: "html" | "docx";
+  }): Promise<BureaucraticDraftExportResponse> {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/drafts/${encodeURIComponent(String(this.readWireParam(params, "draft_id", true)))}/export`;
+    const query = this.buildQuery({
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+      ["format"]: this.readWireParam(params, "format"),
+    });
+    return this.request<BureaucraticDraftExportResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
   async exportBureaucraticArtifact(params: {
     packet_id: string;
     format?: "html" | "pdf" | "docx";
@@ -3009,6 +3124,7 @@ export class RuntimeApiClient {
       | "analitichna_zapyska";
     jurisdiction?: string;
     template_version?: string | null;
+    language?: "en" | "uk" | "uk-UA";
     manifest_profile_sha256?: string | null;
     trust_view?: boolean;
     valid_at?: string | null;
@@ -3021,6 +3137,7 @@ export class RuntimeApiClient {
       ["genre"]: this.readWireParam(params, "genre"),
       ["jurisdiction"]: this.readWireParam(params, "jurisdiction"),
       ["template_version"]: this.readWireParam(params, "template_version"),
+      ["language"]: this.readWireParam(params, "language"),
       ["manifest_profile_sha256"]: this.readWireParam(
         params,
         "manifest_profile_sha256",
@@ -4827,6 +4944,47 @@ export class RuntimeApiClient {
       ["action_kind"]: this.readWireParam(params, "action_kind"),
     });
     return this.request<HumanDecisionGateResponse>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async getRunHumanDecisionPositions(params: {
+    run_id: string;
+    case_id: string;
+    framing_revision_id: string;
+    manifest_profile_sha256: string;
+    framing_frame_id: string;
+    framing_scope_ref: string;
+  }): Promise<HumanDecisionPositionSetReadback> {
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decision-positions`;
+    const query = this.buildQuery({
+      ["case_id"]: this.readWireParam(params, "case_id", true),
+      ["framing_revision_id"]: this.readWireParam(
+        params,
+        "framing_revision_id",
+        true,
+      ),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
+      ["framing_frame_id"]: this.readWireParam(
+        params,
+        "framing_frame_id",
+        true,
+      ),
+      ["framing_scope_ref"]: this.readWireParam(
+        params,
+        "framing_scope_ref",
+        true,
+      ),
+    });
+    return this.request<HumanDecisionPositionSetReadback>(
       "GET",
       path,
       query,

@@ -7,13 +7,16 @@ import csv
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
 from threading import Event
+from urllib.parse import urlencode
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from polisyos.core.artifacts import (
     ProducerInfo,
@@ -33,10 +36,30 @@ from polisyos.core.contracts.runtime import (
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
+from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.resource_binding import (
+    BindingAuthority,
+    authorization_resource_digest_inputs,
+)
 from polisyos.runtime.http.services.bureaucratic_docx import render_editable_policy_draft_docx
+from polisyos.runtime.http.services.organization_appointments import (
+    OrganizationAppointment,
+    OrganizationAppointmentBook,
+    OrganizationMandateAction,
+    SignedOrganizationAppointment,
+)
+from polisyos.runtime.http.services.organization_authority import OrganizationPrincipal
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
+from tests._helpers.organization_mandates import mandate_trust, with_delegation
 from tests._helpers.runtime_http import _with_fixture_authority_surface_packet
-from tests.integration.runtime.http.test_policy_bundle_views import _TENANT, editions  # noqa: F401
+from tests.integration.runtime.http.test_policy_bundle_views import (
+    _AUDIENCE,
+    _ISSUER,
+    _TENANT,
+)  # noqa: F401
+from tests.integration.runtime.http.test_policy_bundle_views import (
+    editions as editions,
+)
 
 _WORD = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
@@ -44,6 +67,139 @@ _SOURCE_BASE = "http://127.0.0.1:4197/evidence"
 _CAVEAT = "Охоплено 20 із 100 заявників. Сільські громади поза охопленням."
 _EXACT_QUOTATION = "Реєстр містить двадцять охоплених заявників."
 _SCOPE = {"valid_at": "2026-12-03T12:00:00Z", "tx_at": "2026-12-03T12:05:00Z"}
+
+
+def _json_bytes(payload: object) -> bytes:
+    """Serialize exact request bytes used by the appointment digest and HTTP client."""
+    return json.dumps(
+        payload,
+        ensure_ascii=True,
+        allow_nan=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+
+
+def _exact_render_action(
+    packet_ref, *, body: bytes, query: bytes = b""
+) -> OrganizationMandateAction:
+    """Build the exact route-bound render action from the request bytes and artifact ID."""
+
+    def digest(value: bytes) -> str:
+        return "sha256:" + hashlib.sha256(value).hexdigest()
+
+    resource_kind = "runtime.artifact.bureaucratic_render"
+    authority = BindingAuthority.OWNERSHIP_VERIFIED
+    payload = authorization_resource_digest_inputs(
+        permission=RuntimePermission.ARTIFACTS_RENDER.value,
+        resource_kind=resource_kind,
+        authority=authority.value,
+        tenant_id=_TENANT,
+        body_sha256=digest(body),
+        query_sha256=digest(query),
+        selectors=(("artifact_id", json.dumps(str(packet_ref.artifact_id))),),
+        resolved_context=None,
+    )
+    resource_digest = digest(_json_bytes(payload))
+    return OrganizationMandateAction(
+        permission=RuntimePermission.ARTIFACTS_RENDER,
+        effect="allow",
+        resource_kind=f"{resource_kind}.{authority.value}",
+        resource_id=f"urn:polisyos:runtime-authorization-resource:v1:{resource_digest}",
+    )
+
+
+class _SignedRenderAppointments:
+    """Issue independent, exact-resource mandates for one local integration app."""
+
+    def __init__(
+        self,
+        directory,
+        *,
+        cell_id: str,
+        actions: tuple[OrganizationMandateAction, ...],
+    ) -> None:
+        self.directory = directory
+        self.cell_id = cell_id
+        self.actions = actions
+        self.institutional_issuer = "local-bureaucratic-office"
+        self.independent_verifier = "independent-local-bureaucratic-clerk"
+        self.issuer_key = Ed25519PrivateKey.generate()
+        self.verifier_key = Ed25519PrivateKey.generate()
+        self.trust = mandate_trust(
+            tenant_id=_TENANT,
+            cell_id=self.cell_id,
+            institutional_issuer=self.institutional_issuer,
+            issuer_key=self.issuer_key.public_key().public_bytes_raw().hex(),
+            independent_verifier=self.independent_verifier,
+            verifier_key=self.verifier_key.public_key().public_bytes_raw().hex(),
+            actions=self.actions,
+        )
+        self.book = OrganizationAppointmentBook(self.directory, (self.trust,))
+        self.directory.appointments = self.book
+
+    def extend(self, actions: tuple[OrganizationMandateAction, ...]) -> None:
+        """Install a same-key trust superset before issuing new exact actions."""
+        self.actions = (*self.actions, *actions)
+        self.trust = mandate_trust(
+            tenant_id=_TENANT,
+            cell_id=self.cell_id,
+            institutional_issuer=self.institutional_issuer,
+            issuer_key=self.issuer_key.public_key().public_bytes_raw().hex(),
+            independent_verifier=self.independent_verifier,
+            verifier_key=self.verifier_key.public_key().public_bytes_raw().hex(),
+            actions=self.actions,
+        )
+        self.book = OrganizationAppointmentBook(self.directory, (self.trust,))
+        self.directory.appointments = self.book
+
+    def issue(self, subject: str, action: OrganizationMandateAction) -> None:
+        """Persist one independently verified exact-resource appointment."""
+        assert action in self.actions
+        principal = OrganizationPrincipal(
+            issuer=_ISSUER,
+            audience=_AUDIENCE,
+            subject=subject,
+            tenant_id=_TENANT,
+            cell_id=self.cell_id,
+        )
+        suffix = hashlib.sha256(action.resource_id.encode("utf-8")).hexdigest()[:20]
+        fragment = f"Permit {action.permission.value} on exact resource {action.resource_id}."
+        source_document = f"Local signed render mandate {suffix}.\n{fragment}\n"
+        now = datetime.now(UTC)
+        order = OrganizationAppointment(
+            schema_version="polisyos.organization.appointment.v2",
+            appointment_id=f"bureaucratic-render-{suffix}",
+            revision=1,
+            institutional_issuer=self.institutional_issuer,
+            principal=principal,
+            source_id=f"bureaucratic-render-source-{suffix}",
+            source_document_sha256=hashlib.sha256(source_document.encode("utf-8")).hexdigest(),
+            first_line=2,
+            last_line=2,
+            selected_fragment=fragment,
+            delegation_ref=None,
+            actions=(action,),
+            issued_at=now - timedelta(minutes=2),
+            effective_at=now - timedelta(minutes=1),
+            expires_at=now + timedelta(hours=1),
+        )
+        order = with_delegation(
+            self.directory,
+            self.trust,
+            self.issuer_key,
+            self.verifier_key,
+            order,
+        )
+        signed = SignedOrganizationAppointment(
+            appointment=order,
+            issuer_signature=self.issuer_key.sign(order.signature_payload()).hex(),
+            verification_signature=self.verifier_key.sign(
+                order.verification_payload(self.trust.independent_verifier)
+            ).hex(),
+        )
+        record = self.book.record(signed, source_document=source_document)
+        assert record.outcome == "verified", record.reason
 
 
 def _issue_report_edition(writer, cell_id, basis, *, point, index, predecessor=None):
@@ -332,6 +488,27 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
     assert first.artifact_id != second.artifact_id
     assert original[3].artifact_id == revision[3].artifact_id
     assert original[3].manifest_profile_sha256 != revision[3].manifest_profile_sha256
+    planned_actions: list[OrganizationMandateAction] = []
+    for ref in (first, second):
+        render_request = {
+            "genre": "expert_vysnovok",
+            "manifest_profile_sha256": ref.manifest_profile_sha256,
+            "temporal_scope": _SCOPE,
+            "include_editable_docx": True,
+        }
+        render_body = _json_bytes(render_request)
+        prior_body = _json_bytes({**render_request, "include_editable_docx": False})
+        planned_actions.extend(
+            (
+                _exact_render_action(ref, body=render_body),
+                _exact_render_action(ref, body=prior_body),
+            )
+        )
+    appointments = _SignedRenderAppointments(
+        client.app.state.runtime_organization_authority,
+        cell_id=cell_id,
+        actions=tuple(planned_actions),
+    )
     run_index = client.app.state.runtime_api_ctx.run_index
     run_index.refresh(force=True)
     for exported in (first, second):
@@ -352,6 +529,39 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             "temporal_scope": _SCOPE,
             "include_editable_docx": True,
         }
+        change_recipient("reader", "reader", revision=2)
+        reader_view = client.get(
+            f"/api/v1/artifacts/{ref.artifact_id}/policy-view",
+            params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+            headers=credentials("reader"),
+        )
+        assert reader_view.status_code == 200, reader_view.text
+        assert reader_view.json()["audience"] == "reader"
+        reader_save = client.post(
+            f"/api/v1/artifacts/{ref.artifact_id}/drafts",
+            json={
+                "genre": "expert_vysnovok",
+                "manifest_profile_sha256": ref.manifest_profile_sha256,
+                "language": "uk",
+                "authored_at": "2026-12-23T12:00:00Z",
+                "edit": {
+                    "block_id": "operator_note",
+                    "field": "text",
+                    "base_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+                    "text": "Недостатньо повноважень для збереження.",
+                    "language": "uk",
+                },
+            },
+            headers=credentials("reader"),
+        )
+        assert reader_save.status_code == 403, reader_save.text
+        assert reader_save.json()["code"] == "organization_appointment_not_current"
+        assert not {
+            "document",
+            "editable_docx",
+            "content",
+            "content_base64",
+        }.intersection(reader_save.json())
         manifest = client.get(
             f"/api/v1/artifacts/{ref.artifact_id}",
             params={"manifest_profile_sha256": ref.manifest_profile_sha256},
@@ -363,7 +573,14 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
                 manifest.json()["artifact"]["manifest_profile_sha256"]
                 == ref.manifest_profile_sha256
             )
-        response = client.post(path, json=request, headers=credentials("reviewer"))
+        request_body = _json_bytes(request)
+        render_action = _exact_render_action(ref, body=request_body)
+        appointments.issue("reviewer", render_action)
+        response = client.post(
+            path,
+            content=request_body,
+            headers={**credentials("reviewer"), "Content-Type": "application/json"},
+        )
         assert response.status_code == 200, response.text
         assert response.headers["Cache-Control"] == "no-store"
         result = response.json()
@@ -431,24 +648,42 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             if index == 1:
                 (tmp_path / f"changed-{label}.docx").write_bytes(altered)
 
+        prior_request = {**request, "include_editable_docx": False}
+        prior_body = _json_bytes(prior_request)
+        appointments.issue("reviewer", _exact_render_action(ref, body=prior_body))
         prior = client.post(
-            path, json={**request, "include_editable_docx": False}, headers=credentials("reviewer")
+            path,
+            content=prior_body,
+            headers={**credentials("reviewer"), "Content-Type": "application/json"},
         )
         assert prior.status_code == 200, prior.text
-        assert set(prior.json()) == {"meta", "document"}
+        assert set(prior.json()) == {"meta", "document", "editable_paths"}
+        assert prior.json()["editable_paths"] == response.json()["editable_paths"]
+        mismatch_params = {
+            "export_projection_hash": response.headers["X-PolicyOS-Export-Projection-Hash"]
+        }
+        mismatch_query = urlencode(mismatch_params).encode("ascii")
+        mismatch_action = _exact_render_action(ref, body=prior_body, query=mismatch_query)
+        appointments.extend((mismatch_action,))
+        appointments.issue(
+            "reviewer",
+            mismatch_action,
+        )
         mismatch = client.post(
             path,
-            params={
-                "export_projection_hash": response.headers["X-PolicyOS-Export-Projection-Hash"]
-            },
-            json={**request, "include_editable_docx": False},
-            headers=credentials("reviewer"),
+            params=mismatch_params,
+            content=prior_body,
+            headers={**credentials("reviewer"), "Content-Type": "application/json"},
         )
         assert mismatch.status_code == 409
         assert "editable_docx" not in mismatch.json()
 
         for recipient in ("reader", "machine"):
-            refused = client.post(path, json=request, headers=credentials(recipient))
+            refused = client.post(
+                path,
+                content=request_body,
+                headers={**credentials(recipient), "Content-Type": "application/json"},
+            )
             assert refused.status_code == 403, refused.text
             assert "editable_docx" not in refused.json()
             assert file["content_sha256"] not in refused.text
@@ -465,8 +700,42 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
 
     monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", wait_for_recipient_change)
     editor = credentials("reviewer")
+    egress_action = _exact_render_action(second, body=_json_bytes(request))
+    appointment_book = appointments.directory.appointments
+    reviewer_subject = OrganizationPrincipal(
+        issuer=_ISSUER,
+        audience=_AUDIENCE,
+        subject="reviewer",
+        tenant_id=_TENANT,
+        cell_id=cell_id,
+    ).effective_subject
+    admitted = appointment_book.decide(
+        _TENANT,
+        cell_id,
+        reviewer_subject,
+        RuntimePermission.ARTIFACTS_RENDER,
+        resource_kind=egress_action.resource_kind,
+        resource_id=egress_action.resource_id,
+    )
+    assert admitted is not None
+    assert admitted.status == "allowed"
+    confirmed = appointment_book.confirmed_action_refs(
+        _TENANT,
+        cell_id,
+        reviewer_subject,
+        RuntimePermission.ARTIFACTS_RENDER,
+        resource_kind=egress_action.resource_kind,
+        resource_id=egress_action.resource_id,
+        decision=admitted,
+    )
+    assert confirmed
     with ThreadPoolExecutor(max_workers=1) as worker:
-        response_future = worker.submit(client.post, path, json=request, headers=editor)
+        response_future = worker.submit(
+            client.post,
+            path,
+            content=_json_bytes(request),
+            headers={**editor, "Content-Type": "application/json"},
+        )
         try:
             if not ready.wait(10):
                 early = response_future.result(timeout=1)
@@ -479,6 +748,29 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
             resume.set()
         denied = response_future.result(timeout=15)
     assert denied.status_code == 403, denied.text
+    assert denied.json()["code"] == "source_delivery_right_not_current"
     assert denied.headers["Cache-Control"] == "no-store"
     assert "editable_docx" not in denied.json()
     assert file["content_sha256"] not in denied.text
+    current = appointments.directory.appointments.decide(
+        _TENANT,
+        cell_id,
+        reviewer_subject,
+        RuntimePermission.ARTIFACTS_RENDER,
+        resource_kind=egress_action.resource_kind,
+        resource_id=egress_action.resource_id,
+    )
+    assert current is not None
+    assert current.status == "allowed"
+    assert current.reason == "organization_appointment_verified"
+    assert current.records
+    current_confirmed = appointment_book.confirmed_action_refs(
+        _TENANT,
+        cell_id,
+        reviewer_subject,
+        RuntimePermission.ARTIFACTS_RENDER,
+        resource_kind=egress_action.resource_kind,
+        resource_id=egress_action.resource_id,
+        decision=current,
+    )
+    assert current_confirmed == confirmed

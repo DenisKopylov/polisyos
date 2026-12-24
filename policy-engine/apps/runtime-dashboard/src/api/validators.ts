@@ -8638,11 +8638,272 @@ export const bureaucraticEditableDocxSchema = z
   })
   .strict();
 
-export const bureaucraticRenderSchema = z.object({
-  meta: apiMetaSchema,
-  document: bureaucraticDocumentSchema,
-  editable_docx: bureaucraticEditableDocxSchema.optional(),
-});
+export const bureaucraticEditablePathSchema = z
+  .object({
+    block_id: z.literal("operator_note"),
+    field: z.literal("text"),
+    base_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    language: z.enum(["en", "uk"]),
+  })
+  .strict();
+
+export type BureaucraticEditablePath = z.infer<
+  typeof bureaucraticEditablePathSchema
+>;
+
+export const bureaucraticRenderSchema = z
+  .object({
+    meta: apiMetaSchema,
+    document: bureaucraticDocumentSchema,
+    editable_docx: bureaucraticEditableDocxSchema.nullable().optional(),
+    editable_paths: z.array(bureaucraticEditablePathSchema).default([]),
+  })
+  .strict()
+  .superRefine((rendered, context) => {
+    if (
+      rendered.document.language !== "en" &&
+      rendered.document.language !== "uk"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["document", "language"],
+        message: "bureaucratic_document_language_unsupported",
+      });
+    }
+    const seen = new Set<string>();
+    for (const [index, path] of rendered.editable_paths.entries()) {
+      const key = `${path.block_id}.${path.field}`;
+      if (seen.has(key)) {
+        context.addIssue({
+          code: "custom",
+          path: ["editable_paths", index],
+          message: "bureaucratic_editable_path_duplicate",
+        });
+      }
+      seen.add(key);
+      if (path.language !== rendered.document.language) {
+        context.addIssue({
+          code: "custom",
+          path: ["editable_paths", index, "language"],
+          message: "bureaucratic_editable_path_language_mismatch",
+        });
+      }
+    }
+  });
+
+export type BureaucraticRenderResponse = z.infer<
+  typeof bureaucraticRenderSchema
+>;
+
+const exactBureaucraticDraftRefSchema = coreArtifactRefSchema.superRefine(
+  (ref, context) => {
+    if (
+      ref.kind !== "runtime.bureaucratic_draft" ||
+      ref.media_type !== "application/json" ||
+      !/^sha256:[0-9a-f]{64}$/u.test(ref.manifest_profile_sha256 ?? "")
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "bureaucratic_draft_ref_not_exact",
+      });
+    }
+  },
+);
+
+const bureaucraticDraftChangeSchema = z
+  .object({
+    block_id: z.literal("operator_note"),
+    field: z.literal("text"),
+    before_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    after_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    language: z.enum(["en", "uk"]),
+  })
+  .strict();
+
+const exactBureaucraticTemplateRefSchema =
+  bureaucraticTemplateRefSchema.strict();
+
+const exactBureaucraticDraftChangeSchema = z
+  .array(bureaucraticDraftChangeSchema)
+  .length(1);
+
+function bureaucraticTemplateRefsMatch(
+  left: z.infer<typeof exactBureaucraticTemplateRefSchema>,
+  right: z.infer<typeof exactBureaucraticTemplateRefSchema>,
+) {
+  return (
+    left.id === right.id &&
+    left.version === right.version &&
+    left.genre === right.genre &&
+    left.jurisdiction === right.jurisdiction &&
+    left.locale === right.locale &&
+    left.legal_review_status === right.legal_review_status
+  );
+}
+
+export const bureaucraticDraftVersionSchema = z
+  .object({
+    meta: apiMetaSchema,
+    draft_ref: exactBureaucraticDraftRefSchema,
+    draft_version: z.number().int().positive(),
+    schema_version: z.literal("bureaucratic-draft.v1"),
+    source_ref: coreArtifactRefSchema,
+    source_packet_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    parent_draft_ref: exactBureaucraticDraftRefSchema.nullable().optional(),
+    document: bureaucraticDocumentSchema,
+    template_ref: exactBureaucraticTemplateRefSchema,
+    rule_version_ref: z.null().optional(),
+    rule_version_status: z.literal("not_established"),
+    changed_fields: exactBureaucraticDraftChangeSchema,
+    editable_paths: z.array(bureaucraticEditablePathSchema),
+    actor_sub: z.string().min(1),
+    actor_role: z.enum(["analyst", "admin"]),
+    authored_at: z.iso.datetime({ offset: true }),
+    created_at: z.iso.datetime({ offset: true }),
+    currentness: z.enum(["current", "stale"]),
+    currentness_reason: z.enum([
+      "source_profile_matches",
+      "source_profile_changed",
+    ]),
+    recheck_status: z.enum([
+      "selected_source_rechecked",
+      "source_profile_changed",
+    ]),
+  })
+  .strict()
+  .superRefine((draft, context) => {
+    if (draft.document.language !== "en" && draft.document.language !== "uk") {
+      context.addIssue({
+        code: "custom",
+        path: ["document", "language"],
+        message: "bureaucratic_document_language_unsupported",
+      });
+    }
+    if (
+      !/^sha256:[0-9a-f]{64}$/u.test(
+        draft.source_ref.manifest_profile_sha256 ?? "",
+      ) ||
+      draft.document.packet_id !== draft.source_ref.artifact_id ||
+      `sha256:${draft.document.packet_hash}` !== draft.source_packet_sha256 ||
+      !bureaucraticTemplateRefsMatch(
+        draft.template_ref,
+        draft.document.template,
+      ) ||
+      draft.document.metadata?.source_manifest_profile_sha256 !==
+        draft.source_ref.manifest_profile_sha256
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["source_ref"],
+        message: "bureaucratic_draft_source_binding_invalid",
+      });
+    }
+    if (draft.changed_fields[0]?.language !== draft.document.language) {
+      context.addIssue({
+        code: "custom",
+        path: ["changed_fields", 0, "language"],
+        message: "bureaucratic_draft_change_language_mismatch",
+      });
+    }
+    if (
+      (draft.currentness === "current" &&
+        (draft.currentness_reason !== "source_profile_matches" ||
+          draft.recheck_status !== "selected_source_rechecked")) ||
+      (draft.currentness === "stale" &&
+        (draft.currentness_reason !== "source_profile_changed" ||
+          draft.recheck_status !== "source_profile_changed"))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["currentness"],
+        message: "bureaucratic_draft_currentness_binding_invalid",
+      });
+    }
+    const seen = new Set<string>();
+    for (const [index, path] of draft.editable_paths.entries()) {
+      const key = `${path.block_id}.${path.field}`;
+      if (seen.has(key)) {
+        context.addIssue({
+          code: "custom",
+          path: ["editable_paths", index],
+          message: "bureaucratic_editable_path_duplicate",
+        });
+      }
+      seen.add(key);
+      if (path.language !== draft.document.language) {
+        context.addIssue({
+          code: "custom",
+          path: ["editable_paths", index, "language"],
+          message: "bureaucratic_editable_path_language_mismatch",
+        });
+      }
+    }
+  });
+
+export type BureaucraticDraftVersion = z.infer<
+  typeof bureaucraticDraftVersionSchema
+>;
+
+export const bureaucraticDraftExportSchema = z
+  .object({
+    meta: apiMetaSchema,
+    draft_ref: exactBureaucraticDraftRefSchema,
+    draft_version: z.number().int().positive(),
+    schema_version: z.literal("bureaucratic-draft.v1"),
+    source_ref: coreArtifactRefSchema,
+    source_packet_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    template_ref: exactBureaucraticTemplateRefSchema,
+    rule_version_ref: z.null().optional(),
+    rule_version_status: z.literal("not_established"),
+    changed_fields: exactBureaucraticDraftChangeSchema,
+    format: z.enum(["html", "docx"]),
+    content_type: z.string().min(1),
+    filename: z.string().regex(/^[a-z0-9_-]+\.(html|docx)$/u),
+    content: z.string().nullable().optional(),
+    content_base64: z.string().min(4).nullable().optional(),
+    content_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    byte_size: z.number().int().positive(),
+    currentness: z.literal("current"),
+    recheck_status: z.literal("selected_source_rechecked"),
+  })
+  .strict()
+  .superRefine((exported, context) => {
+    const hasContent = typeof exported.content === "string";
+    const hasBase64 = typeof exported.content_base64 === "string";
+    const representationMatches =
+      exported.format === "html"
+        ? hasContent && !hasBase64
+        : !hasContent && hasBase64;
+    const mediaTypeMatches =
+      exported.format === "html"
+        ? /^text\/html(?:;|$)/iu.test(exported.content_type) &&
+          exported.filename.endsWith(".html")
+        : exported.content_type ===
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" &&
+          exported.filename.endsWith(".docx");
+    if (!representationMatches || !mediaTypeMatches) {
+      context.addIssue({
+        code: "custom",
+        path: ["format"],
+        message: "bureaucratic_draft_export_representation_invalid",
+      });
+    }
+    if (
+      !/^sha256:[0-9a-f]{64}$/u.test(
+        exported.source_ref.manifest_profile_sha256 ?? "",
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["source_ref"],
+        message: "bureaucratic_draft_export_source_ref_not_exact",
+      });
+    }
+  });
+
+export type BureaucraticDraftExport = z.infer<
+  typeof bureaucraticDraftExportSchema
+>;
 
 export const bureaucraticExportSchema = z.object({
   meta: apiMetaSchema,

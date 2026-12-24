@@ -1,5 +1,6 @@
 import {
   authorityAbstainingRunPaperPacketFixture,
+  runPaperBasisBindingFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 
@@ -82,6 +83,47 @@ describe("run paper presentation", () => {
       kind: "string",
       path: "/caseRecord/promotion_nonreceipt/denied_uses/1",
       value: "governed_case_projection",
+    });
+  });
+
+  it.each(["current", "limited"] as const)(
+    "preserves the %s basis binding as linkage only",
+    (status) => {
+      const basisBinding = runPaperBasisBindingFixture(status);
+      const packet = runPaperPacketFixture({ basis_binding: basisBinding });
+      const presentation = presentRunPaper(packet);
+      const roster = buildRunPaperSemanticRoster(presentation);
+
+      expect(presentation.basisBinding).toEqual(basisBinding);
+      expect(presentation.basisBinding).toHaveProperty("may_authorize", false);
+      expect(presentation.basisBinding).toHaveProperty(
+        "authority_purpose",
+        "decision_packet_claim_head_linkage",
+      );
+      expect(roster).toContainEqual({
+        kind: "string",
+        path: "/basisBinding/binding_status",
+        value: status,
+      });
+      expect(roster).toContainEqual({
+        kind: "boolean",
+        path: "/basisBinding/may_authorize",
+        value: false,
+      });
+    },
+  );
+
+  it("preserves historical omission and explicit null for the optional binding", () => {
+    const withoutBinding = presentRunPaper(runPaperPacketFixture());
+    const nullBinding = presentRunPaper(
+      runPaperPacketFixture({ basis_binding: null }),
+    );
+
+    expect(Object.hasOwn(withoutBinding, "basisBinding")).toBe(false);
+    expect(nullBinding.basisBinding).toBeNull();
+    expect(buildRunPaperSemanticRoster(nullBinding)).toContainEqual({
+      kind: "null",
+      path: "/basisBinding",
     });
   });
 });

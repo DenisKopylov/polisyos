@@ -8,7 +8,7 @@ import mimetypes
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from polisyos.common.canonical_profile import (
     CanonicalProfileDeclaration,
@@ -32,6 +32,12 @@ from polisyos.core.contracts.runtime import (
     ArtifactLineageResponse,
     ArtifactManifestResponse,
     ArtifactSchemaResponse,
+    BureaucraticDocument,
+    BureaucraticDraftArtifact,
+    BureaucraticDraftExportResponse,
+    BureaucraticDraftSaveRequest,
+    BureaucraticDraftVersionResponse,
+    BureaucraticEditablePath,
     BureaucraticExportFormat,
     BureaucraticExportResponse,
     BureaucraticGenre,
@@ -40,6 +46,7 @@ from polisyos.core.contracts.runtime import (
     PredictiveCoverageDiagnosticPreview,
     TemporalScope,
 )
+from polisyos.core.security import AccessScope, tenant_scope
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -87,7 +94,10 @@ from polisyos.runtime.http.services.bureaucratic_docx import (
     render_editable_policy_draft_docx,
 )
 from polisyos.runtime.http.services.bureaucratic_rendering import (
+    BureaucraticDraftConflictError,
+    BureaucraticDraftUnavailableError,
     BureaucraticExportFormatUnavailableError,
+    render_document_html,
 )
 from polisyos.runtime.http.services.distributional_histogram import (
     DistributionalHistogramOwnerError,
@@ -241,7 +251,8 @@ _ARTIFACT_BATCH_RESPONSES = {
 }
 
 _BUREAUCRATIC_OBSERVATION_TIMESTAMP = re.compile(
-    r"(?<=Дата формування: )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+    r"(?:Дата формування|Час створення проєкту|Draft rendered at): "
+    + r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
     + r"(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
 )
 
@@ -377,6 +388,23 @@ _RENDER_BUREAUCRATIC_ARTIFACT_AUTHZ = require_action_permission(
         source=ResourceBindingSource.OWNED_EXISTING_PATH,
         resource_kind="runtime.artifact.bureaucratic_render",
         path_parameter="packet_id",
+    ),
+)
+_BUREAUCRATIC_DRAFT_AUTHZ = require_action_permission(
+    RuntimePermission.ARTIFACTS_RENDER,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.artifact_bureaucratic_draft",
+        path_parameter="packet_id",
+    ),
+)
+_BUREAUCRATIC_DRAFT_READ_AUTHZ = require_action_permission(
+    RuntimePermission.ARTIFACTS_RENDER,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.artifact_bureaucratic_draft",
+        path_parameter="packet_id",
+        allow_empty_body=True,
     ),
 )
 
@@ -1551,6 +1579,23 @@ if router is not None:
             document = ctx.bureaucratic_rendering.render_document(
                 parsed_id, body, manifest=selected_manifest
             )
+            editable_paths: tuple[BureaucraticEditablePath, ...] = ()
+            if body.manifest_profile_sha256 is not None and selected_ref.kind in {
+                "scientist.decision_packet",
+                "decision_packet",
+            }:
+                try:
+                    source_scope, actor_role = _bureaucratic_draft_actor(request)
+                except RuntimeHTTPError:
+                    pass
+                else:
+                    if _draft_source_is_current(ctx, selected_ref, source_scope):
+                        document = ctx.bureaucratic_rendering.with_operator_note_edit_surface(
+                            document, actor_role=actor_role
+                        )
+                        editable_paths = _bureaucratic_editable_paths(
+                            request, document, source_current=True
+                        )
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
         except CanonicalProfileRefusalError as exc:
@@ -1600,6 +1645,7 @@ if router is not None:
             meta=build_meta(request),
             document=document,
             editable_docx=editable_docx,
+            editable_paths=editable_paths,
         )
         semantic_projection = _bureaucratic_replay_projection(document.model_dump(mode="json"))
         if editable_docx is not None:
@@ -1615,6 +1661,308 @@ if router is not None:
             requested_projection_hash=export_projection_hash,
         )
         return render_response
+
+    @router.post(
+        "/{packet_id}/drafts",
+        response_model=BureaucraticDraftVersionResponse,
+        operation_id="save_bureaucratic_draft_version",
+        status_code=201,
+        dependencies=[Depends(_BUREAUCRATIC_DRAFT_AUTHZ)],
+    )
+    def save_bureaucratic_draft_version(
+        packet_id: str,
+        body: BureaucraticDraftSaveRequest,
+        request: Request,
+        response: Response,
+        ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    ) -> BureaucraticDraftVersionResponse:
+        parsed_id = _parse_artifact_id(packet_id)
+        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
+        scope, actor_role = _bureaucratic_draft_actor(request)
+        set_authz_resource(
+            request,
+            tenant_id=tenant_id or scope.tenant_id,
+            kind="runtime.artifact_bureaucratic_draft",
+            artifact_id=str(parsed_id),
+        )
+        route = f"/api/v1/artifacts/{parsed_id}/drafts"
+        try:
+            source_read = _resolve_selected_artifact_manifest(
+                ctx.store,
+                parsed_id,
+                body.manifest_profile_sha256,
+                artifact_ref_or_route=route,
+            )
+            source_manifest = source_read.manifest
+            _require_json_artifact_profile(source_manifest, source_read.declaration)
+            source_ref = _artifact_ref_for_manifest(source_manifest)
+            _prepare_editable_draft_delivery(request, source_ref)
+            if not _draft_source_is_current(ctx, source_ref, scope):
+                raise conflict(
+                    "The selected source profile changed. "
+                    "Render the current profile before editing.",
+                    code="bureaucratic_draft_source_profile_stale",
+                )
+            draft_ref, draft = ctx.bureaucratic_rendering.save_draft(
+                parsed_id,
+                body,
+                source_manifest=source_manifest,
+                actor_sub=scope.user_sub,
+                actor_role=actor_role,
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+            )
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                draft_manifest = ctx.store.get_manifest(draft_ref)
+        except BureaucraticDraftConflictError as exc:
+            raise conflict(
+                "The draft base or parent version changed. Reopen the current saved version.",
+                code=str(exc),
+            ) from exc
+        except BureaucraticDraftUnavailableError as exc:
+            raise not_acceptable(
+                "The selected draft cannot be saved under the current source and actor scope.",
+                code=str(exc),
+            ) from exc
+        except FileNotFoundError as exc:
+            raise not_found(str(exc), code="artifact_not_found") from exc
+
+        result = _draft_version_response(
+            request=request,
+            ctx=ctx,
+            draft_ref=draft_ref,
+            draft=draft,
+            draft_manifest=draft_manifest,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        record_data_access_audit(
+            request,
+            resource_id=str(draft_ref.artifact_id),
+            tenant_id=tenant_id,
+            metadata={
+                "source_ref": source_ref.model_dump(mode="json"),
+                "draft_ref": draft_ref.model_dump(mode="json"),
+                "draft_version": draft.draft_version,
+                "schema_version": draft.schema_version,
+                "template_ref": draft.template_ref.model_dump(mode="json"),
+                "rule_version_status": draft.rule_version_status,
+                "actor_role": actor_role,
+                "changed_fields": [
+                    change.model_dump(mode="json") for change in draft.changed_fields
+                ],
+                "content_sha256": str(draft_ref.artifact_id),
+                "authored_at": draft.authored_at.isoformat(),
+            },
+        )
+        return result
+
+    @router.get(
+        "/{packet_id}/drafts/{draft_id}",
+        response_model=BureaucraticDraftVersionResponse,
+        operation_id="read_bureaucratic_draft_version",
+        dependencies=[Depends(_BUREAUCRATIC_DRAFT_READ_AUTHZ)],
+    )
+    def read_bureaucratic_draft_version(
+        packet_id: str,
+        draft_id: str,
+        request: Request,
+        response: Response,
+        manifest_profile_sha256: str = Query(
+            min_length=71,
+            max_length=71,
+            pattern=r"^sha256:[0-9a-f]{64}$",
+        ),
+        ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    ) -> BureaucraticDraftVersionResponse:
+        parsed_packet_id = _parse_artifact_id(packet_id)
+        parsed_draft_id = _parse_artifact_id(draft_id)
+        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_packet_id)
+        scope, _actor_role = _bureaucratic_draft_actor(request)
+        set_authz_resource(
+            request,
+            tenant_id=tenant_id or scope.tenant_id,
+            kind="runtime.artifact_bureaucratic_draft",
+            artifact_id=str(parsed_draft_id),
+        )
+        try:
+            draft_read = _resolve_selected_artifact_manifest(
+                ctx.store,
+                parsed_draft_id,
+                manifest_profile_sha256,
+                artifact_ref_or_route=(
+                    f"/api/v1/artifacts/{parsed_packet_id}/drafts/{parsed_draft_id}"
+                ),
+            )
+            draft_manifest = draft_read.manifest
+            _require_json_artifact_profile(draft_manifest, draft_read.declaration)
+            draft_ref = _artifact_ref_for_manifest(draft_manifest)
+            if draft_manifest.kind != "runtime.bureaucratic_draft":
+                raise not_found("The selected draft was not found", code="artifact_not_found")
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                draft = ctx.bureaucratic_rendering.read_draft(draft_ref)
+            if draft.source_ref.artifact_id != parsed_packet_id:
+                raise not_found("The selected draft was not found", code="artifact_not_found")
+            result = _draft_version_response(
+                request=request,
+                ctx=ctx,
+                draft_ref=draft_ref,
+                draft=draft,
+                draft_manifest=draft_manifest,
+            )
+        except BureaucraticDraftUnavailableError as exc:
+            raise not_found("The selected draft was not found", code="artifact_not_found") from exc
+        except FileNotFoundError as exc:
+            raise not_found(str(exc), code="artifact_not_found") from exc
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["ETag"] = build_artifact_etag(
+            str(draft_ref.artifact_id),
+            str(draft_ref.manifest_profile_sha256),
+        )
+        record_data_access_audit(
+            request,
+            resource_id=str(draft_ref.artifact_id),
+            tenant_id=tenant_id,
+            metadata={
+                "source_ref": draft.source_ref.model_dump(mode="json"),
+                "draft_ref": draft_ref.model_dump(mode="json"),
+                "draft_version": draft.draft_version,
+                "currentness": result.currentness,
+            },
+        )
+        return result
+
+    @router.get(
+        "/{packet_id}/drafts/{draft_id}/export",
+        response_model=BureaucraticDraftExportResponse,
+        operation_id="export_bureaucratic_draft_version",
+        dependencies=[Depends(_BUREAUCRATIC_DRAFT_READ_AUTHZ)],
+    )
+    def export_bureaucratic_draft_version(
+        packet_id: str,
+        draft_id: str,
+        request: Request,
+        response: Response,
+        manifest_profile_sha256: str = Query(
+            min_length=71,
+            max_length=71,
+            pattern=r"^sha256:[0-9a-f]{64}$",
+        ),
+        format: Literal["html", "docx"] = Query(default="html"),
+        ctx: RuntimeApiContext = Depends(get_runtime_api_context),
+    ) -> BureaucraticDraftExportResponse:
+        parsed_packet_id = _parse_artifact_id(packet_id)
+        parsed_draft_id = _parse_artifact_id(draft_id)
+        tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_packet_id)
+        scope, _actor_role = _bureaucratic_draft_actor(request)
+        set_authz_resource(
+            request,
+            tenant_id=tenant_id or scope.tenant_id,
+            kind="runtime.artifact_bureaucratic_draft",
+            artifact_id=str(parsed_draft_id),
+        )
+        try:
+            draft_read = _resolve_selected_artifact_manifest(
+                ctx.store,
+                parsed_draft_id,
+                manifest_profile_sha256,
+                artifact_ref_or_route=(
+                    f"/api/v1/artifacts/{parsed_packet_id}/drafts/{parsed_draft_id}/export"
+                ),
+            )
+            draft_manifest = draft_read.manifest
+            _require_json_artifact_profile(draft_manifest, draft_read.declaration)
+            draft_ref = _artifact_ref_for_manifest(draft_manifest)
+            if draft_manifest.kind != "runtime.bureaucratic_draft":
+                raise not_found("The selected draft was not found", code="artifact_not_found")
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                draft = ctx.bureaucratic_rendering.read_draft(draft_ref)
+            if draft.source_ref.artifact_id != parsed_packet_id:
+                raise not_found("The selected draft was not found", code="artifact_not_found")
+            prepare_source_delivery(request, draft.source_ref, recheck_recipient=True)
+            if not _draft_source_is_current(ctx, draft.source_ref, scope):
+                raise conflict(
+                    "The draft source profile changed. Reopen it against the current source.",
+                    code="bureaucratic_draft_source_profile_stale",
+                )
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                source_payload = ctx.store.get_bytes(draft.source_ref)
+            _ensure_surface_admission_allowed(
+                source_payload,
+                artifact_ref_or_route=(
+                    f"/api/v1/artifacts/{parsed_packet_id}/drafts/{parsed_draft_id}/export"
+                ),
+                surface="export",
+                scope="dashboard/public/export packets",
+                artifact_store=ctx.store,
+                artifact_id=parsed_packet_id,
+                artifact_ref=draft.source_ref,
+                require_cas_integrity=True,
+            )
+        except BureaucraticDraftUnavailableError as exc:
+            raise not_found("The selected draft was not found", code="artifact_not_found") from exc
+        except FileNotFoundError as exc:
+            raise not_found(str(exc), code="artifact_not_found") from exc
+
+        if format == "html":
+            content = render_document_html(draft.document)
+            encoded = None
+            byte_size = len(content.encode("utf-8"))
+            content_type = "text/html; charset=utf-8"
+            content_sha256 = "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+            filename = f"{draft.document.genre}-{str(draft_ref.artifact_id)[7:19]}.html"
+        else:
+            try:
+                docx = render_editable_policy_draft_docx(draft.document)
+            except BureaucraticDocxUnavailableError as exc:
+                raise not_acceptable(
+                    "The saved draft cannot be represented as an editable DOCX.",
+                    code="bureaucratic_editable_draft_unavailable",
+                ) from exc
+            content = None
+            encoded = docx.content_base64
+            content_type = docx.content_type
+            content_sha256 = docx.content_sha256
+            filename = docx.filename
+            byte_size = docx.byte_size
+        result = BureaucraticDraftExportResponse(
+            meta=build_meta(request),
+            draft_ref=draft_ref,
+            draft_version=draft.draft_version,
+            schema_version=draft.schema_version,
+            source_ref=draft.source_ref,
+            source_packet_sha256=draft.source_packet_sha256,
+            template_ref=draft.template_ref,
+            rule_version_ref=draft.rule_version_ref,
+            rule_version_status=draft.rule_version_status,
+            changed_fields=draft.changed_fields,
+            format=format,
+            content_type=content_type,
+            filename=filename,
+            content=content,
+            content_base64=encoded,
+            content_sha256=content_sha256,
+            byte_size=byte_size,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["ETag"] = build_artifact_etag(
+            str(draft_ref.artifact_id),
+            str(draft_ref.manifest_profile_sha256),
+        )
+        record_data_access_audit(
+            request,
+            resource_id=str(draft_ref.artifact_id),
+            tenant_id=tenant_id,
+            metadata={
+                "source_ref": draft.source_ref.model_dump(mode="json"),
+                "draft_ref": draft_ref.model_dump(mode="json"),
+                "draft_version": draft.draft_version,
+                "format": format,
+                "content_sha256": content_sha256,
+                "source_packet_sha256": draft.source_packet_sha256,
+                "rule_version_status": draft.rule_version_status,
+            },
+        )
+        return result
 
     @router.get(
         "/{packet_id}/export",
@@ -1646,6 +1994,7 @@ if router is not None:
         genre: BureaucraticGenre = Query(default="postanova_kmu"),
         jurisdiction: str = Query(default="ua", min_length=1),
         template_version: str | None = Query(default=None),
+        language: Literal["en", "uk", "uk-UA"] = Query(default="uk"),
         manifest_profile_sha256: str | None = Query(
             default=None,
             description=(
@@ -1684,6 +2033,7 @@ if router is not None:
             manifest_profile_sha256=manifest_profile_sha256,
             temporal_scope=temporal_scope,
             trust_view=trust_view,
+            language=language,
         )
         try:
             manifest_read = _resolve_selected_artifact_manifest(
@@ -2304,6 +2654,94 @@ def _prepare_editable_draft_delivery(request: Request, selected_ref: ArtifactRef
             code="bureaucratic_editable_draft_unavailable",
         )
     prepare_source_delivery(request, selected_ref, recheck_recipient=True)
+
+
+def _bureaucratic_draft_actor(request: Request) -> tuple[Any, str]:
+    """Resolve the human author role from the current server-authorized scope."""
+    scope = require_access_scope(request)
+    audience = policy_bundle_audience(scope)
+    if scope.principal_type != "user" or audience not in {
+        PolicyBundleAudience.REVIEWER,
+        PolicyBundleAudience.EXPERT,
+    }:
+        raise forbidden(
+            "The current recipient cannot author a bureaucratic draft",
+            code="bureaucratic_draft_write_forbidden",
+        )
+    return scope, "admin" if audience is PolicyBundleAudience.EXPERT else "analyst"
+
+
+def _bureaucratic_editable_paths(
+    request: Request, document: BureaucraticDocument, *, source_current: bool
+) -> tuple[BureaucraticEditablePath, ...]:
+    """Return the narrow server-owned operator-note edit path for an exact document."""
+    if not source_current:
+        return ()
+    try:
+        _scope, _role = _bureaucratic_draft_actor(request)
+        language = document.language
+        note = next((block for block in document.blocks if block.id == "operator_note"), None)
+        current_text = note.text or "" if note is not None else ""
+    except (RuntimeHTTPError, PolicyBundleViewRefusedError, AttributeError, ValueError):
+        return ()
+    digest = "sha256:" + hashlib.sha256(current_text.encode("utf-8")).hexdigest()
+    return (
+        BureaucraticEditablePath(
+            block_id="operator_note",
+            field="text",
+            base_sha256=digest,
+            language=language,
+        ),
+    )
+
+
+def _draft_source_is_current(
+    ctx: RuntimeApiContext, source_ref: ArtifactRef, scope: AccessScope
+) -> bool:
+    """Compare the draft's exact source profile with the tenant's default source view."""
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            current = ctx.store.get_manifest(source_ref.artifact_id)
+    except (ArtifactOwnershipError, FileNotFoundError):
+        return False
+    return artifact_manifest_profile_sha256(current) == source_ref.manifest_profile_sha256
+
+
+def _draft_version_response(
+    *,
+    request: Request,
+    ctx: RuntimeApiContext,
+    draft_ref: ArtifactRef,
+    draft: BureaucraticDraftArtifact,
+    draft_manifest: ArtifactManifest,
+) -> BureaucraticDraftVersionResponse:
+    """Build a readback DTO after current source access has been rechecked."""
+    scope, _role = _bureaucratic_draft_actor(request)
+    prepare_source_delivery(request, draft.source_ref, recheck_recipient=True)
+    current = _draft_source_is_current(ctx, draft.source_ref, scope)
+    editable_paths = _bureaucratic_editable_paths(request, draft.document, source_current=current)
+    return BureaucraticDraftVersionResponse(
+        meta=build_meta(request),
+        draft_ref=draft_ref,
+        draft_version=draft.draft_version,
+        schema_version=draft.schema_version,
+        source_ref=draft.source_ref,
+        source_packet_sha256=draft.source_packet_sha256,
+        parent_draft_ref=draft.parent_draft_ref,
+        document=draft.document,
+        template_ref=draft.template_ref,
+        rule_version_ref=draft.rule_version_ref,
+        rule_version_status=draft.rule_version_status,
+        changed_fields=draft.changed_fields,
+        editable_paths=editable_paths,
+        actor_sub=draft.actor_sub,
+        actor_role=draft.actor_role,
+        authored_at=draft.authored_at,
+        created_at=draft_manifest.created_at,
+        currentness="current" if current else "stale",
+        currentness_reason="source_profile_matches" if current else "source_profile_changed",
+        recheck_status="selected_source_rechecked" if current else "source_profile_changed",
+    )
 
 
 def _ensure_surface_admission_allowed(

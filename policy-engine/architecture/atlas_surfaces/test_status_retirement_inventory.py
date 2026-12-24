@@ -136,10 +136,30 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         } == {
             "current_authored": 10,
             "ds1_rows": 47,
-            "live_status_definitions": 111,
+            "live_status_definitions": 113,
             "live_semantic_candidates": 31,
             "semantic_retirement_debt": 0,
         }
+
+    def test_question_progress_and_paper_fixture_have_distinct_non_authority_owners(self) -> None:
+        """Bind each new status to its real owner and catch an omitted live definition."""
+        inventory, _ = _artifacts()
+        scan = checker._scan()
+        for symbol, classification, kind in (
+            ("FramingState", "interaction_transport_status", "local_declaration"),
+            ("runPaperBasisBindingFixture", "test_fixture_status", "test_fixture"),
+        ):
+            reduced = copy.deepcopy(inventory)
+            rows = reduced["live_status_definitions"]
+            (actual,) = [row for row in rows if row["owner"]["symbol"] == symbol]
+            assert actual["classification"] == classification
+            assert actual["owner"]["kind"] == kind
+            assert actual["does_not_change_ds1_denominator"] is True
+            assert actual["source_span"]["field_name"] == "status"
+            rows.remove(actual)
+            assert "live_status_observation_unregistered:status" in (
+                checker._validate_live_observations(reduced, scan)
+            )
 
     def test_authoritative_json_loader_rejects_duplicate_keys(self) -> None:
         """Duplicate governed keys cannot collapse to Python's final value."""

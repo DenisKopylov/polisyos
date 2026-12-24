@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -50,6 +51,14 @@ import {
 } from "@polisyos/atlas-ui";
 import { ApiErrorAlert } from "@/shared/ui";
 import { ControlPreAdmissionRecoveryNotice } from "@/features/runs";
+import {
+  bindProblemFramingSelection,
+  ProblemFraming,
+  sameProblemFramingSelectionPointer,
+  useProblemFraming,
+  type ProblemFramingProps,
+  type ProblemFramingSelectionPointer,
+} from "@/features/problemFraming";
 import {
   buildNaturalLanguageLaunchRequest,
   buildWorkflowLaunchRequest,
@@ -1370,7 +1379,12 @@ function useComposerDraftPersistence<
     apply: (choices: readonly DraftChoice[]) => void;
     discard: (reset: boolean) => void;
     dismiss: () => void;
+    setProblemFramingSelection: (
+      selection: ProblemFramingSelectionPointer | null,
+    ) => void;
   } | null>(null);
+  const problemFramingSelectionRef =
+    useRef<ProblemFramingSelectionPointer | null>(null);
   const { dirtyFields, isDirty } = useFormState({ control: form.control });
   // Subscribe to the per-field mask used when restoring a late draft.
   void dirtyFields;
@@ -1379,6 +1393,7 @@ function useComposerDraftPersistence<
     setActiveDraft(null);
     setConflict(null);
     setSaveStatus(null);
+    problemFramingSelectionRef.current = null;
     clearDraft(draftKey);
     form.reset(defaults);
     if (!scope) {
@@ -1392,6 +1407,7 @@ function useComposerDraftPersistence<
     let timer: number | null = null;
     let revision = 0;
     let lastRequested = 0;
+    let problemFramingSelectionDirty = false;
     let pendingConflict: DraftConflict | null = null;
     let inFlight: {
       baseline: ComposerDraftLoadResult;
@@ -1416,18 +1432,26 @@ function useComposerDraftPersistence<
           mode,
           updatedAt: Date.now(),
           values,
+          problemFramingSelection: problemFramingSelectionRef.current,
         },
         defaults,
       );
     }
 
-    function publish(result: ComposerDraftLoadResult) {
+    function publish(
+      result: ComposerDraftLoadResult,
+      syncProblemFramingSelection = false,
+    ) {
       baseline = result;
       const draft = result.status === "found" ? result.draft : null;
       if (draft) {
         upsertDraft(draft);
       } else {
         clearDraft(draftKey);
+      }
+      if (syncProblemFramingSelection && !problemFramingSelectionDirty) {
+        problemFramingSelectionRef.current =
+          draft?.problemFramingSelection ?? null;
       }
       setActiveDraft(draft);
     }
@@ -1467,10 +1491,11 @@ function useComposerDraftPersistence<
         if (!active || loading !== result) {
           return;
         }
-        publish(observed);
+        publish(observed, true);
         if (observed.status === "unavailable") {
           return;
         }
+        if (problemFramingSelectionDirty) schedule();
         const baseValues =
           observed.status === "found" ? valuesFrom(observed) : startingValues;
         const merged = mergeComposerDraftValues(
@@ -1553,6 +1578,13 @@ function useComposerDraftPersistence<
           return;
         }
 
+        if (!newerEdits) {
+          problemFramingSelectionRef.current =
+            result.current.status === "found"
+              ? (result.current.draft.problemFramingSelection ?? null)
+              : null;
+          problemFramingSelectionDirty = false;
+        }
         pendingConflict = null;
         setConflict(null);
         publish(result.current);
@@ -1573,6 +1605,8 @@ function useComposerDraftPersistence<
       revision = 0;
       lastRequested = 0;
       clearDraft(draftKey);
+      problemFramingSelectionRef.current = null;
+      problemFramingSelectionDirty = false;
       setActiveDraft(null);
       setConflict(null);
       setSaveStatus(null);
@@ -1607,6 +1641,8 @@ function useComposerDraftPersistence<
         revision = 0;
         lastRequested = 0;
         clearDraft(draftKey);
+        problemFramingSelectionRef.current = null;
+        problemFramingSelectionDirty = false;
         setActiveDraft(null);
         setSaveStatus(null);
         const startingValues = reset
@@ -1621,6 +1657,19 @@ function useComposerDraftPersistence<
         );
       },
       dismiss,
+      setProblemFramingSelection(selection) {
+        const current = problemFramingSelectionRef.current;
+        const unchanged =
+          current === null
+            ? selection === null
+            : selection !== null &&
+              sameProblemFramingSelectionPointer(current, selection);
+        if (!active || unchanged || pendingConflict) return;
+        problemFramingSelectionRef.current = selection;
+        problemFramingSelectionDirty = true;
+        revision += 1;
+        schedule();
+      },
     };
 
     hydrate(loadComposerDraftResult(boundScope, draftKey), defaults);
@@ -1717,6 +1766,9 @@ function useComposerDraftPersistence<
       currentOwner()?.apply(choices),
     dismissDraftConflict: () => currentOwner()?.dismiss(),
     discardDraft: () => currentOwner()?.discard(false),
+    setProblemFramingSelection: (
+      selection: ProblemFramingSelectionPointer | null,
+    ) => currentOwner()?.setProblemFramingSelection(selection),
     hasUnsavedEdits:
       conflict !== null ||
       saveStatus === "scheduled" ||
@@ -2437,6 +2489,7 @@ export function NaturalLanguageComposerSection({
     isSavingDraft,
     resetForm,
     saveFailed,
+    setProblemFramingSelection,
   } = useComposerDraftPersistence({
     defaults,
     draftKey: nlDraftKey,
@@ -2462,6 +2515,94 @@ export function NaturalLanguageComposerSection({
     control: form.control,
     name: "nlRequest",
   });
+  const acceptProblemFramingSelection = useCallback(
+    (selection: ProblemFramingSelectionPointer) => {
+      setProblemFramingSelection(selection);
+    },
+    [setProblemFramingSelection],
+  );
+  const framingResetKey = [
+    nlDraftKey,
+    scope?.tenantId ?? "unknown-tenant",
+    scope?.userId ?? "unknown-user",
+  ].join("|");
+  const problemFraming = useProblemFraming({
+    onSelectionAccepted: acceptProblemFramingSelection,
+    resetKey: framingResetKey,
+  });
+  const savedProblemFramingSelection =
+    activeDraft?.mode === "nl"
+      ? (activeDraft.problemFramingSelection ?? null)
+      : null;
+  const savedProblemFramingQuestion =
+    activeDraft?.mode === "nl" && "nlRequest" in activeDraft.values
+      ? activeDraft.values.nlRequest.trim()
+      : null;
+  const restoreProblemFramingKey = savedProblemFramingSelection
+    ? JSON.stringify([
+        framingResetKey,
+        locale,
+        savedProblemFramingSelection.caseId,
+        savedProblemFramingSelection.revisionRef.artifact_id,
+        savedProblemFramingSelection.revisionRef.manifest_profile_sha256,
+        savedProblemFramingSelection.frameId,
+        savedProblemFramingSelection.frameScopeRef,
+      ])
+    : null;
+  const attemptedProblemFramingRestoreRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!savedProblemFramingSelection || !restoreProblemFramingKey) {
+      attemptedProblemFramingRestoreRef.current = null;
+      return;
+    }
+    if (
+      problemFraming.acceptedSelection &&
+      sameProblemFramingSelectionPointer(
+        problemFraming.acceptedSelection,
+        savedProblemFramingSelection,
+      )
+    ) {
+      attemptedProblemFramingRestoreRef.current = restoreProblemFramingKey;
+      return;
+    }
+    if (
+      attemptedProblemFramingRestoreRef.current === restoreProblemFramingKey
+    ) {
+      return;
+    }
+    attemptedProblemFramingRestoreRef.current = restoreProblemFramingKey;
+    void problemFraming.restore(savedProblemFramingSelection);
+  }, [
+    problemFraming.acceptedSelection,
+    problemFraming.restore,
+    restoreProblemFramingKey,
+    savedProblemFramingSelection,
+  ]);
+  useEffect(() => {
+    const currentQuestion = (nlRequest ?? "").trim();
+    const referenceQuestion =
+      problemFraming.question ?? savedProblemFramingQuestion;
+    if (
+      currentQuestion === referenceQuestion ||
+      (referenceQuestion === null && !problemFraming.readback)
+    ) {
+      return;
+    }
+    if (savedProblemFramingSelection) {
+      setProblemFramingSelection(null);
+    }
+    if (problemFraming.readback) {
+      problemFraming.invalidateDraft(currentQuestion);
+    }
+  }, [
+    nlRequest,
+    problemFraming.invalidateDraft,
+    problemFraming.question,
+    problemFraming.readback,
+    savedProblemFramingQuestion,
+    savedProblemFramingSelection,
+    setProblemFramingSelection,
+  ]);
   const budgetScope = form.watch("runBudgetScope");
   const budgetInvalid = hasInvalidLimitedRunBudget(
     budgetScope,
@@ -2572,7 +2713,10 @@ export function NaturalLanguageComposerSection({
     setLlmModelInput("");
   }
 
-  const submit = form.handleSubmit((values) => {
+  const launchNaturalLanguage = (
+    values: NaturalLanguageLaunchFormValues,
+    requestedSelection?: ProblemFramingSelectionPointer,
+  ) => {
     let body: ReturnType<typeof buildNaturalLanguageLaunchRequest>;
     try {
       body = buildNaturalLanguageLaunchRequest(values, {
@@ -2590,14 +2734,75 @@ export function NaturalLanguageComposerSection({
       });
       return;
     }
-    launchNlMutation.mutate(body, {
+    const selection =
+      requestedSelection ?? problemFraming.acceptedSelection ?? undefined;
+    if (
+      requestedSelection &&
+      (!problemFraming.acceptedSelection ||
+        !sameProblemFramingSelectionPointer(
+          problemFraming.acceptedSelection,
+          requestedSelection,
+        ))
+    ) {
+      return;
+    }
+    const launchSelection =
+      selection && problemFraming.question === values.nlRequest.trim()
+        ? selection
+        : undefined;
+    const launchBody = launchSelection
+      ? bindProblemFramingSelection(body, launchSelection)
+      : body;
+    launchNlMutation.mutate(launchBody, {
       onSuccess: (data) => {
         discardDraft();
         onLaunchCreated(data.run_id, data.status);
         navigate(`/runs/${data.run_id}/overview`);
       },
     });
+  };
+
+  const submit = form.handleSubmit((values) => {
+    launchNaturalLanguage(values);
   });
+
+  const launchWithProblemFraming = (
+    selection: ProblemFramingSelectionPointer,
+  ) => {
+    const acceptedSelection = problemFraming.acceptedSelection;
+    if (
+      !acceptedSelection ||
+      !sameProblemFramingSelectionPointer(acceptedSelection, selection)
+    ) {
+      return;
+    }
+    void form.handleSubmit((values) => {
+      launchNaturalLanguage(values, selection);
+    })();
+  };
+
+  const answerProblemFraming: ProblemFramingProps["onAnswer"] = (
+    unknownId,
+    action,
+    optionId,
+  ) => {
+    if (action !== "select") {
+      setProblemFramingSelection(null);
+    }
+    void problemFraming.answer(unknownId, action, optionId);
+  };
+
+  const beginProblemFramingRevision = () => {
+    setProblemFramingSelection(null);
+    problemFraming.beginRevision();
+  };
+
+  const selectProblemFramingFrame = (frameId: string) => {
+    if (frameId !== problemFraming.selectedFrameId) {
+      setProblemFramingSelection(null);
+    }
+    problemFraming.selectFrame(frameId);
+  };
 
   return (
     <section className="grid gap-5 xl:grid-cols-[minmax(0,1.55fr)_360px]">
@@ -2721,6 +2926,61 @@ export function NaturalLanguageComposerSection({
                   message={errors.nlRequest?.message}
                 />
                 <span>{(nlRequest ?? "").length}/10000</span>
+              </div>
+              <div className="mt-3 grid gap-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={
+                    problemFraming.isPending || !(nlRequest ?? "").trim()
+                  }
+                  onClick={() => void problemFraming.propose(nlRequest ?? "")}
+                >
+                  {t("clerk.framing.optIn")}
+                </Button>
+                {savedProblemFramingSelection &&
+                problemFraming.status === "error" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={problemFraming.isPending}
+                    onClick={() =>
+                      void problemFraming.restore(savedProblemFramingSelection)
+                    }
+                  >
+                    {t("clerk.framing.restoreExactQuestion")}
+                  </Button>
+                ) : null}
+                <ProblemFraming
+                  acceptedSelection={problemFraming.acceptedSelection}
+                  canReplay={problemFraming.canReplay}
+                  declined={problemFraming.declined}
+                  draftQuestion={nlRequest ?? ""}
+                  error={problemFraming.error}
+                  isPending={problemFraming.isPending}
+                  onAnswer={answerProblemFraming}
+                  onBeginRevision={beginProblemFramingRevision}
+                  onConfirmFrame={problemFraming.confirmFrame}
+                  onLaunch={launchWithProblemFraming}
+                  onResumeQuestion={(question) => {
+                    if (question.trim() !== (nlRequest ?? "").trim()) {
+                      setProblemFramingSelection(null);
+                    }
+                    form.setValue("nlRequest", question, {
+                      shouldDirty: true,
+                      shouldValidate: true,
+                    });
+                  }}
+                  onReplay={() => void problemFraming.replayExact()}
+                  onSelectFrame={selectProblemFramingFrame}
+                  previousReadback={problemFraming.previousReadback}
+                  profileAvailable={profileSelectionReady}
+                  readback={problemFraming.readback}
+                  selectedFrameId={problemFraming.selectedFrameId}
+                  status={problemFraming.status}
+                />
               </div>
             </div>
           </AtlasFormSection>

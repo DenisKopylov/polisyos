@@ -2,7 +2,7 @@
   "$schema": "./status-retirement-inventory.schema.json",
   "schema_version": "1.5",
   "inventory_id": "atlas-ds4-status-retirement",
-  "as_of": "2026-12-23T00:37:33+02:00",
+  "as_of": "2026-12-24T13:01:22+02:00",
   "authority": {
     "authoritative_for": [
       "DS1 status-definition retirement accounting and assigned successor ownership.",
@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:b0334c831db722e527f63544ee5fc03eaed578bc04d847d171a4760a2bbb2b52",
+      "canonical_sha256": "sha256:d08431dc07646bb56f2adbb0361a81dfe9ebf14725480a798ca9774baf720242",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:a7042c3f6e78b2fb4f305188083c873067e5bd294888d63d56e6f98bb72a8cca"
+      "types_sha256": "sha256:49b99343ebd5f2633e1afed6e643096ac07ed76286f62283ce6ce3a9a5089415"
     }
   },
   "denominators": {
@@ -750,12 +750,12 @@
       "consumers": [
         {
           "path": "apps/runtime-dashboard/src/shared/lib/domain/agents.ts",
-          "line": 82,
+          "line": 86,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/shared/lib/domain/agents.ts",
-          "line": 260,
+          "line": 264,
           "kind": "prop"
         }
       ],
@@ -1404,12 +1404,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.test.tsx",
-          "line": 46,
+          "line": 71,
           "kind": "test"
         },
         {
           "path": "apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts",
-          "line": 25,
+          "line": 31,
           "kind": "prop"
         },
         {
@@ -1424,27 +1424,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1719,
+          "line": 1794,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1724,
+          "line": 1799,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2366,
+          "line": 2441,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2371,
+          "line": 2446,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2391,
+          "line": 2466,
           "kind": "prop"
         },
         {
@@ -1465,6 +1465,26 @@
         {
           "path": "apps/runtime-dashboard/src/features/evidence/route.tsx",
           "line": 40,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+          "line": 213,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+          "line": 253,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+          "line": 405,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+          "line": 558,
           "kind": "prop"
         },
         {
@@ -1726,12 +1746,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-          "line": 215,
+          "line": 220,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-          "line": 239,
+          "line": 244,
           "kind": "prop"
         }
       ],
@@ -1786,17 +1806,17 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-          "line": 202,
+          "line": 207,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-          "line": 220,
+          "line": 225,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-          "line": 375,
+          "line": 380,
           "kind": "prop"
         },
         {
@@ -3778,8 +3798,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 205,
-        "end_line": 205,
+        "start_line": 215,
+        "end_line": 215,
         "field_name": "tone"
       },
       "literal_members": [
@@ -5830,8 +5850,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/artifacts/bureaucratic/export/export-html.ts",
-        "start_line": 149,
-        "end_line": 149,
+        "start_line": 154,
+        "end_line": 154,
         "field_name": "status"
       },
       "literal_members": [],
@@ -6075,8 +6095,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 87,
-        "end_line": 87,
+        "start_line": 97,
+        "end_line": 97,
         "field_name": "status"
       },
       "literal_members": [
@@ -6102,8 +6122,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 93,
-        "end_line": 93,
+        "start_line": 103,
+        "end_line": 103,
         "field_name": "status"
       },
       "literal_members": [
@@ -6129,8 +6149,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 1079,
-        "end_line": 1079,
+        "start_line": 1111,
+        "end_line": 1111,
         "field_name": "status"
       },
       "literal_members": [
@@ -6208,8 +6228,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts",
-        "start_line": 38,
-        "end_line": 39,
+        "start_line": 40,
+        "end_line": 41,
         "field_name": "status"
       },
       "literal_members": [
@@ -6234,8 +6254,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts",
-        "start_line": 42,
-        "end_line": 42,
+        "start_line": 44,
+        "end_line": 44,
         "field_name": "status"
       },
       "literal_members": [
@@ -6259,8 +6279,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts",
-        "start_line": 44,
-        "end_line": 45,
+        "start_line": 46,
+        "end_line": 47,
         "field_name": "status"
       },
       "literal_members": [
@@ -6285,8 +6305,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts",
-        "start_line": 53,
-        "end_line": 65,
+        "start_line": 55,
+        "end_line": 67,
         "field_name": "status"
       },
       "literal_members": [
@@ -6342,8 +6362,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 314,
-        "end_line": 314,
+        "start_line": 461,
+        "end_line": 461,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6367,8 +6387,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 323,
-        "end_line": 323,
+        "start_line": 470,
+        "end_line": 470,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6392,8 +6412,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 332,
-        "end_line": 332,
+        "start_line": 479,
+        "end_line": 479,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6417,8 +6437,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 341,
-        "end_line": 341,
+        "start_line": 488,
+        "end_line": 488,
         "field_name": "route_status"
       },
       "literal_members": [
@@ -6442,8 +6462,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 772,
-        "end_line": 772,
+        "start_line": 924,
+        "end_line": 924,
         "field_name": "score_status"
       },
       "literal_members": [
@@ -7245,7 +7265,7 @@
         "malformed",
         "profileless"
       ],
-      "type_expression": "\"absent\" | \"profileless\" | \"malformed\" | \"candidate\"",
+      "type_expression": "\"absent\" | \"candidate\" | \"profileless\" | \"malformed\"",
       "owner": {
         "kind": "local_declaration",
         "module_path": "apps/runtime-dashboard/src/shared/ui/quantity/selected-artifact-ref.ts",
@@ -7482,6 +7502,65 @@
       "rationale": "The lineage fixture selects a test condition for the profile and evidence readers.",
       "verification_refs": [
         "architecture/atlas_surfaces/test_status_retirement_inventory.py"
+      ],
+      "does_not_change_ds1_denominator": true
+    },
+    {
+      "definition_kind": "inline",
+      "current_definition_state": "present",
+      "source_span": {
+        "path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+        "start_line": 46,
+        "end_line": 53,
+        "field_name": "status"
+      },
+      "literal_members": [
+        "answering",
+        "declined",
+        "error",
+        "idle",
+        "loading",
+        "proposing",
+        "ready"
+      ],
+      "type_expression": "| \"idle\"\n    | \"loading\"\n    | \"proposing\"\n    | \"answering\"\n    | \"ready\"\n    | \"declined\"\n    | \"error\"",
+      "owner": {
+        "kind": "local_declaration",
+        "module_path": "apps/runtime-dashboard/src/features/problemFraming/hooks/useProblemFraming.ts",
+        "symbol": "FramingState"
+      },
+      "classification": "interaction_transport_status",
+      "rationale": "This state describes local question editing and request progress. Readiness permits no execution, approval or publication.",
+      "verification_refs": [
+        "architecture/atlas_surfaces/test_status_retirement_inventory.py",
+        "apps/runtime-dashboard/src/features/clerk/hooks/useClerkProblemFraming.test.tsx"
+      ],
+      "does_not_change_ds1_denominator": true
+    },
+    {
+      "definition_kind": "inline",
+      "current_definition_state": "present",
+      "source_span": {
+        "path": "apps/runtime-dashboard/src/test/fixtures/runPaper.ts",
+        "start_line": 300,
+        "end_line": 300,
+        "field_name": "status"
+      },
+      "literal_members": [
+        "current",
+        "limited"
+      ],
+      "type_expression": "\"current\" | \"limited\"",
+      "owner": {
+        "kind": "test_fixture",
+        "module_path": "apps/runtime-dashboard/src/test/fixtures/runPaper.ts",
+        "symbol": "runPaperBasisBindingFixture"
+      },
+      "classification": "test_fixture_status",
+      "rationale": "Selects a synthetic current or limited basis in tests only. The fixture supplies no runtime authorization.",
+      "verification_refs": [
+        "architecture/atlas_surfaces/test_status_retirement_inventory.py",
+        "apps/runtime-dashboard/src/features/runs/domain/runPaperPresentation.test.ts"
       ],
       "does_not_change_ds1_denominator": true
     }
@@ -7978,8 +8057,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/hooks/useLaunchNlRun.ts",
-        "start_line": 39,
-        "end_line": 39,
+        "start_line": 41,
+        "end_line": 41,
         "field_name": "candidate_acquisition_intent"
       },
       "literal_members": [

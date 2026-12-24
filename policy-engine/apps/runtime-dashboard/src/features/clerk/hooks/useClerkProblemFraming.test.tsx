@@ -83,6 +83,8 @@ function makeReadback(
   answers: AnswerRecord[] = [],
   question = QUESTION,
   caseId = CASE_ID,
+  originalQuestion = question,
+  includeQuestionUnknown = true,
 ): Readback {
   const scopeUnknown = {
     affected_scope_ids: [],
@@ -108,11 +110,11 @@ function makeReadback(
   const frames = [
     {
       frame_id: "relative_percent_change",
-      unknowns: [scopeUnknown],
+      unknowns: includeQuestionUnknown ? [scopeUnknown] : [],
     },
     {
       frame_id: "percentage_point_change",
-      unknowns: [scopeUnknown],
+      unknowns: includeQuestionUnknown ? [scopeUnknown] : [],
     },
   ];
   return {
@@ -126,7 +128,7 @@ function makeReadback(
       change: revision === "revision-1" ? "initial" : "same_scope",
       created_at: "2026-12-15T12:00:00Z",
       original_language: "en",
-      original_question: question,
+      original_question: originalQuestion,
       revision_number: revision === "revision-1" ? 1 : 2,
       rule_version: "polisyos.problem_framing.explicit_scope.v2",
       schema_version: "polisyos.problem_framing.revision.v2",
@@ -270,17 +272,25 @@ describe("useClerkProblemFraming", () => {
     expect(result.current.acceptedSelection).toBeNull();
   });
 
-  it("keeps a changed question on the same case as an exact new revision", async () => {
+  it("preserves the immutable original and confirms the current edited submission", async () => {
     const revisedQuestion = "Raise the rate by five points for rural clinics.";
     postMock
       .mockResolvedValueOnce({ data: makeReadback(), response: { ok: true } })
       .mockResolvedValueOnce({
-        data: makeReadback("revision-2", [], revisedQuestion),
+        data: makeReadback(
+          "revision-2",
+          [],
+          revisedQuestion,
+          CASE_ID,
+          QUESTION,
+          false,
+        ),
         response: { ok: true },
       });
     const { result } = renderHook(() => useClerkProblemFraming());
 
     await act(async () => result.current.propose(QUESTION));
+    act(() => result.current.beginRevision());
     act(() => result.current.invalidateDraft(revisedQuestion));
     await act(async () => result.current.propose(revisedQuestion));
 
@@ -295,6 +305,42 @@ describe("useClerkProblemFraming", () => {
     });
     expect(result.current.previousReadback?.revision.revision_number).toBe(1);
     expect(result.current.readback?.revision.revision_number).toBe(2);
+    expect(result.current.readback?.revision.original_question).toBe(QUESTION);
+    expect(result.current.readback?.revision.submission.question).toBe(
+      revisedQuestion,
+    );
+    expect(result.current.question).toBe(revisedQuestion);
+
+    act(() => result.current.selectFrame("percentage_point_change"));
+    act(() => result.current.confirmFrame("percentage_point_change"));
+    expect(result.current.acceptedSelection).toEqual({
+      caseId: CASE_ID,
+      frameId: "percentage_point_change",
+      frameScopeRef: POINTS_SCOPE,
+      revisionRef: artifactRef("revision-2"),
+    });
+  });
+
+  it("rejects a revision response that echoes stale submitted question text", async () => {
+    const revisedQuestion = "Raise the rate by five points for rural clinics.";
+    postMock
+      .mockResolvedValueOnce({ data: makeReadback(), response: { ok: true } })
+      .mockResolvedValueOnce({
+        data: makeReadback("revision-2", [], QUESTION, CASE_ID, QUESTION),
+        response: { ok: true },
+      });
+    const { result } = renderHook(() => useClerkProblemFraming());
+
+    await act(async () => result.current.propose(QUESTION));
+    act(() => result.current.beginRevision());
+    act(() => result.current.invalidateDraft(revisedQuestion));
+    await act(async () => result.current.propose(revisedQuestion));
+
+    expect(postMock).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe("clerk.framing.proposalMismatch");
+    expect(result.current.previousReadback?.revision.revision_number).toBe(1);
+    expect(result.current.readback).toBeNull();
+    expect(result.current.acceptedSelection).toBeNull();
   });
 
   it("offers an exact idempotent replay after a lost response and makes no hidden retry", async () => {

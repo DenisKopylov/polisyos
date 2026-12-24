@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,13 +10,16 @@ from polisyos_tests_runtime_http_conftest import (
 )
 
 from polisyos.core.artifacts import (
+    ArtifactTenantContextInfo,
     FileSystemCAS,
+    ProducerInfo,
     artifact_manifest_profile_sha256,
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.runtime import BureaucraticRenderRequest
 from polisyos.runtime.http.services import bureaucratic_rendering
 
@@ -45,7 +49,8 @@ def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
 
     assert response.status_code == 200
     envelope = response.json()
-    assert set(envelope) == {"meta", "document"}
+    assert set(envelope) == {"meta", "document", "editable_paths"}
+    assert envelope["editable_paths"] == []
     document = envelope["document"]
     assert document["packet_id"] == packet_id
     assert packet_id == f"sha256:{document['packet_hash']}"
@@ -250,6 +255,7 @@ def test_bureaucratic_render_projects_statuses_diagnostics_and_missing_dates(tmp
             },
         },
         PutOptions(kind="test.decision_packet", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
     document = bureaucratic_rendering.BureaucraticRenderingService(store=store).render_document(
@@ -317,6 +323,47 @@ def test_bureaucratic_render_projects_statuses_diagnostics_and_missing_dates(tmp
     assert "Ефективний розмір вибірки не підтверджено." in html
     assert "partner_specific_warning" in html
     assert ">current<" not in html and ">latest<" not in html
+
+
+def test_bureaucratic_quantity_localizes_display_without_changing_typed_value(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    packet = store.put_json(
+        {
+            "run_id": "quantity-language-control",
+            "simulation_results": {
+                "policy_cost": 1.5,
+                "metric_units": {"policy_cost": "USD"},
+            },
+        },
+        PutOptions(kind="test.decision_packet", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    service = bureaucratic_rendering.BureaucraticRenderingService(store=store)
+    ukrainian = service.render_document(
+        packet.artifact_id,
+        BureaucraticRenderRequest(
+            genre="expert_vysnovok",
+            language="uk",
+            manifest_profile_sha256=packet.manifest_profile_sha256,
+        ),
+    )
+    english = service.render_document(
+        packet.artifact_id,
+        BureaucraticRenderRequest(
+            genre="expert_vysnovok",
+            language="en",
+            manifest_profile_sha256=packet.manifest_profile_sha256,
+        ),
+    )
+
+    uk_quantity = next(block.quantity for block in ukrainian.blocks if block.kind == "quantity")
+    en_quantity = next(block.quantity for block in english.blocks if block.kind == "quantity")
+    assert uk_quantity is not None and en_quantity is not None
+    assert uk_quantity.model_dump(mode="json") == en_quantity.model_dump(mode="json")
+    assert uk_quantity.point == en_quantity.point == 1.5
+    assert "1,5 USD" in bureaucratic_rendering.render_document_html(ukrainian)
+    assert "1.5 USD" in bureaucratic_rendering.render_document_html(english)
 
 
 def test_bureaucratic_governance_verdicts_are_labeled_as_review_outcomes(tmp_path) -> None:
@@ -614,3 +661,221 @@ def test_bureaucratic_export_reports_pdf_and_docx_unavailable_for_selected_sourc
     )
     assert missing.status_code == 404, missing.text
     assert missing.json()["code"] == "artifact_manifest_profile_not_found"
+
+
+def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_saved_ast(
+    runtime_api_env, monkeypatch
+) -> None:
+    client = runtime_api_env["client"]
+    packet_id = runtime_api_env["decision_packet_artifact_id"]
+    artifact_id = ArtifactID.model_validate(packet_id)
+    store = runtime_api_env["app"].state.runtime_api_ctx.store
+    source_manifest = _runtime_api_request(runtime_api_env, store.get_manifest, artifact_id)
+    source_profile = artifact_manifest_profile_sha256(source_manifest)
+    render = client.post(
+        f"/api/v1/artifacts/{packet_id}/render",
+        json={"genre": "expert_vysnovok", "manifest_profile_sha256": source_profile},
+    )
+    assert render.status_code == 200, render.text
+    render_body = render.json()
+    assert render_body["editable_paths"] == [
+        {
+            "block_id": "operator_note",
+            "field": "text",
+            "base_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+            "language": "uk",
+        }
+    ]
+    assert any(block["id"] == "operator_note" for block in render_body["document"]["blocks"])
+
+    english = client.post(
+        f"/api/v1/artifacts/{packet_id}/render",
+        json={
+            "genre": "expert_vysnovok",
+            "manifest_profile_sha256": source_profile,
+            "language": "en",
+        },
+    )
+    assert english.status_code == 200, english.text
+    english_document = english.json()["document"]
+    assert english_document["language"] == "en"
+    assert english_document["packet_hash"] == render_body["document"]["packet_hash"]
+    uk_quantities = {
+        block["id"]: block["quantity"]
+        for block in render_body["document"]["blocks"]
+        if block["kind"] == "quantity"
+    }
+    en_quantities = {
+        block["id"]: block["quantity"]
+        for block in english_document["blocks"]
+        if block["kind"] == "quantity"
+    }
+    assert uk_quantities
+    assert en_quantities == uk_quantities
+    english_export = client.get(
+        f"/api/v1/artifacts/{packet_id}/export",
+        params={
+            "format": "html",
+            "genre": "expert_vysnovok",
+            "language": "en",
+            "manifest_profile_sha256": source_profile,
+        },
+    )
+    assert english_export.status_code == 409, english_export.text
+    assert english_export.json()["code"] == "authority_surface_admission_blocked"
+    assert {"content", "content_base64", "filename"}.isdisjoint(english_export.json())
+    first_request = {
+        "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "template_version": "ua.expert_vysnovok.v1",
+        "manifest_profile_sha256": source_profile,
+        "language": "uk-UA",
+        "authored_at": "2026-12-15T10:15:00Z",
+        "edit": {
+            "block_id": "operator_note",
+            "field": "text",
+            "base_sha256": render_body["editable_paths"][0]["base_sha256"],
+            "text": "Перевірити коментар з автором.",
+            "language": "uk",
+        },
+    }
+    save_path = f"/api/v1/artifacts/{packet_id}/drafts"
+    first = client.post(save_path, json=first_request)
+    retry = client.post(save_path, json=first_request)
+    assert first.status_code == 201, first.text
+    assert retry.status_code == 201, retry.text
+    saved = first.json()
+    assert retry.json()["draft_ref"] == saved["draft_ref"]
+    assert saved["draft_version"] == 1
+    assert saved["source_ref"]["manifest_profile_sha256"] == source_profile
+    assert saved["document"]["status"] == "draft"
+    note = next(block for block in saved["document"]["blocks"] if block["id"] == "operator_note")
+    assert note["text"] == "Перевірити коментар з автором."
+    assert note["epistemic_origin"] == "operator_filled"
+    assert note["metadata"]["authority_effect"] == "none"
+    assert note["metadata"]["content_language"] == "uk"
+
+    draft_ref = saved["draft_ref"]
+    read_path = f"{save_path}/{draft_ref['artifact_id']}"
+    read = client.get(
+        read_path, params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"]}
+    )
+    assert read.status_code == 200, read.text
+    reopened = read.json()
+    assert reopened["currentness"] == "current"
+    assert reopened["recheck_status"] == "selected_source_rechecked"
+    assert reopened["document"] == saved["document"]
+    assert reopened["editable_paths"][0]["base_sha256"] == (
+        "sha256:" + hashlib.sha256(note["text"].encode("utf-8")).hexdigest()
+    )
+
+    wrong_profile_read = client.get(
+        read_path,
+        params={"manifest_profile_sha256": "sha256:" + "f" * 64},
+    )
+    assert wrong_profile_read.status_code == 403, wrong_profile_read.text
+    assert (
+        wrong_profile_read.json()["code"]
+        == "authorization_binding_bureaucratic_draft_profile_unresolved"
+    )
+    wrong_source_id = runtime_api_env["quality_artifact_id"]
+    assert wrong_source_id != packet_id
+    cross_source_read = client.get(
+        f"/api/v1/artifacts/{wrong_source_id}/drafts/{draft_ref['artifact_id']}",
+        params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"]},
+    )
+    assert cross_source_read.status_code == 403, cross_source_read.text
+    assert (
+        cross_source_read.json()["code"]
+        == "authorization_binding_bureaucratic_draft_source_mismatch"
+    )
+
+    export_path = f"{read_path}/export"
+    html = client.get(
+        export_path,
+        params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"], "format": "html"},
+    )
+    docx = client.get(
+        export_path,
+        params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"], "format": "docx"},
+    )
+    for export in (html, docx):
+        assert export.status_code == 409, export.text
+        assert export.json()["code"] == "authority_surface_admission_blocked"
+        assert {"content", "content_base64", "filename"}.isdisjoint(export.json())
+
+    child_request = {
+        **first_request,
+        "authored_at": "2026-12-15T10:16:00Z",
+        "parent_draft_ref": draft_ref,
+        "edit": {
+            **first_request["edit"],
+            "base_sha256": reopened["editable_paths"][0]["base_sha256"],
+            "text": "Оновити примітку після повторного читання.",
+        },
+    }
+    child = client.post(save_path, json=child_request)
+    assert child.status_code == 201, child.text
+    assert child.json()["draft_version"] == 2
+    assert child.json()["parent_draft_ref"] == draft_ref
+    assert child.json()["source_ref"] == saved["source_ref"]
+
+    conflict_request = {
+        **child_request,
+        "authored_at": "2026-12-15T10:17:00Z",
+        "edit": {
+            **child_request["edit"],
+            "base_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+        },
+    }
+    conflict = client.post(save_path, json=conflict_request)
+    assert conflict.status_code == 409
+    assert conflict.json()["code"] == "bureaucratic_draft_edit_base_conflict"
+
+    source_bytes = _runtime_api_request(runtime_api_env, store.get_bytes, artifact_id)
+    changed_profile_ref = _runtime_api_request(
+        runtime_api_env,
+        store.put_bytes,
+        source_bytes,
+        PutOptions(
+            kind=source_manifest.kind,
+            media_type=source_manifest.media_type,
+            producer=ProducerInfo(component="tests.bureaucratic_stale_control", version="2.0.0"),
+            tenant_context=ArtifactTenantContextInfo(
+                tenant_id=runtime_api_env["tenant_a"], cell_id=runtime_api_env["cell_a"]
+            ),
+        ),
+        return_selected_profile=True,
+    )
+    changed_profile_manifest = _runtime_api_request(
+        runtime_api_env, store.get_manifest, changed_profile_ref
+    )
+    assert changed_profile_ref.artifact_id == artifact_id
+    assert changed_profile_ref.manifest_profile_sha256 != source_profile
+
+    get_manifest = store.get_manifest
+
+    def read_advanced_default(selector):
+        if selector == artifact_id:
+            return changed_profile_manifest
+        return get_manifest(selector)
+
+    monkeypatch.setattr(store, "get_manifest", read_advanced_default)
+    stale_read = client.get(
+        read_path, params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"]}
+    )
+    assert stale_read.status_code == 200, stale_read.text
+    assert stale_read.json()["currentness"] == "stale"
+    assert stale_read.json()["currentness_reason"] == "source_profile_changed"
+    assert stale_read.json()["editable_paths"] == []
+
+    stale_save = client.post(save_path, json=child_request)
+    assert stale_save.status_code == 409
+    assert stale_save.json()["code"] == "bureaucratic_draft_source_profile_stale"
+
+    stale_export = client.get(
+        export_path,
+        params={"manifest_profile_sha256": draft_ref["manifest_profile_sha256"], "format": "docx"},
+    )
+    assert stale_export.status_code == 409
+    assert stale_export.json()["code"] == "bureaucratic_draft_source_profile_stale"

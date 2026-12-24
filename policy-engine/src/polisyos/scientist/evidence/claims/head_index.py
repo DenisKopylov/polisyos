@@ -43,7 +43,10 @@ from polisyos.scientist.evidence.claims.lifecycle import AppendOnlyClaimLedger
 
 if TYPE_CHECKING:
     from polisyos.scientist.evidence.claims.models import ClaimLedger
-    from polisyos.scientist.evidence.claims.owner_events import ClaimSupersessionAuthority
+    from polisyos.scientist.evidence.claims.owner_events import (
+        ClaimObjectionAuthority,
+        ClaimSupersessionAuthority,
+    )
 
 Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 ArtifactRef = artifacts.ArtifactRef
@@ -123,17 +126,19 @@ def _unresolved_claim_sources(
 
     limited = set()
     for claim in ledger.current_claims:
-        if claim.publishability is not ClaimPublishability.PUBLISHABLE:
-            continue
         refs = (
             *claim.evidence_refs,
+            *claim.counterevidence_refs,
             *claim.reviewer_refs,
             claim.provenance_ref,
             claim.uncertainty_profile_ref,
         )
-        if (claim.claim_type is not ClaimType.SOURCE_QUALITY and not claim.evidence_refs) or any(
-            not available(ref) for ref in refs if ref is not None
-        ):
+        missing_required_evidence = (
+            claim.publishability is ClaimPublishability.PUBLISHABLE
+            and claim.claim_type is not ClaimType.SOURCE_QUALITY
+            and not claim.evidence_refs
+        )
+        if missing_required_evidence or any(not available(ref) for ref in refs if ref is not None):
             limited.add(claim.claim_id)
     return frozenset(limited)
 
@@ -300,6 +305,9 @@ class ClaimLedgerHeadResolutionNonReceipt(_StrictFrozenModel):
         "claim_head_conflict",
         "claim_owner_event_authority_unappointed",
         "claim_owner_event_rejected",
+        "claim_objection_authority_unappointed",
+        "claim_objection_candidate_rejected",
+        "claim_objection_rejected",
         "claim_historical_transition_profile_unsupported",
     ]
 
@@ -2725,6 +2733,29 @@ class ClaimLedgerOwnerPort(Protocol):
         ...
 
 
+class ClaimObjectionOwnerPort(Protocol):
+    """Optional claim-objection capability without expanding the runtime owner contract."""
+
+    def produce_claim_objection_candidate(
+        self,
+        *,
+        review_packet_ref: ArtifactRef,
+        review_decision_ref: ArtifactRef,
+        target_claim_id: str,
+    ) -> ArtifactRef | ClaimLedgerHeadResolutionNonReceipt:
+        """Persist a claim-scoped candidate from one exact signed review decision."""
+        ...
+
+    def append_verified_claim_objection(
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        owner_event_ref: ArtifactRef,
+    ) -> ClaimLedgerHeadAdvanceReceipt:
+        """Append a separately appointed objection as review-required for one claim."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class ClaimLedgerExportService:
     """Narrow export intake: callers provide only an owner key and audience."""
@@ -3111,6 +3142,35 @@ class UnappointedClaimLedgerOwner:
             code="claim_owner_event_authority_unappointed",
         )
 
+    def produce_claim_objection_candidate(
+        self,
+        *,
+        review_packet_ref: ArtifactRef,
+        review_decision_ref: ArtifactRef,
+        target_claim_id: str,
+    ) -> ClaimLedgerHeadResolutionNonReceipt:
+        """Keep objection candidate production unestablished without a current Claim head."""
+
+        del review_packet_ref, review_decision_ref, target_claim_id
+        return ClaimLedgerHeadResolutionNonReceipt(
+            status="not_established",
+            code="claim_head_absent",
+        )
+
+    def append_verified_claim_objection(
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        owner_event_ref: ArtifactRef,
+    ) -> ClaimLedgerHeadResolutionNonReceipt:
+        """Keep objection admission unestablished in the unappointed production owner."""
+
+        del owner_key, owner_event_ref
+        return ClaimLedgerHeadResolutionNonReceipt(
+            status="not_established",
+            code="claim_objection_authority_unappointed",
+        )
+
     def export_current(
         self,
         *,
@@ -3150,6 +3210,7 @@ class _RepositoryClaimLedgerOwner:
         default_factory=NoClaimLedgerIssuanceEvidenceIndex
     )
     owner_event_authority: ClaimSupersessionAuthority | None = None
+    claim_objection_authority: ClaimObjectionAuthority | None = None
 
     def _head_cas(self) -> _LockedClaimLedgerHeadCAS:
         """Build the sole pointer mutator with the owner's closure verifier."""
@@ -3268,9 +3329,13 @@ class _RepositoryClaimLedgerOwner:
                 basis.initial_ledger_ref,
             )
             from polisyos.scientist.evidence.claims.owner_events import (
+                CLAIM_OBJECTION_EVENT_KIND,
                 OWNER_EVENT_BRIDGE_KIND,
+                ClaimObjectionAuthority,
                 ClaimSupersessionBridgeStatement,
+                apply_claim_objection_owner_event,
                 apply_claim_supersession_owner_event,
+                resolve_claim_objection_owner_event,
                 resolve_claim_supersession_owner_event,
             )
 
@@ -3287,9 +3352,6 @@ class _RepositoryClaimLedgerOwner:
                     )
                     if (
                         not isinstance(owner_bridge, ClaimSupersessionBridgeStatement)
-                        or self.owner_event_authority is None
-                        or owner_bridge.appointment_ref
-                        != self.owner_event_authority.appointment_ref
                         or owner_bridge.appointment_content_hash
                         != str(owner_bridge.appointment_ref.artifact_id)
                         or str(owner_bridge.owner_event_ref.artifact_id) in applied_owner_events
@@ -3301,18 +3363,58 @@ class _RepositoryClaimLedgerOwner:
                         != str(owner_bridge.owner_event_ref.artifact_id)
                     ):
                         raise ValueError("claim_head_owner_event_bridge_mismatch")
-                    owner_event = resolve_claim_supersession_owner_event(
-                        store=self.store,
-                        owner_event_ref=owner_bridge.owner_event_ref,
-                        authority=self.owner_event_authority,
-                        expected_owner_key=head.statement.owner_key,
-                    )
-                    if (
-                        owner_event.prior_ledger_ref != prior_ledger_ref
-                        or owner_event.prior_ledger_content_hash != prior_ledger_hash
-                        or owner_event.decision_packet_ref != basis.decision_packet_ref
-                    ):
-                        raise ValueError("claim_head_owner_event_input_mismatch")
+                    if owner_bridge.owner_event_ref.kind == CLAIM_OBJECTION_EVENT_KIND:
+                        configured_authority = self.claim_objection_authority
+                        if configured_authority is None:
+                            raise ValueError("claim_head_objection_bridge_mismatch")
+                        authority = ClaimObjectionAuthority(
+                            appointment_ref=owner_bridge.appointment_ref,
+                            appointment_verifier=configured_authority.appointment_verifier,
+                            reviewer_verifier=configured_authority.reviewer_verifier,
+                        )
+                        owner_event = resolve_claim_objection_owner_event(
+                            store=self.store,
+                            owner_event_ref=owner_bridge.owner_event_ref,
+                            authority=authority,
+                            expected_owner_key=head.statement.owner_key,
+                        )
+                        if (
+                            owner_event.prior_ledger_ref != prior_ledger_ref
+                            or owner_event.prior_ledger_content_hash != prior_ledger_hash
+                            or owner_event.decision_packet_ref != basis.decision_packet_ref
+                        ):
+                            raise ValueError("claim_head_objection_input_mismatch")
+                        recomputed = apply_claim_objection_owner_event(
+                            store=self.store,
+                            ledger=last_ledger,
+                            event=owner_event,
+                            owner_event_ref=owner_bridge.owner_event_ref,
+                        )
+                    else:
+                        authority = self.owner_event_authority
+                        if (
+                            authority is None
+                            or owner_bridge.appointment_ref != authority.appointment_ref
+                        ):
+                            raise ValueError("claim_head_owner_event_bridge_mismatch")
+                        owner_event = resolve_claim_supersession_owner_event(
+                            store=self.store,
+                            owner_event_ref=owner_bridge.owner_event_ref,
+                            authority=authority,
+                            expected_owner_key=head.statement.owner_key,
+                        )
+                        if (
+                            owner_event.prior_ledger_ref != prior_ledger_ref
+                            or owner_event.prior_ledger_content_hash != prior_ledger_hash
+                            or owner_event.decision_packet_ref != basis.decision_packet_ref
+                        ):
+                            raise ValueError("claim_head_owner_event_input_mismatch")
+                        recomputed = apply_claim_supersession_owner_event(
+                            store=self.store,
+                            ledger=last_ledger,
+                            event=owner_event,
+                            owner_event_ref=owner_bridge.owner_event_ref,
+                        )
                     owner_next_raw = _read_exact_artifact(
                         store=self.store,
                         ref=owner_bridge.next_ledger_ref,
@@ -3326,12 +3428,6 @@ class _RepositoryClaimLedgerOwner:
                     owner_next_ledger = _load_append_only_claim_ledger(
                         self.store,
                         owner_bridge.next_ledger_ref,
-                    )
-                    recomputed = apply_claim_supersession_owner_event(
-                        store=self.store,
-                        ledger=last_ledger,
-                        event=owner_event,
-                        owner_event_ref=owner_bridge.owner_event_ref,
                     )
                     if (
                         _raw_content_hash(owner_next_raw) != owner_bridge.next_ledger_content_hash
@@ -4452,6 +4548,46 @@ class _RepositoryClaimLedgerOwner:
                 code="claim_owner_event_rejected",
             )
 
+    def produce_claim_objection_candidate(
+        self,
+        *,
+        review_packet_ref: ArtifactRef,
+        review_decision_ref: ArtifactRef,
+        target_claim_id: str,
+    ) -> ArtifactRef | ClaimLedgerHeadResolutionNonReceipt:
+        """Bind one exact review decision and target to the current owner head."""
+
+        from polisyos.scientist.evidence.claims.owner_events import (
+            produce_claim_objection_owner_event,
+        )
+        from polisyos.scientist.governance.human_review.packets import load_review_packet
+
+        try:
+            packet = load_review_packet(self.store, review_packet_ref)
+            if packet.decision_packet_ref is None:
+                raise ValueError("claim_objection_decision_packet_missing")
+            owner_key = self._resolve_owner_key_for_packet(
+                decision_packet_ref=packet.decision_packet_ref,
+            )
+            if isinstance(owner_key, ClaimLedgerHeadResolutionNonReceipt):
+                return owner_key
+            current = self.resolve_current(owner_key=owner_key)
+            if isinstance(current, ClaimLedgerHeadResolutionNonReceipt):
+                return current
+            return produce_claim_objection_owner_event(
+                store=self.store,
+                owner_key=owner_key,
+                prior_ledger_ref=current.statement.ledger_artifact_ref,
+                review_packet_ref=review_packet_ref,
+                review_decision_ref=review_decision_ref,
+                target_claim_id=target_claim_id,
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="rejected",
+                code="claim_objection_candidate_rejected",
+            )
+
     def append_verified_owner_event(
         self,
         *,
@@ -4579,6 +4715,150 @@ class _RepositoryClaimLedgerOwner:
             return ClaimLedgerHeadResolutionNonReceipt(
                 status="rejected",
                 code="claim_owner_event_rejected",
+            )
+
+    def append_verified_claim_objection(
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        owner_event_ref: ArtifactRef,
+    ) -> ClaimLedgerHeadAdvanceReceipt:
+        """Verify and append one claim-scoped objection through the sole head CAS."""
+
+        if self.claim_objection_authority is None:
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="not_established",
+                code="claim_objection_authority_unappointed",
+            )
+        from polisyos.scientist.evidence.claims.audit import (
+            _claim_ledger_v2_inputs,
+            _load_append_only_claim_ledger,
+            _persist_append_only_claim_ledger,
+        )
+        from polisyos.scientist.evidence.claims.owner_events import (
+            CLAIM_OBJECTION_EVENT_KIND,
+            OWNER_EVENT_BRIDGE_KIND,
+            ClaimSupersessionBridgeStatement,
+            apply_claim_objection_owner_event,
+            read_claim_objection_candidate,
+            resolve_claim_objection_owner_event,
+        )
+
+        try:
+            current = self.resolve_current(owner_key=owner_key)
+            if isinstance(current, ClaimLedgerHeadResolutionNonReceipt):
+                return current
+            event = resolve_claim_objection_owner_event(
+                store=self.store,
+                owner_event_ref=owner_event_ref,
+                authority=self.claim_objection_authority,
+                expected_owner_key=owner_key,
+            )
+            for bridge_ref in current.statement.bridge_result_refs:
+                if bridge_ref.kind != OWNER_EVENT_BRIDGE_KIND:
+                    continue
+                existing = _read_profiled_statement(
+                    store=self.store,
+                    record="claim_owner_event_bridge",
+                    ref=bridge_ref,
+                    model=ClaimSupersessionBridgeStatement,
+                )
+                if not isinstance(existing, ClaimSupersessionBridgeStatement):
+                    raise ValueError("claim_owner_event_bridge_type_mismatch")
+                if existing.owner_event_ref.kind == CLAIM_OBJECTION_EVENT_KIND:
+                    existing_event = read_claim_objection_candidate(
+                        store=self.store,
+                        owner_event_ref=existing.owner_event_ref,
+                    )
+                else:
+                    continue
+                if (
+                    existing_event.review_decision_ref == event.review_decision_ref
+                    and existing_event.target_claim_id == event.target_claim_id
+                ):
+                    return self._head_cas().readback_existing_current(
+                        owner_key=owner_key,
+                        expected_bridge_result_ref=bridge_ref,
+                    )
+            if (
+                event.prior_ledger_ref != current.statement.ledger_artifact_ref
+                or event.prior_ledger_content_hash != current.statement.ledger_raw_cas_hash
+            ):
+                raise ValueError("claim_objection_prior_head_mismatch")
+            ledger = _load_append_only_claim_ledger(
+                self.store,
+                current.statement.ledger_artifact_ref,
+            )
+            updated = apply_claim_objection_owner_event(
+                store=self.store,
+                ledger=ledger,
+                event=event,
+                owner_event_ref=owner_event_ref,
+            )
+            next_ledger_ref = _persist_append_only_claim_ledger(
+                self.store,
+                updated,
+                inputs=_claim_ledger_v2_inputs(
+                    base_ledger_ref=current.statement.ledger_artifact_ref,
+                    source_artifact_refs=(
+                        owner_event_ref,
+                        event.review_packet_ref,
+                        event.review_decision_ref,
+                    ),
+                ),
+            )
+            bridge_ref, _ = _persist_profiled_statement(
+                store=self.store,
+                record="claim_owner_event_bridge",
+                value=ClaimSupersessionBridgeStatement(
+                    owner_key=owner_key,
+                    owner_event_ref=owner_event_ref,
+                    owner_event_content_hash=str(owner_event_ref.artifact_id),
+                    appointment_ref=self.claim_objection_authority.appointment_ref,
+                    appointment_content_hash=str(
+                        self.claim_objection_authority.appointment_ref.artifact_id
+                    ),
+                    decision_packet_ref=event.decision_packet_ref,
+                    prior_ledger_ref=current.statement.ledger_artifact_ref,
+                    prior_ledger_content_hash=current.statement.ledger_raw_cas_hash,
+                    next_ledger_ref=next_ledger_ref,
+                    next_ledger_content_hash=str(next_ledger_ref.artifact_id),
+                ),
+            )
+            next_statement = ClaimLedgerHeadStatement(
+                root_identity=current.statement.root_identity,
+                root_receipt_ref=current.statement.root_receipt_ref,
+                root_receipt_content_hash=current.statement.root_receipt_content_hash,
+                owner_key=owner_key,
+                ledger_artifact_ref=next_ledger_ref,
+                ledger_raw_cas_hash=str(next_ledger_ref.artifact_id),
+                generation=current.statement.generation + 1,
+                predecessor_head_ref=current.head_ref,
+                bridge_result_refs=(*current.statement.bridge_result_refs, bridge_ref),
+                issuance_verifier_receipt_ref=current.statement.issuance_verifier_receipt_ref,
+                issuance_verifier_receipt_content_hash=(
+                    current.statement.issuance_verifier_receipt_content_hash
+                ),
+            )
+            next_ref, next_hash = _persist_profiled_statement(
+                store=self.store,
+                record="claim_ledger_head",
+                value=next_statement,
+            )
+            return self._head_cas().advance(
+                owner_key=owner_key,
+                expected_prior_head_ref=current.head_ref,
+                new_head=PersistedClaimLedgerHead(
+                    head_ref=next_ref,
+                    head_content_hash=next_hash,
+                    statement=next_statement,
+                ),
+                permit=_CLAIM_LEDGER_MUTATION_PERMIT,
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="rejected",
+                code="claim_objection_rejected",
             )
 
     def export_current(

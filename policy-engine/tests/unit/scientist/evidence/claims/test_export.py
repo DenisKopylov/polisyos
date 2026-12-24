@@ -103,6 +103,40 @@ def test_reviewer_and_machine_exports_keep_blocked_and_superseded_claims_visible
     assert reviewer.superseded_claim_ids == ["claim_blocked"]
 
 
+def test_unresolved_counterevidence_is_visible_without_weakening_a_block() -> None:
+    counterevidence_ref = _ref("2")
+    blocked = _claim("claim_blocked", publishability=ClaimPublishability.BLOCKED).model_copy(
+        update={
+            "support_status": ClaimSupportStatus.CONTESTED,
+            "counterevidence_refs": [counterevidence_ref],
+        }
+    )
+    ledger = AppendOnlyClaimLedger(run_id="run_export", current_claims=[blocked])
+    pending = ClaimBridgePendingProjection(completed_batch_denominator_established=True)
+
+    reviewer = _format_resolved_claim_ledger(
+        ledger,
+        audience=ClaimExportAudience.REVIEWER,
+        pending_projection=pending,
+        unresolved_sources=frozenset({"claim_blocked"}),
+    )
+    public = _format_resolved_claim_ledger(
+        ledger,
+        audience=ClaimExportAudience.PUBLIC,
+        pending_projection=pending,
+        unresolved_sources=frozenset({"claim_blocked"}),
+    )
+
+    (reviewer_claim,) = reviewer.claims
+    assert reviewer_claim.publishability == ClaimPublishability.BLOCKED.value
+    assert reviewer_claim.support_status == ClaimSupportStatus.NOT_EVALUABLE.value
+    assert reviewer_claim.counterevidence_refs == [counterevidence_ref]
+    assert "claim_evidence_not_resolved" in reviewer_claim.blocked_reasons
+    (public_claim,) = public.claims
+    assert not public_claim.visible
+    assert public_claim.counterevidence_refs == []
+
+
 def test_machine_export_includes_bounded_retention_window() -> None:
     ledger = AppendOnlyClaimLedger(
         run_id="run_export",

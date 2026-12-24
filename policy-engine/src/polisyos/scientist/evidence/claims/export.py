@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.scientist.evidence.claims._comparison import _superiority_comparison_violations
 from polisyos.scientist.evidence.claims.audit import (
     _append_only_audit_summary,
@@ -63,6 +64,9 @@ class ClaimLedgerExportClaim(BaseModel):
     alternative_refs: list[str] = Field(default_factory=list)
     comparison_refs: list[str] = Field(default_factory=list)
     method_need_preconditions: list[dict[str, Any]] = Field(default_factory=list)
+    evidence_refs: list[ArtifactRef] = Field(default_factory=list)
+    counterevidence_refs: list[ArtifactRef] = Field(default_factory=list)
+    reviewer_refs: list[ArtifactRef] = Field(default_factory=list)
     evidence_ref_count: int = 0
     counterevidence_ref_count: int = 0
     reviewer_ref_count: int = 0
@@ -108,6 +112,9 @@ class ClaimLedgerExport(BaseModel):
                 or claim.alternative_refs
                 or claim.comparison_refs
                 or claim.method_need_preconditions
+                or claim.evidence_refs
+                or claim.counterevidence_refs
+                or claim.reviewer_refs
                 or claim.source_attribution
             )
             for claim in self.claims
@@ -295,12 +302,19 @@ def _format_resolved_claim_ledger(
         if unavailable:
             # This projection can only narrow the original release. Lifecycle
             # and pending freezes below retain their own, stronger explanations.
+            publishability = (
+                ClaimPublishability.BLOCKED
+                if claim.publishability is ClaimPublishability.BLOCKED
+                else ClaimPublishability.REVIEW_REQUIRED
+            )
             claim = claim.model_copy(
                 update={
                     "support_status": ClaimSupportStatus.NOT_EVALUABLE,
-                    "publishability": ClaimPublishability.REVIEW_REQUIRED,
+                    "publishability": publishability,
                     "readiness_level": DecisionReadiness.RESEARCH_ARTIFACT,
-                    "blocked_reasons": [*claim.blocked_reasons, "claim_evidence_not_resolved"],
+                    "blocked_reasons": list(
+                        dict.fromkeys([*claim.blocked_reasons, "claim_evidence_not_resolved"])
+                    ),
                 }
             )
         visible, reason = _claim_visibility(claim, audience=resolved_audience)
@@ -504,6 +518,9 @@ def _export_claim(
         ]
         if visible
         else [],
+        evidence_refs=list(claim.evidence_refs) if visible else [],
+        counterevidence_refs=list(claim.counterevidence_refs) if visible else [],
+        reviewer_refs=list(claim.reviewer_refs) if visible else [],
         evidence_ref_count=len(claim.evidence_refs),
         counterevidence_ref_count=len(claim.counterevidence_refs),
         reviewer_ref_count=len(claim.reviewer_refs),

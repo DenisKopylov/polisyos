@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -36,6 +36,12 @@ CanonSpec = core_canon.CanonSpec
 from_canonical_bytes = core_canon.from_canonical_bytes
 to_canonical_bytes = core_canon.to_canonical_bytes
 
+if TYPE_CHECKING:
+    from polisyos.scientist.governance.human_review.models import (
+        HumanReviewDecision,
+        HumanReviewPacket,
+    )
+
 OWNER_EVENT_KIND = "scientist.claims.supersession_owner_event"
 OWNER_EVENT_BRIDGE_KIND = "scientist.claims.owner_event_bridge"
 _EVENT_SCHEMA = SchemaInfo(name="polisyos.claim-ledger.supersession-owner-event.v1", version="1")
@@ -44,6 +50,20 @@ _SUCCESSOR_SCHEMA = SchemaInfo(name="polisyos.claim-ledger.supersession-successo
 _APPOINTMENT_KIND = "scientist.claims.supersession_appointment"
 _APPOINTMENT_SCHEMA = SchemaInfo(
     name="polisyos.claim-ledger.supersession-appointment.v1", version="1"
+)
+CLAIM_OBJECTION_EVENT_KIND = "scientist.claims.objection_owner_event"
+CLAIM_OBJECTION_APPOINTMENT_KIND = "scientist.claims.objection_appointment"
+_OBJECTION_EVENT_SCHEMA = SchemaInfo(
+    name="polisyos.claim-ledger.objection-owner-event.v1", version="1"
+)
+_OBJECTION_APPOINTMENT_SCHEMA = SchemaInfo(
+    name="polisyos.claim-ledger.objection-appointment.v1", version="1"
+)
+_OBJECTION_PACKET_SCHEMA = SchemaInfo(
+    name="polisyos.scientist.governance.human_review.HumanReviewPacket", version="1.0"
+)
+_OBJECTION_DECISION_SCHEMA = SchemaInfo(
+    name="polisyos.scientist.governance.human_review.HumanReviewDecision", version="1.0"
 )
 _CANON = CanonSpec(forbid_floats=False)
 
@@ -138,6 +158,72 @@ class ClaimSupersessionBridgeStatement(_EventModel):
     next_ledger_content_hash: str
 
 
+class ClaimObjectionAppointment(_EventModel):
+    """Institution-signed grant for one exact reviewer, packet, and claim objection."""
+
+    schema_version: Literal["polisyos.claim-ledger.objection-appointment.v1"] = (
+        "polisyos.claim-ledger.objection-appointment.v1"
+    )
+    authority_purpose: Literal["claim_objection"] = "claim_objection"
+    owner_key: ClaimLedgerOwnerKey
+    decision_packet_ref: ArtifactRef
+    review_packet_ref: ArtifactRef
+    target_claim_id: str = Field(min_length=1)
+    reviewer_key_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    reviewer_id: str = Field(min_length=1)
+    valid_from: datetime
+    valid_until: datetime
+
+    @model_validator(mode="after")
+    def _valid_time_window(self) -> ClaimObjectionAppointment:
+        if (
+            self.valid_from.tzinfo is None
+            or self.valid_until.tzinfo is None
+            or self.valid_until <= self.valid_from
+        ):
+            raise ValueError("claim_objection_appointment_time_invalid")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimObjectionAuthority:
+    """Explicit institution and reviewer trust dependencies for claim objections."""
+
+    appointment_ref: ArtifactRef
+    appointment_verifier: Ed25519Verifier
+    reviewer_verifier: Ed25519Verifier
+
+
+class ClaimObjectionOwnerEvent(_EventModel):
+    """Candidate objection bound to a persisted review packet and signed decision."""
+
+    schema_version: Literal["polisyos.claim-ledger.objection-owner-event.v1"] = (
+        "polisyos.claim-ledger.objection-owner-event.v1"
+    )
+    authority_purpose: Literal["claim_objection"] = "claim_objection"
+    rule_version: Literal["claim-objection.v1"] = "claim-objection.v1"
+    candidate_status: Literal["candidate"] = "candidate"
+    owner_key: ClaimLedgerOwnerKey
+    decision_packet_ref: ArtifactRef
+    review_packet_ref: ArtifactRef
+    review_packet_content_hash: str
+    review_decision_ref: ArtifactRef
+    review_decision_content_hash: str
+    prior_ledger_ref: ArtifactRef
+    prior_ledger_content_hash: str
+    target_claim_id: str = Field(min_length=1)
+    action: Literal["reject", "request_rerun"]
+    reviewer_id: str = Field(min_length=1)
+    decided_at: datetime
+    recorded_at: datetime
+
+    @model_validator(mode="after")
+    def _aware_objection_times(self) -> ClaimObjectionOwnerEvent:
+        if self.decided_at.tzinfo is None or self.recorded_at.tzinfo is None:
+            raise ValueError("claim_objection_time_invalid")
+        return self
+
+
 def _persist(
     store: FileSystemCAS, value: BaseModel, *, kind: str, schema: SchemaInfo
 ) -> ArtifactRef:
@@ -187,6 +273,26 @@ def persist_claim_supersession_appointment(
     return ref
 
 
+def persist_claim_objection_appointment(
+    *,
+    store: FileSystemCAS,
+    appointment: ClaimObjectionAppointment,
+    signer: Ed25519Signer,
+    signer_identity: str,
+) -> ArtifactRef:
+    """Persist a separately signed, exact-scope objection appointment."""
+
+    checked = ClaimObjectionAppointment.model_validate(appointment.model_dump(mode="json"))
+    ref = _persist(
+        store,
+        checked,
+        kind=CLAIM_OBJECTION_APPOINTMENT_KIND,
+        schema=_OBJECTION_APPOINTMENT_SCHEMA,
+    )
+    store.sign_artifact(ref.artifact_id, signer, signer_identity=signer_identity)
+    return ref
+
+
 def read_claim_supersession_candidate(
     *, store: FileSystemCAS, owner_event_ref: ArtifactRef
 ) -> ClaimSupersessionOwnerEvent:
@@ -196,6 +302,23 @@ def read_claim_supersession_candidate(
     event = ClaimSupersessionOwnerEvent.model_validate(from_canonical_bytes(raw))
     if to_canonical_bytes(event.model_dump(mode="json"), _CANON) != raw:
         raise ValueError("claim_supersession_event_noncanonical")
+    return event
+
+
+def read_claim_objection_candidate(
+    *, store: FileSystemCAS, owner_event_ref: ArtifactRef
+) -> ClaimObjectionOwnerEvent:
+    """Read one objection candidate without treating its bytes as authority."""
+
+    raw = _read(
+        store,
+        owner_event_ref,
+        kind=CLAIM_OBJECTION_EVENT_KIND,
+        schema=_OBJECTION_EVENT_SCHEMA,
+    )
+    event = ClaimObjectionOwnerEvent.model_validate(from_canonical_bytes(raw))
+    if to_canonical_bytes(event.model_dump(mode="json"), _CANON) != raw:
+        raise ValueError("claim_objection_event_noncanonical")
     return event
 
 
@@ -374,6 +497,243 @@ def apply_claim_supersession_owner_event(
             evidence_refs=[event.monitor_event_ref, event.legal_evidence_ref, owner_event_ref],
             metadata={
                 "superseded_by_claim_id": event.successor_claim_id,
+                "owner_event_ref": owner_event_ref.model_dump(mode="json"),
+                "rule_version": event.rule_version,
+                "predicate_class": "independently_reconciled",
+            },
+        ),
+    )
+
+
+def produce_claim_objection_owner_event(
+    *,
+    store: FileSystemCAS,
+    owner_key: ClaimLedgerOwnerKey,
+    prior_ledger_ref: ArtifactRef,
+    review_packet_ref: ArtifactRef,
+    review_decision_ref: ArtifactRef,
+    target_claim_id: str,
+    recorded_at: datetime | None = None,
+) -> ArtifactRef:
+    """Persist a claim-scoped objection candidate from exact review artifacts.
+
+    The reviewer's signature and a separate institution-signed appointment are
+    checked by ``resolve_claim_objection_owner_event``. This producer only
+    binds candidate content; it does not create either signature or authority.
+    """
+
+    from polisyos.scientist.governance.human_review.models import (
+        HUMAN_REVIEW_DECISION_KIND,
+        HumanReviewDecision,
+        ReviewAction,
+    )
+    from polisyos.scientist.governance.human_review.packets import (
+        HUMAN_REVIEW_PACKET_KIND,
+        HumanReviewPacket,
+    )
+
+    packet_raw = _read(
+        store,
+        review_packet_ref,
+        kind=HUMAN_REVIEW_PACKET_KIND,
+        schema=_OBJECTION_PACKET_SCHEMA,
+    )
+    decision_raw = _read(
+        store,
+        review_decision_ref,
+        kind=HUMAN_REVIEW_DECISION_KIND,
+        schema=_OBJECTION_DECISION_SCHEMA,
+    )
+    packet = HumanReviewPacket.model_validate(from_canonical_bytes(packet_raw))
+    decision = HumanReviewDecision.model_validate(from_canonical_bytes(decision_raw))
+    if decision.action not in {ReviewAction.REJECT, ReviewAction.REQUEST_RERUN}:
+        raise ValueError("claim_objection_review_action_unsupported")
+    event = ClaimObjectionOwnerEvent(
+        owner_key=owner_key,
+        decision_packet_ref=packet.decision_packet_ref,
+        review_packet_ref=review_packet_ref,
+        review_packet_content_hash=str(review_packet_ref.artifact_id),
+        review_decision_ref=review_decision_ref,
+        review_decision_content_hash=str(review_decision_ref.artifact_id),
+        prior_ledger_ref=prior_ledger_ref,
+        prior_ledger_content_hash=str(prior_ledger_ref.artifact_id),
+        target_claim_id=target_claim_id,
+        action=decision.action.value,
+        reviewer_id=decision.reviewer_id,
+        decided_at=decision.decided_at,
+        recorded_at=recorded_at or datetime.now(UTC),
+    )
+    _validate_claim_objection_content(store=store, event=event)
+    ref = _persist(
+        store,
+        event,
+        kind=CLAIM_OBJECTION_EVENT_KIND,
+        schema=_OBJECTION_EVENT_SCHEMA,
+    )
+    if read_claim_objection_candidate(store=store, owner_event_ref=ref) != event:
+        raise ValueError("claim_objection_event_readback_mismatch")
+    return ref
+
+
+def _validate_claim_objection_content(
+    *, store: FileSystemCAS, event: ClaimObjectionOwnerEvent
+) -> tuple[HumanReviewPacket, HumanReviewDecision, AppendOnlyClaimLedger]:
+    """Reconcile a candidate with one exact packet, signed-decision payload, and ledger."""
+
+    from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
+    from polisyos.scientist.governance.human_review.models import (
+        HUMAN_REVIEW_DECISION_KIND,
+        HumanReviewDecision,
+        ReviewAction,
+        ReviewAssignmentStatus,
+    )
+    from polisyos.scientist.governance.human_review.packets import (
+        HUMAN_REVIEW_PACKET_KIND,
+        HumanReviewPacket,
+    )
+
+    packet_raw = _read(
+        store,
+        event.review_packet_ref,
+        kind=HUMAN_REVIEW_PACKET_KIND,
+        schema=_OBJECTION_PACKET_SCHEMA,
+    )
+    decision_raw = _read(
+        store,
+        event.review_decision_ref,
+        kind=HUMAN_REVIEW_DECISION_KIND,
+        schema=_OBJECTION_DECISION_SCHEMA,
+    )
+    packet = HumanReviewPacket.model_validate(from_canonical_bytes(packet_raw))
+    decision = HumanReviewDecision.model_validate(from_canonical_bytes(decision_raw))
+    ledger = _load_append_only_claim_ledger(store, event.prior_ledger_ref)
+    matching_assignments = [
+        assignment
+        for assignment in packet.assignments
+        if assignment.reviewer_id == decision.reviewer_id
+    ]
+    if (
+        packet.decision_packet_ref != event.decision_packet_ref
+        or packet.claims_ref != event.prior_ledger_ref
+        or packet.run_id != ledger.run_id
+        or decision.run_id != ledger.run_id
+        or decision.packet_id != packet.packet_id
+        or decision.packet_ref != event.review_packet_ref
+        or decision.action.value != event.action
+        or decision.reviewer_id != event.reviewer_id
+        or decision.decided_at != event.decided_at
+        or decision.action not in {ReviewAction.REJECT, ReviewAction.REQUEST_RERUN}
+        or decision.decided_at.tzinfo is None
+        or decision.signature.signed_at.tzinfo is None
+        or event.recorded_at.tzinfo is None
+        or event.recorded_at < decision.decided_at
+        or event.recorded_at < decision.signature.signed_at
+        or event.review_packet_content_hash != str(event.review_packet_ref.artifact_id)
+        or event.review_decision_content_hash != str(event.review_decision_ref.artifact_id)
+        or event.prior_ledger_content_hash != str(event.prior_ledger_ref.artifact_id)
+        or event.target_claim_id not in packet.blocked_claim_ids
+        or event.target_claim_id not in {claim.claim_id for claim in ledger.current_claims}
+        or len(matching_assignments) != 1
+        or matching_assignments[0].role is not decision.signature.role
+        or matching_assignments[0].status is not ReviewAssignmentStatus.COMPLETED
+        or (ledger.events and event.recorded_at < ledger.events[-1].occurred_at)
+    ):
+        raise ValueError("claim_objection_candidate_binding_rejected")
+    return packet, decision, ledger
+
+
+def resolve_claim_objection_owner_event(
+    *,
+    store: FileSystemCAS,
+    owner_event_ref: ArtifactRef,
+    authority: ClaimObjectionAuthority | None,
+    expected_owner_key: ClaimLedgerOwnerKey,
+) -> ClaimObjectionOwnerEvent:
+    """Verify institution appointment, reviewer signature, and exact objection scope."""
+
+    if authority is None:
+        raise ValueError("claim_objection_authority_unappointed")
+    event = read_claim_objection_candidate(store=store, owner_event_ref=owner_event_ref)
+    appointment_raw = _read(
+        store,
+        authority.appointment_ref,
+        kind=CLAIM_OBJECTION_APPOINTMENT_KIND,
+        schema=_OBJECTION_APPOINTMENT_SCHEMA,
+    )
+    appointment = ClaimObjectionAppointment.model_validate(from_canonical_bytes(appointment_raw))
+    if to_canonical_bytes(appointment.model_dump(mode="json"), _CANON) != appointment_raw:
+        raise ValueError("claim_objection_appointment_noncanonical")
+    packet, decision, _ = _validate_claim_objection_content(store=store, event=event)
+    grant_signature = store.verify_signature(
+        authority.appointment_ref.artifact_id,
+        authority.appointment_verifier,
+        strict_identity=True,
+    )
+    reviewer_signature = store.verify_signature(
+        event.review_decision_ref.artifact_id,
+        authority.reviewer_verifier,
+        strict_identity=True,
+    )
+    appointment_times = (decision.signature.signed_at, event.decided_at, event.recorded_at)
+    if (
+        grant_signature.status is not SignatureVerificationStatus.VALID
+        or reviewer_signature.status is not SignatureVerificationStatus.VALID
+        or grant_signature.key_id == reviewer_signature.key_id
+        or reviewer_signature.key_id != appointment.reviewer_key_id
+        or reviewer_signature.signer_identity != appointment.reviewer_id
+        or reviewer_signature.expected_identity != appointment.reviewer_id
+        or event.reviewer_id != appointment.reviewer_id
+        or event.owner_key != expected_owner_key
+        or appointment.owner_key != expected_owner_key
+        or appointment.decision_packet_ref != event.decision_packet_ref
+        or appointment.review_packet_ref != event.review_packet_ref
+        or appointment.target_claim_id != event.target_claim_id
+        or packet.decision_packet_ref != event.decision_packet_ref
+        or any(
+            timestamp.tzinfo is None
+            or not appointment.valid_from <= timestamp < appointment.valid_until
+            for timestamp in appointment_times
+        )
+    ):
+        raise ValueError("claim_objection_signature_or_scope_rejected")
+    return event
+
+
+def apply_claim_objection_owner_event(
+    *,
+    store: FileSystemCAS,
+    ledger: AppendOnlyClaimLedger,
+    event: ClaimObjectionOwnerEvent,
+    owner_event_ref: ArtifactRef,
+) -> AppendOnlyClaimLedger:
+    """Append a review-required event while leaving claim contents and siblings intact."""
+
+    _, decision, prior = _validate_claim_objection_content(store=store, event=event)
+    if ledger != prior:
+        raise ValueError("claim_objection_prior_ledger_mismatch")
+    return append_lifecycle_event(
+        ledger,
+        ClaimLifecycleEvent(
+            event_id="claim_objection_" + owner_event_ref.artifact_id.hex,
+            claim_id=event.target_claim_id,
+            run_id=ledger.run_id,
+            action=ClaimLifecycleAction.REVIEW_REQUIRED,
+            occurred_at=event.recorded_at,
+            effective_at=decision.decided_at,
+            actor_id="human_review:" + decision.reviewer_id,
+            reason="A signed review decision requires this claim to be reviewed.",
+            previous_claim_ref=event.prior_ledger_ref,
+            evidence_refs=[
+                event.review_packet_ref,
+                event.review_decision_ref,
+                owner_event_ref,
+            ],
+            reviewer_refs=[event.review_decision_ref],
+            metadata={
+                "authority_purpose": "claim_objection",
+                "review_action": event.action,
+                "review_packet_ref": event.review_packet_ref.model_dump(mode="json"),
+                "review_decision_ref": event.review_decision_ref.model_dump(mode="json"),
                 "owner_event_ref": owner_event_ref.model_dump(mode="json"),
                 "rule_version": event.rule_version,
                 "predicate_class": "independently_reconciled",

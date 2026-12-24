@@ -16,21 +16,37 @@ from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience, ClaimLedgerExport
 from polisyos.scientist.evidence.claims.head_index import (
     ArtifactStoreDecisionPacketRootRepository,
+    ClaimLedgerHeadAdvanced,
     ClaimLedgerHeadResolutionNonReceipt,
     FilesystemArtifactStoreClaimRootWalk,
     _RepositoryClaimLedgerOwner,
 )
 from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleAction
+from polisyos.scientist.evidence.claims.models import (
+    ClaimLedger,
+    ClaimPublishability,
+    ClaimRecord,
+    ClaimSupportStatus,
+    ClaimType,
+)
 from polisyos.scientist.evidence.claims.owner_events import (
+    CLAIM_OBJECTION_EVENT_KIND,
     OWNER_EVENT_KIND,
+    ClaimObjectionAppointment,
+    ClaimObjectionAuthority,
     ClaimSupersessionAppointment,
     ClaimSupersessionAuthority,
     _validate_candidate_content,
+    persist_claim_objection_appointment,
     persist_claim_supersession_appointment,
     persist_claim_supersession_successor,
+    produce_claim_objection_owner_event,
     produce_claim_supersession_owner_event,
+    read_claim_objection_candidate,
     read_claim_supersession_candidate,
+    resolve_claim_objection_owner_event,
 )
+from polisyos.scientist.evidence.decision_readiness import DecisionReadiness
 from polisyos.scientist.governance.continuous.lifecycle_bridge import (
     build_epoch_claim_lifecycle_bridge,
     load_lifecycle_bridge_result,
@@ -41,11 +57,22 @@ from polisyos.scientist.governance.continuous.monitors import (
     SupersessionCandidateRequest,
     persist_governance_monitor_event,
 )
+from polisyos.scientist.governance.human_review.decisions import persist_review_decision
+from polisyos.scientist.governance.human_review.models import (
+    HumanReviewDecision,
+    HumanReviewPacket,
+    ReviewAction,
+    ReviewAssignment,
+    ReviewAssignmentStatus,
+    ReviewerSignature,
+)
+from polisyos.scientist.governance.human_review.packets import persist_review_packet
 from tests.unit.scientist.evidence.claims.test_head_index import (
     _fixture_policy,
     _FixtureIssuanceVerifier,
     _FixturePolicyResolver,
     _FixtureRootIssuer,
+    _initialize_owner_from_ledger,
     _initialize_owner_ledger,
 )
 
@@ -55,6 +82,142 @@ def owner_event_case(tmp_path: Path):
     """Use explicit synthetic root authority; production defaults remain unappointed."""
 
     return _build_owner_event_case(tmp_path, store=FileSystemCAS(tmp_path / "cas"))
+
+
+@pytest.fixture
+def claim_objection_case(tmp_path: Path):
+    """Use explicit currentness and reviewer appointment fixtures for one objection."""
+
+    store = FileSystemCAS(tmp_path / "objection-cas")
+    policy = _fixture_policy(store)
+    owner = _RepositoryClaimLedgerOwner(
+        store=store,
+        policy_resolver=_FixturePolicyResolver(policy),
+        root_issuer=_FixtureRootIssuer(store),
+        issuance_verifier=_FixtureIssuanceVerifier(store),
+        head_index_root=tmp_path / "objection-heads",
+        decision_packets=ArtifactStoreDecisionPacketRootRepository(
+            store=store,
+            verifier_provenance_ref=policy.verifier_provenance_ref,
+        ),
+        independent_walk=FilesystemArtifactStoreClaimRootWalk(
+            store=store,
+            artifact_root=store.root,
+        ),
+    )
+    run_id = "claim-objection-probe"
+    evidence_ref = store.put_bytes(
+        b"The fixture evidence resolves for both claims.",
+        ArtifactWriteOptions(kind="fixture.claim_objection_evidence", media_type="text/plain"),
+    )
+    ledger = ClaimLedger(
+        run_id=run_id,
+        claims=[
+            ClaimRecord(
+                claim_id=claim_id,
+                run_id=run_id,
+                claim_type=ClaimType.FACTUAL,
+                text=f"Current owner claim {claim_id}.",
+                support_status=ClaimSupportStatus.SUPPORTED,
+                publishability=ClaimPublishability.PUBLISHABLE,
+                readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+                evidence_refs=[evidence_ref],
+            )
+            for claim_id in ("target", "sibling")
+        ],
+    )
+    prepared, decision_packet_ref, initial = _initialize_owner_from_ledger(
+        owner=owner,
+        store=store,
+        ledger=ledger,
+    )
+    review_packet = HumanReviewPacket(
+        packet_id="review-claim-objection-probe",
+        run_id=run_id,
+        decision_packet_ref=decision_packet_ref,
+        claims_ref=prepared.initial_ledger_ref,
+        blocked_claim_ids=["target"],
+        assignments=[
+            ReviewAssignment(
+                assignment_id="review-assignment-1",
+                packet_id="review-claim-objection-probe",
+                reviewer_id="reviewer-a",
+                status=ReviewAssignmentStatus.COMPLETED,
+            )
+        ],
+    )
+    review_packet_ref = persist_review_packet(store, review_packet)
+    reviewer_key = Ed25519PrivateKey.generate()
+    reviewer_signer = Ed25519Signer(reviewer_key)
+    reviewer_verifier = Ed25519Verifier()
+    reviewer_verifier.add_trusted_key(reviewer_key.public_key(), identity="reviewer-a")
+
+    def persist_decision(action: ReviewAction, decision_id: str) -> ArtifactRef:
+        decision = HumanReviewDecision(
+            decision_id=decision_id,
+            packet_id=review_packet.packet_id,
+            run_id=run_id,
+            reviewer_id="reviewer-a",
+            action=action,
+            rationale="The selected claim requires objection review.",
+            requested_changes=(
+                ["Recheck the claim against its cited evidence."]
+                if action is ReviewAction.REQUEST_RERUN
+                else []
+            ),
+            signature=ReviewerSignature(
+                reviewer_id="reviewer-a",
+                attestation="I reviewed the exact packet.",
+            ),
+            packet_ref=review_packet_ref,
+        )
+        ref = persist_review_decision(store, decision)
+        store.sign_artifact(ref, reviewer_signer, signer_identity="reviewer-a")
+        return ref
+
+    review_decision_ref = persist_decision(ReviewAction.REJECT, "review-decision-1")
+    institution_key = Ed25519PrivateKey.generate()
+    institution_signer = Ed25519Signer(institution_key)
+    institution_verifier = Ed25519Verifier()
+    institution_verifier.add_trusted_key(
+        institution_key.public_key(), identity="fixture-review-institution"
+    )
+    now = datetime.now(UTC)
+    appointment_ref = persist_claim_objection_appointment(
+        store=store,
+        appointment=ClaimObjectionAppointment(
+            owner_key=prepared.owner_key,
+            decision_packet_ref=decision_packet_ref,
+            review_packet_ref=review_packet_ref,
+            target_claim_id="target",
+            reviewer_key_id=reviewer_signer.key_id,
+            reviewer_id="reviewer-a",
+            valid_from=now - timedelta(minutes=1),
+            valid_until=now + timedelta(hours=1),
+        ),
+        signer=institution_signer,
+        signer_identity="fixture-review-institution",
+    )
+    authority = ClaimObjectionAuthority(
+        appointment_ref=appointment_ref,
+        appointment_verifier=institution_verifier,
+        reviewer_verifier=reviewer_verifier,
+    )
+    owner = replace(owner, claim_objection_authority=authority)
+    return {
+        "store": store,
+        "owner": owner,
+        "prepared": prepared,
+        "decision_packet_ref": decision_packet_ref,
+        "initial": initial,
+        "review_packet_ref": review_packet_ref,
+        "review_decision_ref": review_decision_ref,
+        "reviewer_signer": reviewer_signer,
+        "reviewer_verifier": reviewer_verifier,
+        "institution_signer": institution_signer,
+        "institution_verifier": institution_verifier,
+        "persist_decision": persist_decision,
+    }
 
 
 def _build_owner_event_case(tmp_path: Path, *, store):
@@ -453,6 +616,357 @@ def test_owner_event_verification_rejects_present_but_unproven_evidence(
     assert isinstance(outcome, ClaimLedgerHeadResolutionNonReceipt)
     assert outcome.code == "claim_owner_event_rejected"
     assert owner.resolve_current(owner_key=prepared.owner_key) == initial.new_head
+
+
+def test_signed_claim_objection_advances_only_the_exact_claim_and_replays(
+    claim_objection_case,
+) -> None:
+    """An appointed reviewer objection limits one current claim without rewriting siblings."""
+
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    initial = case["initial"]
+    candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(candidate, ArtifactRef)
+    assert candidate.kind == CLAIM_OBJECTION_EVENT_KIND
+    event = read_claim_objection_candidate(store=store, owner_event_ref=candidate)
+    assert event.authority_purpose == "claim_objection"
+    assert event.target_claim_id == "target"
+    assert event.decision_packet_ref == case["decision_packet_ref"]
+    assert event.review_decision_ref == case["review_decision_ref"]
+    old_ledger_bytes = store.get_bytes(prepared.initial_ledger_ref)
+
+    held_owner = replace(owner, claim_objection_authority=None)
+    held = held_owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(held, ClaimLedgerHeadResolutionNonReceipt)
+    assert held.code == "claim_objection_authority_unappointed"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == initial.new_head
+
+    admitted = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(admitted, ClaimLedgerHeadAdvanced)
+    current = owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(current, ClaimLedgerHeadResolutionNonReceipt)
+    assert current.statement.generation == initial.new_head.statement.generation + 1
+
+    from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
+
+    old_ledger = _load_append_only_claim_ledger(store, prepared.initial_ledger_ref)
+    current_ledger = _load_append_only_claim_ledger(store, current.statement.ledger_artifact_ref)
+    assert current_ledger.current_claims == old_ledger.current_claims
+    assert [claim.claim_id for claim in current_ledger.current_claims] == ["target", "sibling"]
+    objection = current_ledger.events[-1]
+    assert objection.action is ClaimLifecycleAction.REVIEW_REQUIRED
+    assert objection.claim_id == "target"
+    assert objection.effective_at == event.decided_at
+    assert objection.reviewer_refs == [case["review_decision_ref"]]
+    assert store.get_bytes(prepared.initial_ledger_ref) == old_ledger_bytes
+
+    public_export = owner.export_current(
+        owner_key=prepared.owner_key,
+        audience=ClaimExportAudience.PUBLIC,
+    )
+    assert isinstance(public_export, ClaimLedgerExport)
+    assert public_export.metadata["lifecycle_limitation_by_claim"] == {"target": "review_required"}
+    public_claims = {claim.claim_id: claim for claim in public_export.claims}
+    assert public_claims["target"].visible is False
+    expert_export = owner.export_current(
+        owner_key=prepared.owner_key,
+        audience=ClaimExportAudience.EXPERT,
+    )
+    assert isinstance(expert_export, ClaimLedgerExport)
+    expert_claims = {claim.claim_id: claim for claim in expert_export.claims}
+    assert expert_claims["target"].visible is True
+    assert expert_claims["sibling"].visible is True
+    assert expert_export.metadata["lifecycle_limitation_by_claim"] == {"target": "review_required"}
+    replayed = owner.resolve_current(owner_key=prepared.owner_key)
+    assert replayed == current
+    duplicate = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(duplicate, ClaimLedgerHeadAdvanced)
+    assert duplicate.new_head == current
+
+
+def test_claim_objection_appointment_rotation_replays_history_and_limits_old_scope(
+    claim_objection_case,
+) -> None:
+    """A later exact appointment can write while prior grants remain replayable."""
+
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    first_candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(first_candidate, ArtifactRef)
+    first = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=first_candidate,
+    )
+    assert isinstance(first, ClaimLedgerHeadAdvanced)
+    after_first = owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(after_first, ClaimLedgerHeadResolutionNonReceipt)
+
+    review_packet = HumanReviewPacket(
+        packet_id="review-claim-objection-rotated",
+        run_id="claim-objection-probe",
+        decision_packet_ref=case["decision_packet_ref"],
+        claims_ref=after_first.statement.ledger_artifact_ref,
+        blocked_claim_ids=["sibling"],
+        assignments=[
+            ReviewAssignment(
+                assignment_id="review-assignment-rotated",
+                packet_id="review-claim-objection-rotated",
+                reviewer_id="reviewer-a",
+                status=ReviewAssignmentStatus.COMPLETED,
+            )
+        ],
+    )
+    review_packet_ref = persist_review_packet(store, review_packet)
+    decision = HumanReviewDecision(
+        decision_id="review-decision-rotated",
+        packet_id=review_packet.packet_id,
+        run_id=review_packet.run_id,
+        reviewer_id="reviewer-a",
+        action=ReviewAction.REQUEST_RERUN,
+        rationale="The sibling needs its own exact review decision.",
+        requested_changes=["Recheck the sibling claim against its cited evidence."],
+        signature=ReviewerSignature(
+            reviewer_id="reviewer-a",
+            attestation="I reviewed the rotated packet.",
+        ),
+        packet_ref=review_packet_ref,
+    )
+    decision_ref = persist_review_decision(store, decision)
+    store.sign_artifact(
+        decision_ref,
+        case["reviewer_signer"],
+        signer_identity="reviewer-a",
+    )
+    institution_key = case["institution_signer"]
+    now = datetime.now(UTC)
+    appointment_ref = persist_claim_objection_appointment(
+        store=store,
+        appointment=ClaimObjectionAppointment(
+            owner_key=prepared.owner_key,
+            decision_packet_ref=case["decision_packet_ref"],
+            review_packet_ref=review_packet_ref,
+            target_claim_id="sibling",
+            reviewer_key_id=case["reviewer_signer"].key_id,
+            reviewer_id="reviewer-a",
+            valid_from=now - timedelta(minutes=1),
+            valid_until=now + timedelta(hours=1),
+        ),
+        signer=institution_key,
+        signer_identity="fixture-review-institution",
+    )
+    rotated_authority = ClaimObjectionAuthority(
+        appointment_ref=appointment_ref,
+        appointment_verifier=case["institution_verifier"],
+        reviewer_verifier=case["reviewer_verifier"],
+    )
+    second_candidate = produce_claim_objection_owner_event(
+        store=store,
+        owner_key=prepared.owner_key,
+        prior_ledger_ref=after_first.statement.ledger_artifact_ref,
+        review_packet_ref=review_packet_ref,
+        review_decision_ref=decision_ref,
+        target_claim_id="sibling",
+    )
+
+    old_scope_write = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=second_candidate,
+    )
+    assert isinstance(old_scope_write, ClaimLedgerHeadResolutionNonReceipt)
+    assert old_scope_write.code == "claim_objection_rejected"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == after_first
+
+    rotated_owner = replace(owner, claim_objection_authority=rotated_authority)
+    second = rotated_owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=second_candidate,
+    )
+    assert isinstance(second, ClaimLedgerHeadAdvanced)
+    current = rotated_owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(current, ClaimLedgerHeadResolutionNonReceipt)
+    assert current.statement.generation == after_first.statement.generation + 1
+
+    from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
+
+    current_ledger = _load_append_only_claim_ledger(store, current.statement.ledger_artifact_ref)
+    assert [(event.claim_id, event.action) for event in current_ledger.events[-2:]] == [
+        ("target", ClaimLifecycleAction.REVIEW_REQUIRED),
+        ("sibling", ClaimLifecycleAction.REVIEW_REQUIRED),
+    ]
+    assert rotated_owner.resolve_current(owner_key=prepared.owner_key) == current
+
+
+def test_claim_objection_rejects_unsupported_action_and_out_of_scope_claim(
+    claim_objection_case,
+) -> None:
+    case = claim_objection_case
+    owner = case["owner"]
+    prepared = case["prepared"]
+    initial = case["initial"]
+    unsupported_ref = case["persist_decision"](ReviewAction.APPROVE, "review-approve-1")
+    unsupported = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=unsupported_ref,
+        target_claim_id="target",
+    )
+    assert isinstance(unsupported, ClaimLedgerHeadResolutionNonReceipt)
+    assert unsupported.code == "claim_objection_candidate_rejected"
+
+    out_of_scope = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="sibling",
+    )
+    assert isinstance(out_of_scope, ClaimLedgerHeadResolutionNonReceipt)
+    assert out_of_scope.code == "claim_objection_candidate_rejected"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == initial.new_head
+
+
+def test_claim_objection_refuses_supersession_appointment_for_cross_purpose_reuse(
+    claim_objection_case,
+) -> None:
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(candidate, ArtifactRef)
+    grant_ref = persist_claim_supersession_appointment(
+        store=store,
+        appointment=ClaimSupersessionAppointment(
+            owner_key=prepared.owner_key,
+            signer_key_id=case["reviewer_signer"].key_id,
+            signer_identity="reviewer-a",
+            valid_from=datetime.now(UTC) - timedelta(minutes=1),
+            valid_until=datetime.now(UTC) + timedelta(hours=1),
+        ),
+        signer=case["institution_signer"],
+        signer_identity="fixture-review-institution",
+    )
+    cross_purpose_authority = ClaimObjectionAuthority(
+        appointment_ref=grant_ref,
+        appointment_verifier=case["institution_verifier"],
+        reviewer_verifier=case["reviewer_verifier"],
+    )
+    with pytest.raises((KeyError, OSError, ValueError)):
+        resolve_claim_objection_owner_event(
+            store=store,
+            owner_event_ref=candidate,
+            authority=cross_purpose_authority,
+            expected_owner_key=prepared.owner_key,
+        )
+    assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
+
+
+def test_claim_objection_rejects_review_decision_outside_appointment_window(
+    claim_objection_case,
+) -> None:
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(candidate, ArtifactRef)
+    authority = owner.claim_objection_authority
+    assert authority is not None
+    original = ClaimObjectionAppointment.model_validate_json(
+        store.get_bytes(authority.appointment_ref)
+    )
+    future_from = datetime.now(UTC) + timedelta(hours=1)
+    future_appointment_ref = persist_claim_objection_appointment(
+        store=store,
+        appointment=original.model_copy(
+            update={
+                "valid_from": future_from,
+                "valid_until": future_from + timedelta(hours=1),
+            }
+        ),
+        signer=case["institution_signer"],
+        signer_identity="fixture-review-institution",
+    )
+    future_authority = replace(authority, appointment_ref=future_appointment_ref)
+    with pytest.raises(ValueError, match="claim_objection_signature_or_scope_rejected"):
+        resolve_claim_objection_owner_event(
+            store=store,
+            owner_event_ref=candidate,
+            authority=future_authority,
+            expected_owner_key=prepared.owner_key,
+        )
+    assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
+
+
+def test_claim_objection_stale_prior_head_is_rejected_without_a_second_advance(
+    claim_objection_case,
+) -> None:
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    initial = case["initial"]
+    first = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    assert isinstance(first, ArtifactRef)
+    admitted = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=first,
+    )
+    assert isinstance(admitted, ClaimLedgerHeadAdvanced)
+    current = owner.resolve_current(owner_key=prepared.owner_key)
+    assert not isinstance(current, ClaimLedgerHeadResolutionNonReceipt)
+
+    stale_decision_ref = case["persist_decision"](
+        ReviewAction.REQUEST_RERUN,
+        "review-decision-stale-head",
+    )
+    stale_event_ref = produce_claim_objection_owner_event(
+        store=store,
+        owner_key=prepared.owner_key,
+        prior_ledger_ref=prepared.initial_ledger_ref,
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=stale_decision_ref,
+        target_claim_id="target",
+    )
+    rejected = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=stale_event_ref,
+    )
+    assert isinstance(rejected, ClaimLedgerHeadResolutionNonReceipt)
+    assert rejected.code == "claim_objection_rejected"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == current
+    assert current.statement.generation == initial.new_head.statement.generation + 1
 
 
 def _selected_and_missing_profile(

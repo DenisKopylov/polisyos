@@ -291,7 +291,7 @@ class GatewayRouteBudget:
         from .factory import (
             GatewayLLMConfig,
             _normalize_probe_tool_calls,
-            _probe_answer_matches,
+            _probe_answer_failure,
             _synthetic_request,
         )
         from .prepared_request import freeze_wire_object
@@ -304,6 +304,14 @@ class GatewayRouteBudget:
         )
         request = _synthetic_request(config, self)
         body = config._completion_bytes(self.tariff.model, request)
+        if (
+            binding.operation_ref.kind == "scientist.gateway.schema_probe"
+            and "sha256:" + sha256(body).hexdigest() != binding.input_sha256
+        ):
+            # Only historical readback may reproduce the original system-less
+            # probe. New dispatches still require the full current request.
+            legacy = {key: value for key, value in request.items() if key != "system"}
+            body = config._completion_bytes(self.tariff.model, legacy)
         fmt = request.get("response_format")
         tools = request.get("tools")
         format_digest = sha256(freeze_wire_object(fmt)).hexdigest() if fmt else None
@@ -357,7 +365,7 @@ class GatewayRouteBudget:
             or (
                 not tool_calls_match
                 if tools
-                else not _probe_answer_matches(request, observed.synthetic_answer)
+                else _probe_answer_failure(request, observed.synthetic_answer) is not None
             )
             or any(
                 item.format_sha256 != format_digest

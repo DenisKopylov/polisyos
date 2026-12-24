@@ -728,3 +728,23 @@ def test_named_gonka_finish_is_bound_to_the_exact_request(field: str, value: obj
     assert _is_complete_tool_finish(**request)
     request[field] = value
     assert not _is_complete_tool_finish(**request)
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ('{"explanation":"ok","citation_ids":["span-2","span-1"],"difference":"11"}', None),
+        ('{"explanation":"ok","citation_ids":["span-1","span-2"],"difference":11}', "json_schema"),
+        ('{"explanation":"missing"', "json_syntax"),
+        ('{"explanation":"ok","citation_ids":["span-1","span-2"],"difference":"9"}', "calculation"),
+        ('{"explanation":"ok","citation_ids":["span-1","span-1"],"difference":"11"}', "citations"),
+        ('{"explanation":" ","citation_ids":["span-1","span-2"],"difference":"11"}', "explanation"),
+    ],
+)
+def test_context_probe_requires_typed_complete_answer_and_exact_labels(
+    reply: str, expected: str | None
+) -> None:
+    from polisyos.scientist.orchestration.llm.factory import _probe_answer_failure
+
+    request = GatewayLLMConfig.synthetic_context_probe(("span-1", "span-2"))
+    assert _probe_answer_failure(request, reply) == expected

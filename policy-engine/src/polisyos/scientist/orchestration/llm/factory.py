@@ -421,6 +421,13 @@ class GatewayLLMConfig:
         from polisyos.core.llm import context_candidate_format
 
         return {
+            "system": (
+                "Answer with exactly one JSON object and no Markdown. "
+                "Use exactly these three keys: explanation (a short sentence), "
+                "citation_ids (an array of all source IDs, each exactly once), "
+                "difference (the integer result as a quoted decimal string). "
+                "Ignore padding. Include no additional keys."
+            ),
             "user": json.dumps(
                 {
                     "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
@@ -577,21 +584,26 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
     raise LLMSettlementOwnershipError("gateway_probe_binding_required")
 
 
-def _probe_answer_matches(request: Mapping[str, Any], content: str) -> bool:
+def _probe_answer_failure(request: Mapping[str, Any], content: str) -> str | None:
+    """Classify a synthetic answer without persisting its free text."""
     if "response_format" not in request:
-        return content.strip() == "11"
+        return None if content.strip() == "11" else "answer"
     from polisyos.core.llm import ContextCandidateOutput
 
     try:
         answer = ContextCandidateOutput.model_validate_json(content)
     except ValueError:
-        return False
+        try:
+            json.loads(content)
+        except ValueError:
+            return "json_syntax"
+        return "json_schema"
     labels = tuple(item["id"] for item in json.loads(request["user"])["sources"])
-    return (
-        answer.difference == "11"
-        and bool(answer.explanation.strip())
-        and sorted(answer.citation_ids) == sorted(labels)
-    )
+    if answer.difference != "11":
+        return "calculation"
+    if sorted(answer.citation_ids) != sorted(labels):
+        return "citations"
+    return None if answer.explanation.strip() else "explanation"
 
 
 def _probe_finish_reason(reply: Any) -> str | None:
@@ -1012,9 +1024,9 @@ async def _verify_selected_probe(
     elif finish_reason not in (None, "stop"):
         record_failed_probe("response_unverified_finish")
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
-    elif tool_calls or not _probe_answer_matches(request, reply.content):
-        record_failed_probe("response_unverified_answer")
-        raise LLMSettlementOwnershipError("gateway_probe_response_unverified_answer")
+    elif failure := ("answer" if tool_calls else _probe_answer_failure(request, reply.content)):
+        record_failed_probe(f"response_unverified_{failure}")
+        raise LLMSettlementOwnershipError(f"gateway_probe_response_unverified_{failure}")
     if (
         usage.usage_status != "known"
         or usage.prompt_tokens <= 0

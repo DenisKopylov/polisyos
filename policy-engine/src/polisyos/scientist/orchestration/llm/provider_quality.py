@@ -22,8 +22,8 @@ if TYPE_CHECKING:
 
 PROFILE_QUALITY_PACK_VERSION = "policyos.provider_profile_quality_pack.v1"
 PROFILE_QUALITY_RUBRIC_VERSION = "policyos.provider_profile_quality_rubric.v1"
-PROFILE_QUALITY_TRIAL_VERSION = "policyos.provider_profile_quality_trial.v1"
-PROFILE_QUALITY_REPORT_VERSION = "policyos.provider_profile_quality_report.v1"
+PROFILE_QUALITY_TRIAL_VERSION = "policyos.provider_profile_quality_trial.v2"
+PROFILE_QUALITY_REPORT_VERSION = "policyos.provider_profile_quality_report.v2"
 PROFILE_SELECTION_RULE_VERSION = "policyos.provider_profile_selection_rule.v1"
 PROFILE_SELECTION_DECISION_VERSION = "policyos.provider_profile_selection_decision.v1"
 _CHECK = Literal["pass", "fail", "not_established"]
@@ -424,7 +424,7 @@ class ProviderQualityProbeTrial(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["policyos.provider_profile_quality_trial.v1"] = (
+    schema_version: Literal["policyos.provider_profile_quality_trial.v2"] = (
         PROFILE_QUALITY_TRIAL_VERSION
     )
     trial_id: str = Field(min_length=1)
@@ -572,7 +572,7 @@ class ProviderQualityComparisonReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["policyos.provider_profile_quality_report.v1"] = (
+    schema_version: Literal["policyos.provider_profile_quality_report.v2"] = (
         PROFILE_QUALITY_REPORT_VERSION
     )
     run_id: str
@@ -724,6 +724,10 @@ class ProviderProfileSelectionDecision(BaseModel):
     rubric_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     status: Literal["candidate", "limited", "not_established"]
     composition_status: Literal["complete", "partial", "contested"]
+    minimum_sample_count: int = Field(ge=1, strict=True)
+    minimum_quality_score: Decimal = Field(gt=0, le=1, allow_inf_nan=False)
+    max_cost_usd: Decimal = Field(gt=0, allow_inf_nan=False)
+    value_priority: Literal["quality_first", "cost_first"] | None = None
     value_choice_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
     value_choice_provenance: _PREDICATE_PROVENANCE | None = None
     recommended_candidate_profile_id: str | None = None
@@ -838,6 +842,8 @@ def evaluate_provider_quality_probe(
     case = case_by_id.get(case_id)
     if case is None:
         raise ValueError("provider_quality_case_missing")
+    if not run_id.strip() or not blind_profile_code.strip():
+        raise ValueError("provider_quality_run_identity_missing")
     if not binding.profile_id.strip() or not binding.operation_id.strip():
         raise ValueError("provider_quality_operation_identity_missing")
     if re.fullmatch(r"sha256:[0-9a-f]{64}", expected_endpoint_fingerprint) is None:
@@ -1196,6 +1202,7 @@ def select_provider_profile_candidate(
     pack: ProviderQualityProbePack,
     rubric: ProviderQualityRubric,
     profiles: Iterable[ProviderProfileSelectionGateEvidence],
+    selected_profile_pins: Mapping[tuple[str, str], tuple[str, str]],
     trials: Iterable[ProviderQualityProbeTrial],
 ) -> ProviderProfileSelectionDecision:
     """Produce a deterministic advisory candidate from exact profile evidence.
@@ -1203,8 +1210,10 @@ def select_provider_profile_candidate(
     This function does not resolve grants, reserve budget, select a route, or
     confer authority. Callers must create ``profiles`` only after independently
     reconciling the exact registry, capability, grant-purpose, and budget
-    evidence. A returned candidate still requires the normal operation owner to
-    recheck admission immediately before dispatch.
+    evidence. ``selected_profile_pins`` maps ``(run_id, blind_profile_code)``
+    to the exact ``(profile_id, profile_fingerprint)`` selected for that run.
+    A returned candidate still requires the normal operation owner to recheck
+    admission immediately before dispatch.
     """
     pack_sha256 = _provider_quality_pack_sha256(pack)
     rubric_sha256 = _provider_quality_rubric_sha256(rubric)
@@ -1219,9 +1228,12 @@ def select_provider_profile_candidate(
     parsed_profiles = tuple(profiles)
     parsed_trials = tuple(trials)
     profile_index = {item.profile_id: item for item in parsed_profiles}
+    pin_index = dict(selected_profile_pins)
     if len(profile_index) != len(parsed_profiles):
         raise ValueError("provider_profile_selection_duplicate_profile")
     if not profile_index:
+        if pin_index:
+            raise ValueError("provider_profile_selection_pins_without_profiles")
         return ProviderProfileSelectionDecision(
             rule_version=rule.rule_version,
             purpose=rule.purpose,
@@ -1231,19 +1243,53 @@ def select_provider_profile_candidate(
             rubric_sha256=rubric_sha256,
             status="not_established",
             composition_status="partial",
+            minimum_sample_count=rule.minimum_sample_count,
+            minimum_quality_score=rule.minimum_quality_score,
+            max_cost_usd=rule.max_cost_usd,
+            value_priority=rule.value_priority,
             value_choice_ref=rule.value_choice_ref,
             value_choice_provenance=rule.value_choice_provenance,
             rows=(),
             next_action="Select and independently reconcile at least one exact profile.",
         )
 
+    if not pin_index:
+        raise ValueError("provider_profile_selection_pins_missing")
+    pin_runs = {run_id for run_id, _blind_code in pin_index}
+    if any(
+        not run_id.strip() or re.fullmatch(r"blind-[a-f0-9]{20}", blind_code) is None
+        for run_id, blind_code in pin_index
+    ):
+        raise ValueError("provider_profile_selection_pin_identity_invalid")
+    for run_id in pin_runs:
+        run_pins = [
+            identity
+            for (pinned_run_id, _blind_code), identity in pin_index.items()
+            if pinned_run_id == run_id
+        ]
+        if len(run_pins) != len(profile_index) or {
+            profile_id for profile_id, _fingerprint in run_pins
+        } != set(profile_index):
+            raise ValueError("provider_profile_selection_pin_denominator_mismatch")
+        if any(
+            fingerprint != profile_index[profile_id].profile_fingerprint
+            for profile_id, fingerprint in run_pins
+        ):
+            raise ValueError("provider_profile_selection_pin_fingerprint_mismatch")
+
     trial_ids: set[str] = set()
     operation_ids: set[str] = set()
+    pin_mismatch_profiles: set[str] = set()
     for trial in parsed_trials:
         if trial.profile_id not in profile_index:
             raise ValueError("provider_profile_selection_trial_outside_roster")
         if trial.trial_id in trial_ids or trial.operation_id in operation_ids:
             raise ValueError("provider_profile_selection_duplicate_trial")
+        selected_pin = pin_index.get((trial.run_id, trial.blind_profile_code))
+        if selected_pin != (trial.profile_id, trial.profile_fingerprint):
+            pin_mismatch_profiles.add(trial.profile_id)
+            if selected_pin is not None:
+                pin_mismatch_profiles.add(selected_pin[0])
         trial_ids.add(trial.trial_id)
         operation_ids.add(trial.operation_id)
 
@@ -1256,6 +1302,8 @@ def select_provider_profile_candidate(
             rubric=rubric,
             rubric_sha256=rubric_sha256,
             trials=parsed_trials,
+            pin_index=pin_index,
+            pin_mismatch_profiles=pin_mismatch_profiles,
         )
         for profile in sorted(parsed_profiles, key=lambda item: item.profile_id)
     )
@@ -1315,6 +1363,10 @@ def select_provider_profile_candidate(
         rubric_sha256=rubric_sha256,
         status=status,
         composition_status=composition_status,
+        minimum_sample_count=rule.minimum_sample_count,
+        minimum_quality_score=rule.minimum_quality_score,
+        max_cost_usd=rule.max_cost_usd,
+        value_priority=rule.value_priority,
         value_choice_ref=rule.value_choice_ref,
         value_choice_provenance=rule.value_choice_provenance,
         recommended_candidate_profile_id=recommendation,
@@ -1332,6 +1384,8 @@ def _provider_profile_selection_row(
     rubric: ProviderQualityRubric,
     rubric_sha256: str,
     trials: tuple[ProviderQualityProbeTrial, ...],
+    pin_index: Mapping[tuple[str, str], tuple[str, str]],
+    pin_mismatch_profiles: set[str],
 ) -> ProviderProfileSelectionRow:
     reasons: list[str] = []
     purpose_status: _CHECK = "pass" if profile.purpose == rule.purpose else "fail"
@@ -1411,6 +1465,9 @@ def _provider_profile_selection_row(
         reasons.append("quality_profile_or_endpoint_fingerprint_mismatch")
     if version_mismatch:
         reasons.append("quality_pack_or_rubric_mismatch")
+    pin_mismatch = profile.profile_id in pin_mismatch_profiles
+    if pin_mismatch:
+        reasons.append("quality_profile_pin_mismatch")
 
     expected_cases = {item.case_id for item in pack.cases}
     valid_trials = tuple(
@@ -1424,6 +1481,8 @@ def _provider_profile_selection_row(
         and item.pack_sha256 == pack_sha256
         and item.rubric_id == rubric.rubric_id
         and item.rubric_sha256 == rubric_sha256
+        and pin_index.get((item.run_id, item.blind_profile_code))
+        == (item.profile_id, item.profile_fingerprint)
         and item.input_sha256
         == next(case.input_sha256 for case in pack.cases if case.case_id == item.case_id)
         and item.operation_id == f"{item.run_id}:quality:{item.blind_profile_code}:{item.case_id}"
@@ -1472,7 +1531,13 @@ def _provider_profile_selection_row(
 
     complete_samples = tuple(item for group in complete_runs for item in group)
     complete_sample_count = len(complete_samples)
-    if identity_mismatch or version_mismatch or incomplete_run_count or not complete_samples:
+    if (
+        identity_mismatch
+        or version_mismatch
+        or pin_mismatch
+        or incomplete_run_count
+        or not complete_samples
+    ):
         quality_status: _CHECK = "not_established"
     elif complete_sample_count < rule.minimum_sample_count:
         quality_status = "not_established"

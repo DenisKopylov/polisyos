@@ -677,6 +677,10 @@ def _profile_selection_scenario(
         run_id="selection-run",
         blinding_salt="provider-selection-synthetic-salt-0123456789",
     )
+    selected_profile_pins = {
+        (slot.run_id, slot.blind_profile_code): unblind[slot.blind_profile_code]
+        for slot in schedule
+    }
     failures = semantic_failures or set()
     missing = missing_cases or set()
     costs = receipt_costs or {}
@@ -764,7 +768,7 @@ def _profile_selection_scenario(
         minimum_quality_score=Decimal("0.60"),
         max_cost_usd=Decimal("0.05"),
     )
-    return rule, pack, rubric, gate_evidence, tuple(trials)
+    return rule, pack, rubric, gate_evidence, tuple(trials), selected_profile_pins
 
 
 def test_profile_quality_rubric_separates_structure_source_semantics_and_price() -> None:
@@ -984,7 +988,7 @@ def test_profile_quality_report_requires_unique_sequence_and_operation_ids() -> 
 
 
 def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> None:
-    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         semantic_failures={("profile-beta", "negative")},
         receipt_costs={
             "profile-alpha": Decimal("0.01"),
@@ -996,6 +1000,7 @@ def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> No
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert decision.status == "limited"
@@ -1027,6 +1032,7 @@ def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> No
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert quality_decision.status == "candidate"
@@ -1047,6 +1053,7 @@ def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> No
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert cost_decision.status == "candidate"
@@ -1055,7 +1062,7 @@ def test_profile_selection_exposes_quality_cost_tradeoff_without_weights() -> No
 
 
 def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited() -> None:
-    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         receipt_costs={"profile-alpha": Decimal("0.01")},
         missing_cases={("profile-beta", "negative")},
     )
@@ -1064,6 +1071,7 @@ def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited(
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert decision.status == "limited"
@@ -1075,7 +1083,7 @@ def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited(
     assert beta.complete_sample_count == 0
     assert beta.incomplete_run_count == 1
 
-    missing_receipt_rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    missing_receipt_rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         receipt_costs={"profile-alpha": Decimal("0.01")}
     )
     missing_receipt_decision = select_provider_profile_candidate(
@@ -1083,6 +1091,7 @@ def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited(
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert missing_receipt_decision.status == "limited"
@@ -1096,7 +1105,7 @@ def test_profile_selection_preserves_missing_receipt_and_partial_run_as_limited(
 
 
 def test_profile_selection_excludes_a_known_grant_failure_before_comparison() -> None:
-    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         receipt_costs={
             "profile-alpha": Decimal("0.01"),
             "profile-beta": Decimal("0.002"),
@@ -1115,6 +1124,7 @@ def test_profile_selection_excludes_a_known_grant_failure_before_comparison() ->
         pack=pack,
         rubric=rubric,
         profiles=denied_profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert decision.status == "candidate"
@@ -1126,7 +1136,7 @@ def test_profile_selection_excludes_a_known_grant_failure_before_comparison() ->
 
 
 def test_profile_selection_does_not_trust_unreconciled_grant_or_changed_endpoint() -> None:
-    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         receipt_costs={
             "profile-alpha": Decimal("0.01"),
             "profile-beta": Decimal("0.002"),
@@ -1145,6 +1155,7 @@ def test_profile_selection_does_not_trust_unreconciled_grant_or_changed_endpoint
         pack=pack,
         rubric=rubric,
         profiles=unreconciled_profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert unreconciled.status == "limited"
@@ -1167,6 +1178,7 @@ def test_profile_selection_does_not_trust_unreconciled_grant_or_changed_endpoint
         pack=pack,
         rubric=rubric,
         profiles=changed_endpoint_profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert changed_endpoint.status == "limited"
@@ -1178,7 +1190,7 @@ def test_profile_selection_does_not_trust_unreconciled_grant_or_changed_endpoint
 
 
 def test_profile_selection_marks_a_wholly_missing_profile_sample_not_established() -> None:
-    rule, pack, rubric, profiles, trials = _profile_selection_scenario(
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
         receipt_costs={"profile-alpha": Decimal("0.01")},
         missing_cases={
             ("profile-beta", "positive"),
@@ -1191,6 +1203,7 @@ def test_profile_selection_marks_a_wholly_missing_profile_sample_not_established
         pack=pack,
         rubric=rubric,
         profiles=profiles,
+        selected_profile_pins=pins,
         trials=trials,
     )
     assert decision.status == "limited"
@@ -1201,6 +1214,31 @@ def test_profile_selection_marks_a_wholly_missing_profile_sample_not_established
     assert beta.price_status == "not_established"
     assert beta.complete_sample_count == 0
     assert beta.reasons.count("quality_evidence_missing") == 1
+
+
+def test_profile_selection_rejects_trial_with_substituted_blind_profile_pin() -> None:
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
+        receipt_costs={
+            "profile-alpha": Decimal("0.01"),
+            "profile-beta": Decimal("0.002"),
+        }
+    )
+    substituted = ProviderQualityProbeTrial.model_validate(
+        trials[0].model_dump() | {"blind_profile_code": "blind-" + "f" * 20}
+    )
+    decision = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        selected_profile_pins=pins,
+        trials=(substituted, *trials[1:]),
+    )
+    assert decision.status == "limited"
+    assert decision.composition_status == "partial"
+    affected = next(row for row in decision.rows if row.profile_id == substituted.profile_id)
+    assert affected.quality_status == "not_established"
+    assert "quality_profile_pin_mismatch" in affected.reasons
 
 
 def test_profile_quality_trial_rejects_version_and_assignment_spoofing() -> None:

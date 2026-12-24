@@ -3,18 +3,68 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
+from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactID
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershipError
 from polisyos.scientist.orchestration.llm.fallback_router import (
+    AdaptiveRecipientController,
     EndpointConfig,
+    FallbackDispatchOutcomeUnknown,
+    FallbackDispatchUnrun,
     FallbackRouter,
+    GatewayRouteUnavailable,
+    LLMOperationRetryBudget,
+    _current_recipient_controller,
+    _recipient_endpoint_fingerprint,
 )
 
 
 def _ok_response(content: str = "ok") -> dict[str, object]:
     return {"model": "fixture-model", "choices": [{"message": {"content": content}}]}
+
+
+def _wire_response_for(kwargs: dict[str, object]) -> dict[str, object]:
+    payload = kwargs.get("payload")
+    model = payload.get("model") if isinstance(payload, dict) else "fixture-model"
+    return {"model": model, "choices": [{"message": {"content": "ok"}}]}
+
+
+def _operation_binding() -> LLMProducerOperationBinding:
+    def _selected_ref(kind: str) -> SelectedArtifactRef:
+        digest = sha256(kind.encode()).hexdigest()
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(digest),
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{digest}",
+        )
+
+    return LLMProducerOperationBinding(
+        operation_ref=_selected_ref("fixture.operation"),
+        input_refs=(_selected_ref("fixture.input"),),
+        input_sha256=f"sha256:{sha256(b'fixture-input').hexdigest()}",
+        result_schema_ref=_selected_ref("fixture.result"),
+        consumer_ref=_selected_ref("fixture.consumer"),
+        permission_ref=_selected_ref("fixture.permission"),
+        profile_id="fixture-bound-profile",
+        profile_fingerprint=f"sha256:{'c' * 64}",
+        endpoint_fingerprint=f"sha256:{'d' * 64}",
+        operation_id="fixture-operation-1",
+        spend_identity="fixture-spend-1",
+    )
+
+
+class _HTTPFailure(RuntimeError):
+    def __init__(self, status: int, *, retry_after_s: float | None = None) -> None:
+        super().__init__(f"fixture HTTP status {status}")
+        self.status = status
+        self.retry_after_s = retry_after_s
 
 
 @pytest.fixture
@@ -118,6 +168,71 @@ class TestFallbackRouter:
         assert len(health) == 2
         assert all(h["health"] == "healthy" for h in health)
 
+    def test_default_recipient_controllers_are_isolated_by_running_loop(self):
+        first_loop = asyncio.new_event_loop()
+        second_loop = asyncio.new_event_loop()
+
+        async def _get_controller():
+            return _current_recipient_controller()
+
+        try:
+            first = first_loop.run_until_complete(_get_controller())
+            assert first_loop.run_until_complete(_get_controller()) is first
+            second = second_loop.run_until_complete(_get_controller())
+            assert second is not first
+        finally:
+            first_loop.close()
+            second_loop.close()
+
+    @pytest.mark.asyncio
+    async def test_exact_operation_uses_shared_loop_controller_and_binding_endpoint(self):
+        binding = _operation_binding()
+        endpoint = EndpointConfig(
+            url="http://primary.test",
+            model="fixture-model",
+        )
+        router = FallbackRouter(
+            [endpoint],
+            operation_binding=binding,
+            dispatch_admission=lambda dispatch: nullcontext(),
+        )
+        with pytest.raises(
+            LLMSettlementOwnershipError,
+            match="llm_recipient_profile_binding_mismatch",
+        ):
+            FallbackRouter(
+                [endpoint],
+                operation_binding=binding,
+                dispatch_admission=lambda dispatch: nullcontext(),
+                profile_id="different-profile",
+            )
+        controller = _current_recipient_controller()
+
+        async def _post_after_fence(**kwargs):
+            fence = kwargs.get("_before_dispatch")
+            assert fence is not None
+            with fence():
+                pass
+            return _wire_response_for(kwargs)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_post_after_fence,
+        ):
+            await router.generate(user="bound operation")
+            await router.generate(user="bound operation")
+
+        assert _current_recipient_controller() is controller
+        assert (binding.profile_id, binding.endpoint_fingerprint) in controller._states
+        assert (
+            binding.profile_id,
+            _recipient_endpoint_fingerprint(endpoint, endpoint.model),
+        ) not in controller._states
+        assert controller.snapshot(
+            profile_id=binding.profile_id,
+            endpoint_fingerprint=binding.endpoint_fingerprint,
+        ) == {"limit": 1, "active": 0, "queued": 0}
+
     @pytest.mark.asyncio
     async def test_circuit_breaker_recovery(self, two_endpoints):
         """After failure_threshold failures, endpoint becomes unhealthy
@@ -153,3 +268,484 @@ class TestFallbackRouter:
         health = router.endpoint_health()
         primary_health = next(h for h in health if h["url"] == "http://primary.test")
         assert primary_health["health"] == "degraded"
+
+    @pytest.mark.asyncio
+    async def test_adaptive_limit_changes_are_per_profile_and_endpoint(self):
+        controller = AdaptiveRecipientController(
+            min_concurrency=1,
+            max_concurrency=4,
+            max_queue=2,
+            success_window=1,
+            stabilization_s=0,
+        )
+        primary = EndpointConfig(
+            url="http://primary.test",
+            model="fixture-model",
+            provider_hint="fixture",
+        )
+        secondary = EndpointConfig(
+            url="http://secondary.test",
+            model="fixture-model",
+            provider_hint="fixture",
+        )
+        primary_fingerprint = _recipient_endpoint_fingerprint(primary, primary.model)
+        secondary_fingerprint = _recipient_endpoint_fingerprint(secondary, secondary.model)
+        primary_router = FallbackRouter(
+            [primary],
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+        secondary_router = FallbackRouter(
+            [secondary],
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+
+        async def _success(**kwargs):
+            return _ok_response()
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_success,
+        ):
+            for _ in range(3):
+                await primary_router.generate(user="hi")
+
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=primary_fingerprint,
+            ) == {"limit": 4, "active": 0, "queued": 0}
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=secondary_fingerprint,
+            ) == {"limit": 1, "active": 0, "queued": 0}
+
+            async def _rate_limited(**kwargs):
+                raise _HTTPFailure(429, retry_after_s=30)
+
+            with (
+                patch(
+                    "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+                    side_effect=_rate_limited,
+                ),
+                pytest.raises(RuntimeError, match="All LLM endpoints exhausted"),
+            ):
+                await primary_router.generate(user="hi")
+
+            await secondary_router.generate(user="hi")
+
+        assert controller.snapshot(
+            profile_id="fixture-profile",
+            endpoint_fingerprint=primary_fingerprint,
+        ) == {"limit": 2, "active": 0, "queued": 0}
+        assert controller.snapshot(
+            profile_id="fixture-profile",
+            endpoint_fingerprint=secondary_fingerprint,
+        ) == {"limit": 2, "active": 0, "queued": 0}
+
+        with pytest.raises(FallbackDispatchUnrun) as blocked:
+            await primary_router.generate(user="hi")
+        assert blocked.value.status == "unrun"
+        assert blocked.value.reason == "no_available_recipient"
+
+    @pytest.mark.asyncio
+    async def test_retry_after_cooldown_is_opt_in_for_unmanaged_router(self):
+        endpoint = EndpointConfig(
+            url="http://primary.test",
+            model="fixture-model",
+        )
+        router = FallbackRouter([endpoint])
+
+        async def _rate_limited(**kwargs):
+            raise _HTTPFailure(429, retry_after_s=60)
+
+        with (
+            patch(
+                "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+                side_effect=_rate_limited,
+            ),
+            pytest.raises(RuntimeError, match="All LLM endpoints exhausted"),
+        ):
+            await router.generate(user="first")
+
+        assert len(router._available_endpoints()) == 1
+
+    @pytest.mark.asyncio
+    async def test_bounded_queue_refuses_before_post_and_cancellation_releases_waiter(self):
+        endpoint = EndpointConfig(
+            url="http://primary.test",
+            model="fixture-model",
+            provider_hint="fixture",
+        )
+        controller = AdaptiveRecipientController(
+            min_concurrency=1,
+            max_concurrency=2,
+            max_queue=1,
+            queue_timeout_s=1,
+            success_window=2,
+            stabilization_s=0,
+        )
+        router = FallbackRouter(
+            [endpoint],
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+        fingerprint = _recipient_endpoint_fingerprint(endpoint, endpoint.model)
+        post_started = asyncio.Event()
+        release_post = asyncio.Event()
+        post_count = 0
+
+        async def _blocked_post(**kwargs):
+            nonlocal post_count
+            post_count += 1
+            post_started.set()
+            await release_post.wait()
+            return _ok_response()
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_blocked_post,
+        ):
+            first = asyncio.create_task(router.generate(user="first"))
+            await post_started.wait()
+            second = asyncio.create_task(router.generate(user="second"))
+            for _ in range(10):
+                if (
+                    controller.snapshot(
+                        profile_id="fixture-profile",
+                        endpoint_fingerprint=fingerprint,
+                    )["queued"]
+                    == 1
+                ):
+                    break
+                await asyncio.sleep(0)
+
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 1, "queued": 1}
+            with pytest.raises(FallbackDispatchUnrun) as full:
+                await router.generate(user="third")
+            assert full.value.reason == "recipient_queue_full"
+            assert post_count == 1
+
+            second.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await second
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 1, "queued": 0}
+
+            release_post.set()
+            await first
+            assert (
+                controller.snapshot(
+                    profile_id="fixture-profile",
+                    endpoint_fingerprint=fingerprint,
+                )["limit"]
+                == 1
+            )
+            await router.generate(user="fourth")
+
+        assert post_count == 2
+
+    @pytest.mark.asyncio
+    async def test_adaptive_growth_never_exceeds_maximum_simultaneous_posts(self):
+        endpoint = EndpointConfig(url="http://primary.test", model="fixture-model")
+        controller = AdaptiveRecipientController(
+            min_concurrency=1,
+            max_concurrency=2,
+            max_queue=2,
+            queue_timeout_s=1,
+            success_window=1,
+            stabilization_s=0,
+        )
+        router = FallbackRouter(
+            [endpoint],
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+        fingerprint = _recipient_endpoint_fingerprint(endpoint, endpoint.model)
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        two_posts_active = asyncio.Event()
+        release_remaining = asyncio.Event()
+        active_posts = 0
+        max_active_posts = 0
+        post_count = 0
+
+        async def _barrier_post(**kwargs):
+            nonlocal active_posts, max_active_posts, post_count
+            post_count += 1
+            current_post = post_count
+            active_posts += 1
+            max_active_posts = max(max_active_posts, active_posts)
+            if current_post == 1:
+                first_started.set()
+                await release_first.wait()
+            else:
+                if active_posts == 2:
+                    two_posts_active.set()
+                await release_remaining.wait()
+            active_posts -= 1
+            return _ok_response()
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_barrier_post,
+        ):
+            tasks = [asyncio.create_task(router.generate(user=str(index))) for index in range(3)]
+            await first_started.wait()
+            for _ in range(10):
+                if (
+                    controller.snapshot(
+                        profile_id="fixture-profile",
+                        endpoint_fingerprint=fingerprint,
+                    )["queued"]
+                    == 2
+                ):
+                    break
+                await asyncio.sleep(0)
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 1, "queued": 2}
+
+            release_first.set()
+            await two_posts_active.wait()
+            assert max_active_posts == 2
+            release_remaining.set()
+            await asyncio.gather(*tasks)
+
+        assert max_active_posts <= controller.max_concurrency
+        assert controller.snapshot(
+            profile_id="fixture-profile",
+            endpoint_fingerprint=fingerprint,
+        ) == {"limit": 2, "active": 0, "queued": 0}
+
+    @pytest.mark.asyncio
+    async def test_operation_budget_spans_fallback_and_refuses_extra_post(self, two_endpoints):
+        router = FallbackRouter(two_endpoints)
+        budget = LLMOperationRetryBudget(
+            max_physical_attempts=1,
+            timeout_s=1,
+            retry_base_s=0,
+            jitter_fraction=0,
+        )
+        post_count = 0
+
+        async def _fail_after_admission(**kwargs):
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            post_count += 1
+            raise _HTTPFailure(502)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_fail_after_admission,
+        ):
+            with budget.scope(), pytest.raises(FallbackDispatchUnrun) as refused:
+                await router.generate(user="hi")
+
+        assert refused.value.status == "unrun"
+        assert refused.value.reason == "physical_attempt_limit"
+        assert budget.attempts_used == 1
+        assert post_count == 1
+
+    @pytest.mark.asyncio
+    async def test_route_denial_rolls_back_provisional_operation_attempt(self, two_endpoints):
+        admitted_urls: list[str] = []
+
+        def _admit(dispatch):
+            if dispatch.url == "http://primary.test":
+                raise GatewayRouteUnavailable("fixture_route_denied")
+            admitted_urls.append(dispatch.url)
+
+        router = FallbackRouter(two_endpoints, dispatch_admission=_admit)
+        budget = LLMOperationRetryBudget(
+            max_physical_attempts=1,
+            timeout_s=1,
+            retry_base_s=0,
+            jitter_fraction=0,
+        )
+        post_count = 0
+
+        async def _post_after_admission(**kwargs):
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            post_count += 1
+            return _wire_response_for(kwargs)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_post_after_admission,
+        ):
+            with budget.scope():
+                reply = await router.generate(user="hi")
+
+        assert reply.content == "ok"
+        assert admitted_urls == ["http://secondary.test"]
+        assert budget.attempts_used == 1
+        assert post_count == 1
+
+    @pytest.mark.asyncio
+    async def test_retry_after_delays_only_the_next_budgeted_route(self, two_endpoints):
+        router = FallbackRouter(two_endpoints)
+        budget = LLMOperationRetryBudget(
+            max_physical_attempts=2,
+            timeout_s=1,
+            retry_base_s=0,
+            jitter_fraction=0,
+        )
+        dispatch_times: list[float] = []
+
+        async def _first_rate_limited(**kwargs):
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            dispatch_times.append(asyncio.get_running_loop().time())
+            if len(dispatch_times) == 1:
+                raise _HTTPFailure(429, retry_after_s=0.02)
+            return _wire_response_for(kwargs)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_first_rate_limited,
+        ):
+            with budget.scope():
+                await router.generate(user="hi")
+
+        assert len(dispatch_times) == 2
+        assert dispatch_times[1] - dispatch_times[0] >= 0.02
+        assert budget.attempts_used == 2
+
+    @pytest.mark.asyncio
+    async def test_unknown_post_timeout_does_not_fall_back(self, two_endpoints):
+        controller = AdaptiveRecipientController(
+            min_concurrency=1,
+            max_concurrency=4,
+            success_window=1,
+            stabilization_s=0,
+        )
+        router = FallbackRouter(
+            two_endpoints,
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+        primary_fingerprint = _recipient_endpoint_fingerprint(two_endpoints[0], "m1")
+        budget = LLMOperationRetryBudget(max_physical_attempts=3, timeout_s=1)
+        post_count = 0
+
+        async def _success(**kwargs):
+            return _ok_response()
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_success,
+        ):
+            await router.generate(user="first success")
+            await router.generate(user="second success")
+        assert (
+            controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=primary_fingerprint,
+            )["limit"]
+            == 3
+        )
+
+        async def _timeout_after_admission(**kwargs):
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            post_count += 1
+            raise TimeoutError("provider response timed out")
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_timeout_after_admission,
+        ):
+            with budget.scope(), pytest.raises(FallbackDispatchOutcomeUnknown) as unknown:
+                await router.generate(user="hi")
+
+        assert unknown.value.status == "unknown"
+        assert budget.attempts_used == 1
+        assert post_count == 1
+        assert (
+            controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=primary_fingerprint,
+            )["limit"]
+            == 1
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [408, 504, 522])
+    async def test_gateway_timeout_responses_are_unknown_and_do_not_fall_back(
+        self,
+        two_endpoints,
+        status,
+    ):
+        router = FallbackRouter(two_endpoints)
+        budget = LLMOperationRetryBudget(max_physical_attempts=3, timeout_s=1)
+        post_count = 0
+
+        async def _timeout_status_after_admission(**kwargs):
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            post_count += 1
+            raise _HTTPFailure(status)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_timeout_status_after_admission,
+        ):
+            with budget.scope(), pytest.raises(FallbackDispatchOutcomeUnknown) as unknown:
+                await router.generate(user="hi")
+
+        assert unknown.value.status == "unknown"
+        assert budget.attempts_used == 1
+        assert post_count == 1
+
+    @pytest.mark.asyncio
+    async def test_operation_deadline_cancels_inflight_post_as_unknown(self, two_endpoints):
+        router = FallbackRouter(two_endpoints)
+        budget = LLMOperationRetryBudget(max_physical_attempts=3, timeout_s=0.01)
+        post_count = 0
+
+        async def _slow_after_admission(**kwargs):
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert before_dispatch is not None
+            before_dispatch()
+            post_count += 1
+            await asyncio.sleep(1)
+            return _ok_response()
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_slow_after_admission,
+        ):
+            with budget.scope(), pytest.raises(FallbackDispatchOutcomeUnknown) as unknown:
+                await router.generate(user="hi")
+
+        assert unknown.value.status == "unknown"
+        assert budget.attempts_used == 1
+        assert post_count == 1
+
+    @pytest.mark.asyncio
+    async def test_async_budget_scope_enforces_deadline_across_logical_operation(self):
+        budget = LLMOperationRetryBudget(max_physical_attempts=2, timeout_s=0.01)
+
+        with pytest.raises(TimeoutError):
+            async with budget.async_scope():
+                await asyncio.sleep(1)
+
+        assert budget.attempts_used == 0

@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from hashlib import sha256
+
+import pytest
+from pydantic import ValidationError
 
 from polisyos.runtime.quality.scorecard import build_quality_scorecard
 from polisyos.scientist.orchestration.llm.provider_quality import (
@@ -10,11 +16,18 @@ from polisyos.scientist.orchestration.llm.provider_quality import (
     DefaultProductionModelChoice,
     ProviderModelQualityObservation,
     ProviderModelQualityThresholds,
+    ProviderQualityProbeCase,
+    ProviderQualityProbePack,
+    ProviderQualityProbeTrial,
+    ProviderQualityRubric,
+    build_blinded_provider_quality_report,
     build_controlled_grounding_observation,
     build_controlled_provider_model_comparison,
     build_provider_model_quality_ledger,
     compare_provider_models,
     controlled_grounding_task,
+    evaluate_provider_quality_probe,
+    plan_blinded_provider_quality_trials,
     provider_model_evidence_key,
 )
 
@@ -557,3 +570,609 @@ def _controlled_observation(
             "api_key": "sk-never-leak",
         },
     )
+
+
+def _quality_probe_inputs():
+    from polisyos.core.artifacts import ArtifactID
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import LLMProducerEvent, LLMProducerOperationBinding
+
+    cases = []
+    refs: dict[str, SelectedArtifactRef] = {}
+    for index, case_id in enumerate(("positive", "neutral", "negative"), start=1):
+        source_digest = sha256(f"synthetic-source-{case_id}".encode()).hexdigest()
+        input_digest = sha256(f"synthetic-input-{case_id}".encode()).hexdigest()
+        source_ref = f"sha256:{source_digest}"
+        cases.append(
+            ProviderQualityProbeCase(
+                case_id=case_id,
+                input_sha256=f"sha256:{input_digest}",
+                source_refs=(source_ref,),
+            )
+        )
+        refs[case_id] = SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(source_digest),
+            kind="test.synthetic.source",
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{index:064x}",
+        )
+    pack = ProviderQualityProbePack(pack_id="test-three-case-v1", cases=tuple(cases))
+    rubric = ProviderQualityRubric(
+        rubric_id="rubric-three-outcomes-v1",
+        expected_assessments={
+            "positive": "supported",
+            "neutral": "limited",
+            "negative": "blocked",
+        },
+        max_cost_usd=Decimal("0.01"),
+    )
+
+    def bound(
+        case_id: str,
+        profile_id: str,
+        profile_digest: str,
+        code: str,
+        *,
+        response_body: bytes = b"local response",
+    ):
+        case = next(case for case in pack.cases if case.case_id == case_id)
+
+        def selected_ref(kind: str, value: str, index: int) -> SelectedArtifactRef:
+            digest = sha256(f"{kind}:{value}:{index}".encode()).hexdigest()
+            return SelectedArtifactRef(
+                artifact_id=ArtifactID.from_sha256_hex(digest),
+                kind=kind,
+                media_type="application/json",
+                manifest_profile_sha256=f"sha256:{digest}",
+            )
+
+        binding = LLMProducerOperationBinding(
+            operation_ref=selected_ref("test.operation", case_id, 1),
+            input_refs=(refs[case_id],),
+            input_sha256=case.input_sha256,
+            result_schema_ref=selected_ref("test.schema", case_id, 2),
+            consumer_ref=selected_ref("test.consumer", case_id, 3),
+            permission_ref=selected_ref("test.permission", case_id, 4),
+            profile_id=profile_id,
+            profile_fingerprint=profile_digest,
+            endpoint_fingerprint=f"sha256:{'e' * 64}",
+            operation_id=f"run-01:quality:{code}:{case_id}",
+            spend_identity="quality-test",
+        )
+        event = LLMProducerEvent(
+            event_id=f"event-{sha256(f'{code}:{case_id}'.encode()).hexdigest()[:16]}",
+            request_digest=f"{case.input_sha256[7:]}",
+            response_digest=sha256(response_body).hexdigest(),
+            model="same-visible-model",
+            provider="loopback",
+            amount=Decimal("0.001"),
+            cost_origin="reported",
+            operation_binding=binding,
+            physical_attempt_id=sha256(f"{profile_id}:{case_id}".encode()).hexdigest()[:32],
+            physical_payload_sha256=case.input_sha256[7:],
+        )
+        return case, binding, event
+
+    return pack, rubric, refs, bound
+
+
+def test_profile_quality_rubric_separates_structure_source_semantics_and_price() -> None:
+    pack, rubric, _refs, bound = _quality_probe_inputs()
+    aliases = {
+        "profile-alpha": ("sha256:" + "a" * 64, "blind-" + "1" * 20),
+        "profile-beta": ("sha256:" + "b" * 64, "blind-" + "2" * 20),
+    }
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=[
+            (profile_id, profile_fingerprint)
+            for profile_id, (profile_fingerprint, _code) in aliases.items()
+        ],
+        run_id="run-01",
+        blinding_salt="random-retained-by-coordinator-only-0123456789",
+    )
+    assert len(schedule) == 6
+    assert len(unblind) == 2
+    assert all(code.startswith("blind-") for code in unblind)
+    first_case_codes = [slot.blind_profile_code for slot in schedule if slot.case_id == "positive"]
+    next_case_codes = [slot.blind_profile_code for slot in schedule if slot.case_id == "neutral"]
+    assert first_case_codes == list(reversed(next_case_codes))
+
+    trials = []
+    for slot in schedule:
+        profile_id, profile_fingerprint = unblind[slot.blind_profile_code]
+        case = next(case for case in pack.cases if case.case_id == slot.case_id)
+        source_refs = list(case.source_refs)
+        # One profile returns HTTP 200 and valid JSON but switches its source.
+        if profile_id == "profile-beta" and slot.case_id == "positive":
+            source_refs = ["sha256:" + "f" * 64]
+        body = json.dumps(
+            {
+                "assessment": rubric.expected_assessments[slot.case_id],
+                "source_refs": source_refs,
+            }
+        ).encode()
+        case, binding, event = bound(
+            slot.case_id,
+            profile_id,
+            profile_fingerprint,
+            slot.blind_profile_code,
+            response_body=body,
+        )
+        trials.append(
+            evaluate_provider_quality_probe(
+                pack=pack,
+                rubric=rubric,
+                case_id=slot.case_id,
+                blind_profile_code=slot.blind_profile_code,
+                binding=binding,
+                producer_event=event,
+                expected_profile=(profile_id, profile_fingerprint),
+                expected_endpoint_fingerprint=binding.endpoint_fingerprint,
+                expected_operation_id=binding.operation_id,
+                http_status=200,
+                response_body=body,
+                resolved_source_artifacts={
+                    case.source_refs[0]: f"synthetic-source-{slot.case_id}".encode()
+                },
+                latency_ms=15,
+            )
+        )
+
+    priced_trial_index = next(
+        index
+        for index, trial in enumerate(trials)
+        if trial.profile_id == "profile-alpha" and trial.case_id == "positive"
+    )
+    priced_trial = trials[priced_trial_index]
+    trials[priced_trial_index] = ProviderQualityProbeTrial.model_validate(
+        priced_trial.model_dump()
+        | {
+            "price": "pass",
+            "price_evidence_ref": "sha256:" + "c" * 64,
+            "cost_usd": Decimal("0.002"),
+        }
+    )
+    report = build_blinded_provider_quality_report(
+        pack=pack,
+        rubric=rubric,
+        run_id="run-01",
+        assignments=schedule,
+        selected_profile_pins=unblind,
+        trials=trials,
+    )
+    assert report.status == "complete"
+    assert report.authority_effect == "none"
+    assert len(report.rows) == 6
+    assert "profile-alpha" not in report.model_dump_json()
+    assert "supported" not in report.model_dump_json()
+    priced_row = next(
+        row for row in report.rows if row.operation_id == trials[priced_trial_index].operation_id
+    )
+    assert priced_row.price == "pass"
+    assert priced_row.price_evidence_ref == "sha256:" + "c" * 64
+    assert priced_row.cost_usd == Decimal("0.002")
+    assert priced_trial.profile_id not in report.model_dump_json()
+    substituted = next(
+        trial
+        for trial in trials
+        if trial.profile_id == "profile-beta" and trial.case_id == "positive"
+    )
+    assert substituted.transport == "pass"
+    assert substituted.structure == "pass"
+    assert substituted.operation_binding == "pass"
+    assert substituted.source_binding == "fail"
+    assert substituted.semantic == "not_established"
+    assert substituted.price == "not_established"
+    assert all(trial.response_binding == "pass" for trial in trials)
+
+
+def test_profile_quality_missing_profile_trial_is_explicitly_not_established() -> None:
+    pack, rubric, _refs, _bound = _quality_probe_inputs()
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=[("profile-never-run", "sha256:" + "a" * 64)],
+        run_id="run-missing",
+        blinding_salt="another-random-private-salt-0123456789",
+    )
+    report = build_blinded_provider_quality_report(
+        pack=pack,
+        rubric=rubric,
+        run_id="run-missing",
+        assignments=schedule,
+        selected_profile_pins=unblind,
+        trials=(),
+    )
+    assert report.status == "not_established"
+    assert len(report.rows) == 3
+    assert all(row.transport == "not_established" for row in report.rows)
+    assert all(row.semantic == "not_established" for row in report.rows)
+    assert report.authority_effect == "none"
+
+
+def test_profile_quality_report_rejects_dropped_profile_or_case_denominators() -> None:
+    pack, rubric, _refs, _bound = _quality_probe_inputs()
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=[
+            ("profile-alpha", "sha256:" + "a" * 64),
+            ("profile-beta", "sha256:" + "b" * 64),
+        ],
+        run_id="run-truncated",
+        blinding_salt="truncation-check-salt-0123456789-abcdef",
+    )
+    removed_profile = next(iter(unblind))
+    dropped_profile_schedule = tuple(
+        slot for slot in schedule if slot.blind_profile_code != removed_profile
+    )
+    with pytest.raises(ValueError, match="denominator"):
+        build_blinded_provider_quality_report(
+            pack=pack,
+            rubric=rubric,
+            run_id="run-truncated",
+            assignments=dropped_profile_schedule,
+            selected_profile_pins=unblind,
+            trials=(),
+        )
+
+    dropped_case_schedule = tuple(
+        slot
+        for slot in schedule
+        if not (slot.blind_profile_code == removed_profile and slot.case_id == "positive")
+    )
+    with pytest.raises(ValueError, match="denominator"):
+        build_blinded_provider_quality_report(
+            pack=pack,
+            rubric=rubric,
+            run_id="run-truncated",
+            assignments=dropped_case_schedule,
+            selected_profile_pins=unblind,
+            trials=(),
+        )
+
+
+def test_profile_quality_report_requires_unique_sequence_and_operation_ids() -> None:
+    pack, rubric, _refs, _bound = _quality_probe_inputs()
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=[("profile-alpha", "sha256:" + "a" * 64)],
+        run_id="run-unique",
+        blinding_salt="sequence-and-operation-id-salt-0123456789",
+    )
+    duplicate_sequence = tuple(
+        slot.model_copy(update={"sequence": 0}) if slot.sequence == 1 else slot for slot in schedule
+    )
+    with pytest.raises(ValueError, match="sequence"):
+        build_blinded_provider_quality_report(
+            pack=pack,
+            rubric=rubric,
+            run_id="run-unique",
+            assignments=duplicate_sequence,
+            selected_profile_pins=unblind,
+            trials=(),
+        )
+
+    duplicate_operation = tuple(
+        slot.model_copy(update={"operation_id": schedule[0].operation_id})
+        if slot.sequence == 1
+        else slot
+        for slot in schedule
+    )
+    with pytest.raises(ValueError, match="operation_id"):
+        build_blinded_provider_quality_report(
+            pack=pack,
+            rubric=rubric,
+            run_id="run-unique",
+            assignments=duplicate_operation,
+            selected_profile_pins=unblind,
+            trials=(),
+        )
+
+
+def test_profile_quality_trial_rejects_version_and_assignment_spoofing() -> None:
+    pack, rubric, _refs, bound = _quality_probe_inputs()
+    response_body = json.dumps(
+        {"assessment": "supported", "source_refs": [pack.cases[0].source_refs[0]]}
+    ).encode()
+    case, binding, event = bound(
+        "positive",
+        "profile-alpha",
+        "sha256:" + "a" * 64,
+        "blind-" + "1" * 20,
+        response_body=response_body,
+    )
+    wrong_event = replace(
+        event, operation_binding=binding.model_copy(update={"operation_id": "foreign"})
+    )
+    trial = evaluate_provider_quality_probe(
+        pack=pack,
+        rubric=rubric,
+        case_id="positive",
+        blind_profile_code="blind-" + "1" * 20,
+        binding=binding,
+        producer_event=wrong_event,
+        expected_profile=("profile-alpha", "sha256:" + "a" * 64),
+        expected_endpoint_fingerprint=binding.endpoint_fingerprint,
+        expected_operation_id=binding.operation_id,
+        http_status=200,
+        response_body=response_body,
+        resolved_source_artifacts={case.source_refs[0]: b"synthetic-source-positive"},
+        latency_ms=10,
+    )
+    assert trial.transport == "pass"
+    assert trial.structure == "pass"
+    assert trial.operation_binding == "fail"
+    assert trial.source_binding == "fail"
+    assert trial.semantic == "not_established"
+    with pytest.raises(ValidationError):
+        ProviderQualityProbePack(pack_id="missing-negative", cases=tuple(pack.cases[:2]))
+
+
+def test_profile_quality_rejects_a_substituted_scored_response() -> None:
+    pack, rubric, _refs, bound = _quality_probe_inputs()
+    body = json.dumps(
+        {"assessment": "supported", "source_refs": [pack.cases[0].source_refs[0]]}
+    ).encode()
+    case, binding, event = bound(
+        "positive", "profile-alpha", "sha256:" + "a" * 64, "blind-" + "1" * 20
+    )
+    substituted_event = replace(
+        event, response_digest=sha256(b"different producer response").hexdigest()
+    )
+    trial = evaluate_provider_quality_probe(
+        pack=pack,
+        rubric=rubric,
+        case_id="positive",
+        blind_profile_code="blind-" + "1" * 20,
+        binding=binding,
+        producer_event=substituted_event,
+        expected_profile=("profile-alpha", "sha256:" + "a" * 64),
+        expected_endpoint_fingerprint=binding.endpoint_fingerprint,
+        expected_operation_id=binding.operation_id,
+        http_status=200,
+        response_body=body,
+        resolved_source_artifacts={case.source_refs[0]: b"synthetic-source-positive"},
+        latency_ms=10,
+    )
+    assert trial.transport == "pass"
+    assert trial.structure == "pass"
+    assert trial.response_binding == "fail"
+    assert trial.response_sha256 == sha256(body).hexdigest()
+    assert trial.producer_response_sha256 == substituted_event.response_digest
+    assert trial.semantic == "not_established"
+
+
+@pytest.mark.asyncio
+async def test_blind_probe_runs_three_cases_through_loopback_gateway() -> None:
+    from contextlib import nullcontext
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from polisyos.core.artifacts import ArtifactID
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import LLMProducerOperationBinding
+    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.scientist.orchestration.llm.fallback_router import (
+        EndpointConfig,
+        FallbackRouter,
+    )
+    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        provider_endpoint_fingerprint,
+    )
+
+    model_id = "quality-loopback-v1"
+    expected_assessments = {
+        "positive": "supported",
+        "neutral": "limited",
+        "negative": "blocked",
+    }
+    source_material = {
+        case_id: f"synthetic source content for {case_id}".encode()
+        for case_id in expected_assessments
+    }
+    source_refs = {
+        case_id: "sha256:" + sha256(material).hexdigest()
+        for case_id, material in source_material.items()
+    }
+    source_selected = {
+        case_id: SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(source_ref.removeprefix("sha256:")),
+            kind="test.provider_quality.source",
+            media_type="application/octet-stream",
+            manifest_profile_sha256=source_ref,
+        )
+        for case_id, source_ref in source_refs.items()
+    }
+    inputs = {
+        case_id: {"user": f"Evaluate synthetic {case_id} claim with its supplied source."}
+        for case_id in expected_assessments
+    }
+    requests_seen: list[tuple[str, str]] = []
+
+    async def completion(request: web.Request) -> web.Response:
+        payload = await request.json()
+        route_code = request.path.split("/")[1]
+        prompt = payload["messages"][-1]["content"]
+        case_id = next(case for case in expected_assessments if case in prompt)
+        requests_seen.append((route_code, case_id))
+        observed_ref = source_refs[case_id]
+        if route_code == "beta" and case_id == "positive":
+            observed_ref = "sha256:" + "f" * 64
+        answer = json.dumps(
+            {
+                "assessment": expected_assessments[case_id],
+                "source_refs": [observed_ref],
+            }
+        )
+        return web.json_response(
+            {
+                "id": f"local-{route_code}-{case_id}",
+                "model": model_id,
+                "choices": [{"message": {"content": answer}}],
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 8,
+                    "total_tokens": 20,
+                },
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/{profile}/v1/chat/completions", completion)
+    async with TestServer(app) as server:
+        profiles = {
+            route_code: ModelProfile(
+                profile_id=f"profile_{route_code}",
+                display_name="Same visible model",
+                provider="loopback",
+                model_id=model_id,
+                base_url=str(server.make_url(f"/{route_code}/v1")),
+            )
+            for route_code in ("alpha", "beta")
+        }
+        cases = []
+        for case_id, request in inputs.items():
+            preview = GatewayLLMClient(
+                base_url=profiles["alpha"].base_url,
+                api_key="local-only",
+                model=model_id,
+                provider_hint="loopback",
+                max_retries=0,
+            )
+            prepared = preview.prepare_cache_request(**request)
+            assert prepared.wire_payload is not None
+            cases.append(
+                ProviderQualityProbeCase(
+                    case_id=case_id,
+                    input_sha256="sha256:" + sha256(prepared.wire_payload).hexdigest(),
+                    source_refs=(source_refs[case_id],),
+                )
+            )
+            await preview.aclose()
+        pack = ProviderQualityProbePack(pack_id="loopback-three-case-v1", cases=tuple(cases))
+        rubric = ProviderQualityRubric(
+            rubric_id="independent-rubric-v1",
+            expected_assessments=expected_assessments,
+            max_cost_usd=Decimal("0.01"),
+        )
+        schedule, unblind = plan_blinded_provider_quality_trials(
+            pack=pack,
+            profiles=[
+                (profile.profile_id, profile.verification_fingerprint)
+                for profile in profiles.values()
+            ],
+            run_id="loopback-run",
+            blinding_salt="only-kept-by-the-synthetic-test-coordinator",
+        )
+        trials = []
+        for slot in schedule:
+            profile_id, profile_fingerprint = unblind[slot.blind_profile_code]
+            profile = next(item for item in profiles.values() if item.profile_id == profile_id)
+            request = inputs[slot.case_id]
+            operation_ref = SelectedArtifactRef(
+                artifact_id=ArtifactID.from_sha256_hex("1" * 64),
+                kind="test.provider_quality.operation",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + "1" * 64,
+            )
+            schema_ref = SelectedArtifactRef(
+                artifact_id=ArtifactID.from_sha256_hex("2" * 64),
+                kind="test.provider_quality.schema",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + "2" * 64,
+            )
+            consumer_ref = SelectedArtifactRef(
+                artifact_id=ArtifactID.from_sha256_hex("3" * 64),
+                kind="test.provider_quality.consumer",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + "3" * 64,
+            )
+            permission_ref = SelectedArtifactRef(
+                artifact_id=ArtifactID.from_sha256_hex("4" * 64),
+                kind="test.provider_quality.permission",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + "4" * 64,
+            )
+            case = next(item for item in pack.cases if item.case_id == slot.case_id)
+            binding = LLMProducerOperationBinding(
+                operation_ref=operation_ref,
+                input_refs=(source_selected[slot.case_id],),
+                input_sha256=case.input_sha256,
+                result_schema_ref=schema_ref,
+                consumer_ref=consumer_ref,
+                permission_ref=permission_ref,
+                profile_id=profile_id,
+                profile_fingerprint=profile_fingerprint,
+                endpoint_fingerprint=provider_endpoint_fingerprint(profile.base_url),
+                operation_id=slot.operation_id,
+                spend_identity="synthetic-profile-quality",
+            )
+            raw = FallbackRouter(
+                [
+                    EndpointConfig(
+                        url=profile.base_url,
+                        api_key="local-only",
+                        model=model_id,
+                        provider_hint="loopback",
+                        max_retries=0,
+                    )
+                ],
+                dispatch_admission=lambda dispatch, selected=binding, endpoint=profile.base_url: (
+                    nullcontext()
+                    if dispatch.operation_binding == selected and dispatch.url == endpoint
+                    else pytest.fail("selected profile and physical dispatch diverged")
+                ),
+                operation_binding=binding,
+            )
+            traced = TracedLLMClient(
+                raw,
+                model_name=model_id,
+                provider_name="loopback",
+                prompt_mode="user",
+                producer_operation_binding=binding,
+            )
+            reply = await traced.generate(**request)
+            event = reply.settlement.event
+            body = reply.content.encode()
+            case_source = source_material[slot.case_id]
+            trials.append(
+                evaluate_provider_quality_probe(
+                    pack=pack,
+                    rubric=rubric,
+                    case_id=slot.case_id,
+                    blind_profile_code=slot.blind_profile_code,
+                    binding=binding,
+                    producer_event=event,
+                    expected_profile=(profile_id, profile_fingerprint),
+                    expected_endpoint_fingerprint=binding.endpoint_fingerprint,
+                    expected_operation_id=binding.operation_id,
+                    http_status=200,
+                    response_body=body,
+                    resolved_source_artifacts={source_refs[slot.case_id]: case_source},
+                    latency_ms=1,
+                )
+            )
+
+    report = build_blinded_provider_quality_report(
+        pack=pack,
+        rubric=rubric,
+        run_id="loopback-run",
+        assignments=schedule,
+        selected_profile_pins=unblind,
+        trials=trials,
+    )
+    assert report.status == "complete"
+    assert report.authority_effect == "none"
+    assert len(requests_seen) == 6
+    assert requests_seen == [
+        (unblind[slot.blind_profile_code][0].removeprefix("profile_"), slot.case_id)
+        for slot in schedule
+    ]
+    assert (
+        sum(trial.source_binding == "fail" and trial.structure == "pass" for trial in trials) == 1
+    )
+    assert sum(trial.semantic == "pass" for trial in trials) == 5
+    assert all(trial.price == "not_established" for trial in trials)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 from collections.abc import Callable
@@ -11,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.ir.governance.policy_spec import PolicySearchLevel
@@ -114,20 +115,95 @@ class HierarchicalSearchConfig(BaseModel):
     allow_legacy_shadow_inferred_bounds: bool = False
 
 
+def policy_program_fingerprint(candidate: PolicyCandidateSchema) -> str:
+    """Fingerprint the program and world context while excluding catalog identity.
+
+    Candidate IDs, policy IDs, editorial notes, sibling fallback choices and
+    generated parent/variant identifiers do not change the executable subject.
+    Other candidate metadata remains bound because evidence depth and scoring or
+    provenance fields can change downstream evaluation. Intervention order,
+    parameters, objectives, targets, schedules, constraints and model assumptions
+    remain part of the digest.
+    """
+    payload = candidate.model_dump(mode="json", exclude_none=True)
+    payload.pop("candidate_id", None)
+    metadata = payload.get("metadata")
+    if isinstance(metadata, dict):
+        for key in ("fallback_variant_id", "parent_candidate_hash", "parent_structure_hash"):
+            metadata.pop(key, None)
+    payload.pop("implementation_notes", None)
+    payload.pop("fallback_variants", None)
+    bundle = payload.get("trinity_bundle")
+    if isinstance(bundle, dict):
+        policy = bundle.get("policy_spec")
+        if isinstance(policy, dict):
+            policy.pop("policy_id", None)
+    encoded = json.dumps(
+        payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
 class StructureCandidate(BaseModel):
-    """Structure candidate public type."""
+    """Structure candidate with identity and executable-program fingerprints."""
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     structure_id: str = Field(min_length=1)
     candidate: PolicyCandidateSchema
     candidate_hash: str = Field(min_length=1)
+    program_fingerprint: str | None = None
     policy_family: str = Field(min_length=1)
     source: str = Field(min_length=1)
     accepted: bool = True
     rejection_reason: str | None = None
     mutation_hints: list[str] = Field(default_factory=list)
+    equivalent_candidate_ids: tuple[str, ...] = ()
+    equivalent_candidate_hashes: tuple[str, ...] = ()
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _bind_program_fingerprint(self) -> StructureCandidate:
+        expected = policy_program_fingerprint(self.candidate)
+        if self.program_fingerprint not in (None, expected):
+            raise ValueError("structure_candidate_program_fingerprint_mismatch")
+        self.program_fingerprint = expected
+        return self
+
+
+def _canonicalize_structure_candidates(
+    candidates: list[StructureCandidate],
+    *,
+    max_candidates: int,
+) -> list[StructureCandidate]:
+    """Collapse executable aliases while preserving their candidate identities."""
+    canonical: list[StructureCandidate] = []
+    seen_programs: dict[str, int] = {}
+    for candidate in candidates:
+        program_fingerprint = candidate.program_fingerprint
+        if program_fingerprint is None:
+            raise ValueError("structure_candidate_program_fingerprint_missing")
+        prior_index = seen_programs.get(program_fingerprint)
+        if prior_index is not None:
+            prior = canonical[prior_index]
+            equivalent_ids = list(prior.equivalent_candidate_ids)
+            equivalent_hashes = list(prior.equivalent_candidate_hashes)
+            if candidate.candidate.candidate_id != prior.candidate.candidate_id:
+                equivalent_ids.append(candidate.candidate.candidate_id)
+            if candidate.candidate_hash != prior.candidate_hash:
+                equivalent_hashes.append(candidate.candidate_hash)
+            canonical[prior_index] = prior.model_copy(
+                update={
+                    "equivalent_candidate_ids": tuple(dict.fromkeys(equivalent_ids)),
+                    "equivalent_candidate_hashes": tuple(dict.fromkeys(equivalent_hashes)),
+                }
+            )
+            continue
+        if len(canonical) >= max_candidates:
+            continue
+        seen_programs[program_fingerprint] = len(canonical)
+        canonical.append(candidate)
+    return canonical
 
 
 class ParameterSearchSpec(BaseModel):
@@ -311,16 +387,65 @@ class HierarchicalSearchCoordinator:
         )
 
         for variant in candidate.fallback_variants:
-            variant_candidate = candidate.model_copy(
+            variant_bundle = variant.trinity_bundle
+            intervention_ids = {
+                intervention.intervention_id
+                for intervention in variant_bundle.policy_spec.interventions
+            }
+            constraint_ids = {
+                constraint.constraint_id
+                for constraint in [
+                    *variant_bundle.problem_frame.hard_constraints,
+                    *variant_bundle.problem_frame.soft_constraints,
+                ]
+            }
+            metric_ids = {
+                item.metric_id
+                for item in [
+                    *variant_bundle.problem_frame.objectives,
+                    *variant_bundle.problem_frame.kpis,
+                ]
+            }
+            variant_candidate = PolicyCandidateSchema.from_trinity_bundle(
+                variant_bundle,
+                candidate_id=f"{candidate.candidate_id}_{variant.variant_id}",
+                metadata={
+                    **candidate.metadata,
+                    "policy_family": base_family,
+                    "parent_candidate_hash": candidate.candidate_hash(),
+                    "fallback_variant_id": variant.variant_id,
+                },
+            ).model_copy(
                 update={
-                    "candidate_id": f"{candidate.candidate_id}_{variant.variant_id}",
-                    "trinity_bundle": variant.trinity_bundle,
-                    "metadata": {
-                        **candidate.metadata,
-                        "policy_family": base_family,
-                        "parent_candidate_hash": candidate.candidate_hash(),
-                    },
+                    "target_population": candidate.target_population,
+                    "budget_allocation": [
+                        allocation
+                        for allocation in candidate.budget_allocation
+                        if (
+                            allocation.intervention_id is None
+                            or allocation.intervention_id in intervention_ids
+                        )
+                        and (
+                            allocation.constraint_id is None
+                            or allocation.constraint_id in constraint_ids
+                        )
+                    ],
+                    "monitoring_plan": [
+                        signal
+                        for signal in candidate.monitoring_plan
+                        if signal.metric_id in metric_ids
+                        and (
+                            signal.intervention_id is None
+                            or signal.intervention_id in intervention_ids
+                        )
+                    ],
+                    "expected_harm_envelope": candidate.expected_harm_envelope,
+                    "transport_assumptions": candidate.transport_assumptions,
+                    "implementation_notes": list(variant.notes),
                 }
+            )
+            variant_candidate = PolicyCandidateSchema.model_validate(
+                variant_candidate.model_dump(mode="python")
             )
             seeds.append(
                 StructureCandidate(
@@ -337,12 +462,12 @@ class HierarchicalSearchCoordinator:
         if self._config.enable_hybrid_seeds:
             seeds.extend(self._hybrid_seed_candidates(candidate, base_family))
 
+        canonical_seeds = _canonicalize_structure_candidates(
+            seeds,
+            max_candidates=self._config.max_structure_candidates,
+        )
         accepted: list[StructureCandidate] = []
-        seen_hashes: set[str] = set()
-        for seed in seeds[: self._config.max_structure_candidates]:
-            if seed.candidate_hash in seen_hashes:
-                continue
-            seen_hashes.add(seed.candidate_hash)
+        for seed in canonical_seeds:
             critique = self._constraint_critic.evaluate(
                 ConstraintCriticInput(candidate=seed.candidate)
             )
@@ -1390,7 +1515,7 @@ def _optimizer_objectives_from_policy_evaluation(
                     weight=float(channel.weight),
                     is_satisfied=bool(channel.satisfied is not False),
                     threshold=channel.threshold,
-                    score_status=ObjectiveScoreStatus.AVAILABLE,
+                    score_status=assessment.status,
                     score_assessment=assessment,
                 ),
                 source,

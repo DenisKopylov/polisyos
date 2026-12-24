@@ -8,10 +8,23 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from statistics import median
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from polisyos.core.llm import LLMProducerEvent, LLMProducerOperationBinding
+
+    from .dispatch_budget import GatewayRouteBudget
+
+
+PROFILE_QUALITY_PACK_VERSION = "policyos.provider_profile_quality_pack.v1"
+PROFILE_QUALITY_RUBRIC_VERSION = "policyos.provider_profile_quality_rubric.v1"
+PROFILE_QUALITY_TRIAL_VERSION = "policyos.provider_profile_quality_trial.v1"
+PROFILE_QUALITY_REPORT_VERSION = "policyos.provider_profile_quality_report.v1"
+_CHECK = Literal["pass", "fail", "not_established"]
 
 SCHEMA_VERSION = "policyos.provider_model_quality_ledger.v1"
 CONTROLLED_GROUNDING_TASK_SCHEMA_VERSION = "policyos.provider_controlled_grounding_task.v1"
@@ -332,6 +345,647 @@ class ControlledProviderModelComparison(BaseModel):
     rows: list[ControlledProviderModelComparisonRow]
     default_model_gate: dict[str, Any]
     summary: dict[str, Any]
+
+
+class ProviderQualityProbeCase(BaseModel):
+    """Public synthetic input and exact source scope for one blinded probe."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    case_id: Literal["positive", "neutral", "negative"]
+    input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_refs: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _refs_are_unique(self) -> ProviderQualityProbeCase:
+        if len(set(self.source_refs)) != len(self.source_refs) or any(
+            re.fullmatch(r"sha256:[0-9a-f]{64}", item) is None for item in self.source_refs
+        ):
+            raise ValueError("provider_quality_probe_source_refs_invalid")
+        return self
+
+
+class ProviderQualityProbePack(BaseModel):
+    """Versioned denominator for a three-case profile quality replay."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_quality_pack.v1"] = (
+        PROFILE_QUALITY_PACK_VERSION
+    )
+    pack_id: str = Field(min_length=1)
+    cases: tuple[ProviderQualityProbeCase, ...] = Field(min_length=3, max_length=3)
+
+    @model_validator(mode="after")
+    def _has_complete_denominator(self) -> ProviderQualityProbePack:
+        if {case.case_id for case in self.cases} != {"positive", "neutral", "negative"}:
+            raise ValueError("provider_quality_probe_pack_incomplete")
+        if len({case.case_id for case in self.cases}) != 3:
+            raise ValueError("provider_quality_probe_pack_duplicate_case")
+        return self
+
+
+class ProviderQualityRubric(BaseModel):
+    """Versioned answer key, held apart from requests sent to candidate profiles."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_quality_rubric.v1"] = (
+        PROFILE_QUALITY_RUBRIC_VERSION
+    )
+    rubric_id: str = Field(min_length=1)
+    expected_assessments: dict[
+        Literal["positive", "neutral", "negative"], Literal["supported", "limited", "blocked"]
+    ]
+    max_cost_usd: Decimal = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _has_case_for_each_assessment(self) -> ProviderQualityRubric:
+        if set(self.expected_assessments) != {"positive", "neutral", "negative"} or set(
+            self.expected_assessments.values()
+        ) != {"supported", "limited", "blocked"}:
+            raise ValueError("provider_quality_rubric_incomplete")
+        return self
+
+
+class ProviderQualityProbeTrial(BaseModel):
+    """Minimized result with the operation and physical response bound to its profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_quality_trial.v1"] = (
+        PROFILE_QUALITY_TRIAL_VERSION
+    )
+    trial_id: str = Field(min_length=1)
+    blind_profile_code: str = Field(pattern=r"^blind-[a-f0-9]{20}$")
+    pack_id: str = Field(min_length=1)
+    rubric_id: str = Field(min_length=1)
+    case_id: Literal["positive", "neutral", "negative"]
+    profile_id: str = Field(min_length=1)
+    provider: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    endpoint_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    operation_id: str = Field(min_length=1)
+    operation_binding_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    operation_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    input_refs: tuple[str, ...] = Field(min_length=1)
+    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    result_schema_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    consumer_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    permission_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    producer_event_id: str | None = None
+    producer_event_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    producer_response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    physical_attempt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    transport: _CHECK
+    response_binding: _CHECK
+    structure: _CHECK
+    operation_binding: _CHECK
+    source_binding: _CHECK
+    semantic: _CHECK
+    price: _CHECK
+    price_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    cost_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    latency_ms: int | None = Field(default=None, ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def _require_deciding_provenance(self) -> ProviderQualityProbeTrial:
+        physical = (
+            self.producer_event_id,
+            self.producer_event_sha256,
+            self.producer_response_sha256,
+            self.physical_attempt_id,
+            self.physical_payload_sha256,
+        )
+        if self.transport == "pass" and any(value is None for value in physical):
+            raise ValueError("provider_quality_transport_without_producer_event")
+        if (self.physical_attempt_id is None) != (self.physical_payload_sha256 is None):
+            raise ValueError("provider_quality_partial_physical_identity")
+        if any(re.fullmatch(r"sha256:[0-9a-f]{64}", ref) is None for ref in self.input_refs):
+            raise ValueError("provider_quality_input_refs_invalid")
+        if self.operation_binding == "pass" and self.transport != "pass":
+            raise ValueError("provider_quality_binding_without_transport")
+        if self.structure == "pass" and self.transport != "pass":
+            raise ValueError("provider_quality_schema_without_transport")
+        if self.source_binding == "pass" and self.operation_binding != "pass":
+            raise ValueError("provider_quality_source_without_operation")
+        if self.source_binding == "pass" and self.response_binding != "pass":
+            raise ValueError("provider_quality_source_without_response_binding")
+        if self.semantic == "pass" and (
+            self.structure != "pass"
+            or self.response_binding != "pass"
+            or self.source_binding != "pass"
+        ):
+            raise ValueError("provider_quality_semantics_without_structure_and_source")
+        if self.response_binding == "pass" and (
+            self.response_sha256 is None
+            or self.producer_response_sha256 is None
+            or self.response_sha256 != self.producer_response_sha256
+        ):
+            raise ValueError("provider_quality_response_binding_without_matching_digest")
+        if self.price == "pass" and (self.cost_usd is None or self.price_evidence_ref is None):
+            raise ValueError("provider_quality_price_without_receipt")
+        if self.price == "not_established" and (
+            self.cost_usd is not None or self.price_evidence_ref is not None
+        ):
+            raise ValueError("provider_quality_unestablished_price_has_value")
+        return self
+
+
+class BlindedProviderQualityAssignment(BaseModel):
+    """One counterbalanced profile/case slot without revealing the profile ID."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    sequence: int = Field(ge=0, strict=True)
+    run_id: str = Field(min_length=1)
+    operation_id: str = Field(min_length=1)
+    blind_profile_code: str = Field(pattern=r"^blind-[a-f0-9]{20}$")
+    case_id: Literal["positive", "neutral", "negative"]
+    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class ProviderQualityComparisonRow(BaseModel):
+    """One blinded slot, including absent trials as explicit unknowns."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    sequence: int
+    operation_id: str
+    input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    blind_profile_code: str
+    case_id: Literal["positive", "neutral", "negative"]
+    trial_id: str | None = None
+    operation_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    input_refs: tuple[str, ...] = ()
+    result_schema_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    consumer_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    permission_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    operation_binding_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    producer_event_id: str | None = None
+    producer_event_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    producer_response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    physical_attempt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    transport: _CHECK = "not_established"
+    response_binding: _CHECK = "not_established"
+    structure: _CHECK = "not_established"
+    operation_binding: _CHECK = "not_established"
+    source_binding: _CHECK = "not_established"
+    semantic: _CHECK = "not_established"
+    price: _CHECK = "not_established"
+    price_evidence_ref: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    cost_usd: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
+    latency_ms: int | None = None
+
+
+class ProviderQualityComparisonReport(BaseModel):
+    """Blinded comparison rows; this report cannot promote a profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.provider_profile_quality_report.v1"] = (
+        PROFILE_QUALITY_REPORT_VERSION
+    )
+    run_id: str
+    pack_id: str
+    pack_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    rubric_id: str
+    status: Literal["complete", "not_established"]
+    rows: tuple[ProviderQualityComparisonRow, ...]
+    authority_effect: Literal["none"] = "none"
+
+
+def plan_blinded_provider_quality_trials(
+    *,
+    pack: ProviderQualityProbePack,
+    profiles: Iterable[tuple[str, str]],
+    run_id: str,
+    blinding_salt: str,
+) -> tuple[tuple[BlindedProviderQualityAssignment, ...], dict[str, tuple[str, str]]]:
+    """Create a counterbalanced schedule and a separate unblinding key.
+
+    The caller stores the schedule with assessment results and retains the
+    returned map separately until the results have been scored. Profiles
+    contains only enabled profiles that the caller has already authorized.
+    """
+    if not run_id.strip() or len(blinding_salt) < 32:
+        raise ValueError("provider_quality_blinding_context_invalid")
+    profile_rows = list(profiles)
+    if not profile_rows:
+        raise ValueError("provider_quality_profiles_missing")
+    if len({profile_id for profile_id, _ in profile_rows}) != len(profile_rows):
+        raise ValueError("provider_quality_duplicate_profile")
+    if any(
+        not profile_id.strip() or re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint) is None
+        for profile_id, fingerprint in profile_rows
+    ):
+        raise ValueError("provider_quality_profile_identity_invalid")
+    profile_rows.sort(
+        key=lambda row: hashlib.sha256(
+            f"{blinding_salt}\x00order\x00{row[0]}\x00{row[1]}".encode()
+        ).digest()
+    )
+    profile_map = {
+        "blind-"
+        + hashlib.sha256(
+            f"{run_id}\x00{blinding_salt}\x00label\x00{profile_id}\x00{fingerprint}".encode()
+        ).hexdigest()[:20]: (profile_id, fingerprint)
+        for profile_id, fingerprint in profile_rows
+    }
+    if len(profile_map) != len(profile_rows):
+        raise ValueError("provider_quality_blind_code_collision")
+    codes = list(profile_map)
+    pack_sha256 = _provider_quality_pack_sha256(pack)
+    assignments: list[BlindedProviderQualityAssignment] = []
+    sequence = 0
+    for case_index, case in enumerate(pack.cases):
+        case_codes = (
+            codes[case_index % len(codes) :] + codes[: case_index % len(codes)] if codes else []
+        )
+        for blind_code in case_codes:
+            assignments.append(
+                BlindedProviderQualityAssignment(
+                    sequence=sequence,
+                    run_id=run_id,
+                    operation_id=f"{run_id}:quality:{blind_code}:{case.case_id}",
+                    blind_profile_code=blind_code,
+                    case_id=case.case_id,
+                    pack_sha256=pack_sha256,
+                )
+            )
+            sequence += 1
+    return tuple(assignments), profile_map
+
+
+def evaluate_provider_quality_probe(
+    *,
+    pack: ProviderQualityProbePack,
+    rubric: ProviderQualityRubric,
+    case_id: Literal["positive", "neutral", "negative"],
+    blind_profile_code: str,
+    binding: LLMProducerOperationBinding,
+    producer_event: LLMProducerEvent | None,
+    expected_profile: tuple[str, str],
+    expected_endpoint_fingerprint: str,
+    expected_operation_id: str,
+    http_status: int | None,
+    response_body: bytes | None,
+    resolved_source_artifacts: Mapping[str, bytes],
+    latency_ms: int | None,
+    route_budget: GatewayRouteBudget | None = None,
+) -> ProviderQualityProbeTrial:
+    """Score a result along independent structure, grounding and cost axes.
+
+    The scorer receives only a reduced response view. The answer key lives in
+    the separate rubric and must not be included in a completion input. Cost
+    is measured only when supplied by a caller after receipt readback.
+    """
+    from polisyos.core.llm import (
+        LLMSettlementIntegrityError,
+        producer_operation_binding_digest,
+        verify_producer_operation_binding,
+    )
+
+    case_by_id = {case.case_id: case for case in pack.cases}
+    case = case_by_id.get(case_id)
+    if case is None:
+        raise ValueError("provider_quality_case_missing")
+    if not binding.profile_id.strip() or not binding.operation_id.strip():
+        raise ValueError("provider_quality_operation_identity_missing")
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", expected_endpoint_fingerprint) is None:
+        raise ValueError("provider_quality_endpoint_identity_invalid")
+    if (
+        not expected_operation_id.strip()
+        or binding.operation_id != expected_operation_id
+        or (binding.profile_id, binding.profile_fingerprint) != expected_profile
+    ):
+        raise ValueError("provider_quality_selected_operation_mismatch")
+
+    binding_status: _CHECK = "not_established"
+    event_id = None
+    event_payload_digest = None
+    producer_response_digest = None
+    attempt_id = None
+    physical_payload = None
+    if producer_event is not None:
+        event_id = producer_event.event_id
+        event_payload_digest = producer_event.payload_digest
+        producer_response_digest = producer_event.response_digest
+        attempt_id = producer_event.physical_attempt_id
+        physical_payload = producer_event.physical_payload_sha256
+        try:
+            verify_producer_operation_binding(producer_event, binding)
+            binding_status = (
+                "pass"
+                if binding.input_sha256 == case.input_sha256
+                and binding.endpoint_fingerprint == expected_endpoint_fingerprint
+                and physical_payload is not None
+                and binding.input_sha256 == f"sha256:{physical_payload}"
+                else "fail"
+            )
+        except (LLMSettlementIntegrityError, TypeError, ValueError):
+            binding_status = "fail"
+    elif binding.input_sha256 != case.input_sha256:
+        binding_status = "fail"
+
+    transport: _CHECK = (
+        "pass"
+        if isinstance(http_status, int) and 200 <= http_status < 300 and producer_event is not None
+        else (
+            "fail"
+            if isinstance(http_status, int) and not 200 <= http_status < 300
+            else "not_established"
+        )
+    )
+    scored_response_digest = (
+        hashlib.sha256(response_body).hexdigest() if isinstance(response_body, bytes) else None
+    )
+    response_binding: _CHECK = "not_established"
+    if producer_event is not None and scored_response_digest is not None:
+        response_binding = "pass" if scored_response_digest == producer_response_digest else "fail"
+    elif producer_event is None and response_body is not None:
+        response_binding = "fail"
+    decoded: object = None
+    if response_body is not None:
+        try:
+            decoded = json.loads(response_body)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            decoded = None
+    expected_shape = {"assessment", "source_refs"}
+    schema: _CHECK = "not_established"
+    actual_assessment: str | None = None
+    actual_refs: tuple[str, ...] = ()
+    if transport == "pass":
+        schema = "fail"
+        if isinstance(decoded, dict) and set(decoded) == expected_shape:
+            assessment = decoded.get("assessment")
+            refs = decoded.get("source_refs")
+            if (
+                isinstance(assessment, str)
+                and assessment in {"supported", "limited", "blocked"}
+                and isinstance(refs, list)
+                and all(isinstance(ref, str) for ref in refs)
+            ):
+                schema = "pass"
+                actual_assessment = assessment
+                actual_refs = tuple(refs)
+
+    expected_refs = tuple(case.source_refs)
+    operation_refs = tuple(str(ref.artifact_id) for ref in binding.input_refs)
+    resolved_refs = tuple(resolved_source_artifacts)
+    resolved_content_valid = all(
+        isinstance(content, bytes) and reference == f"sha256:{hashlib.sha256(content).hexdigest()}"
+        for reference, content in resolved_source_artifacts.items()
+    )
+    source_binding: _CHECK = "not_established"
+    semantic: _CHECK = "not_established"
+    if schema == "pass" and binding_status == "pass" and response_binding == "pass":
+        source_binding = (
+            "pass"
+            if operation_refs == expected_refs
+            and resolved_refs == expected_refs
+            and resolved_content_valid
+            and actual_refs == expected_refs
+            else "fail"
+        )
+        if source_binding == "pass":
+            semantic = (
+                "pass" if actual_assessment == rubric.expected_assessments[case_id] else "fail"
+            )
+    elif binding_status == "fail" or response_binding == "fail":
+        source_binding = "fail"
+
+    price: _CHECK = "not_established"
+    price_ref: str | None = None
+    measured_cost: Decimal | None = None
+    if route_budget is not None:
+        if producer_event is None or attempt_id is None or physical_payload is None:
+            price = "fail"
+        else:
+            try:
+                admitted = route_budget.read_admitted(attempt_id, physical_payload)
+                if admitted.status == "settled":
+                    receipt = route_budget.read_settled(attempt_id)
+                    stored = route_budget.ledger.resolve_compute(f"gateway:{attempt_id}")
+                    if (
+                        stored is None
+                        or stored.selected_receipt_ref is None
+                        or stored.actual_amount is None
+                        or receipt.receipt.attempt_id != attempt_id
+                        or receipt.receipt.payload_sha256 != physical_payload
+                    ):
+                        price = "fail"
+                    else:
+                        measured_cost = stored.actual_amount
+                        price_ref = str(stored.selected_receipt_ref.artifact_id)
+                        price = "pass" if measured_cost <= rubric.max_cost_usd else "fail"
+            except (OSError, RuntimeError, ValueError):
+                price = "fail"
+
+    trial_seed = "|".join(
+        (
+            pack.pack_id,
+            rubric.rubric_id,
+            blind_profile_code,
+            case_id,
+            binding.operation_id,
+            event_id or "unrun",
+        )
+    )
+    return ProviderQualityProbeTrial(
+        trial_id="provider-quality:" + hashlib.sha256(trial_seed.encode()).hexdigest(),
+        blind_profile_code=blind_profile_code,
+        pack_id=pack.pack_id,
+        rubric_id=rubric.rubric_id,
+        case_id=case_id,
+        profile_id=binding.profile_id,
+        provider=producer_event.provider if producer_event is not None else "not_established",
+        model_id=producer_event.model if producer_event is not None else "not_established",
+        profile_fingerprint=binding.profile_fingerprint,
+        endpoint_fingerprint=binding.endpoint_fingerprint,
+        operation_id=binding.operation_id,
+        operation_binding_sha256=producer_operation_binding_digest(binding),
+        input_sha256=binding.input_sha256,
+        operation_ref=str(binding.operation_ref.artifact_id),
+        input_refs=tuple(str(ref.artifact_id) for ref in binding.input_refs),
+        pack_sha256=_provider_quality_pack_sha256(pack),
+        result_schema_ref=str(binding.result_schema_ref.artifact_id),
+        consumer_ref=str(binding.consumer_ref.artifact_id),
+        permission_ref=str(binding.permission_ref.artifact_id),
+        producer_event_id=event_id,
+        producer_event_sha256=event_payload_digest,
+        producer_response_sha256=producer_response_digest,
+        response_sha256=scored_response_digest,
+        physical_attempt_id=attempt_id,
+        physical_payload_sha256=physical_payload,
+        transport=transport,
+        response_binding=response_binding,
+        structure=schema,
+        operation_binding=binding_status,
+        source_binding=source_binding,
+        semantic=semantic,
+        price=price,
+        price_evidence_ref=price_ref,
+        cost_usd=measured_cost,
+        latency_ms=latency_ms,
+    )
+
+
+def build_blinded_provider_quality_report(
+    *,
+    pack: ProviderQualityProbePack,
+    rubric: ProviderQualityRubric,
+    run_id: str,
+    assignments: Iterable[BlindedProviderQualityAssignment],
+    selected_profile_pins: Mapping[str, tuple[str, str]],
+    trials: Iterable[ProviderQualityProbeTrial],
+) -> ProviderQualityComparisonReport:
+    """Project a pack-complete, pinned schedule while preserving absent trials."""
+    schedule = tuple(assignments)
+    parsed_trials = tuple(trials)
+    pack_sha256 = _provider_quality_pack_sha256(pack)
+    profile_pins = dict(selected_profile_pins)
+    if not profile_pins or any(
+        re.fullmatch(r"blind-[a-f0-9]{20}", code) is None
+        or not profile_id.strip()
+        or re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint) is None
+        for code, (profile_id, fingerprint) in profile_pins.items()
+    ):
+        raise ValueError("provider_quality_profile_pins_invalid")
+    if len({profile_id for profile_id, _fingerprint in profile_pins.values()}) != len(profile_pins):
+        raise ValueError("provider_quality_duplicate_profile_pin")
+    expected_keys = {
+        (blind_code, case.case_id) for blind_code in profile_pins for case in pack.cases
+    }
+    schedule_keys = {(slot.blind_profile_code, slot.case_id) for slot in schedule}
+    sequences = [slot.sequence for slot in schedule]
+    operation_ids = [slot.operation_id for slot in schedule]
+    if len(schedule_keys) != len(schedule):
+        raise ValueError("provider_quality_duplicate_assignment")
+    if schedule_keys != expected_keys:
+        raise ValueError("provider_quality_schedule_denominator_mismatch")
+    if any(slot.run_id != run_id for slot in schedule):
+        raise ValueError("provider_quality_report_run_mismatch")
+    if sorted(sequences) != list(range(len(schedule))) or len(set(sequences)) != len(schedule):
+        raise ValueError("provider_quality_schedule_sequence_invalid")
+    if len(set(operation_ids)) != len(operation_ids):
+        raise ValueError("provider_quality_duplicate_operation_id")
+    if any(
+        slot.pack_sha256 != pack_sha256
+        or slot.operation_id != f"{run_id}:quality:{slot.blind_profile_code}:{slot.case_id}"
+        for slot in schedule
+    ):
+        raise ValueError("provider_quality_schedule_binding_mismatch")
+
+    ordered_schedule = sorted(schedule, key=lambda item: item.sequence)
+    if ordered_schedule:
+        profile_order = [
+            slot.blind_profile_code
+            for slot in ordered_schedule
+            if slot.case_id == pack.cases[0].case_id
+        ]
+        if len(profile_order) != len(profile_pins) or set(profile_order) != set(profile_pins):
+            raise ValueError("provider_quality_schedule_counterbalance_invalid")
+        expected_schedule: list[tuple[str, str]] = []
+        for case_index, case in enumerate(pack.cases):
+            offset = case_index % len(profile_order)
+            expected_order = profile_order[offset:] + profile_order[:offset]
+            expected_schedule.extend((code, case.case_id) for code in expected_order)
+        actual_schedule = [(slot.blind_profile_code, slot.case_id) for slot in ordered_schedule]
+        if actual_schedule != expected_schedule:
+            raise ValueError("provider_quality_schedule_counterbalance_invalid")
+
+    trial_index: dict[tuple[str, str], ProviderQualityProbeTrial] = {}
+    for trial in parsed_trials:
+        key = (trial.blind_profile_code, trial.case_id)
+        slot = next(
+            (item for item in schedule if (item.blind_profile_code, item.case_id) == key), None
+        )
+        if key not in expected_keys or key in trial_index or slot is None:
+            raise ValueError("provider_quality_trial_assignment_mismatch")
+        if (
+            trial.pack_id != pack.pack_id
+            or trial.pack_sha256 != pack_sha256
+            or trial.rubric_id != rubric.rubric_id
+            or trial.operation_id != slot.operation_id
+            or (trial.profile_id, trial.profile_fingerprint)
+            != profile_pins[slot.blind_profile_code]
+        ):
+            raise ValueError("provider_quality_trial_version_mismatch")
+        trial_index[key] = trial
+    rows: list[ProviderQualityComparisonRow] = []
+    for slot in sorted(schedule, key=lambda item: item.sequence):
+        trial = trial_index.get((slot.blind_profile_code, slot.case_id))
+        if trial is None:
+            case = next(item for item in pack.cases if item.case_id == slot.case_id)
+            rows.append(
+                ProviderQualityComparisonRow(
+                    sequence=slot.sequence,
+                    operation_id=slot.operation_id,
+                    input_sha256=case.input_sha256,
+                    pack_sha256=pack_sha256,
+                    input_refs=case.source_refs,
+                    blind_profile_code=slot.blind_profile_code,
+                    case_id=slot.case_id,
+                )
+            )
+            continue
+        rows.append(
+            ProviderQualityComparisonRow(
+                sequence=slot.sequence,
+                operation_id=trial.operation_id,
+                input_sha256=trial.input_sha256,
+                pack_sha256=trial.pack_sha256,
+                operation_ref=trial.operation_ref,
+                input_refs=trial.input_refs,
+                result_schema_ref=trial.result_schema_ref,
+                consumer_ref=trial.consumer_ref,
+                permission_ref=trial.permission_ref,
+                blind_profile_code=slot.blind_profile_code,
+                case_id=slot.case_id,
+                trial_id=trial.trial_id,
+                operation_binding_sha256=trial.operation_binding_sha256,
+                producer_event_id=trial.producer_event_id,
+                producer_event_sha256=trial.producer_event_sha256,
+                producer_response_sha256=trial.producer_response_sha256,
+                physical_attempt_id=trial.physical_attempt_id,
+                physical_payload_sha256=trial.physical_payload_sha256,
+                response_sha256=trial.response_sha256,
+                transport=trial.transport,
+                response_binding=trial.response_binding,
+                structure=trial.structure,
+                operation_binding=trial.operation_binding,
+                source_binding=trial.source_binding,
+                semantic=trial.semantic,
+                price=trial.price,
+                price_evidence_ref=trial.price_evidence_ref,
+                cost_usd=trial.cost_usd,
+                latency_ms=trial.latency_ms,
+            )
+        )
+    status: Literal["complete", "not_established"] = (
+        "complete" if len(trial_index) == len(schedule) and bool(schedule) else "not_established"
+    )
+    return ProviderQualityComparisonReport(
+        run_id=run_id,
+        pack_id=pack.pack_id,
+        pack_sha256=pack_sha256,
+        rubric_id=rubric.rubric_id,
+        status=status,
+        rows=tuple(rows),
+    )
+
+
+def _provider_quality_pack_sha256(pack: ProviderQualityProbePack) -> str:
+    canonical_pack = json.dumps(pack.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return f"sha256:{hashlib.sha256(canonical_pack.encode()).hexdigest()}"
 
 
 def provider_model_evidence_key(

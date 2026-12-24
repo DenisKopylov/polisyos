@@ -123,6 +123,123 @@ def test_replay_fragment_composition_case_returns_persisted_artifacts_and_query_
     assert result.composed_graph_signature is not None
     assert set(result.query_statuses.values()) == {"preserved"}
     assert set(result.query_reasons.values()) == {"evaluated"}
+    assert result.query_readback_status == "complete"
+    assert result.query_requested_count == result.query_returned_count == 1
+
+
+def _interventional_query(treatment_value: float) -> CausalQuery:
+    return CausalQuery(
+        query_type=QueryType.INTERVENTIONAL,
+        treatment_variable="employment_rate",
+        treatment_value=treatment_value,
+        outcome_variable="wages",
+        condition={"schooling": 1.0},
+    )
+
+
+def test_replay_marks_absent_query_diagnostics_as_missing(monkeypatch, tmp_path):
+    execute = composition_bridge_module.ReconcileCausalGraphNode.execute
+
+    def _remove_query_diagnostics(self, ctx, state):
+        outcome = execute(self, ctx, state)
+        diagnostics = dict(outcome.state.params.get("reconciliation_diagnostics", {}))
+        for key in (
+            "query_preservation_statuses",
+            "query_preservation_reasons",
+            "query_preservation_traces",
+        ):
+            diagnostics.pop(key, None)
+        outcome.state.params["reconciliation_diagnostics"] = diagnostics
+        return outcome
+
+    monkeypatch.setattr(
+        composition_bridge_module.ReconcileCausalGraphNode,
+        "execute",
+        _remove_query_diagnostics,
+    )
+    inputs = _proxy_replay_inputs()
+    result = replay_fragment_composition_case(
+        **inputs,
+        queries=[_interventional_query(1.0)],
+        cas_root=str(tmp_path / "cas_missing_query_diagnostics"),
+    )
+
+    assert result.query_readback_status == "missing"
+    assert result.query_requested_count == 1
+    assert result.query_returned_count == 0
+    assert result.query_statuses == {}
+    assert result.query_reasons == {}
+    assert result.query_traces == {}
+
+
+def test_replay_preserves_partial_query_diagnostics_without_claiming_complete(
+    monkeypatch, tmp_path
+):
+    execute = composition_bridge_module.ReconcileCausalGraphNode.execute
+
+    def _retain_one_query(self, ctx, state):
+        outcome = execute(self, ctx, state)
+        diagnostics = dict(outcome.state.params["reconciliation_diagnostics"])
+        for key in (
+            "query_preservation_statuses",
+            "query_preservation_reasons",
+            "query_preservation_traces",
+        ):
+            values = diagnostics[key]
+            first_key = next(iter(values))
+            diagnostics[key] = {first_key: values[first_key]}
+        outcome.state.params["reconciliation_diagnostics"] = diagnostics
+        return outcome
+
+    monkeypatch.setattr(
+        composition_bridge_module.ReconcileCausalGraphNode,
+        "execute",
+        _retain_one_query,
+    )
+    inputs = _proxy_replay_inputs()
+    result = replay_fragment_composition_case(
+        **inputs,
+        queries=[_interventional_query(1.0), _interventional_query(2.0)],
+        cas_root=str(tmp_path / "cas_partial_query_diagnostics"),
+    )
+
+    assert result.query_readback_status == "partial"
+    assert result.query_requested_count == 2
+    assert result.query_returned_count == 1
+    assert len(result.query_statuses) == 1
+    assert set(result.query_statuses) == set(result.query_reasons) == set(result.query_traces)
+
+
+def test_replay_preserves_but_marks_conflicting_query_diagnostics_invalid(monkeypatch, tmp_path):
+    execute = composition_bridge_module.ReconcileCausalGraphNode.execute
+    original_statuses = []
+
+    def _conflict_trace(self, ctx, state):
+        outcome = execute(self, ctx, state)
+        diagnostics = outcome.state.params["reconciliation_diagnostics"]
+        trace = next(iter(diagnostics["query_preservation_traces"].values()))
+        original_statuses.append(trace["status"])
+        trace["status"] = "broken" if trace["status"] == "preserved" else "preserved"
+        return outcome
+
+    monkeypatch.setattr(
+        composition_bridge_module.ReconcileCausalGraphNode,
+        "execute",
+        _conflict_trace,
+    )
+    inputs = _proxy_replay_inputs()
+    result = replay_fragment_composition_case(
+        **inputs,
+        queries=[_interventional_query(1.0)],
+        cas_root=str(tmp_path / "cas_conflicting_query_diagnostics"),
+    )
+
+    assert result.query_readback_status == "invalid"
+    assert result.query_requested_count == result.query_returned_count == 1
+    query_key = next(iter(result.query_statuses))
+    assert result.query_statuses[query_key] == original_statuses[0]
+    assert result.query_reasons[query_key] == result.query_traces[query_key]["reason_code"]
+    assert result.query_traces[query_key]["status"] != original_statuses[0]
 
 
 def _proxy_replay_inputs():

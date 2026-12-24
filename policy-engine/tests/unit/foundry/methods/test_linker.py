@@ -4,16 +4,24 @@ Unit tests for Slot Linker and Compatibility Checker.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from polisyos.foundry.methods import SlotBinding, SlotBindingRecord
 from polisyos.foundry.methods.base import (
     ComplexityClass,
+    ComputeBackend,
     FidelityLevel,
+    MethodMetadata,
     MethodSignature,
     SlotSpec,
     SlotType,
     Unit,
+)
+from polisyos.foundry.methods.components.composer import (
+    MethodComposer,
+    SemanticValidationLevel,
 )
 from polisyos.foundry.methods.components.linker import (
     LinkerConfig,
@@ -26,6 +34,7 @@ from polisyos.foundry.methods.exceptions import (
     SlotConnectionError,
     UnitMismatchError,
 )
+from polisyos.foundry.methods.selection.registry import registry_scope
 from polisyos.foundry.methods.types.checker import (
     IncompatibilityReason,
     ShapeAdapterKind,
@@ -705,6 +714,93 @@ class TestLinkerIntegration:
         assert result.binding_count == 1
         assert result.requires_conversions is True
         assert abs(result.bindings[0].conversion_factor - 0.01) < 1e-9
+
+    def test_validate_chain_rejects_forged_unit_conversion_factor(self, units):
+        source = make_signature(
+            "percent_source",
+            outputs=[make_slot("rate", unit=units.PERCENT)],
+        )
+        target = make_signature(
+            "fraction_target",
+            inputs=[make_slot("rate", unit=units.FRACTION)],
+        )
+        linker = SlotLinker(LinkerConfig.strict())
+        link = linker.link(source, target, {"rate": "rate"})
+        binding = link.bindings[0]
+        forged_unit_adapter = replace(
+            binding.compatibility.adapter_plan.unit,
+            factor=100.0,
+        )
+        forged_compatibility = replace(
+            binding.compatibility,
+            adapter_plan=replace(
+                binding.compatibility.adapter_plan,
+                unit=forged_unit_adapter,
+            ),
+        )
+        forged_link = replace(
+            link,
+            bindings=(replace(binding, compatibility=forged_compatibility),),
+        )
+
+        issues = linker.validate_chain([source, target], [forged_link])
+
+        assert any("transfer plan differs" in issue for issue in issues)
+
+    def test_composed_chain_transfers_converted_value_to_consumer(self, units):
+        source_signature = make_signature(
+            "percent_source",
+            namespace="linker_e2e",
+            outputs=[make_slot("rate", unit=units.PERCENT)],
+        )
+        target_signature = make_signature(
+            "fraction_consumer",
+            namespace="linker_e2e",
+            inputs=[make_slot("rate", unit=units.FRACTION)],
+            outputs=[make_slot("result", unit=units.FRACTION)],
+        )
+        backend_settings = {
+            "backend": ComputeBackend.NUMPY,
+            "supports_jit": False,
+            "supports_vmap": False,
+            "supports_grad": False,
+        }
+        source_signature = replace(source_signature, **backend_settings)
+        target_signature = replace(target_signature, **backend_settings)
+
+        class PercentProducer:
+            signature = source_signature
+            metadata = MethodMetadata(description="Produce an observed percent value")
+
+            @staticmethod
+            def pure_step(state, params):
+                return 50.0
+
+        class FractionConsumer:
+            signature = target_signature
+            metadata = MethodMetadata(description="Consume a fraction and double it")
+
+            @staticmethod
+            def pure_step(state, params):
+                return state * 2.0
+
+        with registry_scope() as registry:
+            registry.register(PercentProducer)
+            registry.register(FractionConsumer)
+            composer = MethodComposer(registry=registry)
+            producer = composer.add(source_signature.fqn)
+            consumer = composer.add(target_signature.fqn)
+            composer.connect(producer, consumer, {"rate": "rate"})
+            chain = composer.build(validate_semantics=SemanticValidationLevel.OFF)
+            result = chain.execute_heterogeneous(
+                state=0.0,
+                registry=registry,
+                executor_mode="sequential",
+            )
+
+        measured_output = float(result.final_state)
+        independent_oracle = (50.0 * 0.01) * 2.0
+        assert measured_output == pytest.approx(independent_oracle)
 
     def test_check_linkable_utility(self, units):
         compatible_producer = make_signature(

@@ -498,7 +498,7 @@ class SlotLinker:
                     )
                 target_inputs.add(binding.target_slot)
                 try:
-                    self._link_composition_edge(
+                    replayed_edge = self._link_composition_edge(
                         source_sig,
                         target_sig,
                         {binding.source_slot: binding.target_slot},
@@ -510,6 +510,15 @@ class SlotLinker:
                     UnitMismatchError,
                 ) as exc:
                     issues.append(f"Invalid binding in {target_sig.fqn}: {exc}")
+                else:
+                    replayed_bindings = replayed_edge.bindings
+                    if len(replayed_bindings) != 1 or (
+                        replayed_bindings[0].compatibility != binding.compatibility
+                    ):
+                        issues.append(
+                            f"Binding transfer plan differs from typed slot compatibility in "
+                            f"{target_sig.fqn}"
+                        )
         if not self._config.allow_partial_links:
             for target_id, supplied in connected.items():
                 target_sig = target_signatures[target_id]

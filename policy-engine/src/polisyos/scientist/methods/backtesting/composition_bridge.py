@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.ir_adapter import ensure_ir_artifact_store
@@ -61,6 +62,7 @@ else:
 
 
 CompositionStoreFactory = Callable[[Path], CompositionStore]
+QueryReadbackStatus = Literal["not_requested", "complete", "missing", "partial", "invalid"]
 
 
 def _default_composition_store_factory(root: Path) -> CompositionStore:
@@ -91,6 +93,105 @@ class CompositionReplayResult:
     composition_certificate_signature: dict[str, Any] | None
     composed_graph_signature: dict[str, Any] | None
     persisted_artifacts: dict[str, bool]
+    query_readback_status: QueryReadbackStatus = "not_requested"
+    query_requested_count: int = 0
+    query_returned_count: int = 0
+
+
+def _read_query_preservation_diagnostics(
+    diagnostics: object,
+    *,
+    requested_count: int,
+) -> tuple[QueryReadbackStatus, dict[str, str], dict[str, str], dict[str, Any]]:
+    """Preserve valid query diagnostics while classifying readback completeness."""
+    field_names = (
+        "query_preservation_statuses",
+        "query_preservation_reasons",
+        "query_preservation_traces",
+    )
+    if requested_count == 0:
+        if not isinstance(diagnostics, Mapping):
+            return "not_requested", {}, {}, {}
+        present_values = [diagnostics.get(name) for name in field_names if name in diagnostics]
+        if any(value for value in present_values):
+            return "invalid", {}, {}, {}
+        return "not_requested", {}, {}, {}
+
+    if not isinstance(diagnostics, Mapping):
+        return "missing", {}, {}, {}
+    present_count = sum(name in diagnostics for name in field_names)
+    if present_count == 0:
+        return "missing", {}, {}, {}
+
+    raw_maps = {name: diagnostics.get(name) for name in field_names}
+    invalid = False
+    preserved: dict[str, dict[str, Any]] = {
+        "statuses": {},
+        "reasons": {},
+        "traces": {},
+    }
+    status_values = {"preserved", "broken", "unknown"}
+    map_names = ("statuses", "reasons", "traces")
+    for source_name, output_name in zip(field_names, map_names, strict=True):
+        raw_map = raw_maps[source_name]
+        if raw_map is None:
+            continue
+        if not isinstance(raw_map, Mapping):
+            invalid = True
+            continue
+        for key, value in raw_map.items():
+            if not isinstance(key, str) or not key:
+                invalid = True
+                continue
+            if output_name == "statuses":
+                if not isinstance(value, str) or value not in status_values:
+                    invalid = True
+                    continue
+                preserved[output_name][key] = value
+            elif output_name == "reasons":
+                if not isinstance(value, str) or not value.strip():
+                    invalid = True
+                    continue
+                preserved[output_name][key] = value
+            else:
+                if not isinstance(value, Mapping):
+                    invalid = True
+                    continue
+                trace = dict(value)
+                trace_status = trace.get("status")
+                trace_reason = trace.get("reason_code")
+                if (
+                    not isinstance(trace_status, str)
+                    or trace_status not in status_values
+                    or not isinstance(trace_reason, str)
+                    or not trace_reason.strip()
+                ):
+                    invalid = True
+                    continue
+                preserved[output_name][key] = trace
+
+    statuses = preserved["statuses"]
+    reasons = preserved["reasons"]
+    traces = preserved["traces"]
+    status_keys = set(statuses)
+    returned_keys = status_keys & set(reasons) & set(traces)
+    returned_count = len(returned_keys)
+    if any(set(preserved[name]) != status_keys for name in map_names[1:]):
+        complete_keys = False
+    else:
+        complete_keys = True
+    for key in status_keys & set(reasons) & set(traces):
+        trace = traces[key]
+        if trace.get("status") != statuses.get(key) or trace.get("reason_code") != reasons.get(key):
+            invalid = True
+
+    if invalid:
+        status: QueryReadbackStatus = "invalid"
+    elif present_count == len(field_names) and complete_keys and returned_count == requested_count:
+        status = "complete"
+    else:
+        status = "partial"
+    return status, statuses, reasons, traces
 
 
 def replay_fragment_composition_case(
@@ -260,24 +361,17 @@ def replay_fragment_composition_case(
             _failure_card_signature(card.model_dump(mode="json")) for card in bundle.cards
         ]
 
-    diagnostics = outcome.state.params.get("reconciliation_diagnostics", {})
-    query_statuses = {}
-    query_reasons = {}
-    query_traces = {}
-    if isinstance(diagnostics, dict):
-        raw_statuses = diagnostics.get("query_preservation_statuses", {})
-        if isinstance(raw_statuses, dict):
-            query_statuses = {str(key): str(value) for key, value in raw_statuses.items()}
-        raw_reasons = diagnostics.get("query_preservation_reasons", {})
-        if isinstance(raw_reasons, dict):
-            query_reasons = {str(key): str(value) for key, value in raw_reasons.items()}
-        raw_traces = diagnostics.get("query_preservation_traces", {})
-        if isinstance(raw_traces, dict):
-            query_traces = {
-                str(key): dict(value)
-                for key, value in raw_traces.items()
-                if isinstance(value, dict)
-            }
+    requested_fingerprints = {
+        json.dumps(query.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        for query in (queries or [])
+    }
+    query_readback_status, query_statuses, query_reasons, query_traces = (
+        _read_query_preservation_diagnostics(
+            outcome.state.params.get("reconciliation_diagnostics"),
+            requested_count=len(requested_fingerprints),
+        )
+    )
+    query_returned_count = len(query_statuses)
 
     return CompositionReplayResult(
         node_status=outcome.status,
@@ -288,6 +382,9 @@ def replay_fragment_composition_case(
         query_statuses=query_statuses,
         query_reasons=query_reasons,
         query_traces=query_traces,
+        query_readback_status=query_readback_status,
+        query_requested_count=len(requested_fingerprints),
+        query_returned_count=query_returned_count,
         blocking_reasons=[str(item) for item in certificate.blocking_reasons],
         failure_cards=failure_cards,
         alignment_signature=normalize_alignment_report(alignment_report),

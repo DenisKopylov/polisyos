@@ -746,6 +746,7 @@ def test_runtime_funnel_refuses_sidecar_registry_without_root_capability(tmp_pat
         LessonRegistry=object,
     )
     session = _RuntimeSession(
+        runtime_request=None,
         ctx=ctx,
         state=ExperimentState(run_id="run_rootless_registry"),
         owner=owner,
@@ -870,6 +871,7 @@ def test_missing_benchmark_intent_caps_runtime_before_level6_promotion(
         persist_promotion_evidence_bundle=persist_promotion_evidence_bundle,
     )
     session = _RuntimeSession(
+        runtime_request=None,
         ctx=ctx,
         state=state,
         owner=owner,
@@ -954,6 +956,7 @@ def test_policy_runtime_selection_returns_selected_view_to_fresh_promotion_consu
         _PolicyRuntimeSelectionSourceBasis,
         load_promotion_evidence_bundle,
     )
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_request import PolicyRuntimeRequest
     from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
         PolicyRuntimeEvaluationArtifact,
         PolicyRuntimeProvenance,
@@ -969,8 +972,8 @@ def test_policy_runtime_selection_returns_selected_view_to_fresh_promotion_consu
 
     runtime_invocation = {
         "evaluation_attempt_id": "attempt:source-bound-selection-fixture",
-        "requested_draw_count": 0,
-        "requested_draw_source": "test_fixture",
+        "requested_draw_count": None,
+        "requested_draw_source": "unavailable",
         "effective_estimation_config_sha256": None,
     }
     source_results = {
@@ -1009,11 +1012,6 @@ def test_policy_runtime_selection_returns_selected_view_to_fresh_promotion_consu
     )
     monkeypatch.setattr(
         run_policy_blueprint_runtime,
-        "ProductionPolicyEvaluationBackend",
-        lambda **_kwargs: SimpleNamespace(),
-    )
-    monkeypatch.setattr(
-        run_policy_blueprint_runtime,
         "_world_model_record_from_state",
         lambda _state: None,
     )
@@ -1045,7 +1043,12 @@ def test_policy_runtime_selection_returns_selected_view_to_fresh_promotion_consu
     session = prepare_runtime_session(
         ctx,
         state,
-        runtime_request=SimpleNamespace(
+        runtime_request=PolicyRuntimeRequest(
+            execution_plan_ref=None,
+            method_catalog_snapshot_ref=None,
+            execution_profile=None,
+            causal_method_fqn=None,
+            causal_method_params={},
             candidate=candidate,
             candidate_ref=candidate_ref,
             cross_graph_profile=None,

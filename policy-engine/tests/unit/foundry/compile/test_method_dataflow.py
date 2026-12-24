@@ -124,6 +124,11 @@ def test_method_output_binding_resolves_exact_nodes_and_derives_dependency() -> 
     assert binding.consumer_input_slot_id == "renamed_input"
     assert binding.producer_abi_digest == producer.abi_digest()
     assert binding.consumer_abi_digest == consumer.abi_digest()
+    assert binding.binding_ref.startswith("method-output-binding:sha256:")
+    assert binding.binding_identity.binding_ref == binding.binding_ref
+    assert binding.binding_identity.producer_method_version == producer.version
+    assert binding.binding_ref == resolution.bindings[0].binding_ref
+    assert replace(binding, producer_method_version="2.0.0").binding_ref != binding.binding_ref
     assert resolution.dependency_edges == (("producer.instance.alpha", "consumer.node"),)
     assert resolution.registry_inputs["producer.instance.alpha"] == ("seed",)
     assert resolution.registry_inputs["consumer.node"] == ()
@@ -282,7 +287,7 @@ def test_method_output_binding_rejects_dependency_cycle() -> None:
         )
 
 
-def test_method_output_binding_rejects_forward_producer_reference() -> None:
+def test_method_output_binding_topologically_orders_nodes_independent_of_list_order() -> None:
     from polisyos.core.contracts.method_input import MethodOutputInputPortSource
     from polisyos.foundry.compile.method_dataflow import resolve_method_output_input_bindings
 
@@ -306,12 +311,16 @@ def test_method_output_binding_rejects_forward_producer_reference() -> None:
         ],
     )
 
-    with pytest.raises(ValueError, match="method_dataflow_producer_forward_reference"):
-        resolve_method_output_input_bindings(
-            plan,
-            registry=MethodRegistry.get_instance(),
-            allow_method_output=True,
-        )
+    resolution = resolve_method_output_input_bindings(
+        plan,
+        registry=MethodRegistry.get_instance(),
+        allow_method_output=True,
+    )
+
+    assert resolution.dependency_edges == (("producer.node", "consumer.node"),)
+    assert resolution.execution_order.index("producer.node") < resolution.execution_order.index(
+        "consumer.node"
+    )
 
 
 def test_method_output_binding_rejects_patch_channel_participants() -> None:
@@ -334,6 +343,40 @@ def test_method_output_binding_rejects_registry_version_mismatch() -> None:
     producer, consumer = _pair()
     plan = _plan(producer, consumer)
     plan.method_dag[0].method_version = "9.9.9"
+
+    with pytest.raises(ValueError, match="method_dataflow_registered_signature_identity_mismatch"):
+        resolve_method_output_input_bindings(
+            plan,
+            registry=MethodRegistry.get_instance(),
+            allow_method_output=True,
+        )
+
+
+def test_method_output_binding_normalizes_version_from_exact_fqn_when_omitted() -> None:
+    from polisyos.foundry.compile.method_dataflow import resolve_method_output_input_bindings
+
+    producer, consumer = _pair()
+    plan = _plan(producer, consumer)
+    plan.method_dag[0].method_version = None
+    plan.method_dag[1].method_version = None
+
+    resolution = resolve_method_output_input_bindings(
+        plan,
+        registry=MethodRegistry.get_instance(),
+        allow_method_output=True,
+    )
+
+    assert resolution.bindings[0].producer_method_version == producer.version
+    assert resolution.bindings[0].consumer_method_version == consumer.version
+
+
+def test_method_output_binding_rejects_bare_fqn_without_explicit_version() -> None:
+    from polisyos.foundry.compile.method_dataflow import resolve_method_output_input_bindings
+
+    producer, consumer = _pair()
+    plan = _plan(producer, consumer)
+    plan.method_dag[0].method_fqn = producer.fqn.rsplit("@", 1)[0]
+    plan.method_dag[0].method_version = None
 
     with pytest.raises(ValueError, match="method_dataflow_registered_signature_identity_mismatch"):
         resolve_method_output_input_bindings(

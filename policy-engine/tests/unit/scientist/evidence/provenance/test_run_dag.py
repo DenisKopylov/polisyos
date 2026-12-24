@@ -7,6 +7,12 @@ from datetime import datetime
 
 sys.path.insert(0, "src")
 
+from polisyos.ir.analytics.uncertainty import (
+    MethodOutputBindingIdentity,
+    UncertaintyJoinSource,
+    prepare_uncertainty_join,
+)
+from polisyos.ir.registry.refs import UncertaintyEnvelopeRef
 from polisyos.scientist.evidence.provenance.run_dag import RunProvenanceDAG
 
 
@@ -72,6 +78,54 @@ class TestRecordNodeExecution:
             activity_id,
             "wasGeneratedBy",
         ) in edge_relations
+
+    def test_uncertainty_join_handoff_records_limited_sources(self) -> None:
+        def source(index: int) -> UncertaintyJoinSource:
+            return UncertaintyJoinSource(
+                binding=MethodOutputBindingIdentity(
+                    producer_node_id=f"producer.{index}",
+                    producer_method_fqn=f"test.method.producer_{index}@1.0.0",
+                    producer_method_version="1.0.0",
+                    producer_abi_digest=f"abi-{index}",
+                    producer_output_slot_id="result",
+                    consumer_node_id="consumer.join",
+                    consumer_method_fqn="test.method.join@1.0.0",
+                    consumer_method_version="1.0.0",
+                    consumer_abi_digest="join-abi",
+                    consumer_input_slot_id=f"input_{index}",
+                ),
+                envelope_ref=UncertaintyEnvelopeRef(artifact_id=f"sha256:{index + 1:064x}"),
+                envelope_schema_version="1.1",
+                sample_size=64,
+            )
+
+        handoff = prepare_uncertainty_join((source(0), source(1)))
+        dag = RunProvenanceDAG(run_id="run-uncertainty-join")
+        now = datetime(2026, 1, 1, 10, 0, 0)
+
+        dag.record_uncertainty_join_handoff("parallel_join", handoff, timestamp=now)
+
+        graph = dag.finalize()
+        activity_id = "activity:uncertainty_join:run-uncertainty-join:parallel_join"
+        activity = graph.activities[activity_id]
+        assert activity.activity_type.value == "aggregation"
+        assert activity.parameters["status"] == "limited_unknown_dependence"
+        assert activity.parameters["representation"] == "separate_marginals"
+        assert (
+            "equal_sample_size_does_not_establish_dependence"
+            in activity.parameters["limitation_codes"]
+        )
+        assert len(activity.parameters["source_binding_refs"]) == 2
+        assert activity.parameters["joint_record_ref"] is None
+        used_entities = {
+            edge.target_id
+            for edge in graph.edges
+            if edge.source_id == activity_id and edge.relation.value == "used"
+        }
+        assert used_entities == {
+            "entity:artifact:" + str(source(0).envelope_ref.artifact_id),
+            "entity:artifact:" + str(source(1).envelope_ref.artifact_id),
+        }
 
 
 class TestRecordLLMCall:

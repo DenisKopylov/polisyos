@@ -340,6 +340,20 @@ def _merge_runtime_envelopes(
     target_versions = _common_string_mapping(
         tuple(env.target_library_versions for env in envelopes)
     )
+    source_available = (
+        True
+        if all(env.source_available is True for env in envelopes)
+        else False
+        if any(env.source_available is False for env in envelopes)
+        else None
+    )
+    target_available = (
+        True
+        if all(env.target_available is True for env in envelopes)
+        else False
+        if any(env.target_available is False for env in envelopes)
+        else None
+    )
     source_execution_device = _common_or_none(
         tuple(env.source_execution_device for env in envelopes)
     )
@@ -363,6 +377,8 @@ def _merge_runtime_envelopes(
     return EquivalenceRuntimeEnvelope(
         source_backend=source_backend,
         target_backend=target_backend,
+        source_available=source_available,
+        target_available=target_available,
         source_runtime_fingerprint=source_runtime_fingerprint,
         target_runtime_fingerprint=target_runtime_fingerprint,
         source_execution_device=source_execution_device,

@@ -6,7 +6,7 @@ import uuid
 from collections import deque
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.core.contracts.provenance import (
     ActivityType,
@@ -18,6 +18,9 @@ from polisyos.core.contracts.provenance import (
     ProvenanceEntity,
 )
 from polisyos.scientist.evidence.provenance.llm_provenance import LLMCallRecord
+
+if TYPE_CHECKING:
+    from polisyos.ir.analytics.uncertainty import UncertaintyJoinHandoff
 
 
 class RunProvenanceDAG:
@@ -149,6 +152,84 @@ class RunProvenanceDAG:
                     source_id=in_entity_id,
                     timestamp=ended_at,
                 )
+
+    def record_uncertainty_join_handoff(
+        self,
+        alias: str,
+        handoff: UncertaintyJoinHandoff,
+        timestamp: datetime | None = None,
+    ) -> None:
+        """Record branch uncertainty refs and limitations without fabricating a joint law."""
+        now = timestamp or datetime.now(UTC)
+        activity_id = f"activity:uncertainty_join:{self._run_id}:{alias}"
+        if activity_id in self._graph.activities:
+            raise ValueError("uncertainty_join_handoff_already_recorded")
+
+        sources = tuple(handoff.sources)
+        envelope_refs = tuple(source.envelope_ref for source in sources)
+        parameters = {
+            "status": handoff.status,
+            "representation": handoff.representation,
+            "limitation_codes": list(handoff.limitation_codes),
+            "source_binding_refs": [source.binding.binding_ref for source in sources],
+            "source_bindings": [source.binding.model_dump(mode="json") for source in sources],
+            "source_envelope_refs": [
+                ref.model_dump(mode="json", exclude_none=True) for ref in envelope_refs
+            ],
+            "source_envelope_schema_versions": [
+                source.envelope_schema_version for source in sources
+            ],
+            "sample_sizes": [source.sample_size for source in sources],
+            "source_sample_ids": [list(source.sample_ids) for source in sources],
+            "sampling_run_refs": [source.sampling_run_ref for source in sources],
+            "source_shared_shock_ids": [list(source.shared_shock_ids) for source in sources],
+            "shared_sample_ids": list(handoff.shared_sample_ids),
+            "shared_shock_ids": list(handoff.shared_shock_ids),
+            "joint_record_ref": (
+                None
+                if handoff.joint_record_ref is None
+                else handoff.joint_record_ref.model_dump(mode="json", exclude_none=True)
+            ),
+        }
+        self._graph.add_activity(
+            ProvenanceActivity(
+                activity_id=activity_id,
+                activity_type=ActivityType.AGGREGATION,
+                label=f"Uncertainty join handoff: {alias}",
+                started_at=now,
+                ended_at=now,
+                parameters=parameters,
+            )
+        )
+        self._graph.add_association(
+            activity_id=activity_id,
+            agent_id=f"agent:system:{self._run_id}",
+            timestamp=now,
+        )
+        refs = [*envelope_refs]
+        if handoff.joint_record_ref is not None:
+            refs.append(handoff.joint_record_ref)
+        seen_artifact_ids: set[str] = set()
+        for ref in refs:
+            artifact_id = str(ref.artifact_id)
+            if artifact_id in seen_artifact_ids:
+                continue
+            seen_artifact_ids.add(artifact_id)
+            entity_id = f"entity:artifact:{artifact_id}"
+            if entity_id not in self._graph.entities:
+                self._graph.add_entity(
+                    ProvenanceEntity(
+                        entity_id=entity_id,
+                        entity_type=EntityType.DATASET,
+                        label=f"Uncertainty input {artifact_id}",
+                        created_at=now,
+                    )
+                )
+            self._graph.add_usage(
+                activity_id=activity_id,
+                entity_id=entity_id,
+                timestamp=now,
+            )
 
     def record_llm_call(
         self,

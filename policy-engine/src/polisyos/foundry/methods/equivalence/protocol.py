@@ -66,11 +66,15 @@ class EquivalenceRuntimeEnvelope:
     target_library_versions: Mapping[str, str] = field(default_factory=dict)
     source_route_key: Mapping[str, Any] = field(default_factory=dict)
     target_route_key: Mapping[str, Any] = field(default_factory=dict)
+    source_available: bool | None = None
+    target_available: bool | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "source_backend": self.source_backend.value,
             "target_backend": self.target_backend.value,
+            "source_available": self.source_available,
+            "target_available": self.target_available,
             "source_runtime_fingerprint": self.source_runtime_fingerprint,
             "target_runtime_fingerprint": self.target_runtime_fingerprint,
             "source_execution_device": self.source_execution_device,
@@ -92,6 +96,8 @@ class EquivalenceRuntimeEnvelope:
         return cls(
             source_backend=ComputeBackend(str(data["source_backend"])),
             target_backend=ComputeBackend(str(data["target_backend"])),
+            source_available=_optional_bool(data.get("source_available")),
+            target_available=_optional_bool(data.get("target_available")),
             source_runtime_fingerprint=_optional_string(data.get("source_runtime_fingerprint")),
             target_runtime_fingerprint=_optional_string(data.get("target_runtime_fingerprint")),
             source_execution_device=_optional_string(data.get("source_execution_device")),
@@ -411,6 +417,14 @@ def _optional_float(value: Any) -> float | None:
 
 def _optional_int(value: Any) -> int | None:
     return None if value is None else int(value)
+
+
+def _optional_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if type(value) is not bool:
+        raise TypeError("expected boolean payload")
+    return value
 
 
 def _optional_string(value: Any) -> str | None:

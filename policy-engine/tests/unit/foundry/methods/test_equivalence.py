@@ -32,6 +32,9 @@ from polisyos.foundry.methods.backends.protocol import (
     MethodTiming,
     ReproducibilityInfo,
 )
+from polisyos.foundry.methods.backends.runtime_fingerprint import (
+    capture_backend_runtime_fingerprint,
+)
 from polisyos.foundry.methods.base import ComputeBackend
 from polisyos.foundry.methods.compiler import MethodCompiler
 from polisyos.foundry.methods.equivalence import (
@@ -60,6 +63,9 @@ def _result(
     output,
     runtime_fp: str,
     library_versions: dict[str, str],
+    available: bool = True,
+    availability_reason: str | None = None,
+    seed: int = 7,
 ) -> MethodResult:
     return MethodResult(
         output=output,
@@ -67,7 +73,7 @@ def _result(
         reproducibility=ReproducibilityInfo(
             backend=backend,
             determinism_tier=DeterminismTier.LIBRARY_DETERMINISTIC,
-            seed=7,
+            seed=seed,
             library_versions=library_versions,
             fingerprint=f"repro-{runtime_fp}",
             observed_tolerance_budget={
@@ -99,6 +105,8 @@ def _result(
         artifacts={
             "backend_runtime_fingerprint": {
                 "backend": backend.value,
+                "available": available,
+                "availability_reason": availability_reason,
                 "execution_device": "cpu:test",
                 "fingerprint": runtime_fp,
             }
@@ -239,6 +247,166 @@ def test_verify_backend_equivalence_returns_unknown_for_inapplicable_certificate
     assert report.applicable is False
     assert report.verdict is EquivalenceVerdict.UNKNOWN
     assert "certificate expired" in report.notes
+
+
+def test_unavailable_backend_is_unknown_instead_of_numerical_failure() -> None:
+    source = _result(
+        backend=ComputeBackend.NUMPY,
+        output={"metric": 1.0},
+        runtime_fp="src-fp",
+        library_versions={"numpy": "2.1.0"},
+    )
+    available_target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+    )
+    certificate = CrossBackendEquivalenceCertificate(
+        certificate_id="xbeq:test:available-target",
+        method_fqn="demo.metric@1.0.0",
+        runtime_envelope=runtime_envelope_from_results(
+            source_result=source,
+            target_result=available_target,
+        ),
+        field_specs=(
+            FieldToleranceSpec(
+                path="output.metric",
+                comparator=ComparatorKind.ABS_REL,
+                strict_atol=1.0e-6,
+                strict_rtol=1.0e-6,
+            ),
+        ),
+    )
+    unavailable_target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0e12},
+        runtime_fp="missing-jax-fp",
+        library_versions={},
+        available=False,
+        availability_reason="optional_runtime_dependency_missing",
+    )
+
+    report = verify_backend_equivalence(
+        result=source,
+        counterpart=unavailable_target,
+        certificate=certificate,
+        method_fqn="demo.metric@1.0.0",
+    )
+
+    assert report.applicable is False
+    assert report.verdict is EquivalenceVerdict.UNKNOWN
+    assert report.field_reports == ()
+    assert any(
+        "target backend unavailable: optional_runtime_dependency_missing" in note
+        for note in report.notes
+    )
+
+
+def test_fresh_out_of_tolerance_output_fails_equivalence() -> None:
+    source = _result(
+        backend=ComputeBackend.NUMPY,
+        output={"metric": 1.0},
+        runtime_fp="src-fp",
+        library_versions={"numpy": "2.1.0"},
+    )
+    calibrated_target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+    )
+    certificate = CrossBackendEquivalenceCertificate(
+        certificate_id="xbeq:test:out-of-tolerance",
+        method_fqn="demo.metric@1.0.0",
+        runtime_envelope=runtime_envelope_from_results(
+            source_result=source,
+            target_result=calibrated_target,
+        ),
+        field_specs=(
+            FieldToleranceSpec(
+                path="output.metric",
+                comparator=ComparatorKind.ABS_REL,
+                strict_atol=1.0e-6,
+                strict_rtol=1.0e-6,
+            ),
+        ),
+    )
+    changed_target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 2.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+    )
+
+    report = verify_backend_equivalence(
+        result=source,
+        counterpart=changed_target,
+        certificate=certificate,
+        method_fqn="demo.metric@1.0.0",
+    )
+
+    assert report.applicable is True
+    assert report.verdict is EquivalenceVerdict.FAIL
+    assert report.failed_required_paths == ("output.metric",)
+
+
+def test_backend_equivalence_requires_paired_seed() -> None:
+    source = _result(
+        backend=ComputeBackend.NUMPY,
+        output={"metric": 1.0},
+        runtime_fp="src-fp",
+        library_versions={"numpy": "2.1.0"},
+        seed=7,
+    )
+    target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+        seed=8,
+    )
+    certificate = CrossBackendEquivalenceCertificate(
+        certificate_id="xbeq:test:seed-mismatch",
+        method_fqn="demo.metric@1.0.0",
+        runtime_envelope=runtime_envelope_from_results(
+            source_result=source,
+            target_result=target,
+        ),
+        field_specs=(
+            FieldToleranceSpec(
+                path="output.metric",
+                comparator=ComparatorKind.ABS_REL,
+                strict_atol=1.0e-6,
+                strict_rtol=1.0e-6,
+            ),
+        ),
+    )
+
+    report = verify_backend_equivalence(
+        result=source,
+        counterpart=target,
+        certificate=certificate,
+        method_fqn="demo.metric@1.0.0",
+    )
+
+    assert report.applicable is False
+    assert report.verdict is EquivalenceVerdict.UNKNOWN
+    assert "paired backend seeds differ" in report.notes
+
+
+def test_runtime_fingerprint_records_missing_optional_jax_dependencies(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "polisyos.foundry.methods.backends.runtime_fingerprint.safe_version",
+        lambda _package_name: None,
+    )
+
+    posture = capture_backend_runtime_fingerprint(ComputeBackend.JAX)
+
+    assert posture.available is False
+    assert posture.availability_reason == "optional_runtime_dependency_missing"
+    assert posture.as_dict()["availability_reason"] == "optional_runtime_dependency_missing"
+    assert posture.compute_hash() != ""
 
 
 def test_persist_load_and_attach_equivalence_certificate(tmp_path: Path) -> None:

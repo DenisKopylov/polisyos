@@ -42,6 +42,8 @@ def runtime_envelope_from_results(
     return EquivalenceRuntimeEnvelope(
         source_backend=source_result.reproducibility.backend,
         target_backend=target_result.reproducibility.backend,
+        source_available=_runtime_available_value(source_result),
+        target_available=_runtime_available_value(target_result),
         source_runtime_fingerprint=_runtime_fingerprint_value(source_result),
         target_runtime_fingerprint=_runtime_fingerprint_value(target_result),
         source_execution_device=_optional_string(
@@ -290,6 +292,18 @@ def _applicability_issues(
         target_result=counterpart,
     )
     expected = certificate.runtime_envelope
+    issues.extend(_runtime_availability_issues(result, side="source"))
+    issues.extend(_runtime_availability_issues(counterpart, side="target"))
+    if expected.source_available is not True:
+        issues.append("certificate source backend availability not established")
+    if expected.target_available is not True:
+        issues.append("certificate target backend availability not established")
+    if observed.source_available != expected.source_available:
+        issues.append("source backend availability mismatch")
+    if observed.target_available != expected.target_available:
+        issues.append("target backend availability mismatch")
+    if result.reproducibility.seed != counterpart.reproducibility.seed:
+        issues.append("paired backend seeds differ")
 
     if (
         expected_comparator_version is not None
@@ -411,6 +425,13 @@ def _single_result_applicability_issues(
         target_result=result,
     )
     expected = certificate.runtime_envelope
+    issues.extend(_runtime_availability_issues(result, side="source"))
+    if expected.source_available is not True:
+        issues.append("certificate source backend availability not established")
+    if expected.target_available is not True:
+        issues.append("certificate target backend availability not established")
+    if observed.source_available != expected.source_available:
+        issues.append("source backend availability mismatch")
 
     if (
         expected_comparator_version is not None
@@ -526,6 +547,25 @@ def _runtime_fingerprint_value(result: MethodResult) -> str | None:
     if payload is not None and payload.get("fingerprint"):
         return str(payload["fingerprint"])
     return result.reproducibility.fingerprint
+
+
+def _runtime_available_value(result: MethodResult) -> bool | None:
+    payload = _runtime_fingerprint_payload(result)
+    if payload is None:
+        return None
+    available = payload.get("available")
+    return available if type(available) is bool else None
+
+
+def _runtime_availability_issues(result: MethodResult, *, side: str) -> tuple[str, ...]:
+    payload = _runtime_fingerprint_payload(result)
+    if payload is None or type(payload.get("available")) is not bool:
+        return (f"{side} backend availability not established",)
+    if payload["available"]:
+        return ()
+    reason = payload.get("availability_reason")
+    suffix = f": {reason}" if isinstance(reason, str) and reason else ""
+    return (f"{side} backend unavailable{suffix}",)
 
 
 def _mapping_payload(value: Any) -> Mapping[str, Any]:

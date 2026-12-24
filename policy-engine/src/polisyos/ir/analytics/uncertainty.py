@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -49,6 +50,189 @@ if TYPE_CHECKING:
 
 class UncertaintyCompatibilityError(ValueError):
     """Raised when an uncertainty operation cannot represent its required semantics."""
+
+
+class MethodOutputBindingIdentity(BaseModel):
+    """Content-bound identity of one compiled method-output port edge."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    producer_node_id: str = Field(min_length=1)
+    producer_method_fqn: str = Field(min_length=1)
+    producer_method_version: str = Field(min_length=1)
+    producer_abi_digest: str = Field(min_length=1)
+    producer_output_slot_id: str = Field(min_length=1)
+    consumer_node_id: str = Field(min_length=1)
+    consumer_method_fqn: str = Field(min_length=1)
+    consumer_method_version: str = Field(min_length=1)
+    consumer_abi_digest: str = Field(min_length=1)
+    consumer_input_slot_id: str = Field(min_length=1)
+
+    @property
+    def binding_ref(self) -> str:
+        """Return a deterministic reference bound to both exact method ABIs and ports."""
+        payload = json.dumps(
+            self.model_dump(mode="json"),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"method-output-binding:sha256:{sha256(payload).hexdigest()}"
+
+
+class UncertaintyJoinSource(BaseModel):
+    """One output's uncertainty lineage retained for a downstream join."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    binding: MethodOutputBindingIdentity
+    envelope_ref: UncertaintyEnvelopeRef
+    envelope_schema_version: str = Field(pattern=r"^\d+\.\d+$")
+    sample_size: int | None = Field(default=None, ge=1)
+    sample_ids: tuple[str, ...] = ()
+    sampling_run_ref: str | None = Field(default=None, min_length=1)
+    shared_shock_ids: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_lineage_labels(self) -> UncertaintyJoinSource:
+        if any(not item for item in self.sample_ids):
+            raise ValueError("uncertainty_join_sample_ids_must_be_nonempty")
+        if len(set(self.sample_ids)) != len(self.sample_ids):
+            raise ValueError("uncertainty_join_sample_ids_not_unique")
+        if any(not item for item in self.shared_shock_ids):
+            raise ValueError("uncertainty_join_shock_ids_must_be_nonempty")
+        if len(set(self.shared_shock_ids)) != len(self.shared_shock_ids):
+            raise ValueError("uncertainty_join_shock_ids_not_unique")
+        if (
+            self.sample_ids
+            and self.sample_size is not None
+            and len(self.sample_ids) != self.sample_size
+        ):
+            raise ValueError("uncertainty_join_sample_count_mismatch")
+        return self
+
+
+class UncertaintyJoinHandoff(BaseModel):
+    """Carry branch uncertainty separately until a resolved joint record exists."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    status: Literal["limited_unknown_dependence", "limited_unresolved_joint_record"]
+    representation: str = Field(min_length=1)
+    sources: tuple[UncertaintyJoinSource, ...] = Field(min_length=2)
+    joint_record_ref: ArtifactRefModel | None = None
+    shared_sample_ids: tuple[str, ...] = ()
+    shared_shock_ids: tuple[str, ...] = ()
+    limitation_codes: tuple[str, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_handoff_sources(self) -> UncertaintyJoinHandoff:
+        binding_refs = tuple(source.binding.binding_ref for source in self.sources)
+        if len(set(binding_refs)) != len(binding_refs):
+            raise ValueError("uncertainty_join_binding_refs_not_unique")
+        if any(not item for item in self.limitation_codes):
+            raise ValueError("uncertainty_join_limitation_codes_must_be_nonempty")
+        if len(set(self.limitation_codes)) != len(self.limitation_codes):
+            raise ValueError("uncertainty_join_limitation_codes_not_unique")
+        if any(not item for item in (*self.shared_sample_ids, *self.shared_shock_ids)):
+            raise ValueError("uncertainty_join_shared_ids_must_be_nonempty")
+        if len(set(self.shared_sample_ids)) != len(self.shared_sample_ids):
+            raise ValueError("uncertainty_join_shared_sample_ids_not_unique")
+        if len(set(self.shared_shock_ids)) != len(self.shared_shock_ids):
+            raise ValueError("uncertainty_join_shared_shock_ids_not_unique")
+        if self.shared_sample_ids:
+            run_refs = {source.sampling_run_ref for source in self.sources}
+            if len(run_refs) != 1 or None in run_refs:
+                raise ValueError("uncertainty_join_shared_samples_require_one_run_ref")
+            if any(
+                not set(self.shared_sample_ids).issubset(source.sample_ids)
+                for source in self.sources
+            ):
+                raise ValueError("uncertainty_join_shared_samples_not_in_every_source")
+        if self.shared_shock_ids and any(
+            not set(self.shared_shock_ids).issubset(source.shared_shock_ids)
+            for source in self.sources
+        ):
+            raise ValueError("uncertainty_join_shared_shocks_not_in_every_source")
+        if self.joint_record_ref is not None and (
+            self.joint_record_ref.kind != "ir.joint_uncertainty_record"
+            or self.joint_record_ref.media_type != "application/json"
+        ):
+            raise ValueError("uncertainty_join_joint_record_ref_kind_invalid")
+        if self.joint_record_ref is None and self.status != "limited_unknown_dependence":
+            raise ValueError("uncertainty_join_status_requires_joint_record_ref")
+        if self.joint_record_ref is not None and self.status != "limited_unresolved_joint_record":
+            raise ValueError("uncertainty_join_joint_record_status_mismatch")
+        return self
+
+
+def prepare_uncertainty_join(
+    sources: Sequence[UncertaintyJoinSource],
+    *,
+    joint_record_ref: ArtifactRefModel | None = None,
+    representation: str = "separate_marginals",
+) -> UncertaintyJoinHandoff:
+    """Preserve exact branch lineage and refuse to invent a joint law.
+
+    Equal sample counts, matching marginal payloads, and unverified references do
+    not establish a joint sample relation. This handoff deliberately retains the
+    separate envelope refs and reports a limitation until a joint record is
+    resolved by an owner that can verify its contents.
+    """
+    normalized = tuple(sources)
+    if len(normalized) < 2:
+        raise ValueError("uncertainty_join_requires_multiple_sources")
+    binding_refs = tuple(source.binding.binding_ref for source in normalized)
+    if len(set(binding_refs)) != len(binding_refs):
+        raise ValueError("uncertainty_join_binding_refs_not_unique")
+
+    run_refs = {source.sampling_run_ref for source in normalized}
+    shared_sample_ids: tuple[str, ...] = ()
+    shared_shock_ids: tuple[str, ...] = ()
+    limitations: list[str] = ["source_envelope_refs_not_resolved"]
+    if len(run_refs) == 1 and None not in run_refs:
+        sample_sets = tuple(set(source.sample_ids) for source in normalized)
+        if all(sample_sets) and all(sample_set == sample_sets[0] for sample_set in sample_sets[1:]):
+            shared_sample_ids = tuple(sorted(sample_sets[0]))
+            limitations.append("shared_sample_manifest_not_resolved")
+        elif any(sample_sets):
+            limitations.append("sample_manifest_mismatch")
+        shock_sets = tuple(set(source.shared_shock_ids) for source in normalized)
+        if all(shock_sets):
+            common_shocks = set.intersection(*shock_sets)
+            shared_shock_ids = tuple(sorted(common_shocks))
+            if shared_shock_ids:
+                limitations.append("shared_shock_lineage_not_resolved")
+        elif any(shock_sets):
+            limitations.append("shared_shock_manifest_mismatch")
+    elif any(source.sample_ids or source.shared_shock_ids for source in normalized):
+        limitations.append("sample_identity_scope_unresolved")
+
+    if joint_record_ref is None:
+        status: Literal["limited_unknown_dependence", "limited_unresolved_joint_record"] = (
+            "limited_unknown_dependence"
+        )
+        limitations.append("joint_uncertainty_record_missing")
+    else:
+        status = "limited_unresolved_joint_record"
+        limitations.append("joint_uncertainty_record_not_resolved")
+    sample_sizes = tuple(source.sample_size for source in normalized)
+    if (
+        not shared_sample_ids
+        and all(size is not None for size in sample_sizes)
+        and len(set(sample_sizes)) == 1
+    ):
+        limitations.append("equal_sample_size_does_not_establish_dependence")
+
+    return UncertaintyJoinHandoff(
+        status=status,
+        representation=representation,
+        sources=normalized,
+        joint_record_ref=joint_record_ref,
+        shared_sample_ids=shared_sample_ids,
+        shared_shock_ids=shared_shock_ids,
+        limitation_codes=tuple(dict.fromkeys(limitations)),
+    )
 
 
 class UncertaintyType(str, Enum):
@@ -1379,77 +1563,6 @@ def _samples_from_payload(
     return None
 
 
-def _join_distribution_payloads(
-    envelopes: tuple[UncertaintyEnvelope, ...],
-) -> DistributionCarrier | None:
-    payloads = [envelope.distribution_payload for envelope in envelopes]
-    if any(payload is None for payload in payloads):
-        return None
-    if all(isinstance(payload, PosteriorSamplesCarrier) for payload in payloads):
-        samples: list[float] = []
-        weights: list[float] = []
-        saw_weights = False
-        for payload in payloads:
-            if not isinstance(payload, PosteriorSamplesCarrier):
-                raise TypeError(
-                    "posterior payload grouping must contain PosteriorSamplesCarrier only"
-                )
-            samples.extend(float(sample) for sample in payload.samples)
-            if payload.weights is None:
-                weights.extend(1.0 for _ in payload.samples)
-            else:
-                saw_weights = True
-                weights.extend(float(weight) for weight in payload.weights)
-        return PosteriorSamplesCarrier(
-            samples=tuple(samples),
-            weights=tuple(weights) if saw_weights else None,
-        )
-    if all(isinstance(payload, MixtureDistributionCarrier) for payload in payloads):
-        components: list[MixtureComponent] = []
-        for payload in payloads:
-            if not isinstance(payload, MixtureDistributionCarrier):
-                raise TypeError(
-                    "mixture payload grouping must contain MixtureDistributionCarrier only"
-                )
-            components.extend(payload.components)
-        return MixtureDistributionCarrier(components=tuple(components))
-    if all(isinstance(payload, ParametricFitCarrier) for payload in payloads):
-        n_payloads = float(len(payloads))
-        return MixtureDistributionCarrier(
-            components=tuple(
-                MixtureComponent(
-                    weight=1.0 / n_payloads,
-                    family=payload.family,
-                    parameters=payload.parameters,
-                )
-                for payload in payloads
-                if isinstance(payload, ParametricFitCarrier)
-            )
-        )
-    return None
-
-
-def _resolve_join_semantics(
-    envelopes: tuple[UncertaintyEnvelope, ...],
-) -> tuple[IntervalSemantics, float | None, bool]:
-    semantics = {envelope.interval_semantics for envelope in envelopes}
-    levels = {envelope.confidence_level for envelope in envelopes}
-    if len(semantics) == 1 and len(levels) == 1:
-        representative = envelopes[0]
-        return (
-            representative.interval_semantics,
-            representative.confidence_level,
-            all(envelope.gate_eligible for envelope in envelopes),
-        )
-    if any(envelope.is_heuristic_ci for envelope in envelopes):
-        return IntervalSemantics.HEURISTIC_RANGE, None, False
-    return (
-        IntervalSemantics.DETERMINISTIC_BOUNDS,
-        None,
-        all(envelope.gate_eligible for envelope in envelopes),
-    )
-
-
 def _scope_from_shape(
     *,
     interval_semantics: IntervalSemantics,
@@ -1627,97 +1740,35 @@ def join_envelopes(
     *,
     representation: str = "best_available_outer_hull",
     source: UncertaintySource = UncertaintySource.ENSEMBLE,
-) -> UncertaintyEnvelope:
-    """Build the smallest representable outer hull over several envelopes."""
+    source_lineage: Sequence[UncertaintyJoinSource] | None = None,
+    joint_record_ref: ArtifactRefModel | None = None,
+) -> UncertaintyEnvelope | UncertaintyJoinHandoff:
+    """Pass through one envelope or return a limited handoff for several branches.
+
+    A single envelope is already a complete marginal. Several branch marginals
+    cannot form a joint distribution without resolved shared-sample evidence, so
+    the multi-input path preserves their exact refs and reports the limitation.
+    The legacy ``source`` argument remains accepted for call compatibility; no
+    numerical output is produced for a multi-input join.
+    """
 
     normalized = tuple(envelopes)
     if not normalized:
         raise ValueError("join_envelopes requires at least one envelope")
     if len(normalized) == 1:
         return normalized[0]
-
-    lows = [envelope.ci_lower for envelope in normalized]
-    highs = [envelope.ci_upper for envelope in normalized]
-    lower = min(lows)
-    upper = max(highs)
-    point_estimate = sum(envelope.point_estimate for envelope in normalized) / len(normalized)
-    point_estimate = min(max(point_estimate, lower), upper)
-
-    representative = normalized[0]
-    interval_semantics, confidence_level, gate_eligible = _resolve_join_semantics(normalized)
-    distribution_payload = _join_distribution_payloads(normalized)
-    distribution_family = (
-        representative.distribution_family
-        if len({envelope.distribution_family for envelope in normalized}) == 1
-        else DistributionFamily.UNKNOWN
-    )
-    exactness = (
-        ExactnessKind.EXACT
-        if (
-            distribution_payload is not None
-            and all(
-                _base_provenance(envelope).exactness is ExactnessKind.EXACT
-                for envelope in normalized
-            )
-        )
-        else ExactnessKind.OUTER_BOUND
-    )
-    base_certificate_kinds = {
-        _base_provenance(envelope).certificate_kind for envelope in normalized
-    }
-    certificate_kind = (
-        next(iter(base_certificate_kinds))
-        if len(base_certificate_kinds) == 1
-        else CertificateKind.WASSERSTEIN_1
-    )
-    if exactness is ExactnessKind.EXACT:
-        certificate_kind = CertificateKind.EXACT
-
-    output_flavour = (
-        _base_provenance(representative).composed_flavour
-        if len({_base_provenance(envelope).composed_flavour for envelope in normalized}) == 1
-        else ComposedFlavour.MIXED
-    )
-    scope = _scope_from_shape(
-        interval_semantics=interval_semantics,
-        distribution_payload=distribution_payload,
-    )
-    provenance = _build_composition_provenance(
-        input_envelopes=normalized,
-        op="join",
-        stage_name="join_envelopes",
-        output_flavour=output_flavour,
-        exactness=exactness,
-        certificate_kind=certificate_kind,
-        certificate_radius=_merge_certificate_radii(normalized),
-        confidence_level=confidence_level,
-        scope=scope,
-        assumptions=("outer_hull",),
-        notes={"representation": representation},
-    )
-
-    return UncertaintyEnvelope(
-        schema_version=UncertaintyEnvelope.SCHEMA_VERSION,
-        numeric_policy=representative.numeric_policy,
-        point_estimate=float(point_estimate),
-        confidence_interval=(float(lower), float(upper)),
-        confidence_level=confidence_level,
-        distribution_family=distribution_family,
-        source=source,
-        propagation_method=representative.propagation_method,
-        interval_semantics=interval_semantics,
-        distribution_payload=distribution_payload,
-        composition_provenance=provenance,
-        sample_size=sum(
-            envelope.sample_size for envelope in normalized if envelope.sample_size is not None
-        )
-        or None,
-        is_heuristic_ci=interval_semantics is IntervalSemantics.HEURISTIC_RANGE,
-        gate_eligible=gate_eligible and interval_semantics is not IntervalSemantics.HEURISTIC_RANGE,
-        metadata={
-            "join_representation": representation,
-            "joined_from": len(normalized),
-        },
+    if source_lineage is None or len(source_lineage) != len(normalized):
+        raise UncertaintyCompatibilityError("uncertainty_join_exact_source_lineage_required")
+    for envelope, lineage in zip(normalized, source_lineage, strict=True):
+        if envelope.schema_version != lineage.envelope_schema_version:
+            raise UncertaintyCompatibilityError("uncertainty_join_source_version_mismatch")
+        if envelope.sample_size != lineage.sample_size:
+            raise UncertaintyCompatibilityError("uncertainty_join_source_sample_size_mismatch")
+    _ = source  # No scalar source label is emitted for a limited multi-branch handoff.
+    return prepare_uncertainty_join(
+        source_lineage,
+        joint_record_ref=joint_record_ref,
+        representation=representation,
     )
 
 

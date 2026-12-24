@@ -19,6 +19,7 @@ from polisyos.ir.analytics.uncertainty import (
     EnvelopeCombinationMethod,
     ExactnessKind,
     IntervalSemantics,
+    MethodOutputBindingIdentity,
     MixtureComponent,
     MixtureDistributionCarrier,
     NumericPolicySpec,
@@ -30,6 +31,8 @@ from polisyos.ir.analytics.uncertainty import (
     QuantileSummaryCarrier,
     UncertaintyCompatibilityError,
     UncertaintyEnvelope,
+    UncertaintyJoinHandoff,
+    UncertaintyJoinSource,
     UncertaintySource,
     _normalized_artifact_reference,
     combine_envelopes,
@@ -38,13 +41,14 @@ from polisyos.ir.analytics.uncertainty import (
     join_envelopes,
     load_uncertainty_envelope,
     persist_uncertainty_envelope,
+    prepare_uncertainty_join,
     pull_back_envelope,
     push_forward_envelope,
 )
 from polisyos.ir.artifacts.contracts import ArtifactSelector
 from polisyos.ir.kernel.trust import TrustPolicySpec
 from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
-from polisyos.ir.registry.refs import UncertaintyEnvelopeRef
+from polisyos.ir.registry.refs import ArtifactRefModel, UncertaintyEnvelopeRef
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -332,7 +336,7 @@ def test_envelope_meets_trust_policy_uses_confidence_level() -> None:
     assert envelope_meets_trust_policy(env, too_strict) is False
 
 
-def test_join_envelopes_builds_outer_hull_with_history() -> None:
+def test_join_envelopes_returns_limited_handoff_for_multiple_branches() -> None:
     left = UncertaintyEnvelope(
         point_estimate=1.0,
         confidence_interval=(0.8, 1.2),
@@ -347,15 +351,139 @@ def test_join_envelopes_builds_outer_hull_with_history() -> None:
         distribution_payload=PosteriorSamplesCarrier(samples=(1.1, 1.3, 1.6)),
     )
 
-    joined = join_envelopes((left, right))
+    lineage = tuple(
+        UncertaintyJoinSource(
+            binding=MethodOutputBindingIdentity(
+                producer_node_id=f"producer.{index}",
+                producer_method_fqn=f"test.method.producer_{index}@1.0.0",
+                producer_method_version="1.0.0",
+                producer_abi_digest=f"abi-{index}",
+                producer_output_slot_id="result",
+                consumer_node_id="consumer.join",
+                consumer_method_fqn="test.method.join@1.0.0",
+                consumer_method_version="1.0.0",
+                consumer_abi_digest="join-abi",
+                consumer_input_slot_id=f"input_{index}",
+            ),
+            envelope_ref=UncertaintyEnvelopeRef(artifact_id=f"sha256:{index + 1:064x}"),
+            envelope_schema_version="1.1",
+            sample_size=envelope.sample_size,
+        )
+        for index, envelope in enumerate((left, right))
+    )
 
-    assert joined.schema_version == UncertaintyEnvelope.SCHEMA_VERSION == "1.1"
-    assert joined.confidence_interval == (0.8, 1.6)
-    assert isinstance(joined.distribution_payload, PosteriorSamplesCarrier)
-    assert joined.composition_provenance is not None
-    assert joined.composition_provenance.exactness == ExactnessKind.OUTER_BOUND
-    assert joined.composition_provenance.composed_flavour == ComposedFlavour.MONTE_CARLO
-    assert joined.composition_provenance.operator_history[-1].op == "join"
+    joined = join_envelopes((left, right), source_lineage=lineage)
+
+    assert isinstance(joined, UncertaintyJoinHandoff)
+    assert joined.status == "limited_unknown_dependence"
+    assert joined.representation == "best_available_outer_hull"
+    assert tuple(source.envelope_ref for source in joined.sources) == tuple(
+        source.envelope_ref for source in lineage
+    )
+    assert "joint_uncertainty_record_missing" in joined.limitation_codes
+    assert "source_envelope_refs_not_resolved" in joined.limitation_codes
+
+
+def test_join_envelopes_requires_source_lineage_for_multiple_branches() -> None:
+    left = UncertaintyEnvelope(
+        point_estimate=1.0,
+        confidence_interval=(0.8, 1.2),
+        source=UncertaintySource.CAUSAL,
+    )
+    right = UncertaintyEnvelope(
+        point_estimate=1.3,
+        confidence_interval=(1.1, 1.6),
+        source=UncertaintySource.BOOTSTRAP,
+    )
+
+    with pytest.raises(
+        UncertaintyCompatibilityError,
+        match="uncertainty_join_exact_source_lineage_required",
+    ):
+        join_envelopes((left, right))
+
+
+def test_uncertainty_join_keeps_equal_sample_counts_limited_without_joint_record() -> None:
+    def source(index: int) -> UncertaintyJoinSource:
+        return UncertaintyJoinSource(
+            binding=MethodOutputBindingIdentity(
+                producer_node_id=f"producer.{index}",
+                producer_method_fqn=f"test.method.producer_{index}@1.0.0",
+                producer_method_version="1.0.0",
+                producer_abi_digest=f"abi-{index}",
+                producer_output_slot_id="result",
+                consumer_node_id="consumer.join",
+                consumer_method_fqn="test.method.join@1.0.0",
+                consumer_method_version="1.0.0",
+                consumer_abi_digest="join-abi",
+                consumer_input_slot_id=f"input_{index}",
+            ),
+            envelope_ref=UncertaintyEnvelopeRef(artifact_id=f"sha256:{index + 1:064x}"),
+            envelope_schema_version="1.1",
+            sample_size=64,
+        )
+
+    handoff = prepare_uncertainty_join((source(0), source(1)))
+
+    assert handoff.status == "limited_unknown_dependence"
+    assert handoff.joint_record_ref is None
+    assert handoff.shared_sample_ids == ()
+    assert tuple(source.envelope_ref for source in handoff.sources) == (
+        source(0).envelope_ref,
+        source(1).envelope_ref,
+    )
+    assert "equal_sample_size_does_not_establish_dependence" in handoff.limitation_codes
+    assert "joint_uncertainty_record_missing" in handoff.limitation_codes
+
+    unresolved = prepare_uncertainty_join(
+        (source(0), source(1)),
+        joint_record_ref=ArtifactRefModel(
+            artifact_id="sha256:" + "a" * 64,
+            kind="ir.joint_uncertainty_record",
+            media_type="application/json",
+        ),
+    )
+    assert unresolved.status == "limited_unresolved_joint_record"
+    assert "joint_uncertainty_record_not_resolved" in unresolved.limitation_codes
+    with pytest.raises(ValidationError, match="uncertainty_join_joint_record_ref_kind_invalid"):
+        prepare_uncertainty_join(
+            (source(0), source(1)),
+            joint_record_ref=UncertaintyEnvelopeRef(artifact_id="sha256:" + "b" * 64),
+        )
+
+
+def test_uncertainty_join_retains_shared_ids_without_granting_joint_status() -> None:
+    def source(index: int, shock_ids: tuple[str, ...]) -> UncertaintyJoinSource:
+        return UncertaintyJoinSource(
+            binding=MethodOutputBindingIdentity(
+                producer_node_id=f"producer.{index}",
+                producer_method_fqn=f"test.method.producer_{index}@1.0.0",
+                producer_method_version="1.0.0",
+                producer_abi_digest=f"abi-{index}",
+                producer_output_slot_id="result",
+                consumer_node_id="consumer.join",
+                consumer_method_fqn="test.method.join@1.0.0",
+                consumer_method_version="1.0.0",
+                consumer_abi_digest="join-abi",
+                consumer_input_slot_id=f"input_{index}",
+            ),
+            envelope_ref=UncertaintyEnvelopeRef(artifact_id=f"sha256:{index + 1:064x}"),
+            envelope_schema_version="1.1",
+            sample_size=3,
+            sample_ids=("draw-1", "draw-2", "draw-3"),
+            sampling_run_ref="sha256:" + "f" * 64,
+            shared_shock_ids=shock_ids,
+        )
+
+    handoff = prepare_uncertainty_join(
+        (source(0, ("shock:common", "shock:left")), source(1, ("shock:common", "shock:right")))
+    )
+
+    assert handoff.shared_sample_ids == ("draw-1", "draw-2", "draw-3")
+    assert handoff.shared_shock_ids == ("shock:common",)
+    assert handoff.status == "limited_unknown_dependence"
+    assert "joint_uncertainty_record_missing" in handoff.limitation_codes
+    assert "source_envelope_refs_not_resolved" in handoff.limitation_codes
 
 
 def test_push_forward_particles_preserves_law_object() -> None:

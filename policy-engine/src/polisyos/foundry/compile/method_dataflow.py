@@ -31,6 +31,7 @@ from polisyos.foundry.methods.types.checker import (
     check_slot_compatibility,
     validate_registered_method_input,
 )
+from polisyos.ir.analytics.uncertainty import MethodOutputBindingIdentity
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +48,27 @@ class MethodOutputInputBinding:
     consumer_method_version: str
     consumer_abi_digest: str
     consumer_input_slot_id: str
+
+    @property
+    def binding_identity(self) -> MethodOutputBindingIdentity:
+        """Return the typed identity bound to both exact method ABIs and ports."""
+        return MethodOutputBindingIdentity(
+            producer_node_id=self.producer_node_id,
+            producer_method_fqn=self.producer_method_fqn,
+            producer_method_version=self.producer_method_version,
+            producer_abi_digest=self.producer_abi_digest,
+            producer_output_slot_id=self.producer_output_slot_id,
+            consumer_node_id=self.consumer_node_id,
+            consumer_method_fqn=self.consumer_method_fqn,
+            consumer_method_version=self.consumer_method_version,
+            consumer_abi_digest=self.consumer_abi_digest,
+            consumer_input_slot_id=self.consumer_input_slot_id,
+        )
+
+    @property
+    def binding_ref(self) -> str:
+        """Return a stable content-bound reference for this exact port edge."""
+        return self.binding_identity.binding_ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +113,8 @@ def resolve_method_output_input_bindings(
     this result, but callers preserve its Graph 0.2 wire bytes.
 
     A method-output source is an explicit binding to one method node occurrence,
-    not a name-based slot alias. The producer is required to precede the
-    consumer in the declared plan order, and the binding adds a dependency edge.
+    not a name-based slot alias. The binding adds a dependency edge; the plan's
+    node-list order is not treated as a schedule.
 
     Args:
         plan: Versioned execution plan with exact method node identifiers.
@@ -126,7 +148,7 @@ def resolve_method_output_input_bindings(
             raise ValueError("method_dataflow_registered_signature_missing")
         signature = entry.signature
         if (
-            node.method_version != signature.version
+            (node.method_version is not None and node.method_version != signature.version)
             or signature.kind is not MethodKind.PURE
             or node.backend != signature.execution_backend.value
         ):
@@ -160,7 +182,6 @@ def resolve_method_output_input_bindings(
         )
 
     dependencies = _plan_dependencies(nodes, plan)
-    plan_order = {node.node_id: index for index, node in enumerate(nodes)}
     bindings = _resolve_output_bindings(
         resolved_nodes,
         registry=registry,
@@ -169,10 +190,8 @@ def resolve_method_output_input_bindings(
         persisted_edges=None,
         require_selected_registry=registry_content is not None,
         allow_method_output=allow_method_output,
+        enforce_declared_order=False,
     )
-    for binding in bindings:
-        if plan_order[binding.producer_node_id] >= plan_order[binding.consumer_node_id]:
-            raise ValueError("method_dataflow_producer_forward_reference")
     execution_order = _topological_method_order(nodes_by_id, dependencies)
     return _resolution(
         resolved_nodes=resolved_nodes,
@@ -319,6 +338,7 @@ def resolve_program_graph_method_input_sources(
         persisted_edges=persisted_method_edges,
         require_selected_registry=True,
         allow_method_output=allow_method_output,
+        enforce_declared_order=True,
     )
     return _resolution(
         resolved_nodes=resolved_nodes,
@@ -391,6 +411,7 @@ def _resolve_output_bindings(
     persisted_edges: set[tuple[str, str]] | None,
     require_selected_registry: bool,
     allow_method_output: bool,
+    enforce_declared_order: bool,
 ) -> tuple[MethodOutputInputBinding, ...]:
     """Validate internal edges and add their dependencies to the supplied set."""
     positions = {node_id: index for index, node_id in enumerate(order)}
@@ -406,7 +427,10 @@ def _resolve_output_bindings(
                 raise ValueError("method_dataflow_producer_node_missing")
             if producer.node_id == consumer.node_id:
                 raise ValueError("method_dataflow_self_dependency")
-            if positions[producer.node_id] >= positions[consumer.node_id]:
+            if (
+                enforce_declared_order
+                and positions[producer.node_id] >= positions[consumer.node_id]
+            ):
                 raise ValueError("method_dataflow_producer_forward_reference")
 
             producer_slot = producer.signature.get_output_slot(source.output_slot_id)

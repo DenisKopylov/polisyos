@@ -38,6 +38,7 @@ class BackendRuntimeFingerprint:
     seed: int | None = None
     notes: tuple[str, ...] = ()
     route_key: Mapping[str, Any] = field(default_factory=dict)
+    availability_reason: str | None = None
 
     @property
     def replay_semantics(self) -> str:
@@ -71,6 +72,7 @@ class BackendRuntimeFingerprint:
         return {
             "backend": self.backend.value,
             "available": self.available,
+            "availability_reason": self.availability_reason,
             "determinism_tier": None
             if self.determinism_tier is None
             else self.determinism_tier.value,
@@ -102,6 +104,8 @@ class BackendRuntimeFingerprint:
             "notes": list(self.notes),
             "route_key": dict(self.route_key),
         }
+        if self.availability_reason is not None:
+            payload["availability_reason"] = self.availability_reason
         return truncated_hash(json.dumps(payload, sort_keys=True), length=16)
 
 
@@ -1394,27 +1398,28 @@ def capture_backend_runtime_fingerprint(
     runtime_stack = runtime_stack_for(method_class) if method_class is not None else ()
     versions: dict[str, str] = {}
     device: str | None = None
+    availability_reason: str | None = None
 
     if backend is ComputeBackend.JAX:
         jax_version = safe_version("jax")
         jaxlib_version = safe_version("jaxlib")
         runtime_available = jax_version is not None and jaxlib_version is not None
+        versions.update(capture_versions(base_packages=_JAX_PACKAGES, runtime_stack=runtime_stack))
         if runtime_available:
-            import jax
+            try:
+                import jax
 
-            versions.update(
-                capture_versions(base_packages=_JAX_PACKAGES, runtime_stack=runtime_stack)
-            )
-            devices = jax.devices()
-            if devices:
-                first_device = devices[0]
-                device = f"{first_device.platform}:{first_device.device_kind}"
-            else:
-                device = f"{jax.default_backend()}:unknown"
+                devices = jax.devices()
+                if devices:
+                    first_device = devices[0]
+                    device = f"{first_device.platform}:{first_device.device_kind}"
+                else:
+                    device = f"{jax.default_backend()}:unknown"
+            except Exception:
+                runtime_available = False
+                availability_reason = "runtime_probe_failed"
         else:
-            versions.update(
-                capture_versions(base_packages=_JAX_PACKAGES, runtime_stack=runtime_stack)
-            )
+            availability_reason = "optional_runtime_dependency_missing"
         is_available = runtime_available if available is None else available
     elif backend is ComputeBackend.SOLVER:
         versions.update(
@@ -1423,6 +1428,8 @@ def capture_backend_runtime_fingerprint(
         device = "cpu:solver"
         runtime_available = any(package in versions for package in _SOLVER_PACKAGES)
         is_available = runtime_available if available is None else available
+        if not runtime_available:
+            availability_reason = "optional_solver_dependency_missing"
     elif backend is ComputeBackend.BAYESIAN:
         base_packages = tuple(
             dict.fromkeys(
@@ -1433,6 +1440,8 @@ def capture_backend_runtime_fingerprint(
         device = "cpu:bayesian"
         runtime_available = bool(versions)
         is_available = runtime_available if available is None else available
+        if not runtime_available:
+            availability_reason = "optional_bayesian_dependency_missing"
     else:
         versions.update(
             capture_versions(base_packages=_NUMPY_PACKAGES, runtime_stack=runtime_stack)
@@ -1440,6 +1449,13 @@ def capture_backend_runtime_fingerprint(
         device = "cpu:numpy"
         runtime_available = safe_version("numpy") is not None
         is_available = runtime_available if available is None else available
+        if not runtime_available:
+            availability_reason = "required_numpy_dependency_missing"
+
+    if is_available:
+        availability_reason = None
+    elif availability_reason is None:
+        availability_reason = "runtime_reported_unavailable"
 
     if extra_versions:
         versions.update({str(key): str(value) for key, value in extra_versions.items() if value})
@@ -1456,6 +1472,7 @@ def capture_backend_runtime_fingerprint(
     return BackendRuntimeFingerprint(
         backend=backend,
         available=is_available,
+        availability_reason=availability_reason,
         determinism_tier=tier,
         execution_device=device,
         runtime_stack=runtime_stack,

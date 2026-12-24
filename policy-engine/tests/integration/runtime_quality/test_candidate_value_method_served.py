@@ -691,6 +691,22 @@ def _assert_source_method_reader_suffix(
         assert native.point_estimate == method["point_estimate"]
         assert native.confidence_interval == tuple(method["statistical_interval"])
         assert basis["report_ref"] == method["native_report_ref"]
+        compact_native = json.loads(native.model_dump_json())
+        formatted_native = json.loads(native.model_dump_json(indent=2))
+        assert compact_native == formatted_native
+        assert formatted_native["point_estimate"] == method["point_estimate"]
+        assert formatted_native["confidence_interval"] == method["statistical_interval"]
+        source_request = gc.ValueOwnerSourceProjectionRequestV2.model_validate(requested)
+        wrong_population = source_request.model_dump(mode="python")
+        wrong_population["measurement_scope"] = source_request.measurement_scope.model_copy(
+            update={"population_ref": "population:outside-declared-panel"}
+        )
+        with pytest.raises(ValueError, match="value_owner_source_estimand_scope_mismatch"):
+            gc.ValueOwnerSourceProjectionRequestV2.model_validate(wrong_population)
+        changed_method_version = source_request.model_dump(mode="python")
+        changed_method_version["selected_method_fqn"] = "causal.treatment_effects.aipw@1.0.1"
+        with pytest.raises(ValueError, match="value_owner_source_method_unsupported"):
+            gc.ValueOwnerSourceProjectionRequestV2.model_validate(changed_method_version)
         effective = native.method_params
         for key, value in {
             "propensity_backend": "lightgbm",
@@ -1116,6 +1132,7 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
     assert selected["candidate_id"] == candidate_ids_by_slot["cells.distress_score"]
     assert selected["candidate_id"] != attempt["candidate_id"]
     assert selected["status"] == "joint_simulated"
+    assert panel.expected_ate == 2.0
     method = _assert_source_method_numerics(
         selected,
         expected_ate=panel.expected_ate,

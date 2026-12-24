@@ -115,6 +115,21 @@ class FiniteProgramTrial(_Record):
     duration_ns: _Units = 0
     completed_ns: _Units | None = None
 
+    @model_validator(mode="after")
+    def _validate_trial(self) -> Self:
+        if self.status == "feasible" and (
+            not self.model_values
+            or self.joint_result_ref is None
+            or self.joint_result_ref.manifest_profile_sha256 is None
+            or (not self.cache_hit and self.work_units == 0)
+        ):
+            raise ValueError("finite_program_feasibility_requires_selected_native_result")
+        if self.cache_hit and (self.work_units or self.joint_result_ref is None):
+            raise ValueError("finite_program_cache_hit_requires_only_exact_reused_work")
+        if self.status != "feasible" and not self.reasons:
+            raise ValueError("finite_program_unavailable_trial_needs_reason")
+        return self
+
 
 class FiniteProgramRun(_Record):
     """Recall the admitted work plan, actual trials and why search stopped."""
@@ -286,7 +301,13 @@ def run_finite_program_search(
         a_count, b_count = result.stage_a_evaluations, result.stage_b_evaluations
         if b_count != len(observed):
             raise ValueError("finite_program_execution_history_mismatch")
-    pending_reason = "wall_time_limit" if len(observed) < len(scheduled) else "reserved_work_limit"
+    pending_reason = (
+        "wall_time_limit"
+        if len(observed) < len(scheduled)
+        else "joint_trial_limit"
+        if len(scheduled) == budget.joint_trials
+        else "reserved_work_limit"
+    )
     trials = tuple(
         observed[item.candidate_id]
         if item.candidate_id in observed
@@ -300,7 +321,7 @@ def run_finite_program_search(
     reason = (
         "wall_time_limit"
         if len(observed) < len(scheduled)
-        else "reserved_work_limit"
+        else pending_reason
         if any(row.status == "open" for row in trials)
         else "finite_space_examined"
     )
@@ -352,13 +373,22 @@ def frontier_for_trials(
 ) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
     """Recompute Pareto facts without applying weights or ranking incomplete points."""
     values: dict[str, tuple[float, ...]] = {}
-    if not axes or not model_ids or len({axis.metric_id for axis in axes}) != len(axes):
+    metric_ids = {axis.metric_id for axis in axes}
+    if not axes or not model_ids or len(metric_ids) != len(axes):
         raise ValueError("finite_program_invalid_frontier_axes")
+    if len(set(model_ids)) != len(model_ids) or any(not model_id for model_id in model_ids):
+        raise ValueError("finite_program_model_denominator_invalid")
+    seen_ids: set[str] = set()
     for row in trials:
+        if row.candidate_id in seen_ids:
+            raise ValueError("finite_program_trial_candidate_id_repeated")
+        seen_ids.add(row.candidate_id)
         if row.status != "feasible":
             continue
-        if row.candidate_id in values or row.model_values.keys() != set(model_ids):
+        if row.model_values.keys() != set(model_ids):
             raise ValueError("finite_program_incomplete_model_denominator")
+        if any(row.model_values[model_id].keys() != metric_ids for model_id in model_ids):
+            raise ValueError("finite_program_incomplete_metric_denominator")
         values[row.candidate_id] = tuple(
             row.model_values[model][axis.metric_id]
             * (1 if axis.direction == OptimizationDirection.MINIMIZE else -1)

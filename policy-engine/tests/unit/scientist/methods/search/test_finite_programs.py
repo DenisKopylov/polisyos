@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.scientist.methods.search.finite_programs import (
+    FiniteProgramAxis,
+    FiniteProgramBudget,
+    FiniteProgramCandidate,
+    FiniteProgramOutcome,
+    FiniteProgramTrial,
+    finite_program_schedule,
+    frontier_for_trials,
+    run_finite_program_search,
+)
+
+
+def _ref(index: int) -> ArtifactRef:
+    return ArtifactRef(
+        artifact_id=f"sha256:{index:064x}",
+        kind="scientist.search.finite_program_fixture",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{index + 1000:064x}",
+    )
+
+
+def _trial(
+    candidate_id: str,
+    index: int,
+    model_values: dict[str, dict[str, float]],
+    *,
+    status: str = "feasible",
+    reasons: tuple[str, ...] = (),
+) -> FiniteProgramTrial:
+    return FiniteProgramTrial(
+        candidate_id=candidate_id,
+        mechanism_id=f"mechanism:{candidate_id}",
+        cheap_score=None,
+        protected_exposures=(),
+        status=status,
+        reasons=reasons,
+        joint_result_ref=_ref(index) if status == "feasible" else None,
+        model_values=model_values,
+        work_units=1 if status == "feasible" else 0,
+    )
+
+
+def _axes() -> tuple[FiniteProgramAxis, ...]:
+    return (
+        FiniteProgramAxis(metric_id="coverage", unit="households", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+        FiniteProgramAxis(metric_id="harm", unit="share", direction="minimize"),
+    )
+
+
+def _independent_oracle(
+    axes: tuple[FiniteProgramAxis, ...],
+    model_ids: tuple[str, ...],
+    trials: tuple[FiniteProgramTrial, ...],
+) -> tuple[set[str], dict[str, set[str]]]:
+    points = {row.candidate_id: row for row in trials if row.status == "feasible"}
+
+    def dominates(left_id: str, right_id: str) -> bool:
+        strictly_better = False
+        for model_id in model_ids:
+            for axis in axes:
+                left = points[left_id].model_values[model_id][axis.metric_id]
+                right = points[right_id].model_values[model_id][axis.metric_id]
+                if axis.direction == "maximize":
+                    if left < right:
+                        return False
+                    strictly_better |= left > right
+                else:
+                    if left > right:
+                        return False
+                    strictly_better |= left < right
+        return strictly_better
+
+    dominated = {
+        candidate_id: {
+            other_id
+            for other_id in points
+            if other_id != candidate_id and dominates(other_id, candidate_id)
+        }
+        for candidate_id in points
+    }
+    return (
+        {candidate_id for candidate_id, owners in dominated.items() if not owners},
+        {candidate_id: owners for candidate_id, owners in dominated.items() if owners},
+    )
+
+
+def test_frontier_matches_independent_pairwise_oracle_for_42_candidates_and_two_worlds() -> None:
+    axes = _axes()
+    model_ids = ("baseline", "shifted")
+    trials = tuple(
+        _trial(
+            f"candidate-{index:02d}",
+            index + 1,
+            {
+                model_id: {
+                    "coverage": float((index * 7 + world_index * 9) % 29),
+                    "cost": float((index * 11 + world_index * 5) % 37),
+                    "harm": float((index * 13 + world_index * 3) % 17),
+                }
+                for world_index, model_id in enumerate(model_ids)
+            },
+        )
+        for index in range(42)
+    )
+    expected_frontier, expected_dominated = _independent_oracle(axes, model_ids, trials)
+
+    frontier, dominated = frontier_for_trials(axes, model_ids, trials)
+    shuffled_frontier, shuffled_dominated = frontier_for_trials(axes, model_ids, trials[::-1])
+
+    assert set(frontier) == expected_frontier
+    assert {key: set(value) for key, value in dominated.items()} == expected_dominated
+    assert set(shuffled_frontier) == expected_frontier
+    assert {key: set(value) for key, value in shuffled_dominated.items()} == expected_dominated
+
+
+def test_unknown_cost_stays_open_until_measurement_changes_the_frontier() -> None:
+    axes = (
+        FiniteProgramAxis(metric_id="benefit", unit="points", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+    )
+    strong = _trial("strong", 1, {"world": {"benefit": 0.8, "cost": 7.0}})
+    unknown = _trial(
+        "unknown-cost",
+        2,
+        {"world": {"benefit": 0.35}},
+        status="open",
+        reasons=("cost_not_measured",),
+    )
+
+    frontier, dominated = frontier_for_trials(axes, ("world",), (strong, unknown))
+    assert frontier == ("strong",)
+    assert dominated == {}
+    assert unknown.status == "open" and unknown.reasons == ("cost_not_measured",)
+
+    measured_low = _trial("unknown-cost", 3, {"world": {"benefit": 0.35, "cost": 1.0}})
+    low_frontier, low_dominated = frontier_for_trials(axes, ("world",), (strong, measured_low))
+    assert set(low_frontier) == {"strong", "unknown-cost"}
+    assert low_dominated == {}
+
+    measured_high = _trial("unknown-cost", 4, {"world": {"benefit": 0.35, "cost": 9.0}})
+    high_frontier, high_dominated = frontier_for_trials(axes, ("world",), (strong, measured_high))
+    assert high_frontier == ("strong",)
+    assert high_dominated == {"unknown-cost": ("strong",)}
+
+
+def test_world_specific_values_are_compared_without_averaging_or_world_weights() -> None:
+    axes = (
+        FiniteProgramAxis(metric_id="coverage", unit="people", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+    )
+    first = _trial(
+        "first",
+        1,
+        {"world-a": {"coverage": 10.0, "cost": 10.0}, "world-b": {"coverage": 0.0, "cost": 0.0}},
+    )
+    second = _trial(
+        "second",
+        2,
+        {"world-a": {"coverage": 0.0, "cost": 0.0}, "world-b": {"coverage": 10.0, "cost": 10.0}},
+    )
+
+    frontier, dominated = frontier_for_trials(axes, ("world-a", "world-b"), (first, second))
+
+    assert set(frontier) == {"first", "second"}
+    assert dominated == {}
+
+
+def test_frontier_rejects_duplicate_candidate_ids_even_if_first_is_open() -> None:
+    axes = (FiniteProgramAxis(metric_id="benefit", unit="points", direction="maximize"),)
+    opened = _trial(
+        "same-id",
+        1,
+        {},
+        status="open",
+        reasons=("not_dispatched",),
+    )
+    feasible = _trial("same-id", 2, {"world": {"benefit": 1.0}})
+
+    with pytest.raises(ValueError, match="finite_program_trial_candidate_id_repeated"):
+        frontier_for_trials(axes, ("world",), (opened, feasible))
+
+
+@pytest.mark.parametrize(
+    "model_values",
+    [
+        {"world": {"benefit": 0.5}},
+        {"world": {"benefit": 0.5, "cost": 1.0, "unexpected": 2.0}},
+    ],
+)
+def test_frontier_rejects_missing_or_extra_axis_values(
+    model_values: dict[str, dict[str, float]],
+) -> None:
+    axes = (
+        FiniteProgramAxis(metric_id="benefit", unit="points", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+    )
+    row = _trial("candidate", 1, model_values)
+
+    with pytest.raises(ValueError, match="finite_program_incomplete_metric_denominator"):
+        frontier_for_trials(axes, ("world",), (row,))
+
+
+def test_frontier_rejects_duplicate_model_denominator() -> None:
+    row = _trial("candidate", 1, {"world": {"benefit": 1.0}})
+    axis = (FiniteProgramAxis(metric_id="benefit", unit="points", direction="maximize"),)
+
+    with pytest.raises(ValueError, match="finite_program_model_denominator_invalid"):
+        frontier_for_trials(axis, ("world", "world"), (row,))
+
+
+def test_feasible_trial_requires_selected_native_output_and_actual_work_or_cache() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="finite_program_feasibility_requires_selected_native_result",
+    ):
+        FiniteProgramTrial(
+            candidate_id="candidate",
+            mechanism_id="mechanism",
+            cheap_score=None,
+            protected_exposures=(),
+            status="feasible",
+            model_values={"world": {"benefit": 1.0}},
+            work_units=1,
+        )
+
+
+def test_dispatch_budget_keeps_unstarted_programs_open() -> None:
+    candidates = tuple(
+        FiniteProgramCandidate(
+            candidate_id=f"candidate-{index}",
+            mechanism_id=f"mechanism-{index}",
+            cheap_score=float(index),
+            effort_limit=1,
+        )
+        for index in range(4)
+    )
+    budget = FiniteProgramBudget(joint_trials=3, work_units=3)
+    calls: list[str] = []
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        calls.append(candidate.candidate_id)
+        index = int(candidate.candidate_id.rsplit("-", 1)[1])
+        return FiniteProgramOutcome(
+            status="feasible",
+            joint_result_ref=_ref(index + 1),
+            model_values={"world": {"value": float(index)}},
+            work_units=1,
+        )
+
+    result = run_finite_program_search(candidates, budget, "approximation_first", evaluate)
+    by_id = {row.candidate_id: row for row in result.trials}
+    open_rows = [row for row in result.trials if row.status == "open"]
+
+    assert len(calls) == result.native_stage_b == 3
+    assert len(set(calls)) == 3
+    assert sum(row.work_units for row in result.trials) == 3
+    assert len(open_rows) == 1
+    assert open_rows[0].candidate_id not in calls
+    assert result.stopping_reason == "joint_trial_limit"
+    assert all(by_id[candidate_id].joint_result_ref is not None for candidate_id in calls)
+
+
+def test_cheap_score_does_not_turn_an_unrun_hidden_winner_into_a_loser() -> None:
+    axes = (FiniteProgramAxis(metric_id="benefit", unit="points", direction="maximize"),)
+    expected_values = {
+        "candidate-0": 1.0,
+        "candidate-1": 2.0,
+        "candidate-2": 3.0,
+        "candidate-3": 100.0,
+    }
+    candidates = tuple(
+        FiniteProgramCandidate(
+            candidate_id=candidate_id,
+            mechanism_id=f"mechanism:{candidate_id}",
+            cheap_score=3.0 - index,
+            effort_limit=1,
+        )
+        for index, candidate_id in enumerate(expected_values)
+    )
+    budget = FiniteProgramBudget(joint_trials=3, work_units=3)
+    calls: list[str] = []
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        calls.append(candidate.candidate_id)
+        return FiniteProgramOutcome(
+            status="feasible",
+            joint_result_ref=_ref(60 + len(calls)),
+            model_values={"world": {"benefit": expected_values[candidate.candidate_id]}},
+            work_units=1,
+        )
+
+    run = run_finite_program_search(candidates, budget, "approximation_first", evaluate)
+    exact_trials = tuple(
+        _trial(candidate_id, 70 + index, {"world": {"benefit": value}})
+        for index, (candidate_id, value) in enumerate(expected_values.items())
+    )
+    exact_frontier, _ = _independent_oracle(axes, ("world",), exact_trials)
+    partial_frontier, partial_dominated = frontier_for_trials(axes, ("world",), run.trials)
+    hidden = next(row for row in run.trials if row.candidate_id == "candidate-3")
+
+    assert exact_frontier == {"candidate-3"}
+    assert calls == ["candidate-0", "candidate-1", "candidate-2"]
+    assert partial_frontier == ("candidate-2",)
+    assert "candidate-3" not in partial_dominated
+    assert hidden.status == "open"
+    assert hidden.reasons == ("joint_trial_limit",)
+    assert run.stopping_reason == "joint_trial_limit"
+
+
+def test_work_limit_has_distinct_reason_when_trial_count_is_not_full() -> None:
+    candidates = (
+        FiniteProgramCandidate(
+            candidate_id="too-expensive",
+            mechanism_id="mechanism-expensive",
+            cheap_score=1.0,
+            effort_limit=3,
+        ),
+        FiniteProgramCandidate(
+            candidate_id="fits",
+            mechanism_id="mechanism-fits",
+            cheap_score=0.0,
+            effort_limit=1,
+        ),
+    )
+    calls: list[str] = []
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        calls.append(candidate.candidate_id)
+        return FiniteProgramOutcome(
+            status="feasible",
+            joint_result_ref=_ref(50),
+            model_values={"world": {"value": 1.0}},
+            work_units=1,
+        )
+
+    result = run_finite_program_search(
+        candidates,
+        FiniteProgramBudget(joint_trials=3, work_units=1),
+        "approximation_first",
+        evaluate,
+    )
+    open_row = next(row for row in result.trials if row.status == "open")
+
+    assert calls == ["fits"]
+    assert open_row.candidate_id == "too-expensive"
+    assert open_row.reasons == ("reserved_work_limit",)
+    assert result.stopping_reason == "reserved_work_limit"
+
+
+def test_schedule_is_unchanged_by_input_permutation_at_the_same_budget() -> None:
+    candidates = (
+        FiniteProgramCandidate(
+            candidate_id="common-a",
+            mechanism_id="mechanism-a",
+            cheap_score=0.5,
+            effort_limit=1,
+            protected_exposures=("common",),
+        ),
+        FiniteProgramCandidate(
+            candidate_id="rare-b",
+            mechanism_id="mechanism-b",
+            cheap_score=0.5,
+            effort_limit=1,
+            protected_exposures=("rare",),
+        ),
+        FiniteProgramCandidate(
+            candidate_id="common-c",
+            mechanism_id="mechanism-c",
+            cheap_score=0.5,
+            effort_limit=1,
+            protected_exposures=("common",),
+        ),
+    )
+    budget = FiniteProgramBudget(joint_trials=2, work_units=2, protected_trials=1)
+
+    for strategy in ("approximation_first", "coverage_reserved"):
+        assert finite_program_schedule(candidates, budget, strategy) == finite_program_schedule(
+            candidates[::-1], budget, strategy
+        )

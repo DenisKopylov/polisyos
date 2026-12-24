@@ -283,6 +283,54 @@ def test_transport_does_not_fall_back_to_same_display_name_without_field_id() ->
     assert "X" not in report.source.resolved_variables
 
 
+def test_transport_accepts_only_explicit_pinned_compatible_unit_conversion() -> None:
+    source = _source_schema()
+    source_columns = tuple(
+        column.model_copy(update={"unit_id": "km"})
+        if column.field_id == _FIELD_IDS["Y"]
+        else column
+        for column in source.columns
+    )
+    bindings = list(_reweight_bindings())
+    bindings[1] = bindings[1].model_copy(update={"unit_id": "m", "unit_conversion_from": "km"})
+    report = SchemaResolver().resolve_transport(
+        _reweight_ast(),
+        source.model_copy(update={"columns": source_columns}),
+        _target_schema(),
+        variable_bindings=tuple(bindings),
+    )
+    assert report.is_feasible
+    conversion = report.source.unit_conversions["Y"]
+    assert conversion.raw_unit_id == "km"
+    assert conversion.canonical_unit_id == "m"
+    assert conversion.multiplier == "1000"
+    assert conversion.transform_ref == "fabric://units/fixed-multiplicative/v1"
+    assert report.target.unit_conversions == {}
+
+
+def test_transport_refuses_incompatible_explicit_unit_conversion() -> None:
+    source = _source_schema()
+    source_columns = tuple(
+        column.model_copy(update={"unit_id": "hour"})
+        if column.field_id == _FIELD_IDS["Y"]
+        else column
+        for column in source.columns
+    )
+    bindings = list(_reweight_bindings())
+    bindings[1] = bindings[1].model_copy(update={"unit_id": "m", "unit_conversion_from": "hour"})
+    report = SchemaResolver().resolve_transport(
+        _reweight_ast(),
+        source.model_copy(update={"columns": source_columns}),
+        _target_schema(),
+        variable_bindings=tuple(bindings),
+    )
+    assert not report.is_feasible
+    assert report.source.unit_conversions == {}
+    assert any(
+        "unit conversion is inadmissible" in issue for issue in report.source.type_mismatches
+    )
+
+
 def test_transport_rejects_unit_mismatch_even_when_field_id_matches() -> None:
     source = _source_schema()
     source_columns = tuple(

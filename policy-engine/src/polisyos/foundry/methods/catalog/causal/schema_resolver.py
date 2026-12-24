@@ -10,6 +10,20 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 SchemaRole = Literal["source", "experimental", "target"]
 
 
+class UnitConversionResolution(BaseModel):
+    """Pinned multiplicative conversion verified for one role-bound field."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    raw_unit_id: str = Field(min_length=1)
+    canonical_unit_id: str = Field(min_length=1)
+    multiplier: str = Field(pattern=r"^[0-9]+(?:\.[0-9]+)?$")
+    definition_basis_content_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    definition_content_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    transform_ref: Literal["fabric://units/fixed-multiplicative/v1"]
+    executor_version: Literal["polisyos.fabric.units.fixed-multiplicative.v1"]
+
+
 class SchemaResolutionReport(BaseModel):
     """Result of resolving estimand variables to one dataset schema."""
 
@@ -23,6 +37,9 @@ class SchemaResolutionReport(BaseModel):
 
     type_mismatches: list[str] = Field(default_factory=list)
     """Declared type, unit, role, or schema-axis incompatibilities."""
+
+    unit_conversions: dict[str, UnitConversionResolution] = Field(default_factory=dict)
+    """Verified conversions scoped to this report's dataset role."""
 
     support_warnings: list[str] = Field(default_factory=list)
     """Warnings about assumptions that still require substantive checks."""
@@ -73,6 +90,7 @@ class VariableBinding(BaseModel):
     variable: str = Field(min_length=1)
     semantic_id: str = Field(min_length=1)
     unit_id: str | None = Field(default=None, min_length=1)
+    unit_conversion_from: str | None = Field(default=None, min_length=1)
     time_role: str | None = Field(default=None, min_length=1)
     time_granularity: str | None = Field(default=None, min_length=1)
     geo_granularity: str | None = Field(default=None, min_length=1)
@@ -356,6 +374,7 @@ def _resolve_transport_side(
     errors: list[str] = []
     missing: set[str] = set()
     resolved: dict[str, str] = {}
+    unit_conversions: dict[str, UnitConversionResolution] = {}
     warnings: set[str] = set()
 
     allowed_schema_roles = source_domains if side == "source" else {"target"}
@@ -465,14 +484,13 @@ def _resolve_transport_side(
 
         column = matching_columns[0]
         resolved[variable] = column.name
-        _compare_declared_axis(
-            errors,
-            axis="unit_id",
-            role=schema.role,
-            variable=variable,
-            expected=binding.unit_id,
-            observed=column.unit_id,
+        unit_conversion, unit_issue = _resolve_declared_unit_conversion(
+            schema.role, variable, binding, column.unit_id
         )
+        if unit_issue is not None:
+            errors.append(unit_issue)
+        elif unit_conversion is not None:
+            unit_conversions[variable] = unit_conversion
         _compare_declared_axis(
             errors,
             axis="time_role",
@@ -526,6 +544,7 @@ def _resolve_transport_side(
         resolved_variables=resolved,
         missing_variables=sorted(missing),
         type_mismatches=errors,
+        unit_conversions=unit_conversions,
         support_warnings=sorted(warnings),
         is_feasible=not missing and not errors,
     )
@@ -615,6 +634,55 @@ def _canonical_ids(values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(sorted(values))
 
 
+def _resolve_declared_unit_conversion(
+    role: str,
+    variable: str,
+    binding: VariableBinding,
+    observed_unit_id: str | None,
+) -> tuple[UnitConversionResolution | None, str | None]:
+    """Recompute an explicitly declared, same-dimension fixed unit transform."""
+    if observed_unit_id is None or binding.unit_id is None:
+        return None, f"unit_id is not established for role '{role}' variable '{variable}'"
+    if observed_unit_id == binding.unit_id:
+        if binding.unit_conversion_from is not None:
+            return None, (
+                f"Unnecessary unit conversion declaration for role '{role}' variable '{variable}'"
+            )
+        return None, None
+    if binding.unit_conversion_from != observed_unit_id:
+        return (
+            None,
+            f"unit_id mismatch for role '{role}' variable '{variable}': expected "
+            f"'{binding.unit_id}', observed '{observed_unit_id}', with no matching explicit "
+            "conversion source",
+        )
+    from polisyos.fabric.connectors.types.fixed_units import (
+        FixedUnitFactorError,
+        resolve_fixed_unit_factor,
+    )
+
+    try:
+        factor = resolve_fixed_unit_factor(observed_unit_id, binding.unit_id)
+    except (FixedUnitFactorError, TypeError, ValueError) as exc:
+        return (
+            None,
+            f"unit conversion is inadmissible for role '{role}' variable '{variable}': "
+            f"{type(exc).__name__}",
+        )
+    return (
+        UnitConversionResolution(
+            raw_unit_id=factor.raw_unit,
+            canonical_unit_id=factor.canonical_unit,
+            multiplier=factor.multiplier,
+            definition_basis_content_sha256=factor.definition_basis_content_sha256,
+            definition_content_sha256=factor.definition_content_sha256,
+            transform_ref=factor.transform_ref,
+            executor_version=factor.executor_version,
+        ),
+        None,
+    )
+
+
 def _compare_declared_axis(
     errors: list[str],
     *,
@@ -684,5 +752,6 @@ __all__ = [
     "SchemaResolutionReport",
     "SchemaResolver",
     "TransportResolutionReport",
+    "UnitConversionResolution",
     "VariableBinding",
 ]

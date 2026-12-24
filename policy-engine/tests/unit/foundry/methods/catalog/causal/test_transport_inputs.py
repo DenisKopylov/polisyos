@@ -28,6 +28,7 @@ from polisyos.ir.analytics.evidence_bundle import (
     persist_causal_evidence_bundle,
 )
 from polisyos.ir.analytics.negative_certificate import BlockingType
+from polisyos.ir.kernel.units import UnitRef
 from tests.unit.foundry.methods.test_causal_engine_integration import make_dag
 
 if TYPE_CHECKING:
@@ -147,6 +148,74 @@ def test_real_transport_projects_each_population_and_reopens_scope(tmp_path: Pat
     assert reopened.method_config["schema_resolution"]["target"]["columns"] == {"Z": "workers"}
     assert {p.dataset_ref: p.n_obs for p in reopened.data_provenance} == {"source": 6, "target": 4}
     assert reopened.diagnostic_scores["schema_feasible"] == 1.0
+
+
+def test_transport_applies_source_and_target_unit_maps_before_real_estimator() -> None:
+    inputs = _observations()
+    source_fields = tuple(
+        field.model_copy(update={"unit": UnitRef(unit_id="km")}) if field.name == "size" else field
+        for field in inputs.source.data_schema.fields
+    )
+    target_fields = tuple(
+        field.model_copy(update={"unit": UnitRef(unit_id="m")})
+        if field.name == "workers"
+        else field
+        for field in inputs.target.data_schema.fields
+    )
+    source = inputs.source.model_copy(
+        update={
+            "data_schema": inputs.source.data_schema.model_copy(update={"fields": source_fields})
+        }
+    )
+    target = inputs.target.model_copy(
+        update={
+            "data_schema": inputs.target.data_schema.model_copy(update={"fields": target_fields})
+        }
+    )
+    bindings = tuple(
+        binding.model_copy(update={"unit_id": "m", "unit_conversion_from": "km"})
+        if binding.role == "experimental" and binding.variable == "Z"
+        else binding.model_copy(update={"unit_id": "m"})
+        if binding.role == "target" and binding.variable == "Z"
+        else binding
+        for binding in inputs.variable_bindings
+    )
+    converted = inputs.model_copy(
+        update={"source": source, "target": target, "variable_bindings": bindings}
+    )
+    engine = CausalEngine(registry=None)
+    identified = engine.identify("X", "Y", _GRAPH, z_interventions=_Z)
+    assert identified.estimand_ast is not None
+    report, state = prepare_transport_inputs(identified.estimand_ast, converted, "X", "Y")
+    assert state is not None and report.is_feasible
+    assert report.source is not None and report.target is not None
+    assert report.source.unit_conversions["Z"].multiplier == "1000"
+    assert report.target.unit_conversions == {}
+    assert state["X_source"].tolist() == [[1000], [1000], [2000], [2000], [3000], [3000]]
+    assert state["X_target"].tolist() == [[2], [2], [3], [3]]
+    from polisyos.foundry.methods.catalog.causal.kernel_methods import FitDensityRatio
+
+    shifted = FitDensityRatio.pure_step(
+        state,
+        {
+            "kernel_spec": {
+                "estimand_hash": report.source.projected_sha256,
+                "variable_roles": {
+                    "treatment": ("X",),
+                    "outcome": ("Y",),
+                    "covariates": ("Z",),
+                },
+                "template": "transport_cme",
+                "target_representation": "mean_embedding",
+                "output_kernel": {"name": "rbf"},
+            }
+        },
+    )["density_ratio_weights"]
+    assert len(shifted) == 6
+    assert np.isfinite(shifted).all()
+    assert report.source.schema_hash != report.target.schema_hash
+    assert "size" in report.source.columns.values()
+    assert "workers" in report.target.columns.values()
 
 
 @pytest.mark.parametrize(

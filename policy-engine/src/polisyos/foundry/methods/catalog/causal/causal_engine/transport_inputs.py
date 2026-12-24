@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.fabric import DataSchema, SchemaType
@@ -15,6 +16,7 @@ from polisyos.foundry.methods.catalog.causal.schema_resolver import (
     SchemaColumn,
     SchemaResolutionReport,
     SchemaResolver,
+    UnitConversionResolution,
     VariableBinding,
 )
 
@@ -91,6 +93,7 @@ class TableProjection(BaseModel):
     grain_columns: tuple[str, ...]
     time_column: str
     geography_column: str
+    unit_conversions: dict[str, UnitConversionResolution] = Field(default_factory=dict)
 
 
 class TransportInputReport(SchemaResolutionReport):
@@ -125,7 +128,9 @@ def _axes(table: TransportTable) -> tuple[str | None, str | None]:
 
 
 def _project(
-    table: TransportTable, mapping: dict[str, str]
+    table: TransportTable,
+    mapping: dict[str, str],
+    unit_conversions: dict[str, UnitConversionResolution],
 ) -> tuple[TableProjection, dict[str, np.ndarray]]:
     schema = table.data_schema
     if not table.rows or not mapping:
@@ -171,7 +176,26 @@ def _project(
             raise _ProjectionRefusal(f"Invalid numeric observation for {variable}")
         if any(float(value.item()) != row[name] for value, row in zip(column, rows, strict=True)):
             raise _ProjectionRefusal(f"Loss of numeric precision for {variable}")
+        conversion = unit_conversions.get(variable)
+        if conversion is not None:
+            try:
+                multiplier = float(Decimal(conversion.multiplier))
+            except (ValueError, OverflowError) as exc:
+                raise _ProjectionRefusal(f"Invalid fixed unit conversion for {variable}") from exc
+            column = column.astype(np.float64) * multiplier
+            if not np.isfinite(column).all():
+                raise _ProjectionRefusal(f"Non-finite converted observation for {variable}")
         values[variable] = column
+    projected_rows = [
+        {
+            "key": [row[k] for k in key_fields],
+            "grain": [row[k] for k in schema.grain_dims],
+            "time": row[schema.time_dimension],
+            "geography": row[schema.geo_dimension],
+            "values": {variable: values[variable][index].item() for variable in mapping},
+        }
+        for index, row in enumerate(rows)
+    ]
     witness = TableProjection(
         role=table.role,
         dataset_ref=table.dataset_ref,
@@ -180,19 +204,7 @@ def _project(
         schema_hash=schema.content_hash,
         rows_sha256=content_hash(to_canonical_bytes(rows, _WIRE), prefix=True),
         projected_sha256=content_hash(
-            to_canonical_bytes(
-                [
-                    {
-                        "key": [r[k] for k in key_fields],
-                        "grain": [r[k] for k in schema.grain_dims],
-                        "time": r[schema.time_dimension],
-                        "geography": r[schema.geo_dimension],
-                        "values": {v: r[n] for v, n in mapping.items()},
-                    }
-                    for r in rows
-                ],
-                _WIRE,
-            ),
+            to_canonical_bytes(projected_rows, _WIRE),
             prefix=True,
         ),
         row_count=len(rows),
@@ -202,6 +214,7 @@ def _project(
         grain_columns=schema.grain_dims or key_fields,
         time_column=schema.time_dimension,
         geography_column=schema.geo_dimension,
+        unit_conversions=unit_conversions,
     )
     return witness, values
 
@@ -212,7 +225,9 @@ def _project_side(
     if not resolution.is_feasible:
         return resolution, None, {}
     try:
-        projection, values = _project(table, resolution.resolved_variables)
+        projection, values = _project(
+            table, resolution.resolved_variables, resolution.unit_conversions
+        )
         return resolution, projection, values
     except _ProjectionRefusal as exc:
         reason = str(exc)

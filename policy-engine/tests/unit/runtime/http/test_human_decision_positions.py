@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
 from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionPositionProjection,
+    HumanDecisionPositionRecord,
 )
 from polisyos.runtime.http.services.human_decisions import _position_option_summary
 
@@ -324,6 +325,18 @@ def test_position_custody_is_idempotent_scoped_and_separate_from_action(tmp_path
     assert receipt.record.actor_role == request.required_role
     assert receipt.record.operational_authority is False
     assert "protected_action_permission" in receipt.record.authority_boundary.may_not_use_for
+    assert "publication_authority" in receipt.record.authority_boundary.may_not_use_for
+    for change in ("missing_prohibition", "expanded_purpose", "different_rule"):
+        payload = receipt.record.model_dump(mode="json")
+        boundary = payload["authority_boundary"]
+        if change == "missing_prohibition":
+            boundary["may_not_use_for"].remove("publication_authority")
+        elif change == "expanded_purpose":
+            boundary["authoritative_for"].append("publication_authority")
+        else:
+            boundary["rule_version_refs"] = ["other.rule.v1"]
+        with pytest.raises(ValidationError):
+            HumanDecisionPositionRecord.model_validate_json(json.dumps(payload))
     assert len(readback.positions) == 2
     assert [row.ordinal for row in readback.positions] == [1, 2]
     assert all(row.text_withheld for row in readback.positions)

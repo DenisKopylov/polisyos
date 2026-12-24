@@ -800,11 +800,14 @@ class HumanDecisionPositionRecord(Layer2ReadinessModel):
         boundary = self.authority_boundary
         if (
             boundary.source_authority != "human_governance"
-            or "participant_position" not in boundary.authoritative_for
+            or boundary.authoritative_for != ["participant_position"]
+            or boundary.posture != "governed"
+            or boundary.rule_version_refs != [self.rule_version_ref]
             or not {
                 "human_decision_act",
                 "protected_action_permission",
                 "monitoring_consent",
+                "publication_authority",
             }.issubset(boundary.may_not_use_for)
         ):
             raise ValueError("participant position cannot authorize an action or monitoring")

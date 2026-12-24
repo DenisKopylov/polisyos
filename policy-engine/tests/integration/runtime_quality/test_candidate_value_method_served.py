@@ -79,6 +79,7 @@ async def _prepare_source_candidate(
         )
         problem = original_problem(
             recording,
+            literal_constraint=True,
             raw_request=raw_request,
             outcome_variable="agents.income",
             problem_statement=raw_request,
@@ -969,6 +970,7 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
     from polisyos.runtime.quality import candidate_value_method as method_owner
     from polisyos.runtime.quality import generation_cycle as gc
     from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
     scope = ModelInputScope(
         population_ref="population:declared-candidate-panel",
@@ -1000,13 +1002,25 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
     observed = _install_served_execution_observers(monkeypatch)
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
+        service = app.state._control_service
+        raw_request = prepared.request_json.get("request")
+        model_id = prepared.request_json.get("llm_model")
+        assert isinstance(raw_request, str) and raw_request
+        assert isinstance(model_id, str) and model_id
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=model_id,
+            questions=(raw_request,),
+        )
+        prepared.request_json["llm_profile_ids"] = [profile_id]
         accepted = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": uuid.uuid4().hex},
             json=prepared.request_json,
         )
         assert accepted.status_code == 200, accepted.text
-        service = app.state._control_service
         job_id = accepted.json()["job_id"]
         assert (
             dispatch_one_control_job(

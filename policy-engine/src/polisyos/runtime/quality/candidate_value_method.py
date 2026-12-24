@@ -63,9 +63,10 @@ class CandidateValueMethodRecord(BaseModel):
     """Persisted candidate method result bound to its actual generic source chain."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    schema_version: Literal["policyos.runtime.candidate_value_method.v1"] = (
-        "policyos.runtime.candidate_value_method.v1"
-    )
+    schema_version: Literal[
+        "policyos.runtime.candidate_value_method.v1",
+        "policyos.runtime.candidate_value_method.v2",
+    ] = "policyos.runtime.candidate_value_method.v1"
     authority_purpose: Literal["candidate_source_rows_only"] = "candidate_source_rows_only"
     production_value_eligible: Literal[False] = False
     candidate_id: str = Field(min_length=1)
@@ -97,6 +98,10 @@ class CandidateValueMethodRecord(BaseModel):
     selected_method_fqn: str | None = None
     run_basis_ref: ArtifactRef | None = None
     value_ref: ArtifactRef | None = None
+    precondition_resolution_refs: tuple[ArtifactRef, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda refs: not refs,
+    )
     content_hash: str
 
     @model_validator(mode="after")
@@ -105,6 +110,23 @@ class CandidateValueMethodRecord(BaseModel):
             raise ValueError("candidate_value_method_selected_profile_missing")
         if self.source_request_ref.kind != _REQUEST_KIND:
             raise ValueError("candidate_value_method_source_request_kind_mismatch")
+        if (
+            (self.schema_version.endswith(".v1") and self.precondition_resolution_refs)
+            or (self.schema_version.endswith(".v2") and not self.precondition_resolution_refs)
+            or any(
+                ref.kind != "runtime.value_owner_method_precondition_resolution"
+                or ref.manifest_profile_sha256 is None
+                for ref in self.precondition_resolution_refs
+            )
+            or len(
+                {
+                    (ref.artifact_id, ref.manifest_profile_sha256)
+                    for ref in self.precondition_resolution_refs
+                }
+            )
+            != len(self.precondition_resolution_refs)
+        ):
+            raise ValueError("candidate_value_method_precondition_resolution_binding_invalid")
         if self.status == "completed":
             if self.run_basis_ref is None or self.value_ref is None or not self.selected_method_fqn:
                 raise ValueError("candidate_value_method_completed_refs_missing")
@@ -151,6 +173,8 @@ class CandidateValueMethodRecord(BaseModel):
             result["owner_method_run_basis"] = self.run_basis_ref
         if self.value_ref is not None:
             result["owner_method_value"] = self.value_ref
+        for index, ref in enumerate(self.precondition_resolution_refs):
+            result[f"method_precondition_resolution:{index}"] = ref
         return result
 
 
@@ -479,11 +503,18 @@ def produce_candidate_value_method(
         discovery_limitations = (*discovery_limitations, _CONTROLLED_BUILTINS_LIMITATION)
     basis = observation._candidate_method_run_basis_ref
     value = observation._candidate_method_value_ref
+    precondition_resolution_refs = tuple(
+        _selected_ref(ref) for ref in observation._candidate_method_precondition_resolution_refs
+    )
     completed = basis is not None and value is not None
     if port.generic_cycle_simulation_currentness_resolver() is not True:
         raise ValueError("candidate_value_method_source_changed_during_execution")
     payload = {
-        "schema_version": "policyos.runtime.candidate_value_method.v1",
+        "schema_version": (
+            "policyos.runtime.candidate_value_method.v2"
+            if precondition_resolution_refs
+            else "policyos.runtime.candidate_value_method.v1"
+        ),
         "authority_purpose": "candidate_source_rows_only",
         "production_value_eligible": False,
         "candidate_id": _candidate_id(candidate),
@@ -526,6 +557,10 @@ def produce_candidate_value_method(
         "run_basis_ref": _selected_ref(basis).model_dump(mode="json") if completed else None,
         "value_ref": _selected_ref(value).model_dump(mode="json") if completed else None,
     }
+    if precondition_resolution_refs:
+        payload["precondition_resolution_refs"] = tuple(
+            ref.model_dump(mode="json") for ref in precondition_resolution_refs
+        )
     if observation._candidate_method_local_refusal is not None:
         payload["candidate_local_refusal"] = observation._candidate_method_local_refusal
         if observation.method_selection_receipt is None:
@@ -540,8 +575,12 @@ def produce_candidate_value_method(
         ensure_ir_artifact_store(store),
         record.model_dump(mode="json"),
         kind=_RESULT_KIND,
-        schema_name="policyos.runtime.candidate_value_method.v1",
-        schema_version="1.0",
+        schema_name=(
+            "policyos.runtime.candidate_value_method.v2"
+            if record.schema_version.endswith(".v2")
+            else "policyos.runtime.candidate_value_method.v1"
+        ),
+        schema_version="2.0" if record.schema_version.endswith(".v2") else "1.0",
         canon_spec=CanonSpec(forbid_floats=False),
         inputs=[_value_input_ref(ref, role=role) for role, ref in record.input_refs().items()],
         return_selected_profile=True,
@@ -661,6 +700,22 @@ def project_candidate_value_method(
         ):
             raise ValueError("candidate_value_method_manifest_binding_mismatch")
         if record.status == "refused":
+            if record.precondition_resolution_refs:
+                from polisyos.runtime.quality.generation_cycle import (
+                    _value_artifact_ref,
+                    _value_verify_method_precondition_resolution,
+                )
+
+                for raw_resolution_ref in record.precondition_resolution_refs:
+                    resolution = _value_verify_method_precondition_resolution(
+                        store=ir_store,
+                        resolution_ref=_value_artifact_ref(raw_resolution_ref),
+                        expected_method_fqn=record.selected_method_fqn,
+                    )
+                    if resolution.outcome.status == "satisfied":
+                        raise ValueError(
+                            "candidate_value_method_refused_positive_precondition_resolution"
+                        )
             return RunCandidateValueMethodProjection(
                 status="refused",
                 record_ref=record_ref,

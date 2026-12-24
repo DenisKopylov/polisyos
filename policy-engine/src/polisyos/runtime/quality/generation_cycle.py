@@ -2911,6 +2911,7 @@ class ValuePortObservation(_StrictModel):
     _candidate_local_failure_issuer: object | None = PrivateAttr(default=None)
     _candidate_method_run_basis_ref: object | None = PrivateAttr(default=None)
     _candidate_method_value_ref: object | None = PrivateAttr(default=None)
+    _candidate_method_precondition_resolution_refs: tuple[object, ...] = PrivateAttr(default=())
     _candidate_method_scope_limitations: tuple[str, ...] = PrivateAttr(default=())
     _candidate_method_failure_kind: str | None = PrivateAttr(default=None)
     _candidate_method_local_refusal: str | None = PrivateAttr(default=None)
@@ -10164,7 +10165,10 @@ class FoundryValuePort:
             registry=registry,
             registry_report=registry_report,
         )
-        if selection.get("status") != "selected" or not selection.get("selected_method_fqn"):
+        selection_status = selection.get("status")
+        if selection_status not in {"selected", "selected_candidate"} or not selection.get(
+            "selected_method_fqn"
+        ):
             return _blocked_value_observation(
                 code=_first_text(selection.get("blockers")) or "value_method_selection_blocked",
                 reason=str(selection.get("reason") or "Foundry selector refused value method."),
@@ -10229,6 +10233,30 @@ class FoundryValuePort:
                 started=started,
                 candidate_id=candidate_id,
                 selected_method_fqn=selection_receipt.selected_method_fqn,
+                value_data_profile_content_hash=method_state.content_hash,
+                world_model_record_content_hash=str(_object_get(world_record, "content_hash")),
+            )
+        expected_selection_status = (
+            "selected" if selection_receipt.method_preconditions_ready else "selected_candidate"
+        )
+        if selection_status != expected_selection_status or (
+            selection_status == "selected_candidate"
+            and (
+                selection_receipt.schema_version != "policyos.foundry.method_selection_receipt.v4"
+                or not selection_receipt.selected_method_preconditions
+            )
+        ):
+            return _blocked_value_observation(
+                code="value_method_selection_authority_unresolved",
+                reason=(
+                    "A candidate-only selection receipt with unresolved method preconditions "
+                    "cannot execute without the exact CAS precondition bridge."
+                ),
+                mode=mode,
+                started=started,
+                candidate_id=candidate_id,
+                selected_method_fqn=selection_receipt.selected_method_fqn,
+                method_selection_receipt=selection_receipt,
                 value_data_profile_content_hash=method_state.content_hash,
                 world_model_record_content_hash=str(_object_get(world_record, "content_hash")),
             )
@@ -10371,6 +10399,26 @@ class FoundryValuePort:
                         canon_spec=IRCanonSpec(forbid_floats=False),
                         return_selected_profile=True,
                     )
+                except _ValueMethodPreconditionBlockedError as exc:
+                    observation = _blocked_value_owner_failure(
+                        failure=exc,
+                        fallback_code=exc.code,
+                        fallback_reason_prefix="Method precondition remains blocked: ",
+                        candidate=candidate,
+                        problem=problem,
+                        mode=mode,
+                        started=started,
+                        candidate_id=candidate_id,
+                        selected_method_fqn=selected_method_fqn,
+                        method_selection_receipt=selection_receipt,
+                        value_data_profile_content_hash=method_state.content_hash,
+                        world_model_record_content_hash=str(
+                            _object_get(world_record, "content_hash")
+                        ),
+                    )
+                    observation._candidate_method_failure_kind = "not_established"
+                    observation._candidate_method_precondition_resolution_refs = exc.resolution_refs
+                    return observation
                 except Exception as exc:
                     return _blocked_value_owner_failure(
                         failure=exc,
@@ -30355,6 +30403,168 @@ class ValueOwnerMethodRunBasisV2(_StrictModel):
         return self
 
 
+class _ValueMethodPreconditionEvidenceV1(_StrictModel):
+    """Full-sample positivity screen output over one persisted method input."""
+
+    schema_version: Literal["policyos.runtime.value_method_precondition_evidence.v1"] = (
+        "policyos.runtime.value_method_precondition_evidence.v1"
+    )
+    authority_scope: Literal["candidate_fixture_only"] = "candidate_fixture_only"
+    production_value_eligible: Literal[False] = False
+    pre_screen_scope: Literal["full_sample_logistic_screen_only"] = (
+        "full_sample_logistic_screen_only"
+    )
+    requirement_id: str = Field(min_length=1)
+    requirement_version: str = Field(min_length=5)
+    method_fqn: str = Field(min_length=1)
+    method_signature_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    checker_fqn: str = Field(min_length=1)
+    panel_input_ref: ValueArtifactBindingRefV1
+    runner_request_ref: ValueArtifactBindingRefV1
+    selection_receipt_ref: ValueArtifactBindingRefV1
+    panel_input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_parameters_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    checker_parameters_json: str = Field(min_length=2)
+    report: dict[str, Any]
+    report_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _verify_evidence(self) -> _ValueMethodPreconditionEvidenceV1:
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (
+                self.panel_input_ref,
+                self.runner_request_ref,
+                self.selection_receipt_ref,
+            )
+        ):
+            raise ValueError("value_method_precondition_evidence_selected_ref_missing")
+        _value_canonical_json_object(
+            self.checker_parameters_json,
+            "value_method_precondition_checker_parameters_invalid",
+        )
+        if self.report_sha256 != gy_content_hash(self.report):
+            raise ValueError("value_method_precondition_report_hash_mismatch")
+        payload = self.model_dump(mode="json", exclude={"content_hash"})
+        if self.content_hash != gy_content_hash(payload):
+            raise ValueError("value_method_precondition_evidence_content_hash_mismatch")
+        return self
+
+
+class _ValueMethodPreconditionReplayV1(_StrictModel):
+    """Persisted exact-checker replay facts, not independent support evidence."""
+
+    schema_version: Literal["policyos.runtime.value_method_precondition_replay.v1"] = (
+        "policyos.runtime.value_method_precondition_replay.v1"
+    )
+    authority_scope: Literal["candidate_fixture_only"] = "candidate_fixture_only"
+    production_value_eligible: Literal[False] = False
+    replay_fqn: Literal["polisyos.runtime.quality.positivity_checker_replay@1.0.0"] = (
+        "polisyos.runtime.quality.positivity_checker_replay@1.0.0"
+    )
+    replay_scope: Literal["same_declared_checker_output_integrity_only"] = (
+        "same_declared_checker_output_integrity_only"
+    )
+    evidence_ref: ValueArtifactBindingRefV1
+    panel_input_ref: ValueArtifactBindingRefV1
+    runner_request_ref: ValueArtifactBindingRefV1
+    selection_receipt_ref: ValueArtifactBindingRefV1
+    method_signature_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence_content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    panel_input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    replayed_report_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    replayed_status: Literal["satisfied", "violated", "unknown"]
+    replay_identity: str = Field(min_length=1)
+    content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _verify_replay_receipt(self) -> _ValueMethodPreconditionReplayV1:
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (
+                self.evidence_ref,
+                self.panel_input_ref,
+                self.runner_request_ref,
+                self.selection_receipt_ref,
+            )
+        ):
+            raise ValueError("value_method_precondition_replay_selected_ref_missing")
+        if self.replay_identity != self.replay_fqn:
+            raise ValueError("value_method_precondition_replay_identity_mismatch")
+        payload = self.model_dump(mode="json", exclude={"content_hash"})
+        if self.content_hash != gy_content_hash(payload):
+            raise ValueError("value_method_precondition_replay_content_hash_mismatch")
+        return self
+
+
+class _ValueMethodPreconditionResolutionV1(_StrictModel):
+    """Typed precondition status with exact method and CAS inputs."""
+
+    schema_version: Literal["policyos.runtime.value_method_precondition_resolution.v1"] = (
+        "policyos.runtime.value_method_precondition_resolution.v1"
+    )
+    authority_scope: Literal["candidate_fixture_only"] = "candidate_fixture_only"
+    production_value_eligible: Literal[False] = False
+    method_spec: core_contracts.MethodPreconditionSpec
+    outcome: core_contracts.MethodPreconditionOutcome
+    panel_input_ref: ValueArtifactBindingRefV1
+    runner_request_ref: ValueArtifactBindingRefV1
+    selection_receipt_ref: ValueArtifactBindingRefV1
+    pre_screen_scope: Literal["candidate_pre_screen_only"] = "candidate_pre_screen_only"
+    evidence_ref: ValueArtifactBindingRefV1 | None = None
+    replay_provenance_ref: ValueArtifactBindingRefV1 | None = None
+    reason_code: str | None = Field(default=None, min_length=1)
+    content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _verify_resolution(self) -> _ValueMethodPreconditionResolutionV1:
+        if any(
+            ref.manifest_profile_sha256 is None
+            for ref in (
+                self.panel_input_ref,
+                self.runner_request_ref,
+                self.selection_receipt_ref,
+            )
+        ):
+            raise ValueError("value_method_precondition_resolution_selected_ref_missing")
+        if (
+            self.outcome.requirement_id != self.method_spec.requirement_id
+            or self.outcome.requirement_version != self.method_spec.version
+            or self.outcome.method_fqn.rsplit("@", 1)[-1] != self.outcome.method_version
+        ):
+            raise ValueError("value_method_precondition_resolution_identity_mismatch")
+        if self.outcome.status == "unknown":
+            if self.reason_code is None:
+                raise ValueError("value_method_precondition_resolution_unknown_reason_missing")
+        else:
+            if (
+                self.reason_code is not None
+                or self.evidence_ref is None
+                or self.replay_provenance_ref is None
+                or self.outcome.evidence_ref is None
+                or self.outcome.verifier_provenance_ref is None
+                or CASArtifactRef.model_validate(self.evidence_ref.model_dump(mode="json"))
+                != self.outcome.evidence_ref
+                or CASArtifactRef.model_validate(self.replay_provenance_ref.model_dump(mode="json"))
+                != self.outcome.verifier_provenance_ref
+            ):
+                raise ValueError("value_method_precondition_resolution_evidence_mismatch")
+        payload = self.model_dump(mode="json", exclude={"content_hash"})
+        if self.content_hash != gy_content_hash(payload):
+            raise ValueError("value_method_precondition_resolution_content_hash_mismatch")
+        return self
+
+
+class _ValueMethodPreconditionBlockedError(ValueError):
+    """A candidate method precondition remains unknown or is not satisfied."""
+
+    def __init__(self, *, code: str, resolution_refs: Sequence[ValueArtifactBindingRefV1]) -> None:
+        self.code = code
+        self.resolution_refs = tuple(resolution_refs)
+        super().__init__(code)
+
+
 def _value_json_object(payload: str, error_code: str) -> dict[str, Any]:
     try:
         value = json.loads(payload)
@@ -30567,6 +30777,684 @@ def _value_manifest_has_exact_inputs(
             return False
         observed_edges[(artifact_id_text, role, profile_sha256)] += 1
     return observed_edges == expected_edges
+
+
+_VALUE_METHOD_PRECONDITION_EDGE_PREFIX = "method_precondition_resolution:"
+_VALUE_POSITIVITY_REPLAY_FQN = "polisyos.runtime.quality.positivity_checker_replay@1.0.0"
+
+
+def _value_method_precondition_ref(ref: ValueArtifactBindingRefV1) -> CASArtifactRef:
+    """Convert a value-run selected CAS view to the shared artifact contract."""
+    return CASArtifactRef.model_validate(ref.model_dump(mode="json"))
+
+
+def _value_method_precondition_spec_supported(
+    *, method_fqn: str, spec: core_contracts.MethodPreconditionSpec
+) -> bool:
+    """Return whether this bridge implements the exact AIPW/TMLE positivity contract."""
+    from polisyos.foundry.methods.causal import AIPWEstimator, TMLEEstimator
+
+    expected = core_contracts.MethodPreconditionSpec(
+        requirement_id="causal.positivity",
+        version="1.0.0",
+        input_ports=("X", "treatment"),
+        checker_fqn="causal.diagnostics.positivity_check@1.0.0",
+        evidence_kind="causal.positivity_diagnostic",
+        unknown_disposition="blocked",
+        violated_disposition="blocked",
+    )
+    return (
+        method_fqn
+        in {
+            AIPWEstimator.signature.fqn,
+            TMLEEstimator.signature.fqn,
+        }
+        and spec == expected
+    )
+
+
+def _value_method_precondition_checker_parameters(
+    *, method_fqn: str, method_parameters: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Bind positivity support to the selected method's executed trim policy."""
+    from polisyos.foundry.methods.causal import (
+        AIPWEstimator,
+        TMLEEstimator,
+        build_nuisance_config,
+    )
+
+    config = build_nuisance_config(dict(method_parameters))
+    thresholds = [float(config.propensity_clipping), float(config.propensity_trimming)]
+    if method_fqn == AIPWEstimator.signature.fqn:
+        thresholds.append(float(config.overlap_trim))
+    elif method_fqn != TMLEEstimator.signature.fqn:
+        raise ValueError("value_method_precondition_support_policy_unsupported")
+    threshold = max(thresholds)
+    if not math.isfinite(threshold) or not 0.0 <= threshold < 0.5:
+        raise ValueError("value_method_precondition_support_policy_invalid")
+    return {
+        "min_threshold": threshold,
+        "overlap_band": 0.1,
+        "propensity_max_iter": 100,
+    }
+
+
+def _value_method_precondition_status(report: Mapping[str, Any]) -> str:
+    """Classify positivity without upgrading unknown support to a pass."""
+    support = report.get("support_status")
+    passes = report.get("passes_positivity")
+    if support == "supported" and passes is True and report.get("n_trimmed") == 0:
+        return "satisfied"
+    if support in {"estimated_zero", "weak_positive"} or passes is False:
+        return "violated"
+    return "unknown"
+
+
+def _value_method_precondition_report_from_panel(
+    *, store: object, panel_ref: ValueArtifactBindingRefV1
+) -> dict[str, Any]:
+    """Load only the checker's declared X and treatment ports from selected CAS bytes."""
+    payload = _value_load_ref_payload(store, panel_ref)
+    if not isinstance(payload, Mapping):
+        raise ValueError("value_method_precondition_panel_input_invalid")
+    covariates = payload.get("X", payload.get("covariates"))
+    treatment = payload.get("treatment")
+    if covariates is None or treatment is None:
+        raise ValueError("value_method_precondition_input_port_missing")
+    return {"X": covariates, "treatment": treatment}
+
+
+def _value_method_precondition_context_payload(
+    *,
+    store: object,
+    panel_input_ref: ValueArtifactBindingRefV1,
+    runner_request_ref: ValueArtifactBindingRefV1,
+    selection_receipt_ref: ValueArtifactBindingRefV1,
+) -> tuple[ValueOwnerMethodRunnerRequestV1, MethodSelectionReceipt, dict[str, Any]]:
+    """Reopen and reconcile exact selected context for one precondition resolution."""
+    request = ValueOwnerMethodRunnerRequestV1.model_validate(
+        _value_load_ref_payload(store, runner_request_ref)
+    )
+    selection_payload = _value_load_ref_payload(store, selection_receipt_ref)
+    if (
+        request.panel_input_ref != panel_input_ref
+        or not isinstance(selection_payload, Mapping)
+        or set(selection_payload) != {"schema_version", "selection_receipt", "selection_inputs"}
+        or selection_payload.get("schema_version")
+        != "policyos.runtime.value_owner_method_selection_input.v1"
+        or not _value_manifest_has_exact_inputs(
+            store,
+            selection_receipt_ref,
+            ((request.profile_ref, "selected_owner_profile"),),
+        )
+        or not _value_manifest_has_exact_inputs(
+            store,
+            panel_input_ref,
+            (
+                (request.profile_ref, "selected_owner_profile"),
+                (request.assignment_ref, "owner_assignment"),
+                (request.intent_ref, "immutable_run_intent"),
+            ),
+        )
+        or not _value_manifest_has_exact_inputs(
+            store,
+            runner_request_ref,
+            (
+                (request.intent_ref, "immutable_run_intent"),
+                (request.profile_ref, "selected_owner_profile"),
+                (request.assignment_ref, "owner_assignment"),
+                (request.panel_input_ref, "exact_method_input_bytes"),
+                (selection_receipt_ref, "method_selection_receipt"),
+            ),
+        )
+    ):
+        raise ValueError("value_method_precondition_context_lineage_mismatch")
+    receipt = MethodSelectionReceipt.model_validate(selection_payload["selection_receipt"])
+    if (
+        receipt.schema_version != "policyos.foundry.method_selection_receipt.v4"
+        or receipt.selected_method_fqn != request.selected_method_fqn
+        or receipt.selected_method_signature_digest is None
+    ):
+        raise ValueError("value_method_precondition_selection_binding_mismatch")
+    checker_state = _value_method_precondition_report_from_panel(
+        store=store,
+        panel_ref=panel_input_ref,
+    )
+    return request, receipt, checker_state
+
+
+def _value_method_precondition_report_replay(
+    *,
+    checker_class: type,
+    checker_state: Mapping[str, Any],
+    checker_parameters: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Replay the declared checker through its pure diagnostic function."""
+    from polisyos.foundry.methods.causal import PositivityDiagnostic
+
+    if checker_class is not PositivityDiagnostic:
+        raise ValueError("value_method_precondition_checker_owner_mismatch")
+    pure_step = getattr(checker_class, "pure_step", None)
+    if not callable(pure_step):
+        raise ValueError("value_method_precondition_checker_unavailable")
+    output = pure_step(checker_state, checker_parameters)
+    report = output.get("result") if isinstance(output, Mapping) else None
+    if not isinstance(report, Mapping):
+        raise ValueError("value_method_precondition_report_missing")
+    return dict(report)
+
+
+def _value_verify_method_precondition_resolution(
+    *,
+    store: object,
+    resolution_ref: ValueArtifactBindingRefV1,
+    expected_method_fqn: str | None = None,
+    expected_spec: core_contracts.MethodPreconditionSpec | None = None,
+) -> _ValueMethodPreconditionResolutionV1:
+    """Replay a candidate positivity pre-screen over exact selected CAS bytes."""
+    resolution_ref = _value_artifact_ref(
+        resolution_ref,
+        expected_kind="runtime.value_owner_method_precondition_resolution",
+    )
+    resolution = _ValueMethodPreconditionResolutionV1.model_validate(
+        _value_load_ref_payload(store, resolution_ref)
+    )
+    if resolution.pre_screen_scope != "candidate_pre_screen_only":
+        raise ValueError("value_method_precondition_screen_scope_mismatch")
+    expected_inputs: list[tuple[ValueArtifactBindingRefV1, str]] = [
+        (resolution.panel_input_ref, "exact_precondition_input_bytes"),
+        (resolution.runner_request_ref, "selected_method_runner_request"),
+        (resolution.selection_receipt_ref, "method_selection_receipt"),
+    ]
+    if resolution.evidence_ref is not None:
+        expected_inputs.append((resolution.evidence_ref, "precondition_diagnostic_evidence"))
+    if resolution.replay_provenance_ref is not None:
+        expected_inputs.append(
+            (resolution.replay_provenance_ref, "exact_checker_replay_provenance")
+        )
+    if not _value_manifest_has_exact_inputs(store, resolution_ref, expected_inputs):
+        raise ValueError("value_method_precondition_resolution_lineage_mismatch")
+
+    request, selection_receipt, checker_state = _value_method_precondition_context_payload(
+        store=store,
+        panel_input_ref=resolution.panel_input_ref,
+        runner_request_ref=resolution.runner_request_ref,
+        selection_receipt_ref=resolution.selection_receipt_ref,
+    )
+    outcome = resolution.outcome
+    spec = resolution.method_spec
+    specs = tuple(selection_receipt.selected_method_preconditions)
+    if (
+        request.selected_method_fqn != outcome.method_fqn
+        or selection_receipt.selected_method_fqn != outcome.method_fqn
+        or selection_receipt.selected_method_signature_digest != outcome.method_signature_digest
+        or outcome.method_version != outcome.method_fqn.rsplit("@", 1)[-1]
+        or spec not in specs
+        or (expected_method_fqn is not None and outcome.method_fqn != expected_method_fqn)
+        or (expected_spec is not None and spec != expected_spec)
+    ):
+        raise ValueError("value_method_precondition_method_binding_mismatch")
+
+    if resolution.evidence_ref is None:
+        if (
+            outcome.status != "unknown"
+            or resolution.replay_provenance_ref is not None
+            or resolution.reason_code != outcome.reason_code
+        ):
+            raise ValueError("value_method_precondition_evidence_absent")
+        return resolution
+
+    evidence = _ValueMethodPreconditionEvidenceV1.model_validate(
+        _value_load_ref_payload(store, resolution.evidence_ref)
+    )
+    if (
+        not _value_method_precondition_spec_supported(method_fqn=outcome.method_fqn, spec=spec)
+        or resolution.evidence_ref.kind != spec.evidence_kind
+        or evidence.requirement_id != spec.requirement_id
+        or evidence.requirement_version != spec.version
+        or evidence.method_fqn != outcome.method_fqn
+        or evidence.method_signature_digest != outcome.method_signature_digest
+        or evidence.checker_fqn != spec.checker_fqn
+        or evidence.panel_input_ref != resolution.panel_input_ref
+        or evidence.runner_request_ref != resolution.runner_request_ref
+        or evidence.selection_receipt_ref != resolution.selection_receipt_ref
+        or not _value_manifest_has_exact_inputs(
+            store,
+            resolution.evidence_ref,
+            (
+                (resolution.panel_input_ref, "exact_precondition_input_bytes"),
+                (resolution.runner_request_ref, "selected_method_runner_request"),
+                (resolution.selection_receipt_ref, "method_selection_receipt"),
+            ),
+        )
+    ):
+        raise ValueError("value_method_precondition_evidence_binding_mismatch")
+
+    method_parameters = _value_canonical_json_object(
+        request.method_parameters_json,
+        "value_method_precondition_method_parameters_invalid",
+    )
+    expected_parameters = _value_method_precondition_checker_parameters(
+        method_fqn=outcome.method_fqn,
+        method_parameters=method_parameters,
+    )
+    expected_parameters_json = json.dumps(
+        expected_parameters,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    panel_bytes = store.get_bytes(resolution.panel_input_ref.model_dump(mode="python"))
+    panel_sha256 = "sha256:" + hashlib.sha256(panel_bytes).hexdigest()
+    if (
+        evidence.checker_parameters_json != expected_parameters_json
+        or evidence.method_parameters_sha256 != gy_content_hash(method_parameters)
+        or evidence.panel_input_sha256 != panel_sha256
+        or panel_sha256 != request.runner_input_sha256
+        or evidence.report_sha256 != gy_content_hash(evidence.report)
+    ):
+        raise ValueError("value_method_precondition_support_policy_mismatch")
+
+    from polisyos.foundry.methods.causal import PositivityDiagnostic
+
+    replayed_report = _value_method_precondition_report_replay(
+        checker_class=PositivityDiagnostic,
+        checker_state=checker_state,
+        checker_parameters=expected_parameters,
+    )
+    replayed_sha256 = gy_content_hash(replayed_report)
+    if replayed_sha256 != evidence.report_sha256 or replayed_report != evidence.report:
+        raise ValueError("value_method_precondition_exact_checker_replay_mismatch")
+    replayed_status = _value_method_precondition_status(replayed_report)
+    evidence_ref = resolution.evidence_ref
+    replay_ref = resolution.replay_provenance_ref
+    if replay_ref is None:
+        raise ValueError("value_method_precondition_replay_provenance_missing")
+    replay = _ValueMethodPreconditionReplayV1.model_validate(
+        _value_load_ref_payload(store, replay_ref)
+    )
+    if not _value_manifest_has_exact_inputs(
+        store,
+        replay_ref,
+        (
+            (evidence_ref, "precondition_diagnostic_evidence"),
+            (resolution.panel_input_ref, "exact_precondition_input_bytes"),
+            (resolution.runner_request_ref, "selected_method_runner_request"),
+            (resolution.selection_receipt_ref, "method_selection_receipt"),
+        ),
+    ):
+        raise ValueError("value_method_precondition_replay_lineage_mismatch")
+    if replay_ref.kind != "runtime.value_method_precondition_replay":
+        raise ValueError("value_method_precondition_replay_kind_mismatch")
+    if replay.replay_scope != "same_declared_checker_output_integrity_only":
+        raise ValueError("value_method_precondition_replay_scope_mismatch")
+    if replay.evidence_ref != evidence_ref:
+        raise ValueError("value_method_precondition_replay_evidence_reference_mismatch")
+    if replay.panel_input_ref != resolution.panel_input_ref:
+        raise ValueError("value_method_precondition_replay_panel_reference_mismatch")
+    if replay.runner_request_ref != resolution.runner_request_ref:
+        raise ValueError("value_method_precondition_replay_request_reference_mismatch")
+    if replay.selection_receipt_ref != resolution.selection_receipt_ref:
+        raise ValueError("value_method_precondition_replay_selection_reference_mismatch")
+    if (
+        replay.method_signature_digest != outcome.method_signature_digest
+        or replay.evidence_content_hash != evidence.content_hash
+        or replay.panel_input_sha256 != panel_sha256
+        or replay.replayed_report_sha256 != replayed_sha256
+        or replay.replayed_status != replayed_status
+    ):
+        raise ValueError("value_method_precondition_replay_result_mismatch")
+    if outcome.status != replayed_status:
+        raise ValueError("value_method_precondition_outcome_status_mismatch")
+    if outcome.status == "unknown":
+        if resolution.reason_code != outcome.reason_code:
+            raise ValueError("value_method_precondition_unknown_reason_mismatch")
+    elif (
+        outcome.evidence_content_hash != evidence.content_hash
+        or outcome.evidence_kind != spec.evidence_kind
+        or outcome.evidence_producer_fqn != spec.checker_fqn
+        or outcome.evidence_producer_version != spec.checker_fqn.rsplit("@", 1)[-1]
+        or outcome.verifier_fqn != _VALUE_POSITIVITY_REPLAY_FQN
+        or outcome.verifier_version != "1.0.0"
+        or outcome.verifier_identity != _VALUE_POSITIVITY_REPLAY_FQN
+    ):
+        raise ValueError("value_method_precondition_outcome_replay_provenance_mismatch")
+    return resolution
+
+
+def _value_persist_method_precondition_resolution(
+    *,
+    store: object,
+    spec: core_contracts.MethodPreconditionSpec,
+    method_fqn: str,
+    method_signature_digest: str,
+    panel_input_ref: ValueArtifactBindingRefV1,
+    runner_request_ref: ValueArtifactBindingRefV1,
+    selection_receipt_ref: ValueArtifactBindingRefV1,
+    status: Literal["satisfied", "unknown", "violated"],
+    evidence_ref: ValueArtifactBindingRefV1 | None = None,
+    replay_ref: ValueArtifactBindingRefV1 | None = None,
+    reason_code: str | None = None,
+) -> ValueArtifactBindingRefV1:
+    """Persist one exact positive or negative precondition resolution."""
+    from polisyos.ir import CanonSpec as IRCanonSpec
+    from polisyos.ir import put_json_artifact
+
+    method_version = method_fqn.rsplit("@", 1)[-1]
+    outcome_kwargs: dict[str, Any] = {
+        "requirement_id": spec.requirement_id,
+        "requirement_version": spec.version,
+        "method_fqn": method_fqn,
+        "method_version": method_version,
+        "method_signature_digest": method_signature_digest,
+        "status": status,
+        "reason_code": reason_code if status == "unknown" else None,
+    }
+    if status != "unknown":
+        if evidence_ref is None or replay_ref is None:
+            raise ValueError("value_method_precondition_resolved_refs_missing")
+        evidence = _ValueMethodPreconditionEvidenceV1.model_validate(
+            _value_load_ref_payload(store, evidence_ref)
+        )
+        # The shared outcome schema requires verifier provenance. This FQN and
+        # CAS artifact attest only that the stored screen output replays exactly;
+        # they do not independently establish population positivity.
+        outcome_kwargs.update(
+            {
+                "evidence_ref": _value_method_precondition_ref(evidence_ref),
+                "evidence_content_hash": evidence.content_hash,
+                "evidence_kind": spec.evidence_kind,
+                "evidence_producer_fqn": spec.checker_fqn,
+                "evidence_producer_version": spec.checker_fqn.rsplit("@", 1)[-1],
+                "verifier_fqn": _VALUE_POSITIVITY_REPLAY_FQN,
+                "verifier_version": "1.0.0",
+                "verifier_provenance_ref": _value_method_precondition_ref(replay_ref),
+                "verifier_identity": _VALUE_POSITIVITY_REPLAY_FQN,
+            }
+        )
+    outcome = core_contracts.MethodPreconditionOutcome.model_validate(outcome_kwargs)
+    payload = {
+        "schema_version": "policyos.runtime.value_method_precondition_resolution.v1",
+        "authority_scope": "candidate_fixture_only",
+        "production_value_eligible": False,
+        "method_spec": spec.model_dump(mode="json"),
+        "outcome": outcome.model_dump(mode="json"),
+        "panel_input_ref": panel_input_ref.model_dump(mode="json"),
+        "runner_request_ref": runner_request_ref.model_dump(mode="json"),
+        "selection_receipt_ref": selection_receipt_ref.model_dump(mode="json"),
+        "pre_screen_scope": "candidate_pre_screen_only",
+        "evidence_ref": evidence_ref.model_dump(mode="json") if evidence_ref else None,
+        "replay_provenance_ref": replay_ref.model_dump(mode="json") if replay_ref else None,
+        "reason_code": reason_code if status == "unknown" else None,
+    }
+    resolution = _ValueMethodPreconditionResolutionV1.model_validate(
+        {**payload, "content_hash": gy_content_hash(payload)}
+    )
+    inputs: list[object] = [
+        _value_input_ref(panel_input_ref, role="exact_precondition_input_bytes"),
+        _value_input_ref(runner_request_ref, role="selected_method_runner_request"),
+        _value_input_ref(selection_receipt_ref, role="method_selection_receipt"),
+    ]
+    if evidence_ref is not None:
+        inputs.append(_value_input_ref(evidence_ref, role="precondition_diagnostic_evidence"))
+    if replay_ref is not None:
+        inputs.append(_value_input_ref(replay_ref, role="exact_checker_replay_provenance"))
+    resolution_ref_raw = put_json_artifact(
+        store,
+        resolution.model_dump(mode="json"),
+        kind="runtime.value_owner_method_precondition_resolution",
+        schema_name="runtime.value_owner_method_precondition_resolution.v1",
+        schema_version="1.0",
+        inputs=inputs,
+        canon_spec=IRCanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    return _value_artifact_ref(
+        resolution_ref_raw,
+        expected_kind="runtime.value_owner_method_precondition_resolution",
+    )
+
+
+def _value_produce_method_precondition_resolutions(
+    *,
+    store: object,
+    selection_receipt: MethodSelectionReceipt,
+    selection_receipt_ref: ValueArtifactBindingRefV1,
+    runner_request_ref: ValueArtifactBindingRefV1,
+    panel_input_ref: ValueArtifactBindingRefV1,
+    selected_method_class: type,
+    registry: MethodRegistry,
+    method_parameters: Mapping[str, Any],
+    seed: int,
+) -> tuple[ValueArtifactBindingRefV1, ...]:
+    """Run and replay declared candidate pre-screens on exact selected CAS bytes.
+
+    A passing diagnostic is only a pre-screen. The selected estimator's own
+    report remains load-bearing and must independently return a successful,
+    finite result at the fresh consumer.
+    """
+    from polisyos.foundry.methods.backends import NumpyRunner
+    from polisyos.foundry.methods.causal import PositivityDiagnostic
+    from polisyos.ir import CanonSpec as IRCanonSpec
+    from polisyos.ir import put_json_artifact
+
+    signature = getattr(selected_method_class, "signature", None)
+    method_fqn = getattr(signature, "fqn", None)
+    signature_digest = getattr(signature, "abi_digest", None)
+    if (
+        not isinstance(method_fqn, str)
+        or not callable(signature_digest)
+        or method_fqn != selection_receipt.selected_method_fqn
+    ):
+        raise ValueError("value_method_precondition_selected_signature_unavailable")
+    digest = signature_digest()
+    specs = tuple(getattr(signature, "preconditions", ()))
+    if not specs:
+        if (
+            selection_receipt.selected_method_preconditions
+            or selection_receipt.selected_precondition_outcomes
+        ):
+            raise ValueError("value_method_precondition_selection_contract_mismatch")
+        return ()
+    expected_specs = tuple(sorted(specs, key=lambda row: (row.requirement_id, row.version)))
+    if (
+        selection_receipt.schema_version != "policyos.foundry.method_selection_receipt.v4"
+        or selection_receipt.selected_method_signature_digest != digest
+        or selection_receipt.selected_method_preconditions != expected_specs
+        or len(selection_receipt.selected_precondition_outcomes) != len(expected_specs)
+        or any(
+            outcome.status != "unknown"
+            or outcome.method_fqn != method_fqn
+            or outcome.method_signature_digest != digest
+            for outcome in selection_receipt.selected_precondition_outcomes
+        )
+    ):
+        raise ValueError("value_method_precondition_selection_contract_mismatch")
+
+    request, reopened_receipt, checker_state = _value_method_precondition_context_payload(
+        store=store,
+        panel_input_ref=panel_input_ref,
+        runner_request_ref=runner_request_ref,
+        selection_receipt_ref=selection_receipt_ref,
+    )
+    if reopened_receipt != selection_receipt or request.selected_method_fqn != method_fqn:
+        raise ValueError("value_method_precondition_fresh_selection_mismatch")
+    panel_bytes = store.get_bytes(panel_input_ref.model_dump(mode="python"))
+    panel_sha256 = "sha256:" + hashlib.sha256(panel_bytes).hexdigest()
+    if panel_sha256 != request.runner_input_sha256:
+        raise ValueError("value_method_precondition_input_bytes_mismatch")
+    method_parameters_payload = _value_canonical_json_object(
+        request.method_parameters_json,
+        "value_method_precondition_method_parameters_invalid",
+    )
+    if dict(method_parameters_payload) != dict(method_parameters):
+        raise ValueError("value_method_precondition_method_parameters_mismatch")
+
+    resolution_refs: list[ValueArtifactBindingRefV1] = []
+    statuses: list[str] = []
+    for spec in expected_specs:
+        evidence_ref = None
+        replay_ref = None
+        reason_code = None
+        status: Literal["satisfied", "unknown", "violated"] = "unknown"
+        if not _value_method_precondition_spec_supported(method_fqn=method_fqn, spec=spec):
+            reason_code = "precondition_checker_not_supported"
+        else:
+            try:
+                checker_class = registry.get(spec.checker_fqn)
+                checker_signature = getattr(checker_class, "signature", None)
+                if (
+                    checker_class is not PositivityDiagnostic
+                    or getattr(checker_signature, "fqn", None) != spec.checker_fqn
+                ):
+                    raise ValueError("value_method_precondition_checker_owner_mismatch")
+                checker_parameters = _value_method_precondition_checker_parameters(
+                    method_fqn=method_fqn,
+                    method_parameters=method_parameters_payload,
+                )
+                checker_parameters_json = json.dumps(
+                    checker_parameters,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
+                result = NumpyRunner().execute(
+                    method_class=checker_class,
+                    signature=checker_signature,
+                    state=checker_state,
+                    params=checker_parameters,
+                    seed=seed,
+                )
+                raw_report = (
+                    result.output.get("result") if isinstance(result.output, Mapping) else None
+                )
+                if not isinstance(raw_report, Mapping):
+                    raise ValueError("value_method_precondition_report_missing")
+                report = dict(raw_report)
+                evidence_payload = {
+                    "schema_version": "policyos.runtime.value_method_precondition_evidence.v1",
+                    "authority_scope": "candidate_fixture_only",
+                    "production_value_eligible": False,
+                    "pre_screen_scope": "full_sample_logistic_screen_only",
+                    "requirement_id": spec.requirement_id,
+                    "requirement_version": spec.version,
+                    "method_fqn": method_fqn,
+                    "method_signature_digest": digest,
+                    "checker_fqn": spec.checker_fqn,
+                    "panel_input_ref": panel_input_ref.model_dump(mode="json"),
+                    "runner_request_ref": runner_request_ref.model_dump(mode="json"),
+                    "selection_receipt_ref": selection_receipt_ref.model_dump(mode="json"),
+                    "panel_input_sha256": panel_sha256,
+                    "method_parameters_sha256": gy_content_hash(method_parameters_payload),
+                    "checker_parameters_json": checker_parameters_json,
+                    "report": report,
+                    "report_sha256": gy_content_hash(report),
+                }
+                evidence = _ValueMethodPreconditionEvidenceV1.model_validate(
+                    {
+                        **evidence_payload,
+                        "content_hash": gy_content_hash(evidence_payload),
+                    }
+                )
+                evidence_ref_raw = put_json_artifact(
+                    store,
+                    evidence.model_dump(mode="json"),
+                    kind=spec.evidence_kind,
+                    schema_name="runtime.value_method_precondition_evidence.v1",
+                    schema_version="1.0",
+                    inputs=[
+                        _value_input_ref(panel_input_ref, role="exact_precondition_input_bytes"),
+                        _value_input_ref(runner_request_ref, role="selected_method_runner_request"),
+                        _value_input_ref(selection_receipt_ref, role="method_selection_receipt"),
+                    ],
+                    canon_spec=IRCanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
+                evidence_ref = _value_artifact_ref(evidence_ref_raw)
+                replayed_report = _value_method_precondition_report_replay(
+                    checker_class=checker_class,
+                    checker_state=checker_state,
+                    checker_parameters=checker_parameters,
+                )
+                replayed_sha256 = gy_content_hash(replayed_report)
+                if replayed_sha256 != evidence.report_sha256 or replayed_report != report:
+                    raise ValueError("value_method_precondition_exact_checker_replay_mismatch")
+                status = _value_method_precondition_status(replayed_report)  # type: ignore[assignment]
+                replay_payload = {
+                    "schema_version": "policyos.runtime.value_method_precondition_replay.v1",
+                    "authority_scope": "candidate_fixture_only",
+                    "production_value_eligible": False,
+                    "replay_fqn": _VALUE_POSITIVITY_REPLAY_FQN,
+                    "replay_scope": "same_declared_checker_output_integrity_only",
+                    "evidence_ref": evidence_ref.model_dump(mode="json"),
+                    "panel_input_ref": panel_input_ref.model_dump(mode="json"),
+                    "runner_request_ref": runner_request_ref.model_dump(mode="json"),
+                    "selection_receipt_ref": selection_receipt_ref.model_dump(mode="json"),
+                    "method_signature_digest": digest,
+                    "evidence_content_hash": evidence.content_hash,
+                    "panel_input_sha256": panel_sha256,
+                    "replayed_report_sha256": replayed_sha256,
+                    "replayed_status": status,
+                    "replay_identity": _VALUE_POSITIVITY_REPLAY_FQN,
+                }
+                replay = _ValueMethodPreconditionReplayV1.model_validate(
+                    {
+                        **replay_payload,
+                        "content_hash": gy_content_hash(replay_payload),
+                    }
+                )
+                replay_ref_raw = put_json_artifact(
+                    store,
+                    replay.model_dump(mode="json"),
+                    kind="runtime.value_method_precondition_replay",
+                    schema_name="runtime.value_method_precondition_replay.v1",
+                    schema_version="1.0",
+                    inputs=[
+                        _value_input_ref(evidence_ref, role="precondition_diagnostic_evidence"),
+                        _value_input_ref(panel_input_ref, role="exact_precondition_input_bytes"),
+                        _value_input_ref(runner_request_ref, role="selected_method_runner_request"),
+                        _value_input_ref(selection_receipt_ref, role="method_selection_receipt"),
+                    ],
+                    canon_spec=IRCanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
+                replay_ref = _value_artifact_ref(replay_ref_raw)
+                reason_code = None if status != "unknown" else "positivity_support_not_established"
+            except (KeyError, RuntimeError, TypeError, ValueError, OverflowError):
+                status = "unknown"
+                reason_code = "positivity_diagnostic_unavailable"
+                evidence_ref = None
+                replay_ref = None
+
+        resolution_ref = _value_persist_method_precondition_resolution(
+            store=store,
+            spec=spec,
+            method_fqn=method_fqn,
+            method_signature_digest=digest,
+            panel_input_ref=panel_input_ref,
+            runner_request_ref=runner_request_ref,
+            selection_receipt_ref=selection_receipt_ref,
+            status=status,
+            evidence_ref=evidence_ref,
+            replay_ref=replay_ref,
+            reason_code=reason_code,
+        )
+        resolution_refs.append(resolution_ref)
+        resolution = _value_verify_method_precondition_resolution(
+            store=store,
+            resolution_ref=resolution_ref,
+            expected_method_fqn=method_fqn,
+            expected_spec=spec,
+        )
+        statuses.append(resolution.outcome.status)
+    if any(status != "satisfied" for status in statuses):
+        raise _ValueMethodPreconditionBlockedError(
+            code="value_method_precondition_not_satisfied",
+            resolution_refs=resolution_refs,
+        )
+    return tuple(resolution_refs)
 
 
 class _CandidateLocalMethodEstimandMismatchError(ValueError):
@@ -31493,6 +32381,17 @@ def _produce_value_owner_method_run_basis(
     signature = getattr(method_class, "signature", None)
     if getattr(signature, "fqn", None) != selected_method_fqn:
         raise ValueError("value_owner_method_registry_selection_mismatch")
+    precondition_resolution_refs = _value_produce_method_precondition_resolutions(
+        store=ir_store,
+        selection_receipt=selection_receipt,
+        selection_receipt_ref=selection_ref,
+        runner_request_ref=request_ref,
+        panel_input_ref=panel_ref,
+        selected_method_class=method_class,
+        registry=registry,
+        method_parameters=json.loads(parameters_json),
+        seed=intent.seed,
+    )
     result = NumpyRunner().execute(
         method_class=method_class,
         signature=signature,
@@ -31646,6 +32545,22 @@ def _produce_value_owner_method_run_basis(
     basis = ValueOwnerMethodRunBasisV2.model_validate(
         {**basis_payload, "content_hash": gy_content_hash(basis_payload)}
     )
+    precondition_input_refs: list[object] = []
+    for resolution_ref in precondition_resolution_refs:
+        resolution = _ValueMethodPreconditionResolutionV1.model_validate(
+            _value_load_ref_payload(ir_store, resolution_ref)
+        )
+        precondition_input_refs.append(
+            _value_input_ref(
+                resolution_ref,
+                role=(
+                    _VALUE_METHOD_PRECONDITION_EDGE_PREFIX
+                    + resolution.method_spec.requirement_id
+                    + "@"
+                    + resolution.method_spec.version
+                ),
+            )
+        )
     basis_ref_raw = put_json_artifact(
         ir_store,
         basis.model_dump(mode="json"),
@@ -31660,6 +32575,7 @@ def _produce_value_owner_method_run_basis(
             _value_input_ref(request_ref, role="selected_method_runner_request"),
             _value_input_ref(report_ref, role="native_method_report"),
             _value_input_ref(execution_receipt_ref, role="method_execution_receipt"),
+            *precondition_input_refs,
         ],
         canon_spec=IRCanonSpec(forbid_floats=True),
         return_selected_profile=True,
@@ -31784,6 +32700,46 @@ def _value_outer_set_from_owner_method_run_basis(
             else None
         ),
     )
+    basis_manifest = get_by_profile(basis_ref.artifact_id, basis_ref.manifest_profile_sha256)
+    resolution_edges = tuple(
+        edge
+        for edge in basis_manifest.inputs
+        if isinstance(getattr(edge, "role", None), str)
+        and edge.role.startswith(_VALUE_METHOD_PRECONDITION_EDGE_PREFIX)
+    )
+    expected_precondition_roles = tuple(
+        _VALUE_METHOD_PRECONDITION_EDGE_PREFIX + spec.requirement_id + "@" + spec.version
+        for spec in fresh_selection.selected_method_preconditions
+    )
+    observed_precondition_roles = tuple(edge.role for edge in resolution_edges)
+    if len(observed_precondition_roles) != len(set(observed_precondition_roles)) or set(
+        observed_precondition_roles
+    ) != set(expected_precondition_roles):
+        raise ValueError("value_owner_method_precondition_resolution_coverage_mismatch")
+    precondition_resolution_inputs: list[tuple[ValueArtifactBindingRefV1, str]] = []
+    for edge in resolution_edges:
+        if getattr(edge, "manifest_profile_sha256", None) is None:
+            raise ValueError("value_owner_method_precondition_resolution_unselected")
+        resolution_ref = ValueArtifactBindingRefV1(
+            artifact_id=str(edge.artifact_id),
+            kind="runtime.value_owner_method_precondition_resolution",
+            manifest_profile_sha256=edge.manifest_profile_sha256,
+        )
+        matching_spec = next(
+            spec
+            for spec in fresh_selection.selected_method_preconditions
+            if edge.role
+            == _VALUE_METHOD_PRECONDITION_EDGE_PREFIX + spec.requirement_id + "@" + spec.version
+        )
+        resolution = _value_verify_method_precondition_resolution(
+            store=ir_store,
+            resolution_ref=resolution_ref,
+            expected_method_fqn=fresh_selection.selected_method_fqn,
+            expected_spec=matching_spec,
+        )
+        if resolution.outcome.status != "satisfied":
+            raise ValueError("value_owner_method_precondition_not_satisfied")
+        precondition_resolution_inputs.append((resolution_ref, edge.role))
     if (
         not _value_manifest_has_exact_inputs(
             ir_store,
@@ -31796,6 +32752,7 @@ def _value_outer_set_from_owner_method_run_basis(
                 (basis.runner_request_ref, "selected_method_runner_request"),
                 (basis.report_ref, "native_method_report"),
                 (basis.execution_receipt_ref, "method_execution_receipt"),
+                *precondition_resolution_inputs,
             ),
         )
         or intent.profile_ref != basis.profile_ref
@@ -31883,6 +32840,9 @@ def _value_outer_set_from_owner_method_run_basis(
         ir_store,
         CausalEffectReportRef.model_validate(basis.report_ref.model_dump(mode="python")),
     )
+    # The full-sample logistic result above is only a pre-screen. Admission to
+    # this candidate projection still requires the selected estimator's own
+    # successful report; source assignments also replay that estimator below.
     report_bytes = ir_store.get_bytes(basis.report_ref.model_dump(mode="python"))
     report_sha256 = "sha256:" + hashlib.sha256(report_bytes).hexdigest()
     if (

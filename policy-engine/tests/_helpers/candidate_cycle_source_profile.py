@@ -266,6 +266,26 @@ def _verified_synthetic_claim_rows(root: Path) -> tuple[WorkRecord, tuple[object
         article.model_dump_json() + "\n",
         encoding="utf-8",
     )
+    config.merged_records_path.parent.mkdir(parents=True, exist_ok=True)
+    config.merged_records_path.write_text(
+        json.dumps(
+            {
+                "id": article.openalex_id,
+                "publication_status_events": [
+                    {
+                        "event_id": "candidate-cycle-fixture-publication-status",
+                        "event_type": "active",
+                        "effective_at": "2026-10-17T00:00:00+00:00",
+                        "source_ref": "synthetic://candidate-cycle/publication-status",
+                    }
+                ],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     store = FileSystemCAS(config.claim_adjudication_cas_root)
     raw_ref = produce_claim_adjudication_input(config, store=store)
     champion_registry = ChampionRegistry(

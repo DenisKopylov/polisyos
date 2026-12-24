@@ -233,7 +233,9 @@ def test_unresolved_requirement_reaches_served_value_consumer_without_catalog_re
     assert singleton_selection["status"] == "selected"
     assert singleton_selection["selected_method_fqn"] == requested_method
     assert singleton_selection["denominator"] == (requested_method,)
-    assert singleton_receipt is not None
+    assert singleton_receipt is not None, (
+        f"{singleton_observation.reason}; blockers={singleton_observation.authority_blockers}"
+    )
     assert singleton_receipt.selected_method_fqn == requested_method
     assert singleton_receipt.denominator == (requested_method,)
     assert singleton_receipt.discovery_scope == "bound_discovery"
@@ -242,6 +244,31 @@ def test_unresolved_requirement_reaches_served_value_consumer_without_catalog_re
     assert singleton_observation.decision_grade == "blocked"
     assert singleton_report.discovery_manifest is not None
     assert singleton_report.discovery_manifest.is_bound
+
+    no_compatible_problem = problem.model_copy(
+        update={
+            "runtime_hints": {
+                **problem.runtime_hints,
+                "value_required_data_modalities": ("panel",),
+            }
+        }
+    )
+    no_compatible_observation, no_compatible_selection, _ = consume(
+        consumer_problem=no_compatible_problem,
+        method_request=requested_method,
+        loader="singleton_value_components",
+    )
+    assert no_compatible_selection["status"] == "blocked"
+    assert no_compatible_selection["selected_method_fqn"] == requested_method
+    assert no_compatible_selection["blockers"] == (
+        "value_method_required_data_modality_unavailable",
+    )
+    assert no_compatible_selection.get("selection_receipt") is None
+    assert no_compatible_observation.status == "value_blocked"
+    assert no_compatible_observation.authority_blockers == (
+        "value_method_required_data_modality_unavailable",
+    )
+    assert no_compatible_observation.method_selection_receipt is None
 
     panel_problem = problem.model_copy(
         update={
@@ -325,12 +352,19 @@ def test_unresolved_requirement_reaches_served_value_consumer_without_catalog_re
     assert [call["requested_method_fqn"] for call in selection_calls] == [
         requested_method,
         requested_method,
+        requested_method,
         panel_method,
         None,
     ]
     for call, consumer_problem in zip(
         selection_calls,
-        (singleton_problem, panel_problem, panel_problem, ranked_problem),
+        (
+            singleton_problem,
+            no_compatible_problem,
+            panel_problem,
+            panel_problem,
+            ranked_problem,
+        ),
         strict=True,
     ):
         selected_problem = call["problem"]

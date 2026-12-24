@@ -7526,6 +7526,83 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
             (bounds_ref, "candidate_identification_bounds"),
         ),
     )
+    basis_manifest = ir_store.get_manifest_by_profile(
+        basis_refs[0].artifact_id,
+        basis_refs[0].manifest_profile_sha256,
+    )
+    precondition_edges = tuple(
+        edge
+        for edge in basis_manifest.inputs
+        if edge.role.startswith("method_precondition_resolution:")
+    )
+    assert len(precondition_edges) == 1
+    precondition_edge = precondition_edges[0]
+    precondition_spec = selection_receipt.selected_method_preconditions[0]
+    precondition_role = (
+        "method_precondition_resolution:"
+        f"{precondition_spec.requirement_id}@{precondition_spec.version}"
+    )
+    assert (
+        precondition_edge.role
+        == precondition_role
+        == ("method_precondition_resolution:causal.positivity@1.0.0")
+    )
+    assert precondition_edge.manifest_profile_sha256 is not None
+    precondition_ref = gc.ValueArtifactBindingRefV1(
+        artifact_id=str(precondition_edge.artifact_id),
+        kind="runtime.value_owner_method_precondition_resolution",
+        manifest_profile_sha256=precondition_edge.manifest_profile_sha256,
+    )
+    verified_precondition = gc._value_verify_method_precondition_resolution(
+        store=ir_store,
+        resolution_ref=precondition_ref,
+        expected_method_fqn=method_fqn,
+        expected_spec=precondition_spec,
+    )
+    assert verified_precondition.outcome.status == "satisfied"
+    assert verified_precondition.pre_screen_scope == "candidate_pre_screen_only"
+    assert verified_precondition.evidence_ref is not None
+    assert verified_precondition.replay_provenance_ref is not None
+    evidence = gc._ValueMethodPreconditionEvidenceV1.model_validate(
+        gc._value_load_ref_payload(ir_store, verified_precondition.evidence_ref)
+    )
+    replay = gc._ValueMethodPreconditionReplayV1.model_validate(
+        gc._value_load_ref_payload(ir_store, verified_precondition.replay_provenance_ref)
+    )
+    assert evidence.pre_screen_scope == "full_sample_logistic_screen_only"
+    assert replay.replay_scope == "same_declared_checker_output_integrity_only"
+    assert replay.replay_fqn == "polisyos.runtime.quality.positivity_checker_replay@1.0.0"
+    original_precondition_payload_loader = gc._value_load_ref_payload
+
+    def change_pre_screen_evidence(
+        selected_store: object,
+        selected_ref: object,
+    ) -> object:
+        payload = original_precondition_payload_loader(selected_store, selected_ref)
+        if (
+            getattr(selected_ref, "artifact_id", None)
+            == verified_precondition.evidence_ref.artifact_id
+        ):
+            assert isinstance(payload, dict)
+            payload = deepcopy(payload)
+            report_payload = payload.get("report")
+            assert isinstance(report_payload, dict)
+            report_payload["support_status"] = "weak_positive"
+        return payload
+
+    with monkeypatch.context() as changed_pre_screen_control:
+        changed_pre_screen_control.setattr(
+            gc,
+            "_value_load_ref_payload",
+            change_pre_screen_evidence,
+        )
+        with pytest.raises(ValueError, match="value_method_precondition_report_hash_mismatch"):
+            gc._value_verify_method_precondition_resolution(
+                store=ir_store,
+                resolution_ref=precondition_ref,
+                expected_method_fqn=method_fqn,
+                expected_spec=precondition_spec,
+            )
     assert gc._value_manifest_has_exact_inputs(
         ir_store,
         basis_refs[0],
@@ -7537,6 +7614,7 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
             (basis.runner_request_ref, "selected_method_runner_request"),
             (basis.report_ref, "native_method_report"),
             (basis.execution_receipt_ref, "method_execution_receipt"),
+            (precondition_ref, precondition_role),
         ),
     )
     # The public observation exposes only the content ID. Resolve the actual CAS
@@ -7627,6 +7705,37 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     runner_request_ref = basis.runner_request_ref
     assert runner_request_ref.manifest_profile_sha256 is not None
     original_request_manifest_lookup = core_store.get_manifest_by_profile
+    basis_ref_for_control = basis_refs[0]
+    assert basis_ref_for_control.manifest_profile_sha256 is not None
+    with monkeypatch.context() as missing_precondition_edge_control:
+
+        def omit_precondition_resolution_edge(
+            artifact_id: Any,
+            profile_sha256: str,
+        ) -> Any:
+            manifest = original_request_manifest_lookup(artifact_id, profile_sha256)
+            if (
+                str(artifact_id) != basis_ref_for_control.artifact_id
+                or profile_sha256 != basis_ref_for_control.manifest_profile_sha256
+            ):
+                return manifest
+            return manifest.model_copy(
+                update={
+                    "inputs": [edge for edge in manifest.inputs if edge.role != precondition_role]
+                }
+            )
+
+        missing_precondition_edge_control.setattr(
+            core_store,
+            "get_manifest_by_profile",
+            omit_precondition_resolution_edge,
+        )
+        with pytest.raises(
+            ValueError,
+            match="value_owner_method_precondition_resolution_coverage_mismatch",
+        ):
+            replay_candidate_consumer()
+
     runner_request_manifest = ir_store.get_manifest_by_profile(
         runner_request_ref.artifact_id,
         runner_request_ref.manifest_profile_sha256,
@@ -8077,6 +8186,36 @@ def test_n8_source_projection_runs_real_method_and_fresh_candidate_bounds(
     second_assignment = gc.ValueOwnerSourceVariableAssignmentV1.model_validate(
         gc._value_load_ref_payload(ir_store, second_basis.assignment_ref)
     )
+    second_basis_manifest = ir_store.get_manifest_by_profile(
+        basis_refs[-1].artifact_id,
+        basis_refs[-1].manifest_profile_sha256,
+    )
+    second_precondition_edges = tuple(
+        edge
+        for edge in second_basis_manifest.inputs
+        if edge.role.startswith("method_precondition_resolution:")
+    )
+    assert len(second_precondition_edges) == 1
+    assert second_precondition_edges[0].manifest_profile_sha256 is not None
+    second_precondition_ref = gc.ValueArtifactBindingRefV1(
+        artifact_id=str(second_precondition_edges[0].artifact_id),
+        kind="runtime.value_owner_method_precondition_resolution",
+        manifest_profile_sha256=second_precondition_edges[0].manifest_profile_sha256,
+    )
+    second_precondition = gc._value_verify_method_precondition_resolution(
+        store=ir_store,
+        resolution_ref=second_precondition_ref,
+        expected_method_fqn=second_method_fqn,
+        expected_spec=selection_receipt.selected_method_preconditions[0],
+    )
+    assert second_precondition.outcome.status == "satisfied"
+    assert second_precondition.pre_screen_scope == "candidate_pre_screen_only"
+    second_report = load_causal_effect_report(
+        ir_store,
+        CausalEffectReportRef.model_validate(second_basis.report_ref.model_dump(mode="python")),
+    )
+    assert second_report.status.value == "success"
+    assert second_report.confidence_interval is not None
     assert basis.selected_method_fqn == AIPWEstimator.signature.fqn
     assert second_basis.selected_method_fqn == second_method_fqn
     assert second_assignment.candidate_content_hash == assignment.candidate_content_hash

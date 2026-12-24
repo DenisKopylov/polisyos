@@ -1989,18 +1989,11 @@ def _selection_precondition_bindings(
         )
         for spec in signature_specs
     )
-    catalog_projection = {
-        "schema_version": "policyos.foundry.method_catalog_receipt_projection.v1",
-        "snapshot_id": catalog.snapshot_id,
-        "run_id": catalog.run_id,
-        "causal_capability_hash": catalog.causal_capability_hash,
-        "entries": tuple(
-            row.model_dump(mode="json")
-            for row in sorted(catalog.entries, key=lambda item: item.fqn)
-        ),
-    }
+    value_entries = tuple(
+        row for row in catalog.entries if _owner_declares_value_method(row, registry=registry)
+    )
     return (
-        _method_selection_receipt_content_hash(catalog_projection),
+        _value_catalog_projection_hash(value_entries),
         signature_digest,
         signature_specs,
         outcomes,

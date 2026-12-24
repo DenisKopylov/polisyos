@@ -243,6 +243,19 @@ class DeepResearchJobManager:
             != [input_ref_from_artifact_ref(checkpoint_ref, role="research_checkpoint")]
         ):
             raise ValueError("scholar_support_checkpoint_unbound")
+        # The checkpoint selects the replay contract. An omitted report field
+        # cannot turn a current run into a legacy one.
+        checkpoint_owner = checkpoint_manifest.producer
+        report_owner = report_manifest.producer
+        if (
+            checkpoint_owner is None
+            or report_owner is None
+            or checkpoint_owner.component != "polisyos.scholar.search.jobs"
+            or checkpoint_owner.version not in {"1.0.0", "1.1.0"}
+            or report_owner.component != checkpoint_owner.component
+            or report_owner.version != checkpoint_owner.version
+        ):
+            raise ValueError("scholar_support_producer_mismatch")
         report = load_core_json_artifact(self._cas, report_ref)
         checkpoint = ResearchJobCheckpoint.model_validate(
             load_core_json_artifact(self._cas, checkpoint_ref)
@@ -282,6 +295,8 @@ class DeepResearchJobManager:
             as_of=report["freshness"]["as_of"],
             source_binding_status="recomputed",
             requirement_specs=checkpoint.requirement_specs,
+            source_bytes_store=self._cas,
+            include_source_lineage=checkpoint_owner.version == "1.1.0",
         )
         spec = CanonSpec(forbid_floats=False)
         if to_canonical_bytes(report, spec) != to_canonical_bytes(replay, spec):
@@ -484,7 +499,7 @@ class DeepResearchJobManager:
                 kind="scholar.web_research_checkpoint",
                 media_type="application/json",
                 schema=SchemaInfo(name="polisyos.scholar.web_research_checkpoint", version="1.0"),
-                producer=ProducerInfo(component="polisyos.scholar.search.jobs", version="1.0.0"),
+                producer=ProducerInfo(component="polisyos.scholar.search.jobs", version="1.1.0"),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
         )
@@ -513,10 +528,9 @@ class DeepResearchJobManager:
             corpus_snapshot_ref=_bundle_runtime_ref(persistable_bundle, suffix="corpus-snapshot"),
             lineage_ref=_bundle_runtime_ref(persistable_bundle, suffix="lineage"),
             runtime_event_ref=f"event://scholar/deep-research/{job_id}/academic-evidence",
-            source_binding_status=(
-                "recomputed" if binding_verified else "not_established"
-            ),
+            source_binding_status=("recomputed" if binding_verified else "not_established"),
             requirement_specs=requirement_specs,
+            source_bytes_store=self._cas,
         )
         if not binding_verified:
             blockers = [
@@ -559,7 +573,7 @@ class DeepResearchJobManager:
                     name="polisyos.scholar.academic_evidence",
                     version=SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION,
                 ),
-                producer=ProducerInfo(component="polisyos.scholar.search.jobs", version="1.0.0"),
+                producer=ProducerInfo(component="polisyos.scholar.search.jobs", version="1.1.0"),
                 inputs=[input_ref_from_artifact_ref(checkpoint_ref, role="research_checkpoint")],
             ),
             canon_spec=CanonSpec(forbid_floats=False),

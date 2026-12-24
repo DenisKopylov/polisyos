@@ -2,14 +2,20 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from polisyos.scholar.search.models import (
+    ClaimSupportLink,
     QueryGraph,
     ResearchBrief,
     SourceMetadata,
+    SourceRelationship,
+    SourceSnippet,
     WebEvidenceBundle,
 )
 from polisyos.scientist.evidence import source_quality
 from polisyos.scientist.evidence.source_quality import (
+    build_source_quality_evidence_report,
     build_source_quality_report,
     score_source_quality,
     score_web_evidence_bundle_sources,
@@ -266,3 +272,120 @@ def test_source_quality_report_without_selected_collection_keeps_lineage_unknown
     assert origin["interpretation_limit"] == "lineage_only_not_independence"
     assert report["summary"]["independent_source_count"] == 0
     assert all(row["independence_status"] == "not_established" for row in report["assessments"])
+
+
+def test_source_quality_evidence_report_carries_search_lineage_without_independence_credit() -> (
+    None
+):
+    brief = ResearchBrief(question="the claim")
+    source = SourceMetadata(
+        source_id="src.repost",
+        url="https://repost.example/report",
+        domain="repost.example",
+        source_relationships=[
+            SourceRelationship(
+                relation_id="relationship.repost.original",
+                relation_type="reposts",
+                target_source_id="src.original",
+                basis_snippet_id="snippet.repost.relationship",
+                asserted_by="source_text_candidate",
+            )
+        ],
+    )
+    original = SourceMetadata(
+        source_id="src.original",
+        url="https://original.example/report",
+        domain="original.example",
+    )
+    snippet = SourceSnippet(
+        snippet_id="snippet.repost.relationship",
+        source_id="src.repost",
+        url="https://repost.example/report",
+        query_node_id="query.1",
+        perspective="primary",
+        text="Reposted from the original report.",
+        start_char=80,
+        end_char=112,
+    )
+    bundle = WebEvidenceBundle(
+        bundle_id="bundle.lineage",
+        brief=brief,
+        query_graph=QueryGraph(brief=brief),
+        sources=[source, original],
+        snippets=[snippet],
+        claim_supports=[
+            ClaimSupportLink(
+                claim_id="claim.1",
+                claim_text="the claim",
+                source_ids=["src.repost"],
+                snippet_ids=["snippet.repost.relationship"],
+                source_relationship_ids=["relationship.repost.original"],
+                support_score=0.4,
+                metadata={"support_status": "partial"},
+            )
+        ],
+    )
+
+    result = build_source_quality_evidence_report(bundle=bundle)
+
+    assert result.bundle_id == "bundle.lineage"
+    assert result.candidate_lineage_status == "not_established"
+    [relation] = result.candidate_lineage_records
+    assert relation.source_id == "src.repost"
+    assert relation.target_source_id == "src.original"
+    assert relation.basis_snippet_id == "snippet.repost.relationship"
+    assert relation.claim_ids == ("claim.1",)
+    assert relation.assertion_status == "candidate_unverified"
+    assert relation.source_binding_status == "not_established"
+    assert relation.dependency_status == "not_established"
+    assert relation.independent_evidence_credit == 0
+    report = result.source_quality_report
+    assert report["summary"]["independent_source_count"] == 0
+    assert all(row["independent_evidence"] is False for row in report["assessments"])
+    [issue] = [
+        issue
+        for issue in report["issues"]
+        if issue["code"] == "source_quality_candidate_lineage_source_binding_unestablished"
+    ]
+    assert issue["relation_id"] == "relationship.repost.original"
+    assert issue["claim_ids"] == ["claim.1"]
+
+
+def test_source_quality_evidence_report_revalidates_bundle_relationship_bindings() -> None:
+    brief = ResearchBrief(question="the claim")
+    source = SourceMetadata(
+        source_id="src.repost",
+        url="https://repost.example/report",
+        domain="repost.example",
+        source_relationships=[
+            SourceRelationship(
+                relation_id="relationship.repost.original",
+                relation_type="summarizes",
+                target_source_id="src.missing",
+                basis_snippet_id="snippet.repost.relationship",
+                asserted_by="source_text_candidate",
+            )
+        ],
+    )
+    bundle = WebEvidenceBundle.model_construct(
+        bundle_id="bundle.corrupt",
+        brief=brief,
+        query_graph=QueryGraph(brief=brief),
+        sources=[source],
+        snippets=[
+            SourceSnippet(
+                snippet_id="snippet.repost.relationship",
+                source_id="src.repost",
+                url="https://repost.example/report",
+                query_node_id="query.1",
+                perspective="primary",
+                text="Summary of original report.",
+                start_char=0,
+                end_char=26,
+            )
+        ],
+        claim_supports=[],
+    )
+
+    with pytest.raises(ValueError, match="source relationship references missing target source"):
+        build_source_quality_evidence_report(bundle=bundle)

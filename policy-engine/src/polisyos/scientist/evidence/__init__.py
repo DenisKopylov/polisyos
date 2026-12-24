@@ -20,6 +20,7 @@ __all__ = [
     "build_path_source_status",
     "build_snippet_ledger",
     "build_source_quality_report",
+    "build_source_quality_evidence_report",
     "build_url_fetch_cache",
     "cap_tool_int",
     "claim_support_status",
@@ -111,6 +112,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "build_source_quality_report": (
         "polisyos.scientist.evidence.source_quality",
         "build_source_quality_report",
+    ),
+    "build_source_quality_evidence_report": (
+        "polisyos.scientist.evidence.source_quality",
+        "build_source_quality_evidence_report",
     ),
     "score_web_evidence_bundle_sources": (
         "polisyos.scientist.evidence.source_quality",

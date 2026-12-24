@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactStore, InputRef, artifact_ref_identity_key
 from polisyos.scholar.search.models import SourceMetadata, SourceQualitySignal, WebEvidenceBundle
+from polisyos.scholar.search.source_lineage import (
+    ScholarCandidateSourceLineageRecord,
+    ScholarSourceLineageProjection,
+    build_scholar_source_lineage_projection,
+)
 
 ClaimFamily = Literal[
     "recommendation",
@@ -232,6 +237,42 @@ class SourceOriginQualityReconciliation(BaseModel):
     unmatched_source_ids: tuple[str, ...] = ()
     authority_purpose: Literal["source_origin_reconciliation"] = "source_origin_reconciliation"
     interpretation_limit: Literal["lineage_only_not_independence"] = "lineage_only_not_independence"
+
+
+class SourceQualityEvidenceReport(BaseModel):
+    """Source quality plus the selected Scholar bundle's candidate lineage."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.scientist.source_quality_evidence_report.v1"] = (
+        "policyos.scientist.source_quality_evidence_report.v1"
+    )
+    bundle_id: str = Field(min_length=1)
+    source_quality_report: dict[str, Any]
+    source_lineage: ScholarSourceLineageProjection
+
+    @model_validator(mode="after")
+    def _projection_matches_report(self) -> SourceQualityEvidenceReport:
+        if self.bundle_id != self.source_lineage.bundle_id:
+            raise ValueError("source_quality_lineage_bundle_mismatch")
+        return self
+
+    @property
+    def candidate_lineage_records(self) -> tuple[ScholarCandidateSourceLineageRecord, ...]:
+        """Expose Scholar's shared projection records for compatibility."""
+        return self.source_lineage.records
+
+    @property
+    def candidate_lineage_status(self) -> Literal["overlap_unknown", "not_established"]:
+        """Summarize whether any candidate citation was content-bound."""
+        return (
+            "overlap_unknown"
+            if any(row.source_binding_status == "recomputed" for row in self.source_lineage.records)
+            else "not_established"
+        )
+
+
+SourceCandidateLineageRecord = ScholarCandidateSourceLineageRecord
 
 
 class SourceQualityAssessment(BaseModel):
@@ -558,6 +599,79 @@ def build_source_quality_report(
             ),
         },
     }
+
+
+def build_source_quality_evidence_report(
+    *,
+    bundle: WebEvidenceBundle | Mapping[str, Any],
+    source_lineage: ScholarSourceLineageProjection | None = None,
+    claim_families: Sequence[str] | None = None,
+    now: datetime | None = None,
+    source_bytes_store: ArtifactStore | None = None,
+    source_collection_ref: ArtifactRef | None = None,
+    source_collection_store: ArtifactStore | None = None,
+) -> SourceQualityEvidenceReport:
+    """Reconcile selected source quality and preserve Scholar lineage candidates.
+
+    Candidate publication relationships are carried to this consumer with their
+    exact claim and snippet bindings. The report does not promote a candidate
+    relationship into verified dependence or independent-source credit.
+    """
+    payload = bundle.model_dump(mode="python") if isinstance(bundle, WebEvidenceBundle) else bundle
+    selected = WebEvidenceBundle.model_validate(payload)
+    lineage = build_scholar_source_lineage_projection(
+        selected,
+        source_bytes_store=source_bytes_store,
+    )
+    # A bundle digest alone does not bind the caller's records or verification statuses.
+    if source_lineage is not None and source_lineage != lineage:
+        raise ValueError("source_quality_lineage_bundle_binding_mismatch")
+    report = build_source_quality_report(
+        sources=selected.sources,
+        claim_families=claim_families,
+        now=now,
+        source_collection_ref=source_collection_ref,
+        source_collection_store=source_collection_store,
+    )
+    for row in lineage.records:
+        report["issues"].append(
+            _source_quality_issue(
+                code=(
+                    "source_quality_candidate_lineage_overlap_unknown"
+                    if row.source_binding_status == "recomputed"
+                    else "source_quality_candidate_lineage_source_binding_unestablished"
+                ),
+                severity="warn",
+                source_id=row.source_id,
+                message=(
+                    f"Candidate {row.relation_type} relationship {row.relation_id} "
+                    f"links {row.source_id} to {row.target_source_id}; source dependence "
+                    "and independence remain unverified. Citation bytes are "
+                    f"{row.source_binding_status}."
+                ),
+                next_action=(
+                    "Keep both sources at zero independent evidence credit until a "
+                    "content-bound independent review resolves the relationship."
+                ),
+                relation_id=row.relation_id,
+                target_source_id=row.target_source_id,
+                claim_ids=list(row.claim_ids),
+            )
+        )
+    report["issues"] = sorted(
+        report["issues"],
+        key=lambda issue: (
+            str(issue.get("source_id", "")),
+            str(issue.get("code", "")),
+            str(issue.get("relation_id", "")),
+        ),
+    )
+    report["status"] = _source_quality_status(report["issues"])
+    return SourceQualityEvidenceReport(
+        bundle_id=selected.bundle_id,
+        source_quality_report=report,
+        source_lineage=lineage,
+    )
 
 
 def classify_source_class(source: SourceMetadata) -> SourceClass:
@@ -988,9 +1102,12 @@ __all__ = [
     "SOURCE_QUALITY_REPORT_SCHEMA_VERSION",
     "SourceOriginGroupProjection",
     "SourceOriginQualityReconciliation",
+    "SourceCandidateLineageRecord",
     "SourceQualityAssessment",
+    "SourceQualityEvidenceReport",
     "advisory_quality_score",
     "build_source_quality_report",
+    "build_source_quality_evidence_report",
     "classify_source_class",
     "evaluate_source_quality",
     "score_source_quality",

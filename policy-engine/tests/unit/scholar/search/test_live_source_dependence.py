@@ -21,6 +21,8 @@ from polisyos.scholar.search.models import (
 from polisyos.scholar.search.providers import ProviderFailoverPolicy
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
+from polisyos.scholar.search.source_lineage import ScholarSourceLineageProjection
+from polisyos.scientist.evidence.source_quality import build_source_quality_evidence_report
 
 _CLAIM = "credit grants increased firm survival"
 _ORIGINS = {
@@ -220,6 +222,7 @@ async def test_search_emits_explicit_source_link_candidates_to_claim_audit(
         corpus_snapshot_ref="corpus-explicit-source-links",
         lineage_ref="lineage-explicit-source-links",
         source_binding_status="recomputed",
+        source_bytes_store=cas,
     )
     audit_support = report["support_links"][0]
     assert audit_support["raw_support_count"] == 6
@@ -229,6 +232,66 @@ async def test_search_emits_explicit_source_link_candidates_to_claim_audit(
         row["effective_source_count"] == row["raw_source_count"] == 1
         for row in report["dependence_records"]
     )
+    persisted_lineage = report["source_lineage"]
+    assert persisted_lineage["bundle_id"] == bundle.bundle_id
+    persisted_relations = {row["relation_id"]: row for row in persisted_lineage["records"]}
+    assert set(persisted_relations) == set(support.source_relationship_ids)
+    assert {row["source_binding_status"] for row in persisted_relations.values()} == {"recomputed"}
+    assert {row["dependency_status"] for row in persisted_relations.values()} == {"overlap_unknown"}
+    assert all(row["independent_evidence_credit"] == 0 for row in persisted_relations.values())
+    legacy_bundle = bundle.model_copy(deep=True)
+    legacy_bundle.sources = [
+        source.model_copy(update={"source_relationships": []}) for source in bundle.sources
+    ]
+    legacy_bundle.claim_supports = [
+        support.model_copy(update={"source_relationship_ids": []})
+        for support in bundle.claim_supports
+    ]
+    legacy_report = evidence.build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref="sha256:" + "b" * 64,
+        bundle=legacy_bundle,
+        corpus_snapshot_ref="corpus-legacy-source-links",
+        lineage_ref="lineage-legacy-source-links",
+        include_source_lineage=False,
+    )
+    assert "source_lineage" not in legacy_report
+    projection = ScholarSourceLineageProjection.model_validate_json(
+        json.dumps(report["source_lineage"])
+    )
+    for substituted in (
+        projection.model_copy(update={"records": projection.records[1:]}),
+        projection.model_copy(
+            update={
+                "records": (
+                    projection.records[0].model_copy(update={"claim_ids": ("another-claim",)}),
+                    *projection.records[1:],
+                )
+            }
+        ),
+    ):
+        with pytest.raises(ValueError, match="source_quality_lineage_bundle_binding_mismatch"):
+            build_source_quality_evidence_report(
+                bundle=bundle, source_lineage=substituted, source_bytes_store=cas
+            )
+    with pytest.raises(ValueError, match="source_quality_lineage_bundle_binding_mismatch"):
+        build_source_quality_evidence_report(bundle=bundle, source_lineage=projection)
+    quality = build_source_quality_evidence_report(
+        bundle=bundle,
+        source_lineage=projection,
+        source_bytes_store=cas,
+    )
+    assert quality.bundle_id == bundle.bundle_id
+    assert quality.candidate_lineage_status == "overlap_unknown"
+    quality_by_id = {row.relation_id: row for row in quality.candidate_lineage_records}
+    assert set(quality_by_id) == set(support.source_relationship_ids)
+    assert {row.source_binding_status for row in quality.candidate_lineage_records} == {
+        "recomputed"
+    }
+    assert {row.dependency_status for row in quality.candidate_lineage_records} == {
+        "overlap_unknown"
+    }
+    assert all(row.independent_evidence_credit == 0 for row in quality.candidate_lineage_records)
+    assert quality.source_quality_report["summary"]["independent_source_count"] == 0
 
     mutated = bundle.model_copy(deep=True)
     basis_id = ukrainian.source_relationships[0].basis_snippet_id
@@ -243,6 +306,17 @@ async def test_search_emits_explicit_source_link_candidates_to_claim_audit(
     assert any(
         violation.startswith("source_relationship_basis_span_unbound:")
         for violation in mutated_binding.violations
+    )
+    mutated_quality = build_source_quality_evidence_report(
+        bundle=mutated,
+        source_bytes_store=cas,
+    )
+    assert mutated_quality.candidate_lineage_status == "not_established"
+    assert all(
+        row.source_binding_status == "not_established"
+        and row.dependency_status == "not_established"
+        and row.independent_evidence_credit == 0
+        for row in mutated_quality.candidate_lineage_records
     )
 
     persisted_ref = service.web_search_service.persist_bundle(bundle)
@@ -260,6 +334,51 @@ async def test_search_emits_explicit_source_link_candidates_to_claim_audit(
         persisted_sources[ukrainian.source_id]["source_relationships"][0]["target_source_id"]
         == original.source_id
     )
+
+
+@pytest.mark.asyncio
+async def test_research_job_persists_and_replays_candidate_source_lineage(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "polisyos.scholar.search.service.fetch_open_page",
+        _fetch_explicit_relation_page,
+    )
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarService(
+        fact_log_root=tmp_path / "events",
+        web_search_service=ScholarDeepSearchService(
+            provider_policy=ProviderFailoverPolicy([_ExplicitRelationsIndex()]),
+            cas=cas,
+        ),
+    )
+    job_id = service.submit(
+        cas,
+        question=_CLAIM,
+        claim_texts=[_CLAIM],
+        constraints=SearchConstraints(allowed_domains=["research.example"]),
+        budgets=SearchBudgetControls(max_search_queries=1, max_fetch_pages=6, max_depth=1),
+    )
+    status = await service.wait(cas, job_id)
+    assert status.status == "completed", status.error
+
+    replayed = service.read_current_support(cas, job_id)
+    [repost, summary] = replayed["source_lineage"]["records"]
+    assert {repost["relation_type"], summary["relation_type"]} == {"reposts", "summarizes"}
+    assert {repost["source_binding_status"], summary["source_binding_status"]} == {"recomputed"}
+    assert repost["independent_evidence_credit"] == summary["independent_evidence_credit"] == 0
+
+    from polisyos.scholar.search import jobs
+
+    load = jobs.load_core_json_artifact
+
+    def remove_lineage(store, ref):
+        payload = load(store, ref)
+        if ref.kind == "scholar.academic_evidence":
+            return {name: value for name, value in payload.items() if name != "source_lineage"}
+        return payload
+
+    monkeypatch.setattr(jobs, "load_core_json_artifact", remove_lineage)
+    with pytest.raises(ValueError, match="scholar_support_dependency_replay_mismatch"):
+        service.read_current_support(cas, job_id)
 
 
 @pytest.mark.asyncio

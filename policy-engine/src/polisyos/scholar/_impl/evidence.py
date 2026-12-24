@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.scholar_requirement import (
     ScholarSupportRequirementSpec,
@@ -12,6 +12,9 @@ from polisyos.scholar_requirement import (
     normalize_scholar_support_requirement_specs,
     requirement_specs_by_claim,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
 
 SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION = "policyos.scholar.academic_evidence.v1"
 SCHOLAR_ACADEMIC_EVIDENCE_REF_KEY = "scholar_evidence_ref"
@@ -114,6 +117,8 @@ def build_scholar_academic_evidence_report_from_web_bundle(
     as_of: date | datetime | str | None = None,
     source_binding_status: Literal["recomputed", "not_established"] = "not_established",
     requirement_specs: Sequence[Mapping[str, Any] | ScholarSupportRequirementSpec] | None = None,
+    source_bytes_store: ArtifactStore | None = None,
+    include_source_lineage: bool = True,
 ) -> dict[str, Any]:
     """Build W3.D Scholar academic evidence from a search evidence bundle.
 
@@ -275,7 +280,7 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         literature_deficit_blockers.append(
             _scoped_discovery_candidate_only_blocker(bundle_id=bundle_id)
         )
-    return build_scholar_academic_evidence_report(
+    report = build_scholar_academic_evidence_report(
         scholar_evidence_ref=scholar_evidence_ref,
         cas_ref=cas_ref,
         runtime_event_ref=runtime_event_ref,
@@ -340,6 +345,16 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         source_family_independence_tags=independence_tags,
         source_binding_status=source_binding_status,
     )
+    if include_source_lineage:
+        from polisyos.scholar.search.source_lineage import build_scholar_source_lineage_projection
+
+        source_lineage = build_scholar_source_lineage_projection(
+            payload,
+            source_bytes_store=source_bytes_store,
+        )
+        if source_lineage.records:
+            report["source_lineage"] = source_lineage.model_dump(mode="json")
+    return report
 
 
 def normalize_scholar_academic_evidence_report(

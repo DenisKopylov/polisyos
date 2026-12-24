@@ -9,8 +9,11 @@ import pytest
 
 from polisyos.core.contracts.control import NaturalLanguageRunRequest
 from polisyos.runtime.http.services.control.selected_llm_profile import (
+    AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+    RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
     gateway_config_for_selected_profile,
     resolve_nl_profile_selection,
+    retain_user_llm_profile_choice,
     selected_llm_profile_from_model,
     verify_selected_profile_payload,
 )
@@ -203,6 +206,14 @@ def test_selected_nl_dispatch_uses_worker_registry_and_keeps_it_out_of_prompt(
     profile = registry.get("primary")
     assert profile is not None
     selected = selected_llm_profile_from_model(profile)
+    retained_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "schema_version": "polisyos.runtime.control_nl_request_snapshot.v7",
+            "request": {"llm_profile_ids": [selected.profile_id]},
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
     config = GatewayLLMConfig(
         base_url=profile.base_url,
         api_key="sk-test-profile-key-123456789",
@@ -224,6 +235,8 @@ def test_selected_nl_dispatch_uses_worker_registry_and_keeps_it_out_of_prompt(
     selected_config = _selected_gateway_config(
         context={
             "_policyos_selected_llm_profile": selected.as_payload(),
+            AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_choice.request_snapshot_payload,
+            RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_choice,
             SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
         },
         model_name=selected.model_id,
@@ -231,10 +244,13 @@ def test_selected_nl_dispatch_uses_worker_registry_and_keeps_it_out_of_prompt(
 
     assert selected_config is not None
     assert selected_config.profile_registry is registry
+    assert selected_config.base_url == "https://gateway-a.example/v1"
     prompt_context = _selected_profile_prompt_context(
         {
             "candidate_context": {"jurisdiction": "Example"},
             "_policyos_selected_llm_profile": selected.as_payload(),
+            AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_choice.request_snapshot_payload,
+            RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_choice,
             "_policyos_selected_llm_dispatch": {
                 "dispatch_admission": lambda _dispatch: None,
             },
@@ -243,8 +259,297 @@ def test_selected_nl_dispatch_uses_worker_registry_and_keeps_it_out_of_prompt(
     )
     assert prompt_context["candidate_context"] == {"jurisdiction": "Example"}
     assert "_policyos_selected_llm_profile" not in prompt_context
+    assert AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY not in prompt_context
+    assert RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY not in prompt_context
     assert "_policyos_selected_llm_dispatch" not in prompt_context
     assert SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY not in prompt_context
+
+
+def test_user_choice_binding_rejects_mixed_same_model_profile_snapshot() -> None:
+    profile = _profile("primary", "https://gateway-a.example/v1")
+    selected = selected_llm_profile_from_model(profile)
+
+    with pytest.raises(ValueError, match="llm_profile_selection_request_snapshot_mismatch"):
+        retain_user_llm_profile_choice(
+            selected,
+            {
+                "request": {"llm_profile_ids": ["secondary"]},
+                "normalized_llm_models": [selected.model_id],
+            },
+        )
+
+
+def test_nl_gateway_client_consumes_retained_choice_before_simulated_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import _nl_gateway_client
+    from polisyos.runtime.http.services.control.selected_llm_profile import (
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    )
+
+    registry = _registry()
+    primary = registry.get("primary")
+    assert primary is not None
+    selected = selected_llm_profile_from_model(primary)
+    retained_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {"llm_profile_ids": ["primary"]},
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    captured: dict[str, object] = {}
+    result = object()
+
+    def _client(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return result
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline.create_traced_gateway_client",
+        _client,
+    )
+
+    client = _nl_gateway_client(
+        context={
+            "_policyos_selected_llm_profile": selected.as_payload(),
+            AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_choice.request_snapshot_payload,
+            RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_choice,
+            SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
+        },
+        model_name=selected.model_id,
+        compiler=False,
+    )
+
+    assert client is result
+    assert captured["model_name"] == "shared-model"
+    assert captured["config"] is None
+    assert captured["allow_simulation"] is True
+
+
+def test_nl_gateway_client_refuses_forged_mixed_profile_before_client_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import (
+        NaturalLanguagePipelineRefusalError,
+        _nl_gateway_client,
+    )
+
+    registry = _registry()
+    primary = registry.get("primary")
+    secondary = registry.get("secondary")
+    assert primary is not None and secondary is not None
+    selected = selected_llm_profile_from_model(primary)
+    retained_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {"llm_profile_ids": ["primary"]},
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    called = False
+
+    def _unexpected_client(**_kwargs: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("a forged profile choice reached gateway creation")
+
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline.create_traced_gateway_client",
+        _unexpected_client,
+    )
+
+    with pytest.raises(NaturalLanguagePipelineRefusalError) as exc_info:
+        _nl_gateway_client(
+            context={
+                "_policyos_selected_llm_profile": selected_llm_profile_from_model(
+                    secondary
+                ).as_payload(),
+                AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_choice.request_snapshot_payload,
+                RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_choice,
+            },
+            model_name=selected.model_id,
+            compiler=False,
+        )
+
+    assert exc_info.value.code == "llm_profile_dispatch_admission_not_established"
+    assert called is False
+
+
+def test_nl_gateway_client_refuses_other_request_with_same_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import (
+        NaturalLanguagePipelineRefusalError,
+        _nl_gateway_client,
+    )
+    from polisyos.runtime.http.services.control.selected_llm_profile import (
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    )
+
+    registry = _registry()
+    primary = registry.get("primary")
+    assert primary is not None
+    selected = selected_llm_profile_from_model(primary)
+    current_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {
+                "request": "current authorized request",
+                "llm_profile_ids": ["primary"],
+            },
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    other_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {
+                "request": "different authorized request",
+                "llm_profile_ids": ["primary"],
+            },
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    called = False
+
+    def _unexpected_client(**_kwargs: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("a different request binding reached gateway creation")
+
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline.create_traced_gateway_client",
+        _unexpected_client,
+    )
+
+    with pytest.raises(NaturalLanguagePipelineRefusalError) as exc_info:
+        _nl_gateway_client(
+            context={
+                "_policyos_selected_llm_profile": selected.as_payload(),
+                AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: current_choice.request_snapshot_payload,
+                RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: other_choice,
+                SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
+            },
+            model_name=selected.model_id,
+            compiler=False,
+        )
+
+    assert exc_info.value.code == "llm_profile_dispatch_admission_not_established"
+    assert called is False
+
+
+def test_retained_choice_recomputes_snapshot_digest_after_mutation() -> None:
+    profile = _profile("primary", "https://gateway-a.example/v1")
+    selected = selected_llm_profile_from_model(profile)
+    retained = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {"request": "current request", "llm_profile_ids": ["primary"]},
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    forged = replace(retained, request_snapshot_fingerprint="sha256:" + "0" * 64)
+
+    assert not forged.matches(
+        selected.as_payload(),
+        model_id=selected.model_id,
+        request_snapshot_payload=retained.request_snapshot_payload,
+    )
+
+
+def test_nl_gateway_client_requires_retained_explicit_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import (
+        NaturalLanguagePipelineRefusalError,
+        _nl_gateway_client,
+    )
+    from polisyos.runtime.http.services.control.selected_llm_profile import (
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    )
+
+    registry = _registry()
+    primary = registry.get("primary")
+    assert primary is not None
+    selected = selected_llm_profile_from_model(primary)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    called = False
+
+    def _unexpected_client(**_kwargs: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("an unretained profile choice reached gateway creation")
+
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline.create_traced_gateway_client",
+        _unexpected_client,
+    )
+
+    with pytest.raises(NaturalLanguagePipelineRefusalError) as exc_info:
+        _nl_gateway_client(
+            context={
+                "_policyos_selected_llm_profile": selected.as_payload(),
+                SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
+            },
+            model_name=selected.model_id,
+            compiler=False,
+        )
+
+    assert exc_info.value.code == "llm_profile_dispatch_admission_not_established"
+    assert called is False
+
+
+def test_nl_gateway_client_refuses_stale_profile_after_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import _nl_gateway_client
+    from polisyos.runtime.http.services.control.selected_llm_profile import (
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    )
+
+    registry = _registry()
+    primary = registry.get("primary")
+    assert primary is not None
+    selected = selected_llm_profile_from_model(primary)
+    retained_choice = retain_user_llm_profile_choice(
+        selected,
+        {
+            "request": {"llm_profile_ids": ["primary"]},
+            "normalized_llm_models": [selected.model_id],
+        },
+    )
+    registry.register(
+        primary.model_copy(update={"description": "Changed after admission"}),
+        override=True,
+    )
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    called = False
+
+    def _unexpected_client(**_kwargs: object) -> object:
+        nonlocal called
+        called = True
+        raise AssertionError("a stale profile choice reached gateway creation")
+
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline.create_traced_gateway_client",
+        _unexpected_client,
+    )
+
+    with pytest.raises(ValueError, match="llm_profile_selection_stale"):
+        _nl_gateway_client(
+            context={
+                "_policyos_selected_llm_profile": selected.as_payload(),
+                AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_choice.request_snapshot_payload,
+                RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_choice,
+                SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
+            },
+            model_name=selected.model_id,
+            compiler=False,
+        )
+
+    assert called is False
 
 
 def test_profileless_snapshot_versions_keep_their_original_request_shape() -> None:
@@ -362,6 +667,7 @@ async def test_served_profile_launch_uses_custom_registry_and_refuses_live_route
         request="Evaluate this candidate policy design.",
         llm_profile_ids=["primary"],
         llm_model="shared-model",
+        context={RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: {"profile_id": "secondary"}},
         temporal_scope=TemporalScope(branch="main"),
     )
     try:
@@ -377,6 +683,12 @@ async def test_served_profile_launch_uses_custom_registry_and_refuses_live_route
             kind="runtime.control_job_payload.natural_language_run",
         )
         assert payload["selected_llm_profile"]["profile_id"] == "primary"
+        created = service._control_store.get_job_created_event_payload(job.job_id)
+        assert (
+            created["nl_queue_profile_fingerprint"]
+            == (payload["selected_llm_profile"]["profile_fingerprint"])
+        )
+        assert job.progress["llm_profile_queue"]["status"] == "queued"
         snapshot = payload["nl_request_snapshot"]
         assert set(snapshot) == {
             "schema_version",
@@ -440,6 +752,12 @@ async def test_served_profile_launch_uses_custom_registry_and_refuses_live_route
             observed["profile_registry"] = compiler_context.get(
                 SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
             )
+            observed["retained_choice"] = compiler_context.get(
+                RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY
+            )
+            observed[AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY] = compiler_context.get(
+                AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY
+            )
             raise RuntimeError(stop)
 
         monkeypatch.setattr(service, "_execute_control_nl_job", stop_before_planner)
@@ -454,6 +772,15 @@ async def test_served_profile_launch_uses_custom_registry_and_refuses_live_route
         status = service.get_job_status(launch.job_id)
         assert status.state == "failed" and status.error_message == stop
         assert observed["profile_registry"] is registry
+        retained_choice = observed["retained_choice"]
+        assert retained_choice is not None
+        assert retained_choice.selected.profile_id == "primary"
+        assert retained_choice.request_profile_id == "primary"
+        assert retained_choice.request_model_id == "shared-model"
+        assert retained_choice.request_snapshot_fingerprint.startswith("sha256:")
+        assert observed[AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY] == (
+            retained_choice.request_snapshot_payload
+        )
 
         monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
         monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "https://gateway-a.example/v1")

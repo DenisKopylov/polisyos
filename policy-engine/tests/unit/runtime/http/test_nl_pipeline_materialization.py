@@ -127,6 +127,56 @@ def test_production_nl_pipeline_never_injects_contract_agents(
     assert result["nl_authority"]["production_promotable"] is True
 
 
+def test_source_collection_ref_from_trace_requires_full_selected_json_identity() -> None:
+    from polisyos.core.artifacts.ids import ArtifactID
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.runtime.http.services.control.nl_pipeline import (
+        _selected_source_collection_ref_from_trace,
+    )
+
+    selected = ArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex("a" * 64),
+        kind="fabric.source_collection",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "b" * 64,
+    )
+
+    assert (
+        _selected_source_collection_ref_from_trace(
+            {"source_collection_ref": selected.model_dump(mode="json")}
+        )
+        == selected
+    )
+    assert (
+        _selected_source_collection_ref_from_trace(
+            {"source_collection_ref": str(selected.artifact_id)}
+        )
+        is None
+    )
+    assert (
+        _selected_source_collection_ref_from_trace(
+            {"source_collection_ref": selected.model_copy(update={"kind": "fabric.source_result"})}
+        )
+        is None
+    )
+    assert (
+        _selected_source_collection_ref_from_trace(
+            {
+                "source_collection_ref": selected.model_copy(
+                    update={"manifest_profile_sha256": None}
+                ).model_dump(mode="json")
+            }
+        )
+        is None
+    )
+    assert (
+        _selected_source_collection_ref_from_trace(
+            {"source_collection_ref": {**selected.model_dump(mode="json"), "extra": "forged"}}
+        )
+        is None
+    )
+
+
 def test_contract_testing_nl_stamp_cannot_be_promotable() -> None:
     with pytest.raises(ValueError):
         NLContractTestingAuthorityStamp(production_promotable=True)  # type: ignore[arg-type]
@@ -6774,6 +6824,16 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     from polisyos.core.security.tenant_context import tenant_scope
 
     captured: dict[str, Any] = {}
+    source_collection_ref: ArtifactRef | None = None
+    captured_source_quality: dict[str, object] = {}
+    from polisyos.scientist.evidence import source_quality as source_quality_module
+
+    original_build_source_quality_report = source_quality_module.build_source_quality_report
+
+    def _capture_source_quality_report(**kwargs: Any) -> dict[str, Any]:
+        captured_source_quality.update(kwargs)
+        return original_build_source_quality_report(**kwargs)
+
     owner = _normative_context()
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -6782,6 +6842,23 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
         return {"run_id": payload["run_id"], "reports_index": {}}
 
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setattr(
+        source_quality_module,
+        "build_source_quality_report",
+        _capture_source_quality_report,
+    )
+
+    def _refuse_prebound_collection_readback(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("synthetic_prebound_collection_readback_refused")
+
+    monkeypatch.setattr(
+        "polisyos.fabric.ingestion.load_source_collection",
+        _refuse_prebound_collection_readback,
+    )
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.control.nl_pipeline._selected_source_collection_ref_from_trace",
+        lambda _trace: source_collection_ref,
+    )
     _forbid_real_gateway_network(monkeypatch)
     monkeypatch.setattr("polisyos.fabric.retrieval.RetrievalService", _FakeRetrievalService)
     monkeypatch.setattr("polisyos.scientist.api.run_experiment", _capture_state)
@@ -6861,6 +6938,63 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
         ),
         registry_providers=_registry_providers(tmp_path),
     )
+    from polisyos.core.contracts.fabric import EvidenceBundleRef
+    from polisyos.fabric.ingestion.source_collection import (
+        SourceCollection,
+        SourceCollectionMember,
+        source_namespace,
+    )
+    from polisyos.ir.connectors import DataVersion, VersionStrategy
+
+    source_version = DataVersion(
+        strategy=VersionStrategy.CONTENT_HASH,
+        value="prebound-source-fixture-v1",
+        timestamp=datetime.now(UTC),
+    )
+    source_member_ref = ArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex("1" * 64),
+        kind="fabric.source_result",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "2" * 64,
+    )
+    source_witness_ref = ArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex("3" * 64),
+        kind="fabric.source_progress_witness",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "4" * 64,
+    )
+    source_member = SourceCollectionMember(
+        connector_id="fixture.prebound",
+        dataset_id="dataset.events",
+        version=source_version,
+        source_ref=source_member_ref,
+        source_progress_witness_ref=source_witness_ref,
+        transport_identity={"kind": "finite_history_file", "path": "/fixtures/events.json"},
+        transport_sha256="5" * 64,
+        data=[{"event_id": "event-1"}],
+    )
+    source_collection = SourceCollection(
+        source_evidence_ref=EvidenceBundleRef(
+            artifact_id=ArtifactID.from_sha256_hex("6" * 64),
+            manifest_profile_sha256="sha256:" + "7" * 64,
+        ),
+        tenant_id=owner["tenant_id"],
+        sources={
+            source_namespace(source_member.connector_id, source_member.dataset_id): source_member
+        },
+    )
+    with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
+        source_collection_ref = service._artifact_store.put_json(
+            source_collection,
+            ArtifactWriteOptions(
+                kind="fabric.source_collection",
+                media_type="application/json",
+                schema=SchemaInfo(name="fabric.SourceCollection", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    assert source_collection_ref.manifest_profile_sha256 is not None
 
     try:
         result = _run_nl_pipeline_with_live_admission(
@@ -6906,7 +7040,14 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
             source_manifest = service._artifact_store.get_manifest(ArtifactID(source_ref))
             assert source_manifest.artifact_schema is not None
             assert source_manifest.artifact_schema.name == "polisyos.scientist.SourceQualityReport"
-            assert source_manifest.artifact_schema.version == "2.0"
+            assert source_manifest.artifact_schema.version == "3.0"
+            source_manifest_inputs = {item.role: item for item in source_manifest.inputs}
+            assert source_manifest_inputs["source_collection"].artifact_id == (
+                source_collection_ref.artifact_id
+            )
+            assert source_manifest_inputs["source_collection"].manifest_profile_sha256 == (
+                source_collection_ref.manifest_profile_sha256
+            )
     finally:
         service.close()
 
@@ -6933,8 +7074,14 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     issue_codes = {issue["code"] for issue in grounding_report["issues"]}
     assert citation_report["schema_version"] == "policyos.scientist.citation_faithfulness.v1"
     assert citation_report["live_llm_judging_enabled"] is False
-    assert source_report["schema_version"] == "policyos.scientist.source_quality_report.v2"
+    assert source_report["schema_version"] == "policyos.scientist.source_quality_report.v3"
     assert source_report["score_calibration"] == "advisory"
+    source_origin = source_report["source_origin_reconciliation"]
+    assert source_origin["read_status"] == "not_established"
+    assert source_origin["mapping_status"] == "not_established"
+    assert source_origin["reason_code"] == "source_collection_readback_refused"
+    assert captured_source_quality["source_collection_ref"] == source_collection_ref
+    assert captured_source_quality["source_collection_store"] is service._artifact_store
     assert grounding_report["citation_faithfulness"]["status"] == citation_report["status"]
     assert grounding_report["source_quality"]["status"] == source_report["status"]
     assert grounding_report["adjudication_decision"]["artifact_ref"] == adjudication_ref

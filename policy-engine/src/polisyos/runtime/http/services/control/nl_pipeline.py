@@ -728,14 +728,27 @@ def _selected_gateway_config(
 ) -> GatewayLLMConfig | None:
     """Reopen the exact selected profile immediately before creating an NL client."""
     raw = context.get("_policyos_selected_llm_profile")
-    if raw is None:
-        return None
     from .selected_llm_profile import (
+        AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+        RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
         SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+        RetainedUserLLMProfileChoice,
         gateway_config_for_selected_profile,
         verify_selected_profile_payload,
     )
 
+    retained = context.get(RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY)
+    if raw is None and retained is None:
+        return None
+    if type(retained) is not RetainedUserLLMProfileChoice or not retained.matches(
+        raw,
+        model_id=model_name,
+        request_snapshot_payload=context.get(AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY),
+    ):
+        raise NaturalLanguagePipelineRefusalError(
+            "llm_profile_dispatch_admission_not_established",
+            "The retained user profile choice does not match the selected dispatch profile.",
+        )
     profile_registry = context.get(SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY)
     if profile_registry is None or not callable(getattr(profile_registry, "get", None)):
         raise ValueError("llm_profile_registry_not_established")
@@ -757,17 +770,46 @@ def _selected_gateway_config(
     )
 
 
+def _selected_source_collection_ref_from_trace(trace: object) -> ArtifactRef | None:
+    """Return only a full selected JSON source-collection reference from the trace."""
+    if not isinstance(trace, Mapping):
+        return None
+    raw = trace.get("source_collection_ref")
+    if type(raw) is ArtifactRef:
+        selected_ref = raw
+    elif isinstance(raw, Mapping):
+        try:
+            selected_ref = ArtifactRef.model_validate(dict(raw))
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    if (
+        selected_ref.kind != "fabric.source_collection"
+        or selected_ref.media_type != "application/json"
+        or selected_ref.manifest_profile_sha256 is None
+    ):
+        return None
+    return selected_ref
+
+
 def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep the in-process registry out of the provider-facing candidate prompt."""
+    """Keep trusted profile bindings out of the provider-facing candidate prompt."""
     from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
-    from .selected_llm_profile import SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
+    from .selected_llm_profile import (
+        AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+        RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
+        SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    )
 
     return {
         key: value
         for key, value in context.items()
         if key
         not in {
+            AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
             LOCAL_FIXTURE_CONTEXT,
+            RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
             SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
             "_policyos_selected_llm_profile",
             "_policyos_selected_llm_dispatch",
@@ -12181,16 +12223,27 @@ class NaturalLanguageRunMixin:
                     selected_variant["citation_faithfulness_report_ref"] = citation_ref_str
                     selected_variant["citation_faithfulness_report"] = citation_faithfulness_report
 
+                    source_collection_ref = _selected_source_collection_ref_from_trace(
+                        fabric_retrieval_trace
+                    )
                     source_quality_report = build_source_quality_report(
                         sources=_source_quality_sources_from_runtime_context(
                             normative_evidence=normative_evidence,
                             fabric_retrieval_trace=fabric_retrieval_trace,
                         ),
                         claim_families=_claim_families_from_claims(final_policy_claims),
+                        source_collection_ref=source_collection_ref,
+                        source_collection_store=self._artifact_store,
                     )
                     source_inputs = [
                         ref
                         for ref in (
+                            input_ref_from_artifact_ref(
+                                source_collection_ref,
+                                role="source_collection",
+                            )
+                            if source_collection_ref is not None
+                            else None,
                             _quality_report_input_ref(
                                 role="normative_applicability_report",
                                 ref_value=runtime_quality_refs.get(
@@ -12217,7 +12270,7 @@ class NaturalLanguageRunMixin:
                             kind="scientist.source_quality_report",
                             media_type="application/json",
                             schema=SchemaInfo(
-                                name="polisyos.scientist.SourceQualityReport", version="2.0"
+                                name="polisyos.scientist.SourceQualityReport", version="3.0"
                             ),
                             inputs=source_inputs,
                         ),

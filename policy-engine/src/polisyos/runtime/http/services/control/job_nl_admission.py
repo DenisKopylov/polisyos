@@ -13,7 +13,12 @@ from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBindi
 
 from ..control_plane_store import ControlJobLeaseLostError
 from .job_scope_admission import _NL_JOB_OWNER_CONTEXT_KEYS
-from .selected_llm_profile import SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY
+from .selected_llm_profile import (
+    AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+    RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
+    SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
+    RetainedUserLLMProfileChoice,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AbstractContextManager
@@ -437,6 +442,7 @@ class ControlNLJobAdmissionMixin:
         selected_profile_payload = payload.get("selected_llm_profile")
         selected_profile_context: dict[str, str] | None = None
         selected_profile_registry: object | None = None
+        retained_profile_choice: RetainedUserLLMProfileChoice | None = None
         from .nl_fixture_bridge import (
             LOCAL_FIXTURE_CONTEXT,
             LocalNLAuthenticatedJob,
@@ -453,8 +459,10 @@ class ControlNLJobAdmissionMixin:
         if selected_profile_payload is not None:
             from polisyos.scientist import GatewayLLMConfig, is_llm_simulation_mode_enabled
 
+            from .._control_llm_queue import PROFILE_KEY
             from .selected_llm_profile import (
                 gateway_config_for_selected_profile,
+                retain_user_llm_profile_choice,
                 verify_selected_profile_payload,
             )
 
@@ -464,6 +472,9 @@ class ControlNLJobAdmissionMixin:
                     self._registry_providers.model_profiles,
                     model_id=model_name,
                 )
+                creation = self._control_store.get_job_created_event_payload(job.job_id)
+                if creation.get(PROFILE_KEY) != selected_profile.profile_fingerprint:
+                    raise ValueError("nl_queue_profile_binding_mismatch")
                 request_snapshot = payload.get("nl_request_snapshot")
                 snapshot_request = (
                     request_snapshot.get("request")
@@ -484,6 +495,12 @@ class ControlNLJobAdmissionMixin:
                     selected_profile.model_id
                 ]:
                     raise ValueError("llm_profile_selection_request_snapshot_mismatch")
+                if not isinstance(request_snapshot, Mapping):
+                    raise ValueError("llm_profile_selection_request_snapshot_mismatch")
+                retained_profile_choice = retain_user_llm_profile_choice(
+                    selected_profile,
+                    request_snapshot,
+                )
                 config = GatewayLLMConfig.from_env()
                 if not is_llm_simulation_mode_enabled():
                     resolved_config = gateway_config_for_selected_profile(
@@ -541,6 +558,8 @@ class ControlNLJobAdmissionMixin:
             not in {
                 "_policyos_selected_llm_profile",
                 "_policyos_selected_llm_dispatch",
+                AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+                RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
                 LOCAL_FIXTURE_CONTEXT,
                 SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
             }
@@ -561,6 +580,11 @@ class ControlNLJobAdmissionMixin:
         )
         if selected_profile_context is not None:
             compiler_context["_policyos_selected_llm_profile"] = selected_profile_context
+        if retained_profile_choice is not None:
+            compiler_context[RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY] = retained_profile_choice
+            compiler_context[AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY] = (
+                retained_profile_choice.request_snapshot_payload
+            )
         if selected_profile_registry is not None:
             compiler_context[SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY] = selected_profile_registry
         if fixture_job is not None:

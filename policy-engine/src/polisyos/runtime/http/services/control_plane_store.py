@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ContextManager, Literal, cast, get_args
 
+from polisyos.runtime.http.services._control_llm_queue import PROFILE_KEY, Occupancy, QueueEntry
 from polisyos.runtime.http.services._control_job_lease_sql import (
     _control_sqlite_connection,
     _control_sqlite_timeout,
@@ -6491,6 +6492,20 @@ class ControlPlaneStore:
                     failure_code=pre_admission_failure_code,
                     job_id=job_id,
                 )
+            if (
+                kind == "natural_language_run"
+                and PROFILE_KEY in created_event_payload
+                and initial_state == "pending"
+            ):
+                entries = self._profile_queue_entries(_utc_now())
+                entry = next((item for item in entries if item.job_id == job_id), None)
+                if entry is None:
+                    expired = self.get_job(job_id)
+                    if expired is None or expired.error_message != "nl_profile_queue_expired":
+                        raise RuntimeError("nl_queue_admission_missing")
+                    record = expired
+                else:
+                    record = self._record_profile_wait(entry, Occupancy(entries).refusal(entry))
         return record
 
     def resolve_completed_workflow_launch(
@@ -9533,6 +9548,11 @@ class ControlPlaneStore:
                             ),
                         ),
                     )
+                    if "llm_profile_queue" in record.progress:
+                        progress["llm_profile_queue"] = {
+                            **record.progress["llm_profile_queue"],
+                            "status": "leased",
+                        }
                     self.upsert_progress(job_id=record.job_id, progress=progress)
                     record = self.get_job(record.job_id) or record
                     payload = {
@@ -10926,6 +10946,11 @@ class ControlPlaneStore:
             if affected != 1:
                 raise ControlJobCancellationConflictError("control job changed during cancellation")
             progress = dict(record.progress)
+            if "llm_profile_queue" in progress:
+                progress["llm_profile_queue"] = {
+                    **progress["llm_profile_queue"],
+                    "status": "cancelled",
+                }
             progress["cancellation"] = {
                 "authorized_actor": authorized_actor,
                 "tenant_id": authorized_tenant_id,
@@ -15216,11 +15241,80 @@ class ControlPlaneStore:
             **({"require_matching_payload": True} if recovery_scoped else {}),
         )
 
+    def _profile_queue_entries(self, now: datetime) -> list[QueueEntry]:
+        """Read capacity and expire pending jobs atomically with admission or lease.
+
+        SQLite already owns the immediate writer. On Postgres the transaction
+        lock serializes the short count-and-claim step across worker processes.
+        Neither lock survives until a handler or provider is invoked.
+        """
+        if self.backend == "postgres":
+            self._fetchone("SELECT pg_advisory_xact_lock(?)", (0x504F534C4C4D,))
+
+        rows = self._fetchall(
+            """
+            SELECT j.job_id, j.run_id, j.state, j.created_at, e.payload_json
+            FROM control_jobs j JOIN control_job_events e ON j.job_id = e.job_id
+            WHERE j.job_kind = 'natural_language_run' AND j.state IN ('pending','running')
+              AND e.event_type = 'job_created' AND e.payload_json LIKE ?
+            """,
+            (f'%"{PROFILE_KEY}"%',),
+        )
+        entries: list[QueueEntry] = []
+        for row in rows:
+            created = _parse_dt(row["created_at"])
+            if created is None:
+                raise ValueError("nl_queue_creation_time_invalid")
+            entry = QueueEntry.read(row, created)
+            if not entry.running and now >= entry.deadline:
+                self._record_profile_wait(entry, "nl_profile_queue_expired")
+            else:
+                entries.append(entry)
+        return entries
+
+    def _record_profile_wait(self, entry: QueueEntry, reason: str | None) -> ControlJobRecord:
+        job = self.get_job(entry.job_id)
+        if job is None or job.state != "pending":
+            raise RuntimeError("nl_queue_pending_job_missing")
+        observation = entry.observation(status="refused" if reason else "queued", reason=reason)
+        progress = {**job.progress, "llm_profile_queue": observation}
+        if reason:
+            self._fail_job_in_transaction(
+                job_id=job.job_id,
+                error_message=reason,
+                capability_manifest_ref=None,
+                progress=progress,
+                fence=None,
+            )
+        else:
+            self.upsert_progress(job_id=job.job_id, progress=progress)
+        self.append_event(job_id=job.job_id, event_type="llm_profile_queue", payload=observation)
+        updated = self.get_job(job.job_id)
+        if updated is None:
+            raise RuntimeError("nl_queue_pending_job_missing")
+        return updated
+
+    def _profile_lease_eligibility(
+        self, now: datetime, execution_profile: ExecutionProfile | None
+    ) -> tuple[str, tuple[Any, ...]]:
+        predicate, parameters = _lease_eligibility(now, execution_profile)
+        entries = self._profile_queue_entries(now)
+        occupancy = Occupancy(entries)
+        blocked = [entry.job_id for entry in entries if occupancy.blocked(entry)]
+        if not blocked:
+            return predicate, parameters
+        if self.backend == "sqlite":
+            return (
+                f"({predicate}) AND job_id NOT IN (SELECT value FROM json_each(?))",
+                (*parameters, json.dumps(blocked)),
+            )
+        return f"({predicate}) AND NOT (job_id = ANY(?))", (*parameters, blocked)
+
     def _lease_next_sqlite(
         self, *, worker_id: str, lease_seconds: int, execution_profile: ExecutionProfile | None
     ) -> ControlJobRecord | None:
         now = _utc_now()
-        predicate, parameters = _lease_eligibility(now, execution_profile)
+        predicate, parameters = self._profile_lease_eligibility(now, execution_profile)
         lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
         with self._lock:
             with self._sqlite_mutation_connection() as conn:
@@ -15258,7 +15352,7 @@ class ControlPlaneStore:
         self, *, worker_id: str, lease_seconds: int, execution_profile: ExecutionProfile | None
     ) -> ControlJobRecord | None:
         now = _utc_now()
-        predicate, parameters = _lease_eligibility(now, execution_profile)
+        predicate, parameters = self._profile_lease_eligibility(now, execution_profile)
         lease_expires_at = now + timedelta(seconds=max(lease_seconds, 1))
         with self._postgres_mutation_cursor() as cur:
             cur.execute(

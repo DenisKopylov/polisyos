@@ -1,0 +1,18 @@
+id = "2026-12-24-nl-profile-queue"
+title = "Bound waiting jobs per selected model profile and tenant"
+type = "changed"
+component = "runtime"
+owner = "team-policyos-runtime"
+summary = "The control queue records a deadline and a reason for refusals and checks the selected profile again when the worker starts."
+evidence = [
+  "tests/unit/runtime/http/test_control_llm_queue.py",
+  "tests/unit/runtime/http/services/control/test_selected_llm_profile.py",
+  "tests/unit/runtime/http/test_human_decision_guarded_custody.py",
+]
+compatibility = "Old creation events remain readable. A selected-profile job without a creation fingerprint cannot start on an upgraded worker."
+migration = "Drain active jobs before upgrading. Review prior receipts before submitting a new authorized job."
+migration_docs = ["src/polisyos/runtime/http/services/README.md"]
+runbook_docs = ["src/polisyos/runtime/http/services/README.md"]
+limitations = "Counters cover newly bound jobs in one control database. A lease grants no provider or spending authority."
+change_class = "internal"
+generated_client_compatibility = "not_applicable"

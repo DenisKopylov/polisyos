@@ -2276,6 +2276,10 @@ class ControlJobDiagnosticsMixin:
                 if job_kind != "workflow_run" or launch_authorization_receipt is not None:
                     raise ValueError("organization_job_reissue_origin_invalid")
                 creation_event_payload["reissue_origin"] = reissue_origin
+            if job_kind == "natural_language_run":
+                from .._control_llm_queue import bind_profile
+
+                bind_profile(creation_event_payload, payload)
             if not initially_refused:
                 if job_kind == "natural_language_run":
                     source_binding = self._job_source_binding_for(

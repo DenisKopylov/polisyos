@@ -771,3 +771,30 @@ journal. Artifact views resolve exact dependencies before delivery. The worker
 uses the same scope and dependencies at model admission and result publication.
 The [local protected-source recovery procedure](../../../../../docs/runbooks/retained-artifact-recovery.md#local-protected-source)
 covers revocation, disposal of authorized copies, and quarantined restore.
+
+## Selected model job admission
+
+A newly submitted natural-language job pins the server-resolved profile fingerprint
+in its creation event. The worker compares it with the selected profile and
+reopens the original authorized request before using the gateway. A profile
+match alone conveys no permission, spend reservation or entitlement.
+
+The control database is the queue. Each profile allows 32 waiting jobs and
+8 running jobs. One tenant may occupy at most 8 waiting and 2 running slots
+per profile. Jobs with unresolved tenant identity share a limited pool. Only
+one lease may execute a run within a tenant across these profiles. These are
+local scheduling defaults, separate from adaptive limits on individual calls.
+A pending job expires 60 seconds after creation. Admission and lease attempts
+reconcile deadlines. Idle stores do not run a separate expiry timer.
+
+Read the job state and the `llm_profile_queue` progress entry together.
+The queue event records the deadline and any refusal with a retry delay.
+Cancellation releases a pending slot. An expired worker lease retains its slot
+until reclaimed or closed. A lost provider response cannot authorize a retry.
+
+Before upgrading, drain existing selected-profile jobs or cancel them through
+the authenticated job route. Old events without the profile binding remain
+readable and do not participate in these counters. Already running old workers
+must finish before relying on the new limits. A newly started worker refuses a
+selected profile lacking its creation binding. Resubmit only after checking
+prior receipts and obtaining current approval. No history is rewritten.

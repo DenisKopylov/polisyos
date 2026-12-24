@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
 
 SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY = "_policyos_selected_llm_profile_registry"
+RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY = "_policyos_retained_user_llm_profile_choice"
+AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY = "_policyos_authorized_nl_request_snapshot"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +50,75 @@ class SelectedLLMProfile:
             "endpoint_fingerprint": self.endpoint_fingerprint,
             "selection_fingerprint": self.selection_fingerprint,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedUserLLMProfileChoice:
+    """Retain the explicit request choice across worker admission and dispatch."""
+
+    selected: SelectedLLMProfile
+    request_profile_id: str
+    request_model_id: str
+    request_snapshot_payload: str
+    request_snapshot_fingerprint: str
+
+    def matches(
+        self,
+        raw: object,
+        *,
+        model_id: str,
+        request_snapshot_payload: object,
+    ) -> bool:
+        """Check the dispatch choice against the independently retained request snapshot."""
+        if type(request_snapshot_payload) is not str:
+            return False
+        current_fingerprint = (
+            "sha256:" + hashlib.sha256(request_snapshot_payload.encode("utf-8")).hexdigest()
+        )
+        return (
+            type(raw) is dict
+            and raw == self.selected.as_payload()
+            and self.request_profile_id == self.selected.profile_id
+            and self.request_model_id == self.selected.model_id == model_id
+            and request_snapshot_payload == self.request_snapshot_payload
+            and current_fingerprint == self.request_snapshot_fingerprint
+        )
+
+
+def retain_user_llm_profile_choice(
+    selected: SelectedLLMProfile,
+    request_snapshot: Mapping[str, object],
+) -> RetainedUserLLMProfileChoice:
+    """Bind a resolved selection to the authorized single-profile request snapshot."""
+    request = request_snapshot.get("request")
+    profile_ids = request.get("llm_profile_ids") if isinstance(request, Mapping) else None
+    normalized_models = request_snapshot.get("normalized_llm_models")
+    if (
+        type(profile_ids) is not list
+        or profile_ids != [selected.profile_id]
+        or type(normalized_models) is not list
+        or normalized_models != [selected.model_id]
+    ):
+        raise ValueError("llm_profile_selection_request_snapshot_mismatch")
+    try:
+        snapshot_payload = json.dumps(
+            dict(request_snapshot),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("llm_profile_selection_request_snapshot_invalid") from exc
+    return RetainedUserLLMProfileChoice(
+        selected=selected,
+        request_profile_id=selected.profile_id,
+        request_model_id=selected.model_id,
+        request_snapshot_payload=snapshot_payload,
+        request_snapshot_fingerprint=(
+            "sha256:" + hashlib.sha256(snapshot_payload.encode("utf-8")).hexdigest()
+        ),
+    )
 
 
 def _profile_selection_fingerprint(profile: ModelProfile) -> str:
@@ -187,10 +259,14 @@ def gateway_config_for_selected_profile(
 
 
 __all__ = [
+    "AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY",
+    "RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY",
     "SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY",
+    "RetainedUserLLMProfileChoice",
     "SelectedLLMProfile",
     "gateway_config_for_selected_profile",
     "resolve_nl_profile_selection",
+    "retain_user_llm_profile_choice",
     "selected_llm_profile_from_model",
     "verify_selected_profile_payload",
 ]

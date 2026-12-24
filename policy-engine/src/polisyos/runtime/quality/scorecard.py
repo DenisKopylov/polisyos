@@ -2203,35 +2203,6 @@ def _authority_contract_gates(
             )
 
         envelope = _report_authority_envelope(report)
-        if isinstance(envelope, dict) and envelope.get("authority_role") == "runtime_blocker":
-            selected_blocker = _verified_selected_runtime_blocker(
-                artifact_store=artifact_store,
-                selected_ref=selected_ref,
-                runtime_ref=runtime_ref,
-                report_key=report_key,
-                ref_key=ref_key,
-                job_payload=job_payload,
-            )
-            if selected_blocker is not None:
-                selected_report, blocker = selected_blocker
-                domain_code = _domain_failure_code_for_report(
-                    report_key=report_key, report=selected_report
-                )
-                append_failure(
-                    domain_code,
-                    "The selected runtime report recorded a domain failure.",
-                    envelope=blocker.model_dump(mode="json"),
-                    domain_failure_code=domain_code,
-                    first_failing_artifact_ref=runtime_ref,
-                    owner=blocker.owner,
-                    next_action=_domain_next_action_for_report(
-                        report=selected_report,
-                        default="Repair the selected producer report and repeat the check.",
-                    ),
-                    phase=_domain_phase_for_report(report_key=report_key, report=selected_report),
-                )
-                continue
-
         cas_issues = runtime_quality_report_cas_admission_issues(
             artifact_store=artifact_store,
             selected_ref=selected_ref,
@@ -2311,6 +2282,36 @@ def _authority_contract_gates(
                 ),
             )
             continue
+
+        # Keep publication-view errors visible when the selected blocker is recoverable.
+        if envelope.get("authority_role") == "runtime_blocker":
+            selected_blocker = _verified_selected_runtime_blocker(
+                artifact_store=artifact_store,
+                selected_ref=selected_ref,
+                runtime_ref=runtime_ref,
+                report_key=report_key,
+                ref_key=ref_key,
+                job_payload=job_payload,
+            )
+            if selected_blocker is not None:
+                selected_report, blocker = selected_blocker
+                domain_code = _domain_failure_code_for_report(
+                    report_key=report_key, report=selected_report
+                )
+                append_failure(
+                    domain_code,
+                    "The selected runtime report recorded a domain failure.",
+                    envelope=blocker.model_dump(mode="json"),
+                    domain_failure_code=domain_code,
+                    first_failing_artifact_ref=runtime_ref,
+                    owner=blocker.owner,
+                    next_action=_domain_next_action_for_report(
+                        report=selected_report,
+                        default="Repair the selected producer report and repeat the check.",
+                    ),
+                    phase=_domain_phase_for_report(report_key=report_key, report=selected_report),
+                )
+                continue
 
         envelope_evidence_class = str(envelope.get("evidence_class") or "").casefold()
         envelope_authority_role = str(envelope.get("authority_role") or "").casefold()

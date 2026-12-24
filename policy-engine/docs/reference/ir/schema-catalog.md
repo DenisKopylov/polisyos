@@ -12,17 +12,17 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1703`.
-- Public/root-or-package facade types: `707`.
+- Total IR types: `1706`.
+- Public/root-or-package facade types: `709`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
 | `polisyos.ir` | 553 |
-| `polisyos.ir.analytics` | 343 |
+| `polisyos.ir.analytics` | 347 |
 | `polisyos.ir.kernel` | 81 |
-| `polisyos.ir.loading` | 13 |
+| `polisyos.ir.loading` | 14 |
 | `polisyos.ir.model_layer` | 6 |
 | `polisyos.ir.registry` | 130 |
 | `polisyos.ir.world` | 54 |
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1045 | 359 | 46 |
+| `analytics` | 1048 | 361 | 46 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 105 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
@@ -2582,12 +2582,19 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `ess_fraction` | `float` | `yes` | `—` | — |
 | `max_propensity_observed` | `float` | `yes` | `—` | — |
 | `min_propensity_observed` | `float` | `yes` | `—` | — |
+| `n_estimated_zero_propensities` | `int \| NoneType` | `no` | `—` | — |
+| `n_excluded_control` | `int \| NoneType` | `no` | `—` | — |
+| `n_excluded_treated` | `int \| NoneType` | `no` | `—` | — |
 | `n_obs` | `int` | `yes` | `—` | — |
 | `n_trimmed` | `int` | `no` | `0` | — |
+| `n_weak_positive_propensities` | `int \| NoneType` | `no` | `—` | — |
 | `overlap_score` | `float` | `yes` | `—` | — |
 | `passes_positivity` | `bool` | `yes` | `—` | — |
+| `point_estimate_allowed` | `bool \| NoneType` | `no` | `—` | — |
 | `recommendations` | `list[str]` | `no` | `—` | — |
 | `side_conditions_violated` | `list[polisyos.ir.analytics.estimand.SideConditionKind]` | `no` | `—` | `polisyos.ir.analytics.estimand.SideConditionKind` |
+| `support_status` | `Literal[supported, weak_positive, estimated_zero, unknown] \| NoneType` | `no` | `—` | — |
+| `support_status_basis` | `Literal[raw_unclipped_propensity, not_established] \| NoneType` | `no` | `—` | — |
 
 ### `polisyos.ir.analytics.causal.ProofBundle` { #polisyos-ir-analytics-causal-proofbundle }
 
@@ -8864,7 +8871,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Kind: `pydantic_model`
 - Public status: `root_facade`
 - Current version: `1.0`
-- Exported from: `polisyos.ir:EstimandAST`
+- Exported from: `polisyos.ir.analytics:EstimandAST`, `polisyos.ir:EstimandAST`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.estimand.ConditionalInterventionNode`, `polisyos.ir.analytics.estimand.CounterfactualNode`, `polisyos.ir.analytics.estimand.CrossWorldNode`, `polisyos.ir.analytics.estimand.CtfInterventionNode`, `polisyos.ir.analytics.estimand.DistributionLawNode`, `polisyos.ir.analytics.estimand.DistributionRef`, `polisyos.ir.analytics.estimand.EdgeInterventionNode`, `polisyos.ir.analytics.estimand.ExpectationNode`, `polisyos.ir.analytics.estimand.IntegralNode`, `polisyos.ir.analytics.estimand.ModifiedTreatmentPolicyNode`, `polisyos.ir.analytics.estimand.NestedCounterfactualNode`, `polisyos.ir.analytics.estimand.NuisanceNode`, `polisyos.ir.analytics.estimand.OperatorApplyNode`, `polisyos.ir.analytics.estimand.OperatorTargetNode`, `polisyos.ir.analytics.estimand.PathSpecificNode`, `polisyos.ir.analytics.estimand.ProductNode`, `polisyos.ir.analytics.estimand.ProxyAdjustmentNode`, `polisyos.ir.analytics.estimand.RatioNode`, `polisyos.ir.analytics.estimand.RecoveredDistNode`, `polisyos.ir.analytics.estimand.SideCondition`, `polisyos.ir.analytics.estimand.StochasticInterventionNode`, `polisyos.ir.analytics.estimand.SumNode`
@@ -21835,6 +21842,30 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `deterministic_bounds` |
 | `heuristic_range` |
 
+### `polisyos.ir.analytics.uncertainty.MethodOutputBindingIdentity` { #polisyos-ir-analytics-uncertainty-methodoutputbindingidentity }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.analytics:MethodOutputBindingIdentity`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Content-bound identity of one compiled method-output port edge.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `consumer_abi_digest` | `str` | `yes` | `—` | — |
+| `consumer_input_slot_id` | `str` | `yes` | `—` | — |
+| `consumer_method_fqn` | `str` | `yes` | `—` | — |
+| `consumer_method_version` | `str` | `yes` | `—` | — |
+| `consumer_node_id` | `str` | `yes` | `—` | — |
+| `producer_abi_digest` | `str` | `yes` | `—` | — |
+| `producer_method_fqn` | `str` | `yes` | `—` | — |
+| `producer_method_version` | `str` | `yes` | `—` | — |
+| `producer_node_id` | `str` | `yes` | `—` | — |
+| `producer_output_slot_id` | `str` | `yes` | `—` | — |
+
 ### `polisyos.ir.analytics.uncertainty.MixtureComponent` { #polisyos-ir-analytics-uncertainty-mixturecomponent }
 
 - Kind: `pydantic_model`
@@ -22296,6 +22327,48 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `sample_size` | `int \| NoneType` | `no` | `—` | — |
 | `schema_version` | `str` | `no` | `'1.1'` | — |
 | `source` | `polisyos.ir.analytics.uncertainty.UncertaintySource` | `yes` | `—` | `polisyos.ir.analytics.uncertainty.UncertaintySource` |
+
+### `polisyos.ir.analytics.uncertainty.UncertaintyJoinHandoff` { #polisyos-ir-analytics-uncertainty-uncertaintyjoinhandoff }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.analytics:UncertaintyJoinHandoff`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.analytics.uncertainty.UncertaintyJoinSource`, `polisyos.ir.registry.refs.ArtifactRefModel`
+- Summary: Carry branch uncertainty separately until a resolved joint record exists.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `joint_record_ref` | `polisyos.ir.registry.refs.ArtifactRefModel \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.ArtifactRefModel` |
+| `limitation_codes` | `tuple[str]` | `yes` | `—` | — |
+| `representation` | `str` | `yes` | `—` | — |
+| `shared_sample_ids` | `tuple[str]` | `no` | `()` | — |
+| `shared_shock_ids` | `tuple[str]` | `no` | `()` | — |
+| `sources` | `tuple[polisyos.ir.analytics.uncertainty.UncertaintyJoinSource]` | `yes` | `—` | `polisyos.ir.analytics.uncertainty.UncertaintyJoinSource` |
+| `status` | `Literal[limited_unknown_dependence, limited_unresolved_joint_record]` | `yes` | `—` | — |
+
+### `polisyos.ir.analytics.uncertainty.UncertaintyJoinSource` { #polisyos-ir-analytics-uncertainty-uncertaintyjoinsource }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.analytics.uncertainty.MethodOutputBindingIdentity`, `polisyos.ir.registry.refs.UncertaintyEnvelopeRef`
+- Summary: One output's uncertainty lineage retained for a downstream join.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `binding` | `polisyos.ir.analytics.uncertainty.MethodOutputBindingIdentity` | `yes` | `—` | `polisyos.ir.analytics.uncertainty.MethodOutputBindingIdentity` |
+| `envelope_ref` | `polisyos.ir.registry.refs.UncertaintyEnvelopeRef` | `yes` | `—` | `polisyos.ir.registry.refs.UncertaintyEnvelopeRef` |
+| `envelope_schema_version` | `str` | `yes` | `—` | — |
+| `sample_ids` | `tuple[str]` | `no` | `()` | — |
+| `sample_size` | `int \| NoneType` | `no` | `—` | — |
+| `sampling_run_ref` | `str \| NoneType` | `no` | `—` | — |
+| `shared_shock_ids` | `tuple[str]` | `no` | `()` | — |
 
 ### `polisyos.ir.analytics.uncertainty.UncertaintySource` { #polisyos-ir-analytics-uncertainty-uncertaintysource }
 
@@ -31184,7 +31257,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Kind: `pydantic_model`
 - Public status: `root_facade`
 - Current version: `1.0`
-- Exported from: `polisyos.ir:NormPack`
+- Exported from: `polisyos.ir.loading:NormPack`, `polisyos.ir:NormPack`
 - ABI snapshot: `norm_pack` / `schemas/snapshots/ir/norm_pack.schema.json`
 - Compatibility mode: `—`
 - References: `polisyos.ir.loading.norm_pack.NormRule`

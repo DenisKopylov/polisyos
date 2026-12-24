@@ -16,6 +16,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from decimal import Decimal
 from enum import StrEnum
 from functools import lru_cache
@@ -94,6 +95,7 @@ from polisyos.runtime.quality.world_model_record import (
 if TYPE_CHECKING:
     from polisyos.foundry.methods.selection import MethodRouteConstraint
     from polisyos.ir.linker import LinkedIntervention
+    from polisyos.lex.knowledge import LegalKnowledgeStore
     from polisyos.runtime.quality.candidate_simulation import (
         CandidateScenarioDecimalSetToRuleV2,
         CandidateScenarioMaterializationV1,
@@ -1744,50 +1746,124 @@ def produce_intervention_legal_subject_spine(
 
 
 def intervention_substrate_behavior_report(repo_root: Path) -> dict[str, Any]:
-    """Exercise the L6 intervention substrate over real data and mutation witnesses."""
+    """Exercise L6 against its real world, legal, and method owners."""
+    from polisyos.lex.knowledge import LegalKnowledgeStore
 
-    registry_module = importlib.import_module("polisyos.foundry.extensions.registry")
+    repo_root = repo_root.resolve()
+    bundle = load_l6_intervention_substrate(repo_root)
+    world_record = _production_composed_world_model_record(repo_root.as_posix())
+    with closing(
+        LegalKnowledgeStore(
+            repo_root / DEFAULT_L3_LEX_DB_PATH,
+            (repo_root / DEFAULT_L3_LEX_DB_PATH).parent,
+            canonical_db_ref_path=DEFAULT_L3_LEX_DB_PATH,
+        )
+    ) as lex_store:
+        return _report_intervention_substrate_owner_behavior(
+            repo_root, bundle, world_record, lex_store
+        )
+
+
+def _report_intervention_substrate_owner_behavior(
+    repo_root: Path,
+    bundle: InterventionSubstrateBundle,
+    world_record: WorldModelRecord,
+    lex_store: LegalKnowledgeStore,
+) -> dict[str, Any]:
+    """Retain independently measured coverage when legal evidence is unavailable."""
+    from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
+    from polisyos.lex.knowledge import LegalThresholdReviewError
     from polisyos.runtime.quality.substrate_registry import (
         SubstrateLayer,
         build_substrate_registry_from_existing_catalogs,
     )
 
-    repo_root = repo_root.resolve()
-    bundle = load_l6_intervention_substrate(repo_root)
-    world_record = _production_composed_world_model_record(repo_root.as_posix())
-    from polisyos.lex.knowledge import LegalKnowledgeStore
-
-    lex_store = LegalKnowledgeStore(
-        repo_root / DEFAULT_L3_LEX_DB_PATH,
-        (repo_root / DEFAULT_L3_LEX_DB_PATH).parent,
-        canonical_db_ref_path=DEFAULT_L3_LEX_DB_PATH,
-    )
-    threshold = lex_store.resolve_rule_threshold(
-        threshold_id=_REPRESENTATIVE_L3_THRESHOLD_ID,
-        as_of=_REPRESENTATIVE_L3_AS_OF,
-    )
-    if threshold is None:
-        raise InterventionSubstrateError(
-            "representative_l3_threshold_unresolved",
-            _REPRESENTATIVE_L3_THRESHOLD_ID,
-        )
-    free_grow_threshold = lex_store.resolve_rule_threshold(
-        threshold_id=_FREE_GROW_L3_THRESHOLD_ID,
-        as_of=_FREE_GROW_L3_AS_OF,
-    )
-    if free_grow_threshold is None:
-        raise InterventionSubstrateError(
-            "free_grow_l3_threshold_unresolved",
-            _FREE_GROW_L3_THRESHOLD_ID,
-        )
-
+    registry_module = importlib.import_module("polisyos.foundry.extensions.registry")
     cases: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
+    unavailable_legal_seeds = []
+    threshold = free_grow_threshold = None
+    for threshold_id, as_of, error_code in (
+        (
+            _REPRESENTATIVE_L3_THRESHOLD_ID,
+            _REPRESENTATIVE_L3_AS_OF,
+            "representative_l3_threshold_unresolved",
+        ),
+        (_FREE_GROW_L3_THRESHOLD_ID, _FREE_GROW_L3_AS_OF, "free_grow_l3_threshold_unresolved"),
+    ):
+        try:
+            selected = lex_store.resolve_rule_threshold(threshold_id=threshold_id, as_of=as_of)
+        except LegalSourceRelationVerificationMissingError as exc:
+            reason = exc.refusal.code
+        except LegalThresholdReviewError:
+            reason = "legal_threshold_review_not_established"
+        else:
+            if selected is None:
+                raise InterventionSubstrateError(error_code, threshold_id)
+            if threshold_id == _FREE_GROW_L3_THRESHOLD_ID:
+                free_grow_threshold = selected
+            else:
+                threshold = selected
+            continue
+        unavailable_legal_seeds.append(
+            {"threshold_id": threshold_id, "as_of": as_of, "reason": reason}
+        )
+    if unavailable_legal_seeds:
+        issues.append(
+            {
+                "code": "intervention_substrate_law_review_not_established",
+                "thresholds": unavailable_legal_seeds,
+            }
+        )
     coverage = _coverage_report(
         bundle=bundle,
         lex_store=lex_store,
         world_model_record=world_record,
     )
+
+    if threshold is None or free_grow_threshold is None:
+        registry = registry_module.controlled_builtin_foundry_method_registry_scope
+        dangling = replace_intervention_substrate_bundle(
+            bundle,
+            update={
+                "lex_intervention_map": {
+                    **bundle.lex_intervention_map,
+                    _DANGLING_LAW: ("not_a_real_knob",),
+                },
+            },
+        )
+        with registry() as (method_registry, _registry_report):
+            mutations = _remove_property_mutation_report(
+                bundle=bundle,
+                dangling_bundle=dangling,
+                registry=method_registry,
+                lex_store=lex_store,
+                world_model_record=world_record,
+            )
+        return {
+            "schema_version": INTERVENTION_SUBSTRATE_SCHEMA_VERSION,
+            "status": "fail",
+            "case_count": 0,
+            "cases": [],
+            "issues": issues,
+            "remove_property_mutations": mutations,
+            "coverage": coverage,
+            "manifest_consumers": _manifest_consumer_behavior_report(bundle, world_record),
+            "law_credal_consumers": _law_credal_consumer_behavior_report(
+                repo_root, bundle, world_record, lex_store=lex_store
+            ),
+            "strangle_receipts": [],
+            "authority_limitations": [
+                {
+                    "conjunct": "law_to_knob_correspondence_and_authorized_law_free_growth",
+                    "status": "not_established",
+                    "capability": "verification_missing",
+                    "reason": "The original legal condition and its scope lack independent review.",
+                }
+            ],
+            "source_content_hashes": dict(bundle.source_content_hashes),
+            "bundle_content_hash": bundle.content_hash,
+        }
 
     def record(
         *,
@@ -2350,19 +2426,26 @@ def _law_credal_consumer_behavior_report(
     repo_root: Path,
     bundle: InterventionSubstrateBundle,
     world_record: WorldModelRecord,
+    *,
+    lex_store: LegalKnowledgeStore | None = None,
+    correspondence_store: artifacts.ArtifactStore | None = None,
 ) -> dict[str, Any]:
     """Recompute the scoped L6/WMR handoff without issuing a full K_ref or certificate."""
     from dataclasses import replace
-    from unittest.mock import patch
 
     import polisyos.runtime.quality.credal_reference as credal_reference
     import polisyos.runtime.quality.grounding_relation as grounding_relation
 
-    with patch.object(credal_reference, "load_l6_intervention_substrate", return_value=bundle):
-        edges = [
-            *credal_reference._iter_l6_edges(repo_root, world_model_record=world_record),
-            *credal_reference._iter_wmr_edges(world_record),
-        ]
+    edges = [
+        *credal_reference._iter_l6_edges(
+            repo_root,
+            world_model_record=world_record,
+            bundle=bundle,
+            lex_store=lex_store,
+            correspondence_store=correspondence_store,
+        ),
+        *credal_reference._iter_wmr_edges(world_record),
+    ]
     laws = [edge for edge in edges if edge.modality == "L6_LEX_INTERVENTION_MAP"]
     source_ids = sorted(bundle.lex_intervention_map)
     raw_ids = sorted(_read_json_object(default_l6_bundle_paths(repo_root)["lex_intervention_map"]))
@@ -2453,8 +2536,8 @@ def _law_credal_consumer_behavior_report(
         for row in edge.provenance["mapping_resolutions"]
     }
     source_recognized = expected_pairs == recognized_pairs and all(
-        row["recognition"]["status"] == "passed"
-        and row["synthetic"] is True
+        (row.get("recognition") or {}).get("status") == "passed"
+        and row.get("synthetic") is True
         and row["current_authority_status"] == "blocked"
         for edge in laws
         for row in edge.provenance["mapping_resolutions"]
@@ -2600,16 +2683,18 @@ def _manifest_consumer_behavior_report(
         observation_family=exemplar,
     )
 
-    def configured_selection() -> dict[str, Any]:
-        inputs = generation_cycle._value_method_selection_inputs(
-            **configured_default._selection_configuration(),
-        )
-        return generation_cycle._select_value_method(candidate={}, problem={}, inputs=inputs)
-
-    configured_positive = configured_selection()
-    actual_configuration_inputs = generation_cycle._value_method_selection_inputs(
+    configured_owner = generation_cycle.FoundryValuePort(
+        repo_root=_repo_root_for_bundle(bundle),
         **configured_default._selection_configuration(),
     )
+
+    def configured_selection() -> dict[str, Any]:
+        return generation_cycle._select_value_method(
+            candidate={}, problem={}, inputs=configured_owner._selection_inputs()
+        )
+
+    configured_positive = configured_selection()
+    actual_configuration_inputs = configured_owner._selection_inputs()
     original_configuration = generation_cycle._value_method_selection_inputs
 
     def remove_family_configuration(**kwargs: object) -> dict[str, Any]:
@@ -3490,6 +3575,8 @@ def _remove_property_mutation_report(
     lex_store: _LegalKnowledgeStoreProtocol,
     world_model_record: WorldModelRecord,
 ) -> list[dict[str, str]]:
+    from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
+
     dead_route_bundle = _dead_route_bundle(bundle)
     checks = [
         (
@@ -3578,6 +3665,9 @@ def _remove_property_mutation_report(
     for mutation_id, expected_code, thunk in checks:
         try:
             outcome = thunk()
+        except LegalSourceRelationVerificationMissingError as exc:
+            status = "not_established"
+            actual = exc.refusal.code
         except InterventionSubstrateError as exc:
             status = "red" if exc.code == expected_code else "unexpected"
             actual = exc.code
@@ -3605,6 +3695,9 @@ def _coverage_report(
     lex_store: _LegalKnowledgeStoreProtocol,
     world_model_record: WorldModelRecord,
 ) -> dict[str, Any]:
+    from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
+    from polisyos.lex.knowledge import LegalThresholdReviewError
+
     bundle = verify_intervention_substrate_bundle_content_hash(bundle)
     registry_module = importlib.import_module("polisyos.foundry.extensions.registry")
 
@@ -3673,13 +3766,23 @@ def _coverage_report(
                 legal_store=lex_store,
                 world_model_record=world_model_record,
             )
-        except InterventionSubstrateError as exc:
+        except (
+            LegalSourceRelationVerificationMissingError,
+            LegalThresholdReviewError,
+            InterventionSubstrateError,
+        ) as exc:
+            if isinstance(exc, LegalSourceRelationVerificationMissingError):
+                reason = exc.refusal.code
+            elif isinstance(exc, InterventionSubstrateError):
+                reason = exc.code
+            else:
+                reason = "legal_threshold_review_not_established"
             law_details.append(
                 {
                     "law_token": law_token,
                     "knob_id": knob_id,
                     "status": "unresolved",
-                    "reason": exc.code,
+                    "reason": reason,
                 }
             )
             continue

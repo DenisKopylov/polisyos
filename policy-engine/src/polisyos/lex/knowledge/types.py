@@ -385,6 +385,10 @@ ThresholdEvaluationReason = Literal[
 TemporalCompetenceStatus = Literal["in_force", "not_yet_in_force", "stale", "blocked"]
 
 
+class LegalThresholdReviewError(ValueError):
+    """A selected rule review could not substantiate a numeric condition."""
+
+
 class LegalThresholdReviewBasis(BaseModel):
     """Identities and time selection of one independently reconciled threshold."""
 

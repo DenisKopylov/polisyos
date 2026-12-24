@@ -16,7 +16,7 @@ import math
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from functools import lru_cache
@@ -60,11 +60,13 @@ from polisyos.runtime.quality.substrate_registry import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.data_forge.read_api import academic
     from polisyos.data_forge.read_api.academic import (
         PreparedSKGCredalSourceRows,
         PreparedSKGRead,
     )
+    from polisyos.lex.knowledge import LegalKnowledgeStore
     from polisyos.pdc import WorldModelRecord
     from polisyos.runtime.quality.intervention_substrate import (
         InterventionSubstrateBundle,
@@ -3371,15 +3373,47 @@ def _iter_l6_edges(
     repo_root: Path,
     *,
     world_model_record: WorldModelRecord,
+    bundle: InterventionSubstrateBundle | None = None,
+    lex_store: LegalKnowledgeStore | None = None,
+    correspondence_store: ArtifactStore | None = None,
 ) -> Iterable[CredalReferenceEdge]:
-    bundle = load_l6_intervention_substrate(repo_root)
+    """Project verified candidates and exact refusals from the L6 owner inputs."""
     from polisyos.lex.knowledge import LegalKnowledgeStore
 
-    lex_store = LegalKnowledgeStore(
-        repo_root / DEFAULT_L3_LEX_KG_PATH,
-        (repo_root / DEFAULT_L3_LEX_KG_PATH).parent,
-        canonical_db_ref_path=DEFAULT_L3_LEX_KG_PATH,
-    )
+    if bundle is None:
+        bundle = load_l6_intervention_substrate(repo_root)
+    if lex_store is not None:
+        yield from _iter_l6_owned_edges(
+            bundle,
+            world_model_record,
+            lex_store=lex_store,
+            correspondence_store=correspondence_store,
+        )
+        return
+    with closing(
+        LegalKnowledgeStore(
+            repo_root / DEFAULT_L3_LEX_KG_PATH,
+            (repo_root / DEFAULT_L3_LEX_KG_PATH).parent,
+            canonical_db_ref_path=DEFAULT_L3_LEX_KG_PATH,
+        )
+    ) as default_lex:
+        yield from _iter_l6_owned_edges(
+            bundle,
+            world_model_record,
+            lex_store=default_lex,
+            correspondence_store=correspondence_store,
+        )
+
+
+def _iter_l6_owned_edges(
+    bundle: InterventionSubstrateBundle,
+    world_model_record: WorldModelRecord,
+    *,
+    lex_store: LegalKnowledgeStore,
+    correspondence_store: ArtifactStore | None,
+) -> Iterable[CredalReferenceEdge]:
+    from polisyos.lex.knowledge import LegalThresholdReviewError
+
     version = bundle.content_hash
     for knob_id, raw in sorted(bundle.knob_dictionary.items()):
         raw_knob = _mapping(raw)
@@ -3495,13 +3529,29 @@ def _iter_l6_edges(
                     parameter_value=_representative_knob_value(raw_knob),
                     legal_store=lex_store,
                     world_model_record=world_model_record,
+                    correspondence_store=correspondence_store,
                 )
-            except LegalSourceRelationVerificationMissingError as exc:
-                reason = exc.refusal.code
-                resolutions.append({"knob_id": knob_id, "status": "blocked", "reason": reason})
-            except InterventionSubstrateError as exc:
-                reason = exc.code
-                resolutions.append({"knob_id": knob_id, "status": "blocked", "reason": reason})
+            except (
+                LegalSourceRelationVerificationMissingError,
+                LegalThresholdReviewError,
+                InterventionSubstrateError,
+            ) as exc:
+                if isinstance(exc, LegalSourceRelationVerificationMissingError):
+                    reason = exc.refusal.code
+                elif isinstance(exc, InterventionSubstrateError):
+                    reason = exc.code
+                else:
+                    reason = "legal_threshold_review_not_established"
+                resolutions.append(
+                    {
+                        "law_token": str(law_token),
+                        "knob_id": knob_id,
+                        "status": "blocked",
+                        "reason": reason,
+                        "current_authority_status": "blocked",
+                        "numeric_evaluation_status": "not_run",
+                    }
+                )
             else:
                 reason = law_resolution.mapping_reason_code
                 mapping_value.update(

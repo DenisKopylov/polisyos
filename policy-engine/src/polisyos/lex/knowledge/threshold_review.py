@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from polisyos.core import artifacts
 from polisyos.data_forge.read_api.legal import LegalCitationTarget, LegalSourceScope
+from polisyos.lex.knowledge.types import LegalThresholdReviewError
 from polisyos.lex.normpack.corpus_review import read_legal_corpus_review
 
 if TYPE_CHECKING:
@@ -23,10 +24,6 @@ _PRODUCER = artifacts.ProducerInfo(
     component="polisyos.lex.knowledge.threshold_review", version="1.0"
 )
 _Name = Annotated[str, Field(min_length=1, max_length=220, pattern=r"\S")]
-
-
-class LegalThresholdReviewError(ValueError):
-    """A selected rule review could not substantiate a numeric condition."""
 
 
 class LegalThresholdStatement(BaseModel):

@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -11,6 +11,9 @@ from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactStore
+from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
+from polisyos.foundry import LegalSubjectAnnotationSource
 from polisyos.foundry.extensions import component_for_method
 from polisyos.foundry.methods import (
     ComplexityClass,
@@ -29,6 +32,7 @@ from polisyos.lex.knowledge.store import LegalKnowledgeStore
 from polisyos.runtime.quality.design_problem import DesignProblem
 from polisyos.runtime.quality.generation_cycle import _build_boundary_world_model_record
 from polisyos.runtime.quality.intervention_substrate import (
+    InterventionSubstrateBundle,
     InterventionSubstrateError,
     default_l6_bundle_paths,
     intervention_substrate_behavior_report,
@@ -40,6 +44,11 @@ from polisyos.runtime.quality.intervention_substrate import (
     verify_intervention_substrate_bundle_content_hash,
 )
 from polisyos.runtime.quality.substrate_registry import SubstrateRegistry
+from tests._helpers.reviewed_intervention_fixture import (
+    FICTIONAL_THRESHOLDS,
+    ReviewedInterventionFixture,
+    make_reviewed_intervention_fixture,
+)
 from tools.quality.validation import check_layer3_gy_second_domain_pack as second_domain_pack
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -849,17 +858,21 @@ def test_phase5_configured_value_port_family_reaches_owner_selection_and_replay(
         assert source_removed.get("selected_method_fqn") == positive["selected_method_fqn"]
 
 
-def test_phase5_real_unrelated_law_target_cannot_authorize_a_knob() -> None:
-    """Real threshold truth cannot establish a different law/lever correspondence."""
-    bundle = load_l6_intervention_substrate(REPO_ROOT)
-    lex = _lex_store()
-    bundle = _with_subject_spine(bundle, lex)
+def test_phase5_reviewed_unrelated_law_target_cannot_authorize_a_knob(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
+    """Reviewed numeric evidence must belong to the same legal subject as the lever."""
+    bundle = _fixture_law_bundle(reviewed_interventions)
+    lex = reviewed_lex
+    bundle = _with_subject_spine(bundle, lex, reviewed_interventions.store)
     positive = resolve_law_bound_lever(
         bundle,
         law_token=BUDGET_LAW,
         knob_id="budget_allocation_multiplier",
         parameter_value=0.24,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
     assert positive.recognition.status == "passed"
     assert positive.legal_threshold_evaluation["status"] == "admitted"
@@ -879,6 +892,7 @@ def test_phase5_real_unrelated_law_target_cannot_authorize_a_knob() -> None:
         knob_id="tax_relief_rate",
         parameter_value=0.24,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
     assert result.recognition.status == "rejected"
     assert result.recognition.reason_code == "legal_subject_mismatch"
@@ -889,9 +903,13 @@ def test_phase5_real_unrelated_law_target_cannot_authorize_a_knob() -> None:
     assert result.mapping_predicate_provenance == "recomputed"
 
 
-def test_missing_legal_subject_is_ambiguous_before_numeric_units(monkeypatch) -> None:
+def test_missing_legal_subject_is_ambiguous_before_numeric_units(
+    monkeypatch: pytest.MonkeyPatch,
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     """Deleting early subject admission wrongly evaluates an ungrounded unit."""
-    bundle = load_l6_intervention_substrate(REPO_ROOT)
+    bundle = _fixture_law_bundle(reviewed_interventions)
     manifest = copy.deepcopy(bundle.lex_authority_manifest)
     for row in manifest["intervention_map_entries"]:
         if row["law_token"] == BUDGET_LAW:
@@ -899,7 +917,7 @@ def test_missing_legal_subject_is_ambiguous_before_numeric_units(monkeypatch) ->
     bundle = replace_intervention_substrate_bundle(
         bundle, update={"lex_authority_manifest": manifest}
     )
-    lex = _lex_store()
+    lex = reviewed_lex
     evaluations = []
     evaluate = lex.evaluate_rule_threshold
 
@@ -914,6 +932,7 @@ def test_missing_legal_subject_is_ambiguous_before_numeric_units(monkeypatch) ->
         knob_id="budget_allocation_multiplier",
         parameter_value=1.0,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
     assert evaluations == []
     assert result.recognition.status == "ambiguous"
@@ -923,15 +942,25 @@ def test_missing_legal_subject_is_ambiguous_before_numeric_units(monkeypatch) ->
     assert result.current_authority_status == "blocked"
 
 
-def test_subject_comparison_removal_turns_real_transposition_gate_red(monkeypatch) -> None:
+def test_subject_comparison_removal_turns_reviewed_transposition_gate_red(
+    monkeypatch: pytest.MonkeyPatch,
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.foundry.validation import legal_correspondence as owner
 
     monkeypatch.setattr(owner, "_same_subject", lambda lever, norm: True)
     with pytest.raises(AssertionError):
-        test_phase5_real_unrelated_law_target_cannot_authorize_a_knob()
+        test_phase5_reviewed_unrelated_law_target_cannot_authorize_a_knob(
+            reviewed_interventions, reviewed_lex
+        )
 
 
-def test_subject_forwarding_removal_turns_real_positive_gate_red(monkeypatch) -> None:
+def test_subject_forwarding_removal_turns_reviewed_positive_gate_red(
+    monkeypatch: pytest.MonkeyPatch,
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.runtime.quality import intervention_substrate as owner
 
     original = owner.recognize_legal_correspondence
@@ -941,7 +970,9 @@ def test_subject_forwarding_removal_turns_real_positive_gate_red(monkeypatch) ->
         lambda store, ref, request: original(store, None, request),
     )
     with pytest.raises(AssertionError):
-        test_phase5_real_unrelated_law_target_cannot_authorize_a_knob()
+        test_phase5_reviewed_unrelated_law_target_cannot_authorize_a_knob(
+            reviewed_interventions, reviewed_lex
+        )
 
 
 def test_phase5_route_growth_ambiguity_and_source_substitution() -> None:
@@ -1202,14 +1233,106 @@ def _lex_store() -> LegalKnowledgeStore:
     return LegalKnowledgeStore(L3_DB, L3_DB.parent)
 
 
-def _with_subject_spine(bundle, lex):
-    from polisyos.core.artifacts import FileSystemCAS
+@pytest.fixture(scope="module")
+def reviewed_interventions(tmp_path_factory: pytest.TempPathFactory) -> ReviewedInterventionFixture:
+    """Build native signed fixture evidence once for all L6 consumers."""
+    return make_reviewed_intervention_fixture(tmp_path_factory.mktemp("fictional-l6-lex"))
+
+
+@pytest.fixture
+def reviewed_lex(
+    reviewed_interventions: ReviewedInterventionFixture,
+) -> Iterator[LegalKnowledgeStore]:
+    """Reopen and close the read-only graph for each consumer test."""
+    result = reviewed_interventions.open_lex()
+    try:
+        yield result
+    finally:
+        result.close()
+
+
+def _fixture_law_bundle(
+    reviewed: ReviewedInterventionFixture,
+) -> InterventionSubstrateBundle:
+    """Preserve the L6 routes and knobs with a separate fictional legal selection."""
+    original = load_l6_intervention_substrate(REPO_ROOT)
+    rules = {
+        row.law_token: row for row in FICTIONAL_THRESHOLDS if row.law_token != FUTURE_RELIEF_LAW
+    }
+    manifest = copy.deepcopy(original.lex_authority_manifest)
+    assert set(rules) == {row["law_token"] for row in manifest["intervention_map_entries"]}
+    for row in manifest["intervention_map_entries"]:
+        row["provision_ref"] = "lex_rule_thresholds:" + rules[row["law_token"]].threshold_id
+        row["measurement_expectations"]["as_of"] = reviewed.as_of
+        row["measurement_expectations"]["applies_to"] = reviewed.access.scope.population
+    return replace_intervention_substrate_bundle(
+        original, update={"lex_authority_manifest": manifest}
+    )
+
+
+def _fixture_subject_annotations(
+    *, include_growth: bool = False
+) -> dict[str, LegalSubjectAnnotationSource]:
+    """Independently declare correspondence labels for the fictional norm identities."""
+    directory = REPO_ROOT / "architecture/policy_design_case"
+    lever_payload = json.loads(
+        (directory / "legal_subject_lever_annotations.synthetic.json").read_text()
+    )
+    norm_payload = json.loads(
+        (directory / "legal_subject_norm_annotations.synthetic.json").read_text()
+    )
+    namespace = "synthetic.legal-subject-controls"
+    valid_from = "1990-01-01"
+    norm_payload["producer_ref"] = "fixture.legal-subject.norm-annotations"
+    norm_payload["annotations"] = [
+        {
+            "entity_ref": "lex_rule_thresholds:" + rule.threshold_id,
+            "subject": {
+                "namespace": namespace,
+                "namespace_version": "1",
+                "subject_id": rule.subject_id,
+                "valid_from": valid_from,
+            },
+        }
+        for rule in FICTIONAL_THRESHOLDS
+        if include_growth or rule.law_token != FUTURE_RELIEF_LAW
+    ]
+    if include_growth:
+        (rule,) = [row for row in FICTIONAL_THRESHOLDS if row.law_token == FUTURE_RELIEF_LAW]
+        lever_payload["annotations"].append(
+            {
+                "entity_ref": "knob:" + FREE_GROW_KNOB,
+                "subject": {
+                    "namespace": namespace,
+                    "namespace_version": "1",
+                    "subject_id": rule.subject_id,
+                    "valid_from": valid_from,
+                },
+            }
+        )
+    return {
+        "lever": LegalSubjectAnnotationSource.model_validate(lever_payload),
+        "norm": LegalSubjectAnnotationSource.model_validate(norm_payload),
+    }
+
+
+def _with_subject_spine(
+    bundle: InterventionSubstrateBundle,
+    lex: LegalKnowledgeStore,
+    store: ArtifactStore,
+    *,
+    include_growth: bool = False,
+) -> InterventionSubstrateBundle:
     from polisyos.runtime.quality.intervention_substrate import (
         produce_intervention_legal_subject_spine,
     )
 
     ref = produce_intervention_legal_subject_spine(
-        REPO_ROOT, bundle, legal_store=lex, store=FileSystemCAS(REPO_ROOT / ".polisyos/cas")
+        REPO_ROOT,
+        bundle,
+        legal_store=lex,
+        store=store,
+        annotations=_fixture_subject_annotations(include_growth=include_growth),
     )
     return replace_intervention_substrate_bundle(
         bundle,
@@ -1283,10 +1406,13 @@ def test_all_real_knobs_bind_world_slots_through_owner_without_injected_authorit
     assert all(item.owner_resolution["world_model_record_id"] for item in resolved.values())
 
 
-def test_law_bound_lever_traces_real_l3_threshold_and_blocks_violating_value() -> None:
-    bundle = load_l6_intervention_substrate(REPO_ROOT)
-    lex = _lex_store()
-    bundle = _with_subject_spine(bundle, lex)
+def test_law_bound_lever_traces_reviewed_fictional_threshold_and_blocks_violating_value(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
+    bundle = _fixture_law_bundle(reviewed_interventions)
+    lex = reviewed_lex
+    bundle = _with_subject_spine(bundle, lex, reviewed_interventions.store)
 
     admitted = resolve_law_bound_lever(
         bundle,
@@ -1294,6 +1420,7 @@ def test_law_bound_lever_traces_real_l3_threshold_and_blocks_violating_value() -
         knob_id="budget_allocation_multiplier",
         parameter_value=0.24,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
     blocked = resolve_law_bound_lever(
         bundle,
@@ -1301,6 +1428,7 @@ def test_law_bound_lever_traces_real_l3_threshold_and_blocks_violating_value() -
         knob_id="budget_allocation_multiplier",
         parameter_value=0.26,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
 
     assert admitted.status == "blocked"
@@ -1308,19 +1436,70 @@ def test_law_bound_lever_traces_real_l3_threshold_and_blocks_violating_value() -
     assert admitted.recognition.status == "passed"
     assert admitted.legal_threshold_evaluation["status"] == "admitted"
     assert admitted.provision_ref.startswith("duckdb://")
+    assert "fictional-interventions.duckdb" in admitted.provision_ref
+    assert (
+        admitted.legal_threshold_evaluation["review_basis"]["source_class"] == "controlled_fixture"
+    )
+    assert admitted.current_authority_status == "blocked"
     assert admitted.knob.operator_kind == "budget_allocation_multiplier"
     assert admitted.temporal_competence["status"] in {"in_force", "partial"}
     assert blocked.status == "blocked"
     assert blocked.legal_threshold_evaluation["reason"] == "threshold_violated"
 
 
-def test_all_real_law_map_entries_trace_to_l3_provision_without_injected_authority() -> None:
+def test_all_real_law_map_entries_require_independent_legal_review() -> None:
+    """Keep the complete production map blocked when its original evidence is unreviewed."""
+    from polisyos.runtime.quality import intervention_substrate as owner
+
     bundle = load_l6_intervention_substrate(REPO_ROOT)
+    expected = {
+        (row["law_token"], knob, row["provision_ref"], row["measurement_expectations"]["as_of"])
+        for row in bundle.lex_authority_manifest["intervention_map_entries"]
+        for knob in row["knob_ids"]
+    }
+    pairs = {
+        (law, knob)
+        for law in bundle.lex_intervention_map
+        for knob in owner._lex_map_knobs(bundle.lex_intervention_map, law)
+    }
+    assert pairs == {(law, knob) for law, knob, _, _ in expected}
     assert all(
         not (isinstance(raw, dict) and (raw.get("provision_ref") or raw.get("threshold_id")))
         for raw in bundle.lex_intervention_map.values()
     )
     lex = _lex_store()
+    try:
+        for law, knob, provision, as_of in sorted(expected):
+            selection = owner._law_authority(bundle, law, knob)
+            assert selection.threshold_id == provision.removeprefix("lex_rule_thresholds:")
+            assert selection.as_of == as_of
+            with pytest.raises(LegalSourceRelationVerificationMissingError) as refusal:
+                resolve_law_bound_lever(
+                    bundle,
+                    law_token=law,
+                    knob_id=knob,
+                    parameter_value=owner._representative_knob_value(
+                        bundle.knob_dictionary[knob], knob_id=knob
+                    ),
+                    legal_store=lex,
+                )
+            assert (
+                refusal.value.refusal.code == "legal_source_relation_verification_not_established"
+            )
+    finally:
+        lex.close()
+
+
+def test_complete_law_map_traces_reviewed_fictional_provisions(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
+    bundle = _fixture_law_bundle(reviewed_interventions)
+    assert all(
+        not (isinstance(raw, dict) and (raw.get("provision_ref") or raw.get("threshold_id")))
+        for raw in bundle.lex_intervention_map.values()
+    )
+    lex = reviewed_lex
     traced = {}
     for law_token, raw_knobs in bundle.lex_intervention_map.items():
         if isinstance(raw_knobs, dict):
@@ -1351,19 +1530,27 @@ def test_all_real_law_map_entries_trace_to_l3_provision_without_injected_authori
     assert all(item.provision_ref.startswith("duckdb://") for item in traced.values())
     assert all(item.threshold_id for item in traced.values())
     assert all(item.numeric_evaluation_status == "not_run" for item in traced.values())
+    assert {item.threshold_id for item in traced.values()} == {
+        rule.threshold_id for rule in FICTIONAL_THRESHOLDS if rule.law_token != FUTURE_RELIEF_LAW
+    }
+    assert all(item.current_authority_status == "blocked" for item in traced.values())
 
 
-def test_frozen_subject_producer_is_invariant_to_the_proposed_law_mapping(tmp_path) -> None:
+def test_frozen_subject_producer_is_invariant_to_the_proposed_law_mapping(
+    tmp_path: Path,
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.core import artifacts
     from polisyos.runtime.quality.intervention_substrate import (
         produce_intervention_legal_subject_spine,
     )
 
-    bundle = load_l6_intervention_substrate(REPO_ROOT)
+    bundle = _fixture_law_bundle(reviewed_interventions)
     store = artifacts.FileSystemCAS(tmp_path)
-    lex = _lex_store()
+    lex = reviewed_lex
     original = produce_intervention_legal_subject_spine(
-        REPO_ROOT, bundle, legal_store=lex, store=store
+        REPO_ROOT, bundle, legal_store=lex, store=store, annotations=_fixture_subject_annotations()
     )
     manifest = copy.deepcopy(bundle.lex_authority_manifest)
     entries = manifest["intervention_map_entries"]
@@ -1379,16 +1566,27 @@ def test_frozen_subject_producer_is_invariant_to_the_proposed_law_mapping(tmp_pa
     )
     assert changed.content_hash != bundle.content_hash
     assert (
-        produce_intervention_legal_subject_spine(REPO_ROOT, changed, legal_store=lex, store=store)
+        produce_intervention_legal_subject_spine(
+            REPO_ROOT,
+            changed,
+            legal_store=lex,
+            store=store,
+            annotations=_fixture_subject_annotations(),
+        )
         == original
     )
 
 
-def test_every_real_law_knob_pair_is_recognized_only_relative_to_synthetic_sources() -> None:
+def test_complete_l6_law_map_has_only_synthetic_correspondence_with_reviewed_fixture(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality import intervention_substrate as owner
 
-    bundle = _with_subject_spine(load_l6_intervention_substrate(REPO_ROOT), _lex_store())
+    bundle = _with_subject_spine(
+        _fixture_law_bundle(reviewed_interventions), reviewed_lex, reviewed_interventions.store
+    )
     expected = {
         (law, knob)
         for law in bundle.lex_intervention_map
@@ -1404,7 +1602,12 @@ def test_every_real_law_knob_pair_is_recognized_only_relative_to_synthetic_sourc
     for law, knob in sorted(expected):
         value = owner._representative_knob_value(bundle.knob_dictionary[knob], knob_id=knob)
         result = resolve_law_bound_lever(
-            bundle, law_token=law, knob_id=knob, parameter_value=value, legal_store=_lex_store()
+            bundle,
+            law_token=law,
+            knob_id=knob,
+            parameter_value=value,
+            legal_store=reviewed_lex,
+            correspondence_store=reviewed_interventions.store,
         )
         observed.add((result.law_token, result.knob_id))
         assert result.recognition.status == "passed"
@@ -1423,17 +1626,23 @@ def test_every_real_law_knob_pair_is_recognized_only_relative_to_synthetic_sourc
     )
 
 
-def test_current_law_resolution_rejects_rehashed_recognition_splices() -> None:
+def test_current_law_resolution_rejects_rehashed_recognition_splices(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality.intervention_substrate import LawLeverResolution
 
-    lex = _lex_store()
+    lex = reviewed_lex
     result = resolve_law_bound_lever(
-        _with_subject_spine(load_l6_intervention_substrate(REPO_ROOT), lex),
+        _with_subject_spine(
+            _fixture_law_bundle(reviewed_interventions), lex, reviewed_interventions.store
+        ),
         law_token=BUDGET_LAW,
         knob_id="budget_allocation_multiplier",
         parameter_value=0.24,
         legal_store=lex,
+        correspondence_store=reviewed_interventions.store,
     )
     assert result.recognition.status == "passed"
     for key, value in (
@@ -1455,64 +1664,31 @@ def test_current_law_resolution_rejects_rehashed_recognition_splices() -> None:
             LawLeverResolution.model_validate(payload)
 
 
-def test_subject_membership_and_actual_law_route_grow_as_data(tmp_path) -> None:
-    import json
-
-    from polisyos.core import artifacts
-    from polisyos.foundry import LegalSubjectAnnotationSource
+def test_subject_membership_and_actual_law_route_grow_as_data(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.runtime.quality import intervention_substrate as owner
 
-    lex = _lex_store()
+    lex = reviewed_lex
+    (rule,) = [row for row in FICTIONAL_THRESHOLDS if row.law_token == FUTURE_RELIEF_LAW]
     threshold = lex.resolve_rule_threshold(
-        threshold_id=FREE_GROW_L3_THRESHOLD_ID, as_of=FREE_GROW_L3_AS_OF
+        threshold_id=rule.threshold_id, as_of=reviewed_interventions.as_of
     )
     assert threshold is not None
     grown = owner._free_grow_bundle(
-        load_l6_intervention_substrate(REPO_ROOT), threshold=threshold, as_of=FREE_GROW_L3_AS_OF
+        _fixture_law_bundle(reviewed_interventions),
+        threshold=threshold,
+        as_of=reviewed_interventions.as_of,
     )
-    declarations = {}
-    for role, entity in (
-        ("lever", "knob:" + FREE_GROW_KNOB),
-        ("norm", "lex_rule_thresholds:" + FREE_GROW_L3_THRESHOLD_ID),
-    ):
-        path = (
-            REPO_ROOT
-            / "architecture/policy_design_case"
-            / (f"legal_subject_{role}_annotations.synthetic.json")
-        )
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        raw["annotations"].append(
-            {
-                "entity_ref": entity,
-                "subject": {
-                    "namespace": "synthetic.legal-subject-controls",
-                    "namespace_version": "1",
-                    "subject_id": "data_only_new_subject",
-                    "valid_from": "1990-01-01",
-                },
-            }
-        )
-        declarations[role] = LegalSubjectAnnotationSource.model_validate(raw)
-    store = artifacts.FileSystemCAS(tmp_path)
-    ref = owner.produce_intervention_legal_subject_spine(
-        REPO_ROOT, grown, legal_store=lex, store=store, annotations=declarations
-    )
-    grown = replace_intervention_substrate_bundle(
-        grown,
-        update={
-            "owner_authority_manifest": {
-                **grown.owner_authority_manifest,
-                "legal_subject_spine_ref": ref.model_dump(mode="json"),
-            }
-        },
-    )
+    grown = _with_subject_spine(grown, lex, reviewed_interventions.store, include_growth=True)
     result = resolve_law_bound_lever(
         grown,
         law_token=FUTURE_RELIEF_LAW,
         knob_id=FREE_GROW_KNOB,
         parameter_value=0.2,
         legal_store=lex,
-        correspondence_store=store,
+        correspondence_store=reviewed_interventions.store,
     )
     assert result.recognition.status == "passed"
     assert result.knob.operator_kind == FREE_GROW_KNOB
@@ -1522,17 +1698,21 @@ def test_subject_membership_and_actual_law_route_grow_as_data(tmp_path) -> None:
     assert result.mapping_evidence_ref is not None
 
 
-def test_synthetic_recognition_does_not_authorize_credal_or_atom_consumers() -> None:
+def test_synthetic_recognition_does_not_authorize_credal_or_atom_consumers(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
     from polisyos.runtime.quality import intervention_substrate as owner
 
-    # This integration positive must share the actual credal consumer's logical
-    # evidence identity. An absolute DB URI correctly fails content binding.
-    lex = LegalKnowledgeStore(
-        L3_DB, L3_DB.parent, canonical_db_ref_path=owner.DEFAULT_L3_LEX_DB_PATH
+    bundle = _with_subject_spine(
+        _fixture_law_bundle(reviewed_interventions), reviewed_lex, reviewed_interventions.store
     )
-    bundle = _with_subject_spine(load_l6_intervention_substrate(REPO_ROOT), lex)
     report = owner._law_credal_consumer_behavior_report(
-        REPO_ROOT, bundle, owner.production_composed_world_model_record(REPO_ROOT)
+        REPO_ROOT,
+        bundle,
+        owner.production_composed_world_model_record(REPO_ROOT),
+        lex_store=reviewed_lex,
+        correspondence_store=reviewed_interventions.store,
     )
     assert report["source_relative_recognition_passed"] is True
     assert report["status"] == "pass"
@@ -1540,6 +1720,60 @@ def test_synthetic_recognition_does_not_authorize_credal_or_atom_consumers() -> 
     assert not report["atom_denominator"]["identity_symmetric_difference"]
     assert report["remove_status_keep_markers_goes_red"] is True
     assert report["remove_association_keep_incomplete_goes_red"] is True
+
+
+def test_credal_keeps_pair_identities_when_one_review_is_removed(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
+    from dataclasses import replace
+
+    from polisyos.runtime.quality import intervention_substrate as owner
+
+    bundle = _with_subject_spine(
+        _fixture_law_bundle(reviewed_interventions), reviewed_lex, reviewed_interventions.store
+    )
+    (budget_rule,) = [row for row in FICTIONAL_THRESHOLDS if row.law_token == BUDGET_LAW]
+    access = reviewed_interventions.access
+    removed = replace(
+        access,
+        statement_refs=tuple(
+            row for row in access.statement_refs if row[0] != budget_rule.threshold_id
+        ),
+    )
+    reopened = replace(reviewed_interventions, access=removed).open_lex()
+    try:
+        report = owner._law_credal_consumer_behavior_report(
+            REPO_ROOT,
+            bundle,
+            owner.production_composed_world_model_record(REPO_ROOT),
+            lex_store=reopened,
+            correspondence_store=reviewed_interventions.store,
+        )
+    finally:
+        reopened.close()
+
+    assert report["status"] == "fail"
+    assert not report["source_relative_recognition_passed"]
+    assert report["recognition_pair_denominator"]["identity_symmetric_difference"] == []
+    laws = {law["edge_id"]: law for law in report["laws"]}
+    assert all(law["status"] == "incomplete" for law in laws.values())
+    (unreviewed,) = laws[BUDGET_LAW]["provenance"]["mapping_resolutions"]
+    assert unreviewed == {
+        "law_token": BUDGET_LAW,
+        "knob_id": "budget_allocation_multiplier",
+        "status": "blocked",
+        "reason": "legal_threshold_review_not_established",
+        "current_authority_status": "blocked",
+        "numeric_evaluation_status": "not_run",
+    }
+    assert all(
+        row["recognition"]["status"] == "passed"
+        for law_id, law in laws.items()
+        if law_id != BUDGET_LAW
+        for row in law["provenance"]["mapping_resolutions"]
+    )
+    assert all(atom["admissibility"] == "reference_contested" for atom in report["atoms"])
 
 
 def test_law_bound_lever_fails_closed_for_dangling_map_entries() -> None:
@@ -1752,11 +1986,15 @@ def test_default_method_route_excludes_changed_ambient_entry_points(
     assert explicitly_extended.content_hash != baseline.content_hash
 
 
-def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_branches() -> None:
-    bundle = load_l6_intervention_substrate(REPO_ROOT)
-    threshold = _lex_store().resolve_rule_threshold(
-        threshold_id=FREE_GROW_L3_THRESHOLD_ID,
-        as_of=FREE_GROW_L3_AS_OF,
+def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_branches(
+    reviewed_interventions: ReviewedInterventionFixture,
+    reviewed_lex: LegalKnowledgeStore,
+) -> None:
+    bundle = _fixture_law_bundle(reviewed_interventions)
+    (rule,) = [row for row in FICTIONAL_THRESHOLDS if row.law_token == FUTURE_RELIEF_LAW]
+    threshold = reviewed_lex.resolve_rule_threshold(
+        threshold_id=rule.threshold_id,
+        as_of=reviewed_interventions.as_of,
     )
     assert threshold is not None
     grown = replace_intervention_substrate_bundle(
@@ -1819,7 +2057,7 @@ def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_
                         "knob_ids": [FREE_GROW_KNOB],
                         "measurement_expectations": {
                             "applies_to": threshold.applies_to,
-                            "as_of": FREE_GROW_L3_AS_OF,
+                            "as_of": reviewed_interventions.as_of,
                             "candidate_unit": "ratio",
                         },
                         "metadata": {
@@ -1859,7 +2097,7 @@ def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_
         law_token=FUTURE_RELIEF_LAW,
         knob_id=FREE_GROW_KNOB,
         parameter_value=0.2,
-        legal_store=_lex_store(),
+        legal_store=reviewed_lex,
     )
     with registry_scope():
         registry = get_registry()
@@ -1903,6 +2141,67 @@ def test_intervention_substrate_free_grows_knobs_laws_and_families_without_code_
 def test_intervention_substrate_behavior_report_exercises_real_space_and_mutations() -> None:
     report = intervention_substrate_behavior_report(REPO_ROOT)
 
+    assert report["coverage"]["world_slot"]["bound"] == report["coverage"]["world_slot"]["total"]
+    assert (
+        report["coverage"]["method_route"]["available"]
+        == report["coverage"]["method_route"]["total"]
+    )
+    assert report["coverage"]["method_route"]["unresolved"] == 0
+    seeds = {
+        (L3_THRESHOLD_ID, "1998-01-01"),
+        (FREE_GROW_L3_THRESHOLD_ID, FREE_GROW_L3_AS_OF),
+    }
+    unavailable = set()
+    lex = _lex_store()
+    try:
+        for threshold_id, as_of in seeds:
+            try:
+                assert lex.resolve_rule_threshold(threshold_id=threshold_id, as_of=as_of)
+            except LegalSourceRelationVerificationMissingError as exc:
+                unavailable.add((threshold_id, as_of, exc.refusal.code))
+    finally:
+        lex.close()
+    if not unavailable:
+        _assert_complete_production_behavior(report)
+        return
+
+    (missing_review,) = [
+        row
+        for row in report["issues"]
+        if row["code"] == "intervention_substrate_law_review_not_established"
+    ]
+    assert report["status"] == "fail"
+    assert {
+        (row["threshold_id"], row["as_of"], row["reason"]) for row in missing_review["thresholds"]
+    } == unavailable
+    law_coverage = report["coverage"]["law_trace"]
+    assert law_coverage["traced"] == 0
+    assert law_coverage["total"] == law_coverage["unresolved"] > 0
+    assert not law_coverage["identity_symmetric_difference"]
+    law_consumers = report["law_credal_consumers"]
+    assert law_consumers["status"] == "fail"
+    assert not law_consumers["source_relative_recognition_passed"]
+    assert law_consumers["recognition_pair_denominator"]["identity_symmetric_difference"] == []
+    assert law_consumers["atom_denominator"]["identity_symmetric_difference"] == []
+    assert all(row["status"] == "incomplete" for row in law_consumers["laws"])
+    controls = {row["mutation_id"]: row for row in report["remove_property_mutations"]}
+    assert (
+        controls["law_provision_reference_binds_without_l3_validation"]["status"]
+        == "not_established"
+    )
+    assert (
+        controls["law_provision_reference_binds_without_l3_validation"]["actual_signal"]
+        == "legal_source_relation_verification_not_established"
+    )
+    assert all(
+        row["status"] == "red"
+        for key, row in controls.items()
+        if key != "law_provision_reference_binds_without_l3_validation"
+    )
+
+
+def _assert_complete_production_behavior(report: Mapping[str, Any]) -> None:
+    """Record the original positive assertions for the separately reviewed production input."""
     assert report["status"] == "pass"
     assert report["coverage"]["world_slot"]["bound"] == report["coverage"]["world_slot"]["total"]
     assert report["coverage"]["law_trace"]["traced"] == report["coverage"]["law_trace"]["total"]

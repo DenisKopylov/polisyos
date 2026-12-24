@@ -757,10 +757,12 @@ class DRLearnerEstimator:
                 nuisance.aipw_scores(Y, T),
                 mask=nuisance.trim_mask,
             )
-            valid_pseudo = pseudo[np.isfinite(pseudo)]
+            # A finite score outside common support cannot contribute to the
+            # reported effect or its bootstrap interval.
+            valid_pseudo = pseudo[nuisance.trim_mask & np.isfinite(pseudo)]
             if valid_pseudo.size < 10:
                 raise ValueError(
-                    f"DRLearner: only {valid_pseudo.size} finite pseudo-outcomes "
+                    f"DRLearner: only {valid_pseudo.size} finite pseudo-outcomes on common support "
                     f"out of {pseudo.size} total"
                 )
             tau_fit = fit_dr_tau_model(X, pseudo, config)

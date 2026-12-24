@@ -4,9 +4,7 @@ Related references: [Scientist](index.md), [Claims](claims.md), [Workflows](work
 
 Owner: `@scientist-owners`
 Backup owner: `@platform-owners`
-Source of truth: `src/polisyos/scientist/methods/research_dag/**`, `src/polisyos/scientist/orchestration/engine/executor.py`, `src/polisyos/scientist/evidence/provenance/run_dag.py`, `src/polisyos/scientist/agent/tools/tool_loop.py`, `tests/unit/scientist/methods/research_dag/**`, and `tools/ci/check_scientist_best_in_class_phase1_2.py`.
-Source pin: `codex/docs-refresh-e02-20261014` at `bafca83bff9ff49eef1466bc491a8420b5cd1dbb`.
-Evidence level: implementation and test sources inspected at this pin; tests not executed. The selected workflow sidecar is optional and off by default, not a universal publication prerequisite.
+Source of truth: `src/polisyos/scientist/methods/research_dag/**`, `src/polisyos/core/contracts/execution_plan.py`, `src/polisyos/core/contracts/foundry.py`, `src/polisyos/scientist/orchestration/engine/executor.py`, `src/polisyos/scientist/evidence/provenance/run_dag.py`, `src/polisyos/scientist/agent/tools/tool_loop.py`, and `tests/unit/scientist/methods/research_dag/**`.
 
 The Research DAG is the Phase 1.2 sidecar that turns a Scientist research run
 into a typed, replayable graph. It is not a raw LLM transcript. It records the
@@ -26,8 +24,62 @@ Core types:
 - `ResearchDAGArtifact`: run/workflow envelope with optional `claim_ledger_ref`
   and `hidden_content_redacted=true`.
 
-The initial sidecar is additive. Existing runs without `research_dag_ref` remain
-loadable and render `research_dag_status = "legacy_missing"`.
+The sidecar is additive. Existing runs without `research_dag_ref` remain
+loadable and render `research_dag_status = "legacy_missing"`. Current writers emit
+`ResearchDAGArtifact` schema `1.2`. Readers accept schema `1.0` without audit
+rows and schema `1.1` with method-branch audits. Search ledger audits require
+schema `1.2`.
+
+## Execution plan search
+
+The execution plan loop persists an `ExecutionPlanSearchLedger` and reads it
+back before reporting `cold_read_verified` under
+`telemetry["execution_plan_search_ledger"]`. A failed read yields
+`not_confirmed` with the exception type. Search completion and the scope of
+the candidates considered remain separate fields. Repeated evaluations count
+towards the observed budget even when their artifact references coincide.
+
+A reader of a DAG with ledger audits resolves each selected ledger and
+rebuilds the projection. A different candidate on the selected evaluation,
+a missing source profile or a substituted audit fails reconciliation. The
+ledger describes the observed search. It gives no permission to select an
+intervention or to publish an effect.
+
+## Method Execution Branch Audit
+
+The method-branch projection accepts a typed `ExecutionPlan`, method catalog
+snapshot, normalized preflight report, and Foundry `MethodExecutionBundle`,
+with a pinned artifact ref for each input. It recomputes the content bindings
+and validates the normalized dependency resolution when it is present; a
+missing resolution is recorded as a limitation. With a read-only artifact store,
+it reads the selected `ProgramGraph` manifest and recomputes the compiler lineage
+through `program_graph_input_refs`, including the exact `execution_plan_source`
+and `preflight_report` refs and selected profiles. It records planned order,
+method identity, execution status, input/output refs, and available runner
+measurements. Missing occurrences, mismatched identities, unresolved
+dependencies, and unpinned lineage remain explicit limitations; they do not
+become successful execution evidence.
+
+The Research DAG retains the exact source profiles for the branch audit.
+On load, the reader resolves those profiles, reloads the plan, catalog,
+preflight and bundle, and compares the rebuilt audit with the persisted one. If the reader is absent, the
+manifest is unavailable, or its selected inputs do not match the exact plan and
+preflight refs, the audit records `execution_plan_binding_status =
+"not_established"` and remains partial. Older Research DAGs and graph manifests
+remain readable; they simply cannot receive a reconciled branch status without
+those edges.
+
+Replay reports a pinned, reconciled branch as `receipt_only`; this means the
+stored audit is available, not that the method ran again. A partial or unpinned
+branch is reported as unavailable. Target binding and uncertainty binding
+remain `not_established`, so this audit does not prove a causal effect or bind
+an execution to a policy claim. Trajectory comparison reports added, removed,
+and changed branch audits, and source invalidation identifies affected audit
+ids.
+
+The projection is currently a callable adapter with semantic unit coverage;
+there is no production orchestration call site for it yet. The selected-workflow
+Research DAG integration below still persists the existing workflow sidecar.
 
 ## Integrations
 

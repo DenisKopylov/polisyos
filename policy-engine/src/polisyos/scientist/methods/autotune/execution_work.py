@@ -136,7 +136,7 @@ class MethodJobExecutionWorkPacket(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.2", "1.3"] = "1.2"
+    schema_version: Literal["1.2", "1.3", "1.4"] = "1.2"
     authority_purpose: Literal["engineering_execution_observation"] = (
         "engineering_execution_observation"
     )
@@ -163,6 +163,7 @@ class MethodJobExecutionWorkPacket(BaseModel):
     method_profile_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
     actual_sample_count: int = Field(strict=True, ge=1)
     bootstrap_execution: BootstrapExecutionWork
+    execution_measurement: MethodExecutionMeasurement | None = None
 
     @model_validator(mode="after")
     def _validate_work_binding(self) -> MethodJobExecutionWorkPacket:
@@ -177,7 +178,7 @@ class MethodJobExecutionWorkPacket(BaseModel):
         if self.schema_version == "1.2":
             if self.search_method_run_profile is not None or self.search_parameter_values:
                 raise ValueError("legacy work packets cannot carry Search parameter bindings")
-        else:
+        elif self.schema_version == "1.3":
             profile = self.search_method_run_profile
             if (
                 profile is None
@@ -195,6 +196,30 @@ class MethodJobExecutionWorkPacket(BaseModel):
                 for value in self.search_parameter_values.values()
             ):
                 raise ValueError("Search parameter values must be finite strict numbers")
+        else:
+            profile = self.search_method_run_profile
+            if profile is None:
+                if self.search_parameter_values:
+                    raise ValueError("Search parameter values require a Search run profile")
+            elif (
+                profile.schema_version != "2"
+                or not profile.search_parameter_bindings
+                or set(self.search_parameter_values) != set(profile.search_parameter_bindings)
+            ):
+                raise ValueError(
+                    "schema 1.4 work packets require a complete Search parameter profile"
+                )
+            if any(
+                isinstance(value, bool)
+                or type(value) not in {int, float}
+                or not isfinite(float(value))
+                for value in self.search_parameter_values.values()
+            ):
+                raise ValueError("Search parameter values must be finite strict numbers")
+        if self.schema_version == "1.4" and self.execution_measurement is None:
+            raise ValueError("schema 1.4 work packets require a measured execution record")
+        if self.schema_version != "1.4" and self.execution_measurement is not None:
+            raise ValueError("legacy work packets cannot carry execution measurements")
         effective_draws = self.effective_method_config.get("bootstrap_draws")
         if (
             isinstance(effective_draws, bool)
@@ -203,6 +228,114 @@ class MethodJobExecutionWorkPacket(BaseModel):
         ):
             raise ValueError("measured requested draws must match effective method config")
         return self
+
+
+class MethodExecutionMeasurement(BaseModel):
+    """Exact diagnostic measurements recorded for one selected MethodJob result.
+
+    Timing comes from the selected backend's persisted MethodResult evidence. The repeat count
+    is scoped to this one result artifact; it is not a total across other evaluation attempts or
+    a bootstrap draw count. Native peak memory is explicitly unmeasured until the producer has a
+    per-call native allocator/RSS measurement.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    timing_scope: Literal["selected_backend_method"] = "selected_backend_method"
+    selected_backend: str = Field(min_length=1, max_length=64)
+    wall_time_ms: float = Field(strict=True, ge=0)
+    cpu_time_ms: float | None = Field(default=None, strict=True, ge=0)
+    compile_time_ms: float | None = Field(default=None, strict=True, ge=0)
+    dispatch_attempt_count: int = Field(strict=True, ge=1)
+    method_job_repeat_count: Literal[1] = 1
+    native_peak_memory_status: Literal["not_measured"] = "not_measured"
+    native_peak_memory_bytes: int | None = None
+    energy_status: Literal["not_measured"] = "not_measured"
+    energy_joules: None = None
+
+    @model_validator(mode="after")
+    def _validate_method_execution_measurement(self) -> MethodExecutionMeasurement:
+        if not isfinite(self.wall_time_ms) or any(
+            value is not None and not isfinite(value)
+            for value in (self.cpu_time_ms, self.compile_time_ms)
+        ):
+            raise ValueError("execution timing measurements must be finite")
+        if self.native_peak_memory_bytes is not None:
+            raise ValueError("native peak memory cannot be claimed without a native measurement")
+        if self.energy_joules is not None:
+            raise ValueError("energy cannot be claimed without an energy measurement")
+        return self
+
+
+def method_execution_measurement_from_evidence(
+    evidence_payload: Any,
+    *,
+    method_fqn: str,
+) -> MethodExecutionMeasurement:
+    """Recompute selected-method timing and dispatch attempts from persisted evidence."""
+    if not isinstance(evidence_payload, dict):
+        raise ValueError("method_execution_evidence_unavailable")
+    artifacts = evidence_payload.get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise ValueError("method_execution_artifacts_unavailable")
+    attribution = artifacts.get("cost_attribution")
+    trace = artifacts.get("dispatch_trace")
+    if (
+        not isinstance(attribution, dict)
+        or attribution.get("method_fqn") != method_fqn
+        or not isinstance(trace, dict)
+        or trace.get("method_fqn") != method_fqn
+        or not isinstance(attribution.get("backend"), str)
+        or trace.get("selected_backend") != attribution.get("backend")
+    ):
+        raise ValueError("method_execution_evidence_binding_mismatch")
+
+    def finite_nonnegative(value: Any, *, field_name: str) -> float:
+        if (
+            isinstance(value, bool)
+            or type(value) not in {int, float}
+            or not isfinite(float(value))
+            or float(value) < 0
+        ):
+            raise ValueError(f"method_execution_{field_name}_invalid")
+        return float(value)
+
+    wall_time_ms = finite_nonnegative(attribution.get("wall_time_ms"), field_name="wall_time")
+    raw_cpu_time_ms = attribution.get("cpu_time_ms")
+    cpu_time_ms = (
+        None
+        if raw_cpu_time_ms is None
+        else finite_nonnegative(raw_cpu_time_ms, field_name="cpu_time")
+    )
+    raw_compile_time_ms = attribution.get("compile_time_ms")
+    compile_time_ms = (
+        None
+        if raw_compile_time_ms is None
+        else finite_nonnegative(raw_compile_time_ms, field_name="compile_time")
+    )
+    attempts = trace.get("attempts")
+    if (
+        not isinstance(attempts, list)
+        or not attempts
+        or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("backend"), str)
+            or not isinstance(item.get("outcome"), str)
+            for item in attempts
+        )
+    ):
+        raise ValueError("method_execution_dispatch_attempts_invalid")
+    return MethodExecutionMeasurement(
+        selected_backend=attribution["backend"],
+        wall_time_ms=wall_time_ms,
+        cpu_time_ms=cpu_time_ms,
+        compile_time_ms=compile_time_ms,
+        dispatch_attempt_count=len(attempts),
+    )
+
+
+MethodJobExecutionWorkPacket.model_rebuild()
 
 
 def persist_method_job_execution_work_packet(
@@ -240,8 +373,10 @@ def persist_method_job_execution_work_packet(
 
 __all__ = [
     "MethodDispatchBinding",
+    "MethodExecutionMeasurement",
     "MethodInputValueFingerprint",
     "MethodJobExecutionWorkPacket",
     "fingerprint_method_input_value",
+    "method_execution_measurement_from_evidence",
     "persist_method_job_execution_work_packet",
 ]

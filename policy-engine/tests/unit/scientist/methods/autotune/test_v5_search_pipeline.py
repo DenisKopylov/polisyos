@@ -729,6 +729,29 @@ def test_method_job_evaluator_uses_real_runner_and_returns_cas_provenance(tmp_pa
     evidence = from_canonical_bytes(reader.get_bytes(evaluation.method_evidence_ref.artifact_id))
     assert evidence["authority_purpose"] == "method_execution"
     assert evidence["may_not_use_for"] == ["governance_admissibility", "method_validity"]
+    request_basis = evaluation.metadata["method_request_basis"]
+    target_basis = request_basis["target_basis"]
+    assert request_basis["target_fingerprint"] == _search_source_fingerprint(target_basis)
+    assert target_basis["method_fqn"] == _V5ScoreMethod.signature.fqn
+    assert target_basis["target_parameters"] == {"offset": 0.0}
+    assert target_basis["source_state_fingerprint"] == request_basis["method_state_fingerprint"]
+    assert target_basis["data_snapshot_ref"] is None
+    assert target_basis["data_ref"] is None
+
+    changed_candidate_ref = persist_mutation_artifact(
+        store,
+        _V5Mutation(value=0.75),
+        inputs=[InputRef(artifact_id=suite_ref.artifact_id, role="benchmark_suite")],
+    )
+    changed_evaluation = evaluator.evaluate(
+        changed_candidate_ref,
+        suite_ref,
+        {"store": store, "policy": _policy(), "loop_id": "v5_search"},
+    )
+    assert (
+        changed_evaluation.metadata["method_request_basis"]["target_fingerprint"]
+        != request_basis["target_fingerprint"]
+    )
 
 
 def test_search_parameter_binding_reaches_real_methodjob_and_fresh_receipt(
@@ -862,6 +885,12 @@ def test_search_parameter_binding_reaches_real_methodjob_and_fresh_receipt(
         "method_offset": "offset"
     }
     assert request_basis["job_spec"]["method_params"]["offset"] == candidate["method_offset"]
+    assert request_basis["target_basis"]["target_parameters"] == {
+        "offset": candidate["method_offset"]
+    }
+    assert request_basis["target_fingerprint"] == _search_source_fingerprint(
+        request_basis["target_basis"]
+    )
     method_result = load_json_artifact(profile_reader, evaluation.method_result_ref)
     assert method_result == {"score": candidate["value"] + candidate["method_offset"]}
     verified = _verify_search_source_profile_receipt(
@@ -1377,7 +1406,7 @@ def test_search_parameter_binding_rejects_foreign_profiles_and_undeclared_maps(
 
 
 def test_search_runner_preserves_bayesian_payload_and_fresh_reads_job_chain(tmp_path) -> None:
-    _register_method()
+    MethodRegistry.get_instance().register(_V5NativeGPScoreMethod, override=True)
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "search_registry", store=store)
     suite_ref = persist_benchmark_suite(
@@ -1386,6 +1415,9 @@ def test_search_runner_preserves_bayesian_payload_and_fresh_reads_job_chain(tmp_
     )
     generator = BayesianCandidateGenerator(
         SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
+        primary_metric="score",
+        direction=MetricDirection.MAXIMIZE,
+        unit="dimensionless",
         n_initial=2,
         seed=17,
     )
@@ -1394,11 +1426,11 @@ def test_search_runner_preserves_bayesian_payload_and_fresh_reads_job_chain(tmp_
         mutation_codec=PydanticMutationCodec(_V5Mutation),
         candidate_generator=generator,
         benchmark_evaluator=MethodJobBenchmarkEvaluator(
-            method_fqn=_V5ScoreMethod.signature.fqn,
+            method_fqn=_V5NativeGPScoreMethod.signature.fqn,
             candidate_input_bindings={"value": "value"},
             split=BenchmarkSplit.SELECTION,
         ),
-        promotion_policy=_policy(),
+        promotion_policy=_policy(unit="dimensionless"),
     )
     context = {"policy_context": {"year": 2030, "unit": "dimensionless"}}
     original_context = {"policy_context": dict(context["policy_context"])}
@@ -1456,7 +1488,8 @@ def test_search_runner_preserves_bayesian_payload_and_fresh_reads_job_chain(tmp_
     )
     assert evaluation.metadata["method_request_basis"]["schema_version"] == "1"
     assert load_json_artifact(fresh_reader, evaluation.method_result_ref) == {
-        "score": result.history[0].candidate["value"]
+        "score": result.history[0].candidate["value"],
+        "metric_units": {"score": "dimensionless"},
     }
     assert result.history[0].candidate["_strategy_metadata"]["source"] == "sobol_init"
     manifest = fresh_reader.get_manifest(simulation["evaluation_ref"])
@@ -1555,12 +1588,12 @@ def test_search_runner_preserves_bayesian_payload_and_fresh_reads_job_chain(tmp_
         objective_names=["score"],
         bounds={"value": {"lower": 0.0, "upper": 1.0}},
         split=BenchmarkSplit.SELECTION.value,
-        units={},
+        units={"score": "dimensionless"},
         origin="v5-methodjob-test",
         tenant_id=None,
         objective_directions={"score": OptimizationDirection.MINIMIZE.value},
         objective_rule_specs={
-            "score": _configured_search_metric_rule_spec("score", "maximize") or ""
+            "score": _configured_search_metric_rule_spec("score", "maximize", "dimensionless") or ""
         },
         embedding=[1.0],
         num_evaluations=1,
@@ -2654,6 +2687,9 @@ def test_missing_primary_metric_is_not_promoted_as_zero(tmp_path) -> None:
         mutation_codec=PydanticMutationCodec(_V5Mutation),
         candidate_generator=BayesianCandidateGenerator(
             SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
+            primary_metric="budget_deficit",
+            direction=MetricDirection.MAXIMIZE,
+            unit="dimensionless",
             n_initial=2,
             seed=3,
         ),
@@ -2662,7 +2698,7 @@ def test_missing_primary_metric_is_not_promoted_as_zero(tmp_path) -> None:
             candidate_input_bindings={"value": "value"},
             split=BenchmarkSplit.SELECTION,
         ),
-        promotion_policy=_policy(metric="budget_deficit"),
+        promotion_policy=_policy(metric="budget_deficit", unit="dimensionless"),
     )
 
     result = SearchLoopRunner(store=store).run(
@@ -2672,7 +2708,8 @@ def test_missing_primary_metric_is_not_promoted_as_zero(tmp_path) -> None:
     )
 
     assert result.history
-    assert result.history[0].objective_value == float("inf")
+    assert result.history[0].objective_value is None
+    assert result.history[0].score_status.value == "unavailable"
     stage_b = result.history[0].stage_b_result
     assert stage_b is not None
     assert "budget_deficit" not in stage_b["simulation_results"]

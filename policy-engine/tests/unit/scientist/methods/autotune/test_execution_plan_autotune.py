@@ -12,6 +12,13 @@ from polisyos.core.contracts.execution_plan import (
     PreflightReport,
 )
 from polisyos.foundry.methods import MethodRegistry
+from polisyos.foundry.methods.base import (
+    ComplexityClass,
+    FidelityLevel,
+    MethodSignature,
+    ParameterEffectOnTarget,
+    ParameterSpec,
+)
 from polisyos.foundry.methods.catalog.snapshot import build_method_catalog_snapshot
 from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.autotune import (
@@ -37,6 +44,88 @@ from polisyos.scientist.methods.autotune.execution_plan import (
     execution_plan_search_loop_spec,
 )
 from polisyos.scientist.orchestration.llm.cycle import preflight_execution_plan
+
+
+def _target_fingerprint_registry(signature: MethodSignature):
+    class _Method:
+        pass
+
+    _Method.signature = signature
+
+    class _Registry:
+        def get(self, fqn: str, *, version: str | None = None):
+            if fqn not in {signature.fqn, signature.fqn.rsplit("@", 1)[0]}:
+                raise ValueError("unknown method")
+            if version != signature.version:
+                raise ValueError("unknown version")
+            return _Method
+
+    return _Registry()
+
+
+def test_declared_target_fingerprint_omits_only_explicit_execution_parameters() -> None:
+    signature = MethodSignature(
+        name="score",
+        namespace="test.target",
+        version="1.0.0",
+        input_slots=frozenset(),
+        output_slots=frozenset(),
+        parameters=(
+            ParameterSpec(
+                name="threshold",
+                default=0.2,
+                effect_on_target=ParameterEffectOnTarget.TARGET_DEFINING,
+            ),
+            ParameterSpec(
+                name="solver",
+                default="stable",
+                effect_on_target=ParameterEffectOnTarget.EXECUTION_ONLY,
+            ),
+            ParameterSpec(name="unclassified", default=3),
+        ),
+        fidelity=FidelityLevel.MEDIUM,
+        complexity=ComplexityClass.O_N,
+    )
+    registry = _target_fingerprint_registry(signature)
+
+    def config(*, threshold: float, solver: str, unclassified: int) -> ExecutionPlanSearchConfig:
+        return ExecutionPlanSearchConfig(
+            method_dag=[
+                MethodDagNode(
+                    node_id="estimate",
+                    method_fqn=signature.fqn,
+                    method_version=signature.version,
+                    params={
+                        "threshold": threshold,
+                        "solver": solver,
+                        "unclassified": unclassified,
+                    },
+                )
+            ]
+        )
+
+    baseline = config(threshold=0.2, solver="stable", unclassified=3)
+    execution_only_change = config(threshold=0.2, solver="fast", unclassified=3)
+    target_change = config(threshold=0.25, solver="stable", unclassified=3)
+    unclassified_change = config(threshold=0.2, solver="stable", unclassified=4)
+
+    baseline_fingerprint = baseline.declared_target_fingerprint(registry=registry)
+    assert execution_only_change.declared_target_fingerprint(registry=registry) == (
+        baseline_fingerprint
+    )
+    assert target_change.declared_target_fingerprint(registry=registry) != baseline_fingerprint
+    assert (
+        unclassified_change.declared_target_fingerprint(registry=registry) != baseline_fingerprint
+    )
+
+
+def test_declared_target_fingerprint_requires_exact_method_version() -> None:
+    config = ExecutionPlanSearchConfig(
+        method_dag=[MethodDagNode(node_id="estimate", method_fqn="test.target.score")]
+    )
+
+    with pytest.raises(ValueError, match="method_version_unresolved"):
+        config.declared_target_fingerprint(registry=MethodRegistry())
 
 
 def _suite(tmp_path):

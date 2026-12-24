@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 
+from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts.execution_plan import (
     ExecutionPlan,
+    ExecutionPlanRef,
     MethodCatalogSnapshot,
+    MethodCatalogSnapshotRef,
     MethodDagEdge,
     MethodDagNode,
     PreflightReport,
+    PreflightReportRef,
 )
 from polisyos.foundry.methods import MethodRegistry
-from polisyos.foundry.methods.base import parse_fqn
+from polisyos.foundry.methods.base import MethodSignature, parse_fqn
 from polisyos.foundry.methods.exceptions import FoundryMethodError, MethodNotFoundError
 from polisyos.foundry.methods.selection import (
     suggest_adapter_methods,
@@ -155,6 +160,75 @@ class ExecutionPlanSearchConfig(MutationArtifact):
             canon_spec=CanonSpec(forbid_floats=False),
         )
 
+    def declared_target_fingerprint(
+        self,
+        *,
+        registry: MethodRegistry | None = None,
+        registry_provider: Callable[[], MethodRegistry] | None = None,
+    ) -> str:
+        """Fingerprint the target intent declared by this exact method plan.
+
+        This projection omits only method parameters explicitly marked
+        ``execution_only``. It includes target-defining and unclassified method
+        parameters, plus unclassified plan parameters. It binds resolved method
+        signatures, normalized graph structure, and input-port declarations,
+        but it does not establish a data-bound target observation; evaluators
+        must add selected source-state and artifact references for that claim.
+        """
+        reg = _resolve_registry(registry, registry_provider)
+        node_ids = [node.node_id for node in self.method_dag]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("execution_plan_target_node_ids_not_unique")
+
+        node_rows: list[dict[str, Any]] = []
+        edge_rows: set[tuple[str, str, str]] = set()
+        for node in self.method_dag:
+            if len(node.depends_on) != len(set(node.depends_on)):
+                raise ValueError("execution_plan_target_dependencies_not_unique")
+            edge_rows.update((source, node.node_id, "depends_on") for source in node.depends_on)
+            try:
+                fqn_version = parse_fqn(node.method_fqn)[2] if "@" in node.method_fqn else None
+            except ValueError as exc:
+                raise ValueError("execution_plan_target_method_identity_invalid") from exc
+            requested_version = node.method_version or fqn_version
+            if requested_version is None or (
+                fqn_version is not None and fqn_version != requested_version
+            ):
+                raise ValueError("execution_plan_target_method_version_unresolved")
+            try:
+                method_class = reg.get(node.method_fqn, version=requested_version)
+            except _EXECUTION_PLAN_METHOD_LOOKUP_ERRORS as exc:
+                raise ValueError("execution_plan_target_method_unresolved") from exc
+            signature = method_class.signature
+            if not isinstance(signature, MethodSignature) or signature.version != requested_version:
+                raise ValueError("execution_plan_target_method_signature_mismatch")
+            if signature.fqn.rsplit("@", 1)[0] != node.method_fqn.rsplit("@", 1)[0]:
+                raise ValueError("execution_plan_target_method_signature_mismatch")
+            node_payload = node.model_dump(mode="json", exclude={"params"})
+            node_rows.append(
+                {
+                    "node_id": node.node_id,
+                    "method_fqn": signature.fqn,
+                    "method_signature_digest": signature.abi_digest(),
+                    "target_parameters": signature.target_parameter_values(node.params),
+                    "depends_on": sorted(node.depends_on),
+                    "reads_slots": sorted(node.reads_slots),
+                    "writes_slots": sorted(node.writes_slots),
+                    "state_writes": node.state_writes,
+                    "input_ports": node_payload.get("input_ports"),
+                }
+            )
+        for edge in self.method_edges:
+            edge_rows.add((edge.src, edge.dst, edge.relation))
+
+        basis = {
+            "schema_version": "1",
+            "nodes": sorted(node_rows, key=lambda row: row["node_id"]),
+            "edges": [list(row) for row in sorted(edge_rows)],
+            "unclassified_plan_params": dict(sorted(self.params.items())),
+        }
+        return fingerprint(basis, canon_spec=CanonSpec(forbid_floats=False))
+
     def apply_to_execution_plan(self, base_plan: ExecutionPlan) -> ExecutionPlan:
         return base_plan.model_copy(
             update={
@@ -241,6 +315,568 @@ class ExecutionPlanSearchConfig(MutationArtifact):
             topology_mutation=mutation,
             notes=[*self.notes, _mutation_note(mutation)],
         )
+
+
+class ExecutionPlanSearchCandidateOutcome(BaseModel):
+    """Observed result for one candidate in the declared execution-plan search space."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["evaluated", "rejected", "frontier"]
+    evaluation_count: StrictInt | None = Field(default=None, ge=1)
+    reason: str | None = Field(default=None, min_length=1, max_length=512)
+    candidate_ref: ArtifactRef | None = None
+    additional_candidate_refs: tuple[ArtifactRef, ...] = ()
+    evaluation_ref: ArtifactRef | None = None
+    additional_evaluation_refs: tuple[ArtifactRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_outcome(self) -> ExecutionPlanSearchCandidateOutcome:
+        if self.status == "evaluated" and self.evaluation_ref is None:
+            raise ValueError("execution_plan_search_evaluation_ref_required")
+        if self.status == "evaluated" and self.evaluation_count is None:
+            self.evaluation_count = 1
+        if self.status != "evaluated" and self.evaluation_count is not None:
+            raise ValueError("execution_plan_search_evaluation_count_requires_evaluated_status")
+        if self.status == "evaluated" and (
+            self.evaluation_ref is None
+            or self.evaluation_ref.manifest_profile_sha256 is None
+            or any(ref.manifest_profile_sha256 is None for ref in self.additional_evaluation_refs)
+        ):
+            raise ValueError("execution_plan_search_selected_evaluation_profile_required")
+        candidate_refs = (() if self.candidate_ref is None else (self.candidate_ref,)) + tuple(
+            self.additional_candidate_refs
+        )
+        if self.status == "evaluated" and any(
+            ref.manifest_profile_sha256 is None for ref in candidate_refs
+        ):
+            raise ValueError("execution_plan_search_selected_candidate_profile_required")
+        if self.status == "rejected" and not self.reason:
+            raise ValueError("execution_plan_search_rejection_reason_required")
+        if self.status == "frontier" and self.evaluation_ref is not None:
+            raise ValueError("execution_plan_search_frontier_cannot_have_evaluation")
+        if self.status != "evaluated" and (
+            self.additional_candidate_refs or self.additional_evaluation_refs
+        ):
+            raise ValueError("execution_plan_search_additional_refs_require_evaluated_status")
+        if len(self.additional_candidate_refs) != len(self.additional_evaluation_refs):
+            raise ValueError("execution_plan_search_additional_candidate_evaluation_refs_unaligned")
+        if self.additional_candidate_refs and self.candidate_ref is None:
+            raise ValueError("execution_plan_search_primary_candidate_ref_required")
+        all_evaluation_refs = (
+            () if self.evaluation_ref is None else (self.evaluation_ref,)
+        ) + tuple(self.additional_evaluation_refs)
+        if len({artifact_ref_identity_key(ref) for ref in all_evaluation_refs}) != len(
+            all_evaluation_refs
+        ):
+            raise ValueError("execution_plan_search_evaluation_refs_not_unique")
+        return self
+
+
+class ExecutionPlanSearchCandidateRecord(BaseModel):
+    """One plan configuration and its checked, rejected, or still-open state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schedule_index: int = Field(ge=0)
+    candidate_id: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    config: ExecutionPlanSearchConfig
+    status: Literal["evaluated", "rejected", "frontier"]
+    evaluation_count: StrictInt | None = Field(default=None, ge=1)
+    reason: str | None = Field(default=None, min_length=1, max_length=512)
+    candidate_ref: ArtifactRef | None = None
+    additional_candidate_refs: tuple[ArtifactRef, ...] = ()
+    evaluation_ref: ArtifactRef | None = None
+    additional_evaluation_refs: tuple[ArtifactRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_candidate_record(self) -> ExecutionPlanSearchCandidateRecord:
+        if self.candidate_id != execution_plan_search_candidate_id(self.config):
+            raise ValueError("execution_plan_search_candidate_id_mismatch")
+        if self.status == "evaluated" and self.evaluation_ref is None:
+            raise ValueError("execution_plan_search_evaluation_ref_required")
+        if self.status == "evaluated" and self.evaluation_count is None:
+            self.evaluation_count = 1
+        if self.status != "evaluated" and self.evaluation_count is not None:
+            raise ValueError("execution_plan_search_evaluation_count_requires_evaluated_status")
+        if self.status == "evaluated" and (
+            self.evaluation_ref is None
+            or self.evaluation_ref.manifest_profile_sha256 is None
+            or any(ref.manifest_profile_sha256 is None for ref in self.additional_evaluation_refs)
+        ):
+            raise ValueError("execution_plan_search_selected_evaluation_profile_required")
+        candidate_refs = (() if self.candidate_ref is None else (self.candidate_ref,)) + tuple(
+            self.additional_candidate_refs
+        )
+        if self.status == "evaluated" and any(
+            ref.manifest_profile_sha256 is None for ref in candidate_refs
+        ):
+            raise ValueError("execution_plan_search_selected_candidate_profile_required")
+        if self.status == "rejected" and not self.reason:
+            raise ValueError("execution_plan_search_rejection_reason_required")
+        if self.status == "frontier" and self.evaluation_ref is not None:
+            raise ValueError("execution_plan_search_frontier_cannot_have_evaluation")
+        if self.status != "evaluated" and (
+            self.additional_candidate_refs or self.additional_evaluation_refs
+        ):
+            raise ValueError("execution_plan_search_additional_refs_require_evaluated_status")
+        if len(self.additional_candidate_refs) != len(self.additional_evaluation_refs):
+            raise ValueError("execution_plan_search_additional_candidate_evaluation_refs_unaligned")
+        if self.additional_candidate_refs and self.candidate_ref is None:
+            raise ValueError("execution_plan_search_primary_candidate_ref_required")
+        all_evaluation_refs = (
+            () if self.evaluation_ref is None else (self.evaluation_ref,)
+        ) + tuple(self.additional_evaluation_refs)
+        if len({artifact_ref_identity_key(ref) for ref in all_evaluation_refs}) != len(
+            all_evaluation_refs
+        ):
+            raise ValueError("execution_plan_search_evaluation_refs_not_unique")
+        all_candidate_refs = (() if self.candidate_ref is None else (self.candidate_ref,)) + tuple(
+            self.additional_candidate_refs
+        )
+        for ref in (*all_candidate_refs, *all_evaluation_refs):
+            if ref is not None and not isinstance(ref, ArtifactRef):
+                raise ValueError("execution_plan_search_candidate_ref_invalid")
+        return self
+
+
+class ExecutionPlanSearchLedger(BaseModel):
+    """Candidate-only, content-bound trace of one bounded execution-plan search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    ledger_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128)
+    loop_id: Literal["execution_plan"] = EXECUTION_PLAN_LOOP_ID
+    search_space_version: str = Field(min_length=1, max_length=64)
+    generator_version: str = Field(min_length=1, max_length=64)
+    seed: StrictInt | None = Field(default=None, ge=0)
+    evaluation_budget: StrictInt | None = Field(default=None, ge=0)
+    base_execution_plan_ref: ExecutionPlanRef | None = None
+    base_execution_plan_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    catalog_snapshot_ref: MethodCatalogSnapshotRef | None = None
+    catalog_snapshot_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    preflight_report_ref: PreflightReportRef | None = None
+    preflight_report_hash: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    candidate_records: tuple[ExecutionPlanSearchCandidateRecord, ...] = Field(min_length=1)
+    candidate_denominator_scope: Literal["declared_complete", "observed_only"] = "declared_complete"
+    frontier_candidate_ids: tuple[str, ...] = ()
+    selected_candidate_id: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    stop_reason: Literal[
+        "finite_space_exhausted",
+        "evaluation_budget_reached",
+        "interrupted",
+        "open_generation",
+        "unknown",
+    ]
+    finite_space_declared: bool
+    completion_status: Literal["complete_finite_space", "open", "not_established"]
+    stop_detail: str | None = Field(default=None, max_length=512)
+    selection_status: Literal[
+        "selected_after_complete_search",
+        "best_so_far",
+        "not_available",
+    ]
+    search_space_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    trace_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    authority_purpose: Literal["candidate_search_trace"] = "candidate_search_trace"
+    may_not_use_for: tuple[
+        Literal[
+            "scientific_admissibility",
+            "effect_authority",
+            "publication_authority",
+            "unbounded_optimality",
+            "multi_period_feasibility",
+        ],
+        ...,
+    ] = (
+        "scientific_admissibility",
+        "effect_authority",
+        "publication_authority",
+        "unbounded_optimality",
+        "multi_period_feasibility",
+    )
+
+    @model_validator(mode="after")
+    def _validate_ledger(self) -> ExecutionPlanSearchLedger:
+        candidate_ids = tuple(row.candidate_id for row in self.candidate_records)
+        if len(candidate_ids) != len(set(candidate_ids)):
+            raise ValueError("execution_plan_search_candidate_ids_not_unique")
+        schedule = tuple(row.schedule_index for row in self.candidate_records)
+        if schedule != tuple(range(len(self.candidate_records))):
+            raise ValueError("execution_plan_search_schedule_not_canonical")
+        if any(
+            row.config.search_space_version != self.search_space_version
+            for row in self.candidate_records
+        ):
+            raise ValueError("execution_plan_search_space_version_mismatch")
+        expected_frontier = tuple(
+            row.candidate_id for row in self.candidate_records if row.status == "frontier"
+        )
+        if self.frontier_candidate_ids != expected_frontier:
+            raise ValueError("execution_plan_search_frontier_mismatch")
+        if self.selected_candidate_id is not None:
+            selected = next(
+                (
+                    row
+                    for row in self.candidate_records
+                    if row.candidate_id == self.selected_candidate_id
+                ),
+                None,
+            )
+            if selected is None or selected.status != "evaluated":
+                raise ValueError("execution_plan_search_selected_candidate_unchecked")
+        observed_evaluation_count = sum(
+            row.evaluation_count or 0 for row in self.candidate_records if row.status == "evaluated"
+        )
+        if (
+            self.evaluation_budget is not None
+            and observed_evaluation_count > self.evaluation_budget
+        ):
+            raise ValueError("execution_plan_search_evaluation_budget_exceeded")
+        exact_basis = (
+            self.candidate_denominator_scope == "declared_complete"
+            and all(
+                ref is not None and ref.manifest_profile_sha256 is not None
+                for ref in (
+                    self.base_execution_plan_ref,
+                    self.catalog_snapshot_ref,
+                    self.preflight_report_ref,
+                )
+            )
+            and all(
+                value is not None
+                for value in (
+                    self.base_execution_plan_hash,
+                    self.catalog_snapshot_hash,
+                    self.preflight_report_hash,
+                    self.seed,
+                    self.evaluation_budget,
+                )
+            )
+        )
+        expected_source_kinds = (
+            (self.base_execution_plan_ref, "scientist.execution_plan"),
+            (self.catalog_snapshot_ref, "foundry.method_catalog_snapshot"),
+            (self.preflight_report_ref, "scientist.preflight_report"),
+        )
+        if any(ref is not None and ref.kind != kind for ref, kind in expected_source_kinds):
+            raise ValueError("execution_plan_search_source_kind_mismatch")
+        if self.finite_space_declared != exact_basis:
+            raise ValueError("execution_plan_search_finite_basis_not_reconciled")
+        if self.stop_reason == "finite_space_exhausted":
+            if not self.finite_space_declared or self.frontier_candidate_ids:
+                raise ValueError("execution_plan_search_exhaustion_not_proven")
+            if any(
+                row.status == "evaluated"
+                and (
+                    row.evaluation_ref is None
+                    or row.evaluation_ref.manifest_profile_sha256 is None
+                    or any(
+                        ref.manifest_profile_sha256 is None
+                        for ref in (() if row.candidate_ref is None else (row.candidate_ref,))
+                        + tuple(row.additional_candidate_refs)
+                    )
+                    or any(
+                        ref.manifest_profile_sha256 is None
+                        for ref in row.additional_evaluation_refs
+                    )
+                )
+                for row in self.candidate_records
+            ):
+                raise ValueError("execution_plan_search_evaluation_profile_unpinned")
+            expected_completion = "complete_finite_space"
+        elif self.finite_space_declared:
+            expected_completion = "open"
+        else:
+            expected_completion = "not_established"
+        if self.completion_status != expected_completion:
+            raise ValueError("execution_plan_search_completion_status_mismatch")
+        expected_selection = (
+            "not_available"
+            if self.selected_candidate_id is None
+            else (
+                "selected_after_complete_search"
+                if self.completion_status == "complete_finite_space"
+                else "best_so_far"
+            )
+        )
+        if self.selection_status != expected_selection:
+            raise ValueError("execution_plan_search_selection_status_mismatch")
+        expected_space_fingerprint = _execution_plan_search_space_fingerprint(self)
+        if self.search_space_fingerprint != expected_space_fingerprint:
+            raise ValueError("execution_plan_search_space_fingerprint_mismatch")
+        expected_trace_fingerprint = fingerprint(
+            self.model_dump(mode="json", exclude={"trace_fingerprint"}),
+            prefix=True,
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+        if self.trace_fingerprint != expected_trace_fingerprint:
+            raise ValueError("execution_plan_search_trace_fingerprint_mismatch")
+        return self
+
+    @property
+    def candidate_ids(self) -> tuple[str, ...]:
+        """Return recorded candidate IDs in schedule order.
+
+        ``candidate_denominator_scope`` says whether this is a full declared
+        denominator or only the candidates observed during one run.
+        """
+        return tuple(row.candidate_id for row in self.candidate_records)
+
+    @property
+    def evaluated_candidate_ids(self) -> tuple[str, ...]:
+        """Return exact candidate IDs with an evaluation reference."""
+        return tuple(
+            row.candidate_id for row in self.candidate_records if row.status == "evaluated"
+        )
+
+    @property
+    def rejected_candidates(self) -> tuple[ExecutionPlanSearchCandidateRecord, ...]:
+        """Return candidates excluded from evaluation with their explicit reasons."""
+        return tuple(row for row in self.candidate_records if row.status == "rejected")
+
+    def artifact_refs(self) -> tuple[ArtifactRef, ...]:
+        """Return exact source artifacts required to reconstruct this trace."""
+        refs: list[ArtifactRef] = []
+        refs.extend(
+            ref
+            for ref in (
+                self.base_execution_plan_ref,
+                self.catalog_snapshot_ref,
+                self.preflight_report_ref,
+            )
+            if ref is not None
+        )
+        for row in self.candidate_records:
+            refs.extend(
+                ref
+                for ref in (
+                    row.candidate_ref,
+                    *row.additional_candidate_refs,
+                    row.evaluation_ref,
+                    *row.additional_evaluation_refs,
+                )
+                if ref is not None
+            )
+        unique: dict[tuple[str, str, str, str | None], ArtifactRef] = {}
+        for ref in refs:
+            unique.setdefault(artifact_ref_identity_key(ref), ref)
+        return tuple(unique.values())
+
+
+def execution_plan_search_candidate_id(config: ExecutionPlanSearchConfig) -> str:
+    """Return the stable identity of one complete declared plan candidate."""
+    return fingerprint(
+        config.model_dump(mode="json"),
+        prefix=True,
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+
+
+def _execution_plan_search_space_fingerprint(ledger: ExecutionPlanSearchLedger) -> str:
+    """Hash candidate denominator scope and exact selected basis independently of outcomes."""
+    candidates = sorted(
+        (
+            {
+                "candidate_id": row.candidate_id,
+                "config": row.config.model_dump(mode="json"),
+            }
+            for row in ledger.candidate_records
+        ),
+        key=lambda row: row["candidate_id"],
+    )
+    return fingerprint(
+        {
+            "schema_version": ledger.schema_version,
+            "search_space_version": ledger.search_space_version,
+            "generator_version": ledger.generator_version,
+            "candidate_denominator_scope": ledger.candidate_denominator_scope,
+            "seed": ledger.seed,
+            "base_execution_plan_ref": (
+                None
+                if ledger.base_execution_plan_ref is None
+                else ledger.base_execution_plan_ref.model_dump(mode="json")
+            ),
+            "base_execution_plan_hash": ledger.base_execution_plan_hash,
+            "catalog_snapshot_ref": (
+                None
+                if ledger.catalog_snapshot_ref is None
+                else ledger.catalog_snapshot_ref.model_dump(mode="json")
+            ),
+            "catalog_snapshot_hash": ledger.catalog_snapshot_hash,
+            "preflight_report_ref": (
+                None
+                if ledger.preflight_report_ref is None
+                else ledger.preflight_report_ref.model_dump(mode="json")
+            ),
+            "preflight_report_hash": ledger.preflight_report_hash,
+            "candidates": candidates,
+        },
+        prefix=True,
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+
+
+def build_execution_plan_search_ledger(
+    *,
+    ledger_id: str,
+    run_id: str,
+    candidate_configs: Sequence[ExecutionPlanSearchConfig],
+    candidate_outcomes: Mapping[str, ExecutionPlanSearchCandidateOutcome],
+    base_execution_plan: ExecutionPlan | None = None,
+    base_execution_plan_ref: ExecutionPlanRef | None = None,
+    catalog_snapshot: MethodCatalogSnapshot | None = None,
+    catalog_snapshot_ref: MethodCatalogSnapshotRef | None = None,
+    preflight_report: PreflightReport | None = None,
+    preflight_report_ref: PreflightReportRef | None = None,
+    seed: int | None = None,
+    evaluation_budget: int | None = None,
+    selected_candidate_id: str | None = None,
+    candidate_denominator_scope: Literal[
+        "declared_complete", "observed_only"
+    ] = "declared_complete",
+    stop_reason: Literal[
+        "finite_space_exhausted",
+        "evaluation_budget_reached",
+        "interrupted",
+        "open_generation",
+        "unknown",
+    ] = "unknown",
+    stop_detail: str | None = None,
+    generator_version: str = "1.0",
+) -> ExecutionPlanSearchLedger:
+    """Build a bounded search trace without upgrading its best candidate to authority.
+
+    ``candidate_denominator_scope`` distinguishes a caller-declared complete
+    finite space from a run's observed candidates. Only a complete denominator
+    with exact pinned sources, seed, and budget can support finite-space status.
+    Missing basis items keep completion `not_established`; budget or interruption
+    leaves pending members of a declared denominator in the frontier.
+    """
+    if not candidate_configs:
+        raise ValueError("execution_plan_search_candidate_space_empty")
+    if len(candidate_configs) != len(
+        {execution_plan_search_candidate_id(item) for item in candidate_configs}
+    ):
+        raise ValueError("execution_plan_search_candidate_ids_not_unique")
+    candidate_ids = {execution_plan_search_candidate_id(item) for item in candidate_configs}
+    unknown_outcomes = sorted(set(candidate_outcomes) - candidate_ids)
+    if unknown_outcomes:
+        raise ValueError("execution_plan_search_outcome_outside_denominator")
+    search_space_version = candidate_configs[0].search_space_version
+    if any(item.search_space_version != search_space_version for item in candidate_configs):
+        raise ValueError("execution_plan_search_space_version_mismatch")
+    records: list[ExecutionPlanSearchCandidateRecord] = []
+    for schedule_index, config in enumerate(candidate_configs):
+        candidate_id = execution_plan_search_candidate_id(config)
+        outcome = candidate_outcomes.get(
+            candidate_id,
+            ExecutionPlanSearchCandidateOutcome(status="frontier"),
+        )
+        records.append(
+            ExecutionPlanSearchCandidateRecord(
+                schedule_index=schedule_index,
+                candidate_id=candidate_id,
+                config=config,
+                status=outcome.status,
+                evaluation_count=outcome.evaluation_count,
+                reason=outcome.reason,
+                candidate_ref=outcome.candidate_ref,
+                additional_candidate_refs=outcome.additional_candidate_refs,
+                evaluation_ref=outcome.evaluation_ref,
+                additional_evaluation_refs=outcome.additional_evaluation_refs,
+            )
+        )
+    frontier = tuple(row.candidate_id for row in records if row.status == "frontier")
+    base_hash = (
+        None if base_execution_plan is None else f"sha256:{base_execution_plan.stable_hash()}"
+    )
+    catalog_hash = None if catalog_snapshot is None else f"sha256:{catalog_snapshot.stable_hash()}"
+    preflight_hash = (
+        None
+        if preflight_report is None
+        else fingerprint(
+            preflight_report.model_dump(mode="json"),
+            prefix=True,
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+    )
+    exact_basis = (
+        candidate_denominator_scope == "declared_complete"
+        and all(
+            ref is not None and ref.manifest_profile_sha256 is not None
+            for ref in (base_execution_plan_ref, catalog_snapshot_ref, preflight_report_ref)
+        )
+        and all(
+            value is not None
+            for value in (base_hash, catalog_hash, preflight_hash, seed, evaluation_budget)
+        )
+    )
+    completion_status: Literal["complete_finite_space", "open", "not_established"]
+    if stop_reason == "finite_space_exhausted" and exact_basis and not frontier:
+        completion_status = "complete_finite_space"
+    elif exact_basis:
+        completion_status = "open"
+    else:
+        completion_status = "not_established"
+    selection_status: Literal["selected_after_complete_search", "best_so_far", "not_available"] = (
+        "not_available"
+        if selected_candidate_id is None
+        else (
+            "selected_after_complete_search"
+            if completion_status == "complete_finite_space"
+            else "best_so_far"
+        )
+    )
+    payload: dict[str, Any] = {
+        "schema_version": "1.0",
+        "ledger_id": ledger_id,
+        "run_id": run_id,
+        "loop_id": EXECUTION_PLAN_LOOP_ID,
+        "search_space_version": search_space_version,
+        "generator_version": generator_version,
+        "seed": seed,
+        "evaluation_budget": evaluation_budget,
+        "base_execution_plan_ref": base_execution_plan_ref,
+        "base_execution_plan_hash": base_hash,
+        "catalog_snapshot_ref": catalog_snapshot_ref,
+        "catalog_snapshot_hash": catalog_hash,
+        "preflight_report_ref": preflight_report_ref,
+        "preflight_report_hash": preflight_hash,
+        "candidate_records": tuple(records),
+        "candidate_denominator_scope": candidate_denominator_scope,
+        "frontier_candidate_ids": frontier,
+        "selected_candidate_id": selected_candidate_id,
+        "stop_reason": stop_reason,
+        "finite_space_declared": exact_basis,
+        "completion_status": completion_status,
+        "stop_detail": stop_detail,
+        "selection_status": selection_status,
+        "authority_purpose": "candidate_search_trace",
+        "may_not_use_for": (
+            "scientific_admissibility",
+            "effect_authority",
+            "publication_authority",
+            "unbounded_optimality",
+            "multi_period_feasibility",
+        ),
+    }
+    space_basis_payload = ExecutionPlanSearchLedger.model_construct(**payload)
+    payload["search_space_fingerprint"] = _execution_plan_search_space_fingerprint(
+        space_basis_payload
+    )
+    trace_basis = ExecutionPlanSearchLedger.model_construct(
+        **payload,
+        trace_fingerprint="sha256:" + "0" * 64,
+    )
+    payload["trace_fingerprint"] = fingerprint(
+        trace_basis.model_dump(mode="json", exclude={"trace_fingerprint"}),
+        prefix=True,
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    return ExecutionPlanSearchLedger.model_validate(payload)
 
 
 def build_baseline_execution_plan_config(
@@ -444,10 +1080,13 @@ def build_execution_plan_generation_context(
             catalog=catalog,
             limit=limit,
         )
+    candidate_configs = [config]
+    candidate_configs.extend(config.with_topology_mutation(mutation) for mutation in mutations)
     generation_context.update(
         {
             "execution_plan_search_config": config,
             "baseline_execution_plan_config": config,
+            "execution_plan_search_candidate_configs": candidate_configs,
             "catalog_snapshot": catalog,
             "preflight_report": preflight,
             "execution_plan_topology_mutations": mutations,
@@ -938,8 +1577,13 @@ __all__ = [
     "ExecutionPlanSearchMode",
     "TopologyMutation",
     "TopologyMutationKind",
+    "ExecutionPlanSearchCandidateOutcome",
+    "ExecutionPlanSearchCandidateRecord",
+    "ExecutionPlanSearchLedger",
     "build_baseline_execution_plan_config",
     "build_execution_plan_generation_context",
+    "build_execution_plan_search_ledger",
+    "execution_plan_search_candidate_id",
     "default_execution_plan_policy",
     "execution_plan_search_loop_spec",
     "suggest_execution_plan_topology_mutations",

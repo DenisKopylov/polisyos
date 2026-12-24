@@ -54,9 +54,12 @@ remain readable until a later accepted ADR explicitly removes them.
 | Decision-grade compiler | legacy publisher/card payloads | `decision_grade_export_ref`, `public_summary_ref`, `reviewer_packet_ref`, `expert_appendix_ref`, `machine_export_ref`, `frontend_trust_view` | legacy cards load through `DecisionCard.from_packet(...)` |
 
 Schema versions must be monotonic. A proposed artifact schema below its accepted
-baseline fails Phase 2.0 compatibility checks.
+baseline fails Phase 2.0 compatibility checks. The table lists minimum accepted
+versions. Research DAG readers accept `1.0` and `1.1`. The current
+writer emits `1.2` for search ledger audits. Method-branch audits first
+appeared in `1.1`.
 
-| Artifact | Baseline schema |
+| Artifact | Minimum accepted schema |
 | --- | --- |
 | `ClaimLedger` | `1.0` |
 | `ResearchDAGArtifact` | `1.0` |

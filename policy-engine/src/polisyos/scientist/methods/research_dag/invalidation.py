@@ -30,6 +30,7 @@ class SourceInvalidationEvent(BaseModel):
     invalidation_type: Literal["stale", "withdrawn", "contradicted", "unavailable"]
     affected_claim_ids: list[str] = Field(default_factory=list)
     affected_node_ids: list[str] = Field(default_factory=list)
+    affected_method_branch_audit_ids: list[str] = Field(default_factory=list)
     reason: str = Field(min_length=1)
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -53,6 +54,7 @@ class SourceInvalidationImpact(BaseModel):
     event: SourceInvalidationEvent
     source_node_ids: list[str] = Field(default_factory=list)
     affected_node_ids: list[str] = Field(default_factory=list)
+    affected_method_branch_audit_ids: list[str] = Field(default_factory=list)
     stale_claim_ids: list[str] = Field(default_factory=list)
     claim_lifecycle_action: ClaimLifecycleAction
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -67,7 +69,8 @@ def validate_source_invalidation_event(
     node_ids = {node.node_id for node in dag.nodes}
     claim_ids = _claim_ids(dag)
     source_node_ids = _source_node_ids_for_ref(dag, event.source_ref)
-    if not source_node_ids:
+    source_audit_ids = _method_branch_audit_ids_for_ref(dag, event.source_ref)
+    if not source_node_ids and not source_audit_ids:
         raise ValueError("source invalidation source_ref is not present in the Research DAG")
     orphan_nodes = sorted(set(event.affected_node_ids) - node_ids)
     if orphan_nodes:
@@ -75,11 +78,21 @@ def validate_source_invalidation_event(
     orphan_claims = sorted(set(event.affected_claim_ids) - claim_ids)
     if orphan_claims:
         raise ValueError(f"orphaned invalidation target claim ids: {orphan_claims}")
+    audit_ids = {audit.audit_id for audit in dag.method_branch_audits}
+    orphan_audits = sorted(set(event.affected_method_branch_audit_ids) - audit_ids)
+    if orphan_audits:
+        raise ValueError(f"orphaned invalidation method branch audit ids: {orphan_audits}")
     source_closure = set(_downstream_node_ids(dag, source_node_ids))
     unrelated_nodes = sorted(set(event.affected_node_ids) - source_closure)
     if unrelated_nodes:
         raise ValueError(
             f"invalidation target node ids outside the source-derived closure: {unrelated_nodes}"
+        )
+    unrelated_audits = sorted(set(event.affected_method_branch_audit_ids) - set(source_audit_ids))
+    if unrelated_audits:
+        raise ValueError(
+            "invalidation method branch audit ids outside the source-derived closure: "
+            f"{unrelated_audits}"
         )
     source_claim_ids = _claim_ids_for_nodes(dag, source_closure)
     unrelated_claims = sorted(set(event.affected_claim_ids) - source_claim_ids)
@@ -97,6 +110,7 @@ def propagate_source_invalidation(
 
     validate_source_invalidation_event(dag, event)
     source_node_ids = _source_node_ids_for_ref(dag, event.source_ref)
+    source_audit_ids = _method_branch_audit_ids_for_ref(dag, event.source_ref)
     affected_node_ids = _downstream_node_ids(dag, source_node_ids)
     stale_claim_ids = sorted(_claim_ids_for_nodes(dag, set(affected_node_ids)))
     action = (
@@ -110,11 +124,21 @@ def propagate_source_invalidation(
         event=event,
         source_node_ids=source_node_ids,
         affected_node_ids=affected_node_ids,
+        affected_method_branch_audit_ids=(
+            sorted(event.affected_method_branch_audit_ids)
+            if event.affected_method_branch_audit_ids
+            else source_audit_ids
+        ),
         stale_claim_ids=stale_claim_ids,
         claim_lifecycle_action=action,
         metadata={
             "source_ref": str(event.source_ref.artifact_id),
             "invalidation_type": event.invalidation_type,
+            "affected_method_branch_audit_ids": (
+                sorted(event.affected_method_branch_audit_ids)
+                if event.affected_method_branch_audit_ids
+                else source_audit_ids
+            ),
         },
     )
 
@@ -146,6 +170,7 @@ def claim_lifecycle_events_for_invalidation(
                 "source_ref": str(impact.event.source_ref.artifact_id),
                 "invalidation_type": impact.event.invalidation_type,
                 "affected_node_ids": list(impact.affected_node_ids),
+                "affected_method_branch_audit_ids": list(impact.affected_method_branch_audit_ids),
             },
         )
         for index, claim_id in enumerate(impact.stale_claim_ids)
@@ -180,6 +205,18 @@ def _source_node_ids_for_ref(
         node.node_id
         for node in dag.nodes
         if any(artifact_ref_identity_key(ref) == target_identity for ref in node.artifact_refs)
+    )
+
+
+def _method_branch_audit_ids_for_ref(
+    dag: ResearchDAGArtifact,
+    source_ref: ArtifactRef,
+) -> list[str]:
+    target_identity = artifact_ref_identity_key(source_ref)
+    return sorted(
+        audit.audit_id
+        for audit in dag.method_branch_audits
+        if any(artifact_ref_identity_key(ref) == target_identity for ref in audit.artifact_refs())
     )
 
 

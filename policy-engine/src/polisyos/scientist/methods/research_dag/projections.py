@@ -5,19 +5,42 @@ from __future__ import annotations
 import json
 import os
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactReader,
+    load_core_json_artifact,
+    resolve_manifest_by_profile,
+)
+from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.canon import CanonSpec, fingerprint
+from polisyos.core.contracts import (
+    ExecutionPlan,
+    ExecutionPlanRef,
+    MethodCatalogSnapshot,
+    MethodCatalogSnapshotRef,
+    MethodExecutionBundle,
+    MethodExecutionBundleRef,
+    MethodExecutionOccurrence,
+    PreflightReport,
+    PreflightReportRef,
+    ProgramGraph,
+)
+from polisyos.foundry.compile import program_graph_input_refs
 from polisyos.scientist.methods.research_dag.builder import (
     ResearchDAGBuilder,
     sanitize_public_metadata,
     stable_fingerprint,
 )
 from polisyos.scientist.methods.research_dag.models import (
+    MethodBranchAudit,
+    MethodBranchOccurrenceAudit,
     ResearchDAGArtifact,
     ResearchDAGNode,
     ResearchEdgeType,
     ResearchNodeType,
+    SearchLedgerAudit,
+    SearchLedgerCandidateAudit,
 )
 from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_CLAIMS_REF
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -229,6 +252,607 @@ def project_workflow_execution_to_research_dag(
             else "legacy_missing",
         }
     )
+
+
+def project_execution_plan_search_ledger_to_research_audit(
+    ledger: Any,
+    *,
+    search_ledger_ref: ArtifactRef,
+    workflow_id: str,
+) -> SearchLedgerAudit:
+    """Project one persisted plan-search trace into a candidate-only machine audit."""
+    from polisyos.scientist.methods.autotune.execution_plan import ExecutionPlanSearchLedger
+
+    if not isinstance(ledger, ExecutionPlanSearchLedger):
+        raise TypeError("execution_plan_search_ledger_model_required")
+    if search_ledger_ref.kind != "scientist.execution_plan_search_ledger":
+        raise ValueError("execution_plan_search_ledger_ref_kind_mismatch")
+    if search_ledger_ref.manifest_profile_sha256 is None:
+        raise ValueError("execution_plan_search_ledger_ref_profile_required")
+    return SearchLedgerAudit(
+        ledger_id=ledger.ledger_id,
+        run_id=ledger.run_id,
+        workflow_id=workflow_id,
+        search_ledger_ref=search_ledger_ref,
+        search_space_version=ledger.search_space_version,
+        generator_version=ledger.generator_version,
+        seed=ledger.seed,
+        evaluation_budget=ledger.evaluation_budget,
+        base_execution_plan_ref=ledger.base_execution_plan_ref,
+        base_execution_plan_hash=ledger.base_execution_plan_hash,
+        catalog_snapshot_ref=ledger.catalog_snapshot_ref,
+        catalog_snapshot_hash=ledger.catalog_snapshot_hash,
+        preflight_report_ref=ledger.preflight_report_ref,
+        preflight_report_hash=ledger.preflight_report_hash,
+        candidate_rows=tuple(
+            SearchLedgerCandidateAudit(
+                schedule_index=row.schedule_index,
+                candidate_id=row.candidate_id,
+                status=row.status,
+                reason=row.reason,
+            )
+            for row in ledger.candidate_records
+        ),
+        frontier_candidate_ids=ledger.frontier_candidate_ids,
+        selected_candidate_id=ledger.selected_candidate_id,
+        stop_reason=ledger.stop_reason,
+        finite_space_declared=ledger.finite_space_declared,
+        completion_status=ledger.completion_status,
+        selection_status=ledger.selection_status,
+        search_space_fingerprint=ledger.search_space_fingerprint,
+        trace_fingerprint=ledger.trace_fingerprint,
+    )
+
+
+def project_method_execution_bundle_to_research_dag(
+    *,
+    run_id: str,
+    workflow_id: str,
+    execution_plan: ExecutionPlan,
+    execution_plan_ref: ExecutionPlanRef,
+    catalog_snapshot: MethodCatalogSnapshot,
+    catalog_snapshot_ref: MethodCatalogSnapshotRef,
+    preflight_report: PreflightReport,
+    preflight_report_ref: PreflightReportRef,
+    method_execution_bundle: MethodExecutionBundle,
+    method_execution_bundle_ref: MethodExecutionBundleRef,
+    artifact_store: ArtifactReader | None = None,
+    producer: str = "foundry.method_execution_bundle",
+    created_at: datetime | None = None,
+) -> ResearchDAGArtifact:
+    """Project content-bound plan and actual method calls into one research DAG.
+
+    The adapter reconciles plan, catalog, normalized preflight dependencies, and
+    Foundry's captured method occurrences. It leaves target and uncertainty
+    binding explicitly unestablished because the execution bundle does not own
+    those claims. An exact method-plan binding also requires reading the selected
+    ProgramGraph manifest from `artifact_store`; callers without that reader get
+    a partial audit rather than an inferred lineage claim.
+    """
+
+    if method_execution_bundle_ref.kind != MethodExecutionBundle.ARTIFACT_KIND:
+        raise ValueError("method branch projection requires a method execution bundle ref")
+    content_bound_sources_resolved = True
+    for label, ref, value in (
+        ("execution plan", execution_plan_ref, execution_plan),
+        ("catalog snapshot", catalog_snapshot_ref, catalog_snapshot),
+        ("preflight report", preflight_report_ref, preflight_report),
+        ("method execution bundle", method_execution_bundle_ref, method_execution_bundle),
+    ):
+        content_bound_sources_resolved = (
+            _require_content_bound_ref(
+                ref,
+                value,
+                label=label,
+                artifact_store=artifact_store,
+            )
+            and content_bound_sources_resolved
+        )
+    if preflight_report.plan_ref is not None and not _same_artifact_ref(
+        preflight_report.plan_ref,
+        execution_plan_ref,
+    ):
+        raise ValueError("method branch preflight plan ref does not match candidate plan")
+    if preflight_report.catalog_snapshot_ref is not None and not _same_artifact_ref(
+        preflight_report.catalog_snapshot_ref,
+        catalog_snapshot_ref,
+    ):
+        raise ValueError("method branch preflight catalog ref does not match catalog snapshot")
+
+    plan_hash = execution_plan.stable_hash()
+    catalog_hash = catalog_snapshot.stable_hash()
+    dependencies = preflight_report.normalized_method_dependencies
+    dependency_hash: str | None = None
+    method_occurrences = [
+        occurrence
+        for occurrence in method_execution_bundle.occurrences
+        if occurrence.node_kind == "method"
+    ]
+    occurrence_refs = (
+        *_method_occurrence_input_refs(method_occurrences),
+        *_method_occurrence_output_refs(method_occurrences),
+    )
+    lineage_refs: tuple[ArtifactRef, ...] = (
+        execution_plan_ref,
+        catalog_snapshot_ref,
+        preflight_report_ref,
+        method_execution_bundle.program_graph_ref,
+        method_execution_bundle_ref,
+        *occurrence_refs,
+    ) + (
+        (method_execution_bundle.environment_manifest_ref,)
+        if method_execution_bundle.environment_manifest_ref is not None
+        else ()
+    )
+    profiles_not_pinned = any(ref.manifest_profile_sha256 is None for ref in lineage_refs)
+    selected_manifests_not_resolved = artifact_store is None or not all(
+        _selected_manifest_matches(artifact_store, ref) for ref in lineage_refs
+    )
+    preflight_refs_not_established = (
+        preflight_report.plan_ref is None or preflight_report.catalog_snapshot_ref is None
+    )
+    limitations: list[str] = ["target_binding_not_established"]
+    if profiles_not_pinned:
+        limitations.append("selected_artifact_profiles_not_established")
+    if selected_manifests_not_resolved or not content_bound_sources_resolved:
+        limitations.append("selected_artifact_manifests_not_resolved")
+    if preflight_refs_not_established:
+        limitations.append("preflight_source_refs_not_established")
+    execution_plan_binding_reconciled, execution_plan_binding_limitation = (
+        _program_graph_execution_plan_lineage(
+            artifact_store,
+            program_graph_ref=method_execution_bundle.program_graph_ref,
+            execution_plan_ref=execution_plan_ref,
+            preflight_report_ref=preflight_report_ref,
+        )
+    )
+    if execution_plan_binding_limitation is not None:
+        limitations.append(execution_plan_binding_limitation)
+    if dependencies is None:
+        limitations.append("normalized_method_dependencies_not_established")
+        execution_order = tuple(node.node_id for node in execution_plan.method_dag)
+        dependency_edges = tuple(
+            (edge.src, edge.dst) for edge in execution_plan.normalized_method_edges()
+        )
+    else:
+        if dependencies.plan_hash != plan_hash:
+            raise ValueError("method branch preflight plan content hash mismatch")
+        if dependencies.catalog_hash != catalog_hash:
+            raise ValueError("method branch preflight catalog content hash mismatch")
+        dependency_basis = {
+            "plan_hash": dependencies.plan_hash,
+            "catalog_hash": dependencies.catalog_hash,
+            "edges": [row.model_dump(mode="json") for row in dependencies.edges],
+            "input_bindings": [row.model_dump(mode="json") for row in dependencies.input_bindings],
+            "output_bindings": [
+                row.model_dump(mode="json") for row in dependencies.output_bindings
+            ],
+            "execution_order": list(dependencies.execution_order),
+        }
+        expected_resolution_hash = fingerprint(
+            dependency_basis,
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+        if dependencies.resolution_hash != expected_resolution_hash:
+            raise ValueError("method branch dependency resolution hash mismatch")
+        execution_order = dependencies.execution_order
+        dependency_edges = tuple((edge.src, edge.dst) for edge in dependencies.edges)
+        dependency_hash = dependencies.resolution_hash
+
+    plan_nodes = {node.node_id: node for node in execution_plan.method_dag}
+    if set(execution_order) != set(plan_nodes):
+        limitations.append("preflight_execution_order_does_not_cover_exact_plan_nodes")
+        execution_order = tuple(node.node_id for node in execution_plan.method_dag)
+    order_index = {node_id: index for index, node_id in enumerate(execution_order)}
+    occurrences_by_node: dict[str, list[MethodExecutionOccurrence]] = {}
+    for occurrence in method_occurrences:
+        occurrences_by_node.setdefault(occurrence.node_id, []).append(occurrence)
+
+    builder = ResearchDAGBuilder(
+        run_id=run_id,
+        workflow_id=workflow_id,
+        created_at=created_at or datetime.now(UTC),
+        metadata={
+            "projection_source": "method_execution_bundle",
+            "branch_audit_status": "pending_reconciliation",
+            "execution_plan_binding_status": "not_established",
+            "target_binding_status": "not_established",
+            "uncertainty_status": "not_established",
+        },
+    )
+    plan_node = builder.add_node(
+        node_type=ResearchNodeType.PLAN,
+        producer=producer,
+        summary=f"Audit method execution plan {execution_plan.plan_id}.",
+        node_id=f"{workflow_id}:method-plan:{execution_plan.plan_id}",
+        artifact_refs=[
+            execution_plan_ref,
+            catalog_snapshot_ref,
+            preflight_report_ref,
+            method_execution_bundle_ref,
+            method_execution_bundle.program_graph_ref,
+            *(
+                [method_execution_bundle.environment_manifest_ref]
+                if method_execution_bundle.environment_manifest_ref is not None
+                else []
+            ),
+        ],
+        output_fingerprint=stable_fingerprint(
+            {
+                "plan_hash": plan_hash,
+                "catalog_hash": catalog_hash,
+                "dependency_resolution_hash": dependency_hash,
+            }
+        ),
+        metadata={
+            "execution_plan_id": execution_plan.plan_id,
+            "execution_plan_ref": str(execution_plan_ref.artifact_id),
+            "catalog_snapshot_ref": str(catalog_snapshot_ref.artifact_id),
+            "preflight_report_ref": str(preflight_report_ref.artifact_id),
+            "method_execution_bundle_ref": str(method_execution_bundle_ref.artifact_id),
+            "environment_manifest_ref": (
+                str(method_execution_bundle.environment_manifest_ref.artifact_id)
+                if method_execution_bundle.environment_manifest_ref is not None
+                else None
+            ),
+            "plan_hash": plan_hash,
+            "catalog_hash": catalog_hash,
+            "dependency_resolution_hash": dependency_hash,
+            "execution_order": list(execution_order),
+            "execution_plan_binding_status": (
+                "reconciled" if execution_plan_binding_reconciled else "not_established"
+            ),
+            "composition_groups": [
+                group.model_dump(mode="json") for group in execution_plan.composition_groups
+            ],
+            "preflight_ready_to_run": preflight_report.ready_to_run,
+        },
+    )
+
+    audit_occurrences: list[MethodBranchOccurrenceAudit] = []
+    missing_occurrences = False
+    mismatched_occurrences = False
+    unexecuted_occurrences = False
+    unplanned_occurrence_nodes = sorted(set(occurrences_by_node) - set(plan_nodes))
+    if unplanned_occurrence_nodes:
+        limitations.append(
+            "unplanned_method_occurrence_nodes:" + ",".join(unplanned_occurrence_nodes)
+        )
+    for node_id in execution_order:
+        planned = plan_nodes[node_id]
+        actual_rows = occurrences_by_node.get(node_id, [])
+        identity_matches = all(
+            row.method_fqn == planned.method_fqn and row.method_version == planned.method_version
+            for row in actual_rows
+        )
+        if actual_rows and not identity_matches:
+            mismatched_occurrences = True
+            limitations.append(f"method_identity_mismatch:{node_id}")
+        if not actual_rows:
+            missing_occurrences = True
+            limitations.append(f"actual_method_occurrence_missing:{node_id}")
+        statuses = {row.status for row in actual_rows}
+        if "planned" in statuses:
+            unexecuted_occurrences = True
+            limitations.append(f"method_occurrence_not_executed:{node_id}")
+        execution_status = (
+            "not_observed"
+            if not statuses
+            else next(iter(statuses))
+            if len(statuses) == 1
+            else "mixed"
+        )
+        input_refs = _method_occurrence_input_refs(actual_rows)
+        output_refs = _method_occurrence_output_refs(actual_rows)
+        input_state_digests = tuple(
+            sorted(
+                {
+                    row.dispatch.input_state_identity_sha256
+                    for row in actual_rows
+                    if row.dispatch is not None
+                    and row.dispatch.input_state_identity_sha256 is not None
+                }
+            )
+        )
+        diagnostic_codes = tuple(
+            sorted(
+                {
+                    diagnostic.code
+                    for diagnostic in preflight_report.diagnostics
+                    if node_id in diagnostic.path or diagnostic.data.get("node_id") == node_id
+                }
+            )
+        )
+        prereqs = tuple(sorted(source for source, target in dependency_edges if target == node_id))
+        dispatch_elapsed_ms = _sum_optional(
+            row.dispatch.dispatch_elapsed_ms if row.dispatch is not None else None
+            for row in actual_rows
+        )
+        runner_wall_time_ms = _sum_optional(
+            row.dispatch.runner_wall_time_ms if row.dispatch is not None else None
+            for row in actual_rows
+        )
+        runner_cpu_time_ms = _sum_optional(
+            row.dispatch.runner_cpu_time_ms if row.dispatch is not None else None
+            for row in actual_rows
+        )
+        runner_compile_time_ms = _sum_optional(
+            row.dispatch.runner_compile_time_ms if row.dispatch is not None else None
+            for row in actual_rows
+        )
+        audit_row = MethodBranchOccurrenceAudit(
+            node_id=node_id,
+            method_fqn=planned.method_fqn,
+            method_version=planned.method_version,
+            schedule_index=order_index[node_id],
+            prerequisite_node_ids=prereqs,
+            input_ports=planned.input_ports,
+            occurrence_ids=tuple(sorted(row.occurrence_id for row in actual_rows)),
+            observed_method_identities=tuple(
+                sorted(
+                    {f"{row.method_fqn}@{row.method_version or 'unknown'}" for row in actual_rows}
+                )
+            ),
+            method_abi_digests=tuple(
+                sorted({row.method_abi_digest for row in actual_rows if row.method_abi_digest})
+            ),
+            method_build_digests=tuple(
+                sorted({row.method_build_digest for row in actual_rows if row.method_build_digest})
+            ),
+            actual_backends=tuple(
+                sorted(
+                    {
+                        row.dispatch.actual_backend
+                        for row in actual_rows
+                        if row.dispatch is not None and row.dispatch.actual_backend is not None
+                    }
+                )
+            ),
+            method_seeds=tuple(
+                sorted(
+                    {
+                        row.dispatch.method_seed
+                        for row in actual_rows
+                        if row.dispatch is not None and row.dispatch.method_seed is not None
+                    }
+                )
+            ),
+            method_identity_status=(
+                "not_observed" if not actual_rows else "matched" if identity_matches else "mismatch"
+            ),
+            execution_status=execution_status,
+            input_state_refs=tuple(input_refs),
+            input_state_digests=input_state_digests,
+            output_refs=tuple(output_refs),
+            preflight_diagnostic_codes=diagnostic_codes,
+            dispatch_elapsed_ms=dispatch_elapsed_ms,
+            runner_wall_time_ms=runner_wall_time_ms,
+            runner_cpu_time_ms=runner_cpu_time_ms,
+            runner_compile_time_ms=runner_compile_time_ms,
+            exclusion_reason=(
+                ",".join(diagnostic_codes)
+                if diagnostic_codes
+                else "method occurrence was not captured"
+                if not actual_rows
+                else None
+            ),
+        )
+        audit_occurrences.append(audit_row)
+        node_refs = [
+            execution_plan_ref,
+            catalog_snapshot_ref,
+            preflight_report_ref,
+            method_execution_bundle_ref,
+            *(
+                [method_execution_bundle.environment_manifest_ref]
+                if method_execution_bundle.environment_manifest_ref is not None
+                else []
+            ),
+            *input_refs,
+            *output_refs,
+        ]
+        input_fingerprint = stable_fingerprint(
+            {
+                "input_state_digests": list(input_state_digests),
+                "input_state_refs": [str(ref.artifact_id) for ref in input_refs],
+            }
+        )
+        output_fingerprint = stable_fingerprint(
+            {
+                "output_refs": [str(ref.artifact_id) for ref in output_refs],
+                "returned_slots": [
+                    slot.model_dump(mode="json")
+                    for row in actual_rows
+                    for slot in row.returned_slots
+                ],
+            }
+        )
+        method_node = builder.add_node(
+            node_type=ResearchNodeType.METHOD_EXECUTION,
+            producer=planned.method_fqn,
+            summary=(
+                f"Method {planned.method_fqn} {execution_status.replace('_', ' ')} "
+                f"under execution plan {execution_plan.plan_id}."
+            ),
+            node_id=f"{workflow_id}:method:{node_id}",
+            artifact_refs=node_refs,
+            input_fingerprint=input_fingerprint,
+            output_fingerprint=output_fingerprint,
+            safety_labels=[
+                "candidate_execution",
+                "target_binding_not_established",
+                "uncertainty_not_established",
+            ],
+            metadata={
+                "plan_node_id": node_id,
+                "method_fqn": planned.method_fqn,
+                "method_version": planned.method_version,
+                "method_occurrence_ids": [row.occurrence_id for row in actual_rows],
+                "method_abi_digests": list(audit_row.method_abi_digests),
+                "method_build_digests": list(audit_row.method_build_digests),
+                "actual_backends": list(audit_row.actual_backends),
+                "method_seeds": list(audit_row.method_seeds),
+                "execution_status": execution_status,
+                "method_identity_status": audit_row.method_identity_status,
+                "prerequisite_node_ids": list(prereqs),
+                "input_ports": {
+                    key: value.model_dump(mode="json")
+                    for key, value in (planned.input_ports or {}).items()
+                },
+                "preflight_diagnostic_codes": list(diagnostic_codes),
+                "dispatch_elapsed_ms": dispatch_elapsed_ms,
+                "runner_wall_time_ms": runner_wall_time_ms,
+                "runner_cpu_time_ms": runner_cpu_time_ms,
+                "runner_compile_time_ms": runner_compile_time_ms,
+                "target_binding_status": "not_established",
+                "uncertainty_status": "not_established",
+            },
+        )
+        builder.add_edge(
+            source_node_id=plan_node.node_id,
+            target_node_id=method_node.node_id,
+            edge_type=ResearchEdgeType.DEPENDS_ON,
+            metadata={"basis": "content_bound_execution_plan"},
+        )
+
+    node_id_to_projected = {
+        str(node.metadata.get("plan_node_id")): node.node_id
+        for node in builder.nodes
+        if node.node_type is ResearchNodeType.METHOD_EXECUTION
+    }
+    for source, target in dependency_edges:
+        if source in node_id_to_projected and target in node_id_to_projected:
+            builder.add_edge(
+                source_node_id=node_id_to_projected[source],
+                target_node_id=node_id_to_projected[target],
+                edge_type=ResearchEdgeType.DEPENDS_ON,
+                metadata={"basis": "content_bound_normalized_dependency"},
+            )
+
+    if not preflight_report.ready_to_run:
+        audit_status: Literal["reconciled", "partial", "blocked"] = "blocked"
+        limitations.append("preflight_report_blocks_execution")
+    elif (
+        dependencies is None
+        or missing_occurrences
+        or mismatched_occurrences
+        or unexecuted_occurrences
+        or profiles_not_pinned
+        or selected_manifests_not_resolved
+        or not content_bound_sources_resolved
+        or preflight_refs_not_established
+        or not execution_plan_binding_reconciled
+        or bool(unplanned_occurrence_nodes)
+    ):
+        audit_status = "partial"
+    else:
+        audit_status = "reconciled"
+    audit = MethodBranchAudit(
+        audit_id=stable_fingerprint(
+            {
+                "plan_ref": str(execution_plan_ref.artifact_id),
+                "bundle_ref": str(method_execution_bundle_ref.artifact_id),
+                "program_graph_ref": str(method_execution_bundle.program_graph_ref.artifact_id),
+                "dependency_hash": dependency_hash,
+                "environment_manifest_ref": (
+                    str(method_execution_bundle.environment_manifest_ref.artifact_id)
+                    if method_execution_bundle.environment_manifest_ref is not None
+                    else None
+                ),
+            }
+        ),
+        run_id=run_id,
+        workflow_id=workflow_id,
+        execution_plan_ref=execution_plan_ref,
+        catalog_snapshot_ref=catalog_snapshot_ref,
+        preflight_report_ref=preflight_report_ref,
+        program_graph_ref=method_execution_bundle.program_graph_ref,
+        method_execution_bundle_ref=method_execution_bundle_ref,
+        environment_manifest_ref=method_execution_bundle.environment_manifest_ref,
+        plan_hash=plan_hash,
+        catalog_hash=catalog_hash,
+        dependency_resolution_hash=dependency_hash,
+        execution_order=tuple(execution_order),
+        composition_groups=execution_plan.composition_groups,
+        occurrences=tuple(audit_occurrences),
+        audit_status=audit_status,
+        limitations=tuple(sorted(set(limitations))),
+        execution_plan_binding_status=(
+            "reconciled" if execution_plan_binding_reconciled else "not_established"
+        ),
+    )
+    artifact = builder.artifact(
+        metadata={
+            "branch_audit_status": audit.audit_status,
+            "execution_plan_binding_status": audit.execution_plan_binding_status,
+            "method_branch_audit_id": audit.audit_id,
+        }
+    )
+    return artifact.model_copy(update={"method_branch_audits": [audit]})
+
+
+def _program_graph_execution_plan_lineage(
+    artifact_store: ArtifactReader | None,
+    *,
+    program_graph_ref: ArtifactRef,
+    execution_plan_ref: ExecutionPlanRef,
+    preflight_report_ref: PreflightReportRef,
+) -> tuple[bool, str | None]:
+    """Reconcile the selected graph manifest with its plan and preflight inputs."""
+
+    if artifact_store is None:
+        return False, "program_graph_manifest_reader_not_supplied"
+    if any(
+        ref.manifest_profile_sha256 is None
+        for ref in (program_graph_ref, execution_plan_ref, preflight_report_ref)
+    ):
+        return False, "program_graph_plan_lineage_profiles_not_pinned"
+    try:
+        manifest = resolve_manifest_by_profile(
+            artifact_store,
+            program_graph_ref.artifact_id,
+            program_graph_ref.manifest_profile_sha256,
+        )
+        if (
+            manifest.kind != program_graph_ref.kind
+            or manifest.media_type != program_graph_ref.media_type
+        ):
+            return False, "program_graph_manifest_identity_mismatch"
+        graph_payload = load_core_json_artifact(artifact_store, program_graph_ref)
+        graph = ProgramGraph.model_validate(graph_payload)
+        if fingerprint(
+            graph.model_dump(mode="json"),
+            prefix=True,
+            canon_spec=CanonSpec(forbid_floats=False),
+        ) != str(program_graph_ref.artifact_id):
+            return False, "program_graph_content_identity_mismatch"
+        policy_input = next((item for item in manifest.inputs if item.role == "ir"), None)
+        if policy_input is None:
+            return False, "program_graph_policy_lineage_not_established"
+        policy_ref = ArtifactRef(
+            artifact_id=policy_input.artifact_id,
+            kind="ir.trinity_bundle",
+            media_type="application/json",
+            manifest_profile_sha256=policy_input.manifest_profile_sha256,
+        )
+        expected = program_graph_input_refs(
+            policy_ref=policy_ref,
+            registry_bundle_ref=None,
+            link_report_ref=None,
+            lowered_ir_ref=None,
+            params_refs={},
+            method_execution_plan_ref=execution_plan_ref,
+            preflight_report_ref=preflight_report_ref,
+        )
+    except Exception as exc:
+        return False, f"program_graph_manifest_read_failed:{type(exc).__name__}"
+
+    source_roles = {"execution_plan_source", "preflight_report"}
+    expected_source_inputs = [item for item in expected if item.role in source_roles]
+    actual_source_inputs = [item for item in manifest.inputs if item.role in source_roles]
+    if expected_source_inputs != actual_source_inputs:
+        return False, "program_graph_plan_or_preflight_lineage_mismatch"
+    return True, None
 
 
 def project_tool_call_result_to_research_node(
@@ -848,6 +1472,115 @@ def _question_summary(state: ExperimentState | None, workflow_id: str) -> str:
     return f"Research request for {workflow_id}."
 
 
+def _same_artifact_ref(left: ArtifactRef, right: ArtifactRef) -> bool:
+    return artifact_ref_identity_key(left) == artifact_ref_identity_key(right)
+
+
+def _selected_manifest_matches(artifact_store: ArtifactReader, ref: ArtifactRef) -> bool:
+    """Return whether a ref resolves to its exact selected kind and media type."""
+
+    if ref.manifest_profile_sha256 is None:
+        return False
+    try:
+        manifest = resolve_manifest_by_profile(
+            artifact_store,
+            ref.artifact_id,
+            ref.manifest_profile_sha256,
+        )
+    except Exception:
+        return False
+    return manifest.kind == ref.kind and manifest.media_type == ref.media_type
+
+
+def _require_content_bound_ref(
+    ref: ArtifactRef,
+    value: Any,
+    *,
+    label: str,
+    artifact_store: ArtifactReader | None,
+) -> bool:
+    """Validate content identity and, when available, resolve the exact CAS profile."""
+
+    model_dump = getattr(value, "model_dump", None)
+    if not callable(model_dump):
+        raise TypeError(f"method branch {label} must be a typed artifact")
+    expected = fingerprint(
+        model_dump(mode="json"),
+        prefix=True,
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    if str(ref.artifact_id) != expected:
+        raise ValueError(f"method branch {label} ref does not match artifact content")
+    if artifact_store is None or not _selected_manifest_matches(artifact_store, ref):
+        return False
+    try:
+        stored_value = load_core_json_artifact(artifact_store, ref)
+    except Exception:
+        return False
+    return (
+        fingerprint(
+            stored_value,
+            prefix=True,
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+        == expected
+    )
+
+
+def _method_occurrence_input_refs(
+    occurrences: list[MethodExecutionOccurrence],
+) -> list[ArtifactRef]:
+    refs: list[ArtifactRef] = []
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for occurrence in occurrences:
+        dispatch = occurrence.dispatch
+        if dispatch is None:
+            continue
+        for ref in (
+            dispatch.input_state_ref,
+            dispatch.input_state_source_ref,
+            dispatch.method_metric_input_capture_ref,
+        ):
+            if ref is None:
+                continue
+            identity = artifact_ref_identity_key(ref)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            refs.append(ref)
+    return refs
+
+
+def _method_occurrence_output_refs(
+    occurrences: list[MethodExecutionOccurrence],
+) -> list[ArtifactRef]:
+    refs: list[ArtifactRef] = []
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for occurrence in occurrences:
+        candidates = [
+            slot.output_ref
+            for slot in occurrence.output_slots
+            if slot.status == "captured" and slot.output_ref is not None
+        ]
+        candidates.extend(
+            artifact.artifact_ref
+            for artifact in occurrence.artifacts
+            if artifact.status == "captured" and artifact.artifact_ref is not None
+        )
+        for ref in candidates:
+            identity = artifact_ref_identity_key(ref)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            refs.append(ref)
+    return refs
+
+
+def _sum_optional(values: Any) -> float | None:
+    present = [float(value) for value in values if value is not None]
+    return sum(present) if present else None
+
+
 def _question_fingerprint_payload(
     state: ExperimentState | None,
     workflow_id: str,
@@ -966,6 +1699,8 @@ __all__ = [
     "is_research_dag_enabled",
     "is_research_dag_required_for_publication",
     "project_memory_influence_records_to_research_dag",
+    "project_execution_plan_search_ledger_to_research_audit",
+    "project_method_execution_bundle_to_research_dag",
     "project_provenance_graph_to_research_dag",
     "project_reflexive_memory_events_to_research_dag",
     "project_tool_call_result_to_research_node",

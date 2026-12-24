@@ -4,7 +4,7 @@ Related references: [Research DAG](research-dag.md), [Claim Ledger](claim-ledger
 
 Owner: `@scientist-owners`
 Backup owner: `@platform-owners`
-Source of truth: `src/polisyos/scientist/methods/research_dag/replay.py`, `src/polisyos/scientist/methods/research_dag/comparison.py`, `src/polisyos/scientist/methods/research_dag/invalidation.py`, `src/polisyos/scientist/methods/research_dag/diff.py`, `src/polisyos/scientist/evidence/claims/lifecycle.py`, `tests/unit/scientist/methods/research_dag/test_replay_plan.py`, `tests/unit/scientist/methods/research_dag/test_comparison.py`, `tests/unit/scientist/methods/research_dag/test_invalidation.py`, and `tools/ci/check_scientist_best_in_class_phase2_2.py`.
+Source of truth: `src/polisyos/scientist/methods/research_dag/models.py`, `projections.py`, `persistence.py`, `replay.py`, `comparison.py`, `invalidation.py`, `src/polisyos/core/contracts/execution_plan.py`, `src/polisyos/core/contracts/foundry.py`, `src/polisyos/scientist/evidence/claims/lifecycle.py`, `tests/unit/scientist/methods/research_dag/**`, and `tools/ci/check_scientist_best_in_class_phase2_2.py`.
 
 Research DAG replay explains and compares runs from pinned artifacts and
 summarized research nodes. It does not regenerate LLM tokens, call live web, or
@@ -17,6 +17,7 @@ rebuild external pages.
 | `ReplayMode` | `methods/research_dag/replay.py` | `audit_reconstruction`, `pinned_input_replay`, and `variance_envelope` modes. |
 | `ResearchReplayPlan` | `methods/research_dag/replay.py` | Required CAS inputs, unsupported steps, live-fetch guard and replay status. |
 | `ResearchDAGReplay` | `methods/research_dag/replay.py` | Audit-safe ordered path through question, source, extraction, synthesis, governance and publication nodes. |
+| `MethodBranchReplayAssessment` | `methods/research_dag/replay.py` | Manifest-reconciled pinned branch-audit receipt or an explicit unavailable assessment; it does not execute the method again. |
 | `ResearchTrajectoryComparisonReport` | `methods/research_dag/comparison.py` | Changed queries, sources, snippets, claims, governance outcomes and node ids. |
 | `SourceInvalidationEvent` | `methods/research_dag/invalidation.py` | Source stale/withdrawn/contradicted/unavailable events with explicit source refs. |
 
@@ -28,6 +29,13 @@ rebuild external pages.
   summarized untrusted content fingerprints.
 - `variance_envelope` records non-deterministic LLM/web/tool nodes without
   promising deterministic token replay.
+- A method-branch audit is `receipt_only` only when its source profiles are
+  pinned and the selected ProgramGraph manifest contains the exact plan and
+  preflight input edges recomputed through `program_graph_input_refs`; replay
+  does not rerun that method. Missing, legacy, or partial lineage is
+  `unavailable`, and the assessment retains its limitations.
+- Branch target and uncertainty binding remain `not_established`; a receipt does
+  not prove a causal effect or bind the run to a policy claim.
 - Phase 1.2 DAGs without enough replay metadata render
   `replay_status = "legacy_minimal"`.
 - Hidden benchmark/private refs and hidden-eval text tokens are removed from
@@ -46,6 +54,9 @@ changed_claim_ids
 changed_governance_outcomes
 added_node_ids
 removed_node_ids
+added_method_branch_audit_ids
+removed_method_branch_audit_ids
+changed_method_branch_audit_ids
 ```
 
 The comparison report is intended to answer why a decision changed without
@@ -54,10 +65,11 @@ requiring raw transcripts or live web access.
 ## Source Invalidation
 
 Source invalidation starts from a concrete `source_ref` present in the Research
-DAG. The propagation walks downstream nodes and returns affected node ids plus
-dependent claim ids. Stale/unavailable sources create `marked_stale` Claim
-Ledger lifecycle events; withdrawn or contradicted sources create `invalidated`
-events. Orphaned node or claim targets fail validation.
+DAG. The propagation walks downstream nodes and returns affected node ids,
+dependent claim ids, and affected method-branch audit ids. Stale/unavailable
+sources create `marked_stale` Claim Ledger lifecycle events; withdrawn or
+contradicted sources create `invalidated` events. Orphaned node, claim, or
+branch-audit targets fail validation.
 
 ## Safety
 

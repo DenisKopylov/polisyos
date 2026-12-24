@@ -8,10 +8,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
 from polisyos.scientist.methods.research_dag.models import (
     FORBIDDEN_PUBLIC_ARTIFACT_KIND_TOKENS,
     FORBIDDEN_PUBLIC_METADATA_TOKENS,
+    MethodBranchAudit,
     ResearchDAGArtifact,
     ResearchDAGNode,
     ResearchNodeType,
@@ -38,6 +39,35 @@ class ReplayMode(str, Enum):
     VARIANCE_ENVELOPE = "variance_envelope"
 
 
+class MethodBranchReplayAssessment(BaseModel):
+    """Truthful replay boundary for a method branch without a fresh rerun."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    audit_id: str
+    status: Literal["receipt_only", "unavailable"]
+    limitations: list[str] = Field(default_factory=list)
+
+
+class SearchLedgerReplayAssessment(BaseModel):
+    """Receipt-only replay view of finite search coverage and its open frontier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    audit_id: str
+    status: Literal["receipt_only", "unavailable"]
+    completion_status: Literal["complete_finite_space", "open", "not_established"]
+    selection_status: Literal[
+        "selected_after_complete_search",
+        "best_so_far",
+        "not_available",
+    ]
+    candidate_count: int = Field(ge=1)
+    frontier_candidate_ids: list[str] = Field(default_factory=list)
+    stop_reason: str
+    limitations: list[str] = Field(default_factory=list)
+
+
 class ResearchReplayPlan(BaseModel):
     """Replay plan over a persisted Research DAG and its pinned artifacts."""
 
@@ -53,6 +83,8 @@ class ResearchReplayPlan(BaseModel):
     unsupported_steps: list[str] = Field(default_factory=list)
     replay_status: Literal["available", "legacy_minimal"] = "available"
     variance_envelope: dict[str, Any] = Field(default_factory=dict)
+    method_branch_assessments: list[MethodBranchReplayAssessment] = Field(default_factory=list)
+    search_ledger_assessments: list[SearchLedgerReplayAssessment] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _reject_live_fetch_for_audit_mode(self) -> ResearchReplayPlan:
@@ -87,6 +119,8 @@ class ResearchDAGReplay(BaseModel):
     hidden_content_redacted: bool = True
     unsupported_steps: list[str] = Field(default_factory=list)
     steps: list[ResearchReplayStep] = Field(default_factory=list)
+    method_branch_assessments: list[MethodBranchReplayAssessment] = Field(default_factory=list)
+    search_ledger_assessments: list[SearchLedgerReplayAssessment] = Field(default_factory=list)
 
 
 def plan_research_replay(
@@ -99,7 +133,19 @@ def plan_research_replay(
 
     resolved_mode = ReplayMode(mode)
     required_refs = _dedupe_artifact_refs(
-        ref for node in dag.nodes for ref in node.artifact_refs if not is_hidden_artifact_ref(ref)
+        [ref for node in dag.nodes for ref in node.artifact_refs if not is_hidden_artifact_ref(ref)]
+        + [
+            ref
+            for audit in dag.method_branch_audits
+            for ref in audit.artifact_refs()
+            if not is_hidden_artifact_ref(ref)
+        ]
+        + [
+            ref
+            for audit in dag.search_ledger_audits
+            for ref in audit.artifact_refs()
+            if not is_hidden_artifact_ref(ref)
+        ]
     )
     unsupported_steps = _unsupported_steps_for_mode(dag, resolved_mode)
     live_fetch_required = any(_node_requires_live_fetch(node) for node in dag.nodes)
@@ -116,6 +162,8 @@ def plan_research_replay(
         unsupported_steps=unsupported_steps,
         replay_status=_replay_status_for_dag(dag),
         variance_envelope=variance_envelope,
+        method_branch_assessments=_method_branch_assessments(dag.method_branch_audits),
+        search_ledger_assessments=_search_ledger_assessments(dag.search_ledger_audits),
     )
 
 
@@ -153,6 +201,8 @@ def replay_research_path(dag: ResearchDAGArtifact) -> ResearchDAGReplay:
             for step in _unsupported_steps_for_mode(dag, ReplayMode.PINNED_INPUT_REPLAY)
         ],
         steps=steps,
+        method_branch_assessments=_method_branch_assessments(dag.method_branch_audits),
+        search_ledger_assessments=_search_ledger_assessments(dag.search_ledger_audits),
     )
 
 
@@ -190,6 +240,17 @@ def _unsupported_steps_for_mode(
             if not _node_has_pinned_replay_material(node):
                 node_id = _public_text(node.node_id, fallback="redacted_node")
                 unsupported.append(f"{node_id}:missing_pinned_artifact_or_fingerprint")
+    if mode is ReplayMode.PINNED_INPUT_REPLAY:
+        unsupported.extend(
+            f"{assessment.audit_id}:method_branch_{assessment.status}"
+            for assessment in _method_branch_assessments(dag.method_branch_audits)
+            if assessment.status != "receipt_only"
+        )
+        unsupported.extend(
+            f"{audit.audit_id}:target_binding_not_established"
+            for audit in dag.method_branch_audits
+            if audit.target_binding_status == "not_established"
+        )
     return sorted(set(unsupported))
 
 
@@ -244,14 +305,61 @@ def _variance_envelope(dag: ResearchDAGArtifact) -> dict[str, Any]:
 
 def _dedupe_artifact_refs(refs: Any) -> list[ArtifactRef]:
     output: list[ArtifactRef] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str, str | None]] = set()
     for ref in refs:
-        artifact_id = str(ref.artifact_id)
-        if artifact_id in seen:
+        identity = artifact_ref_identity_key(ref)
+        if identity in seen:
             continue
-        seen.add(artifact_id)
+        seen.add(identity)
         output.append(ref)
     return output
+
+
+def _search_ledger_assessments(audits: list[Any]) -> list[SearchLedgerReplayAssessment]:
+    """Project recorded search boundaries without claiming a fresh search run."""
+    return [
+        SearchLedgerReplayAssessment(
+            audit_id=audit.ledger_id,
+            status="receipt_only",
+            completion_status=audit.completion_status,
+            selection_status=audit.selection_status,
+            candidate_count=len(audit.candidate_rows),
+            frontier_candidate_ids=list(audit.frontier_candidate_ids),
+            stop_reason=audit.stop_reason,
+            limitations=[
+                "search_ledger_source_not_reread_by_in_memory_replay",
+                "candidate_search_does_not_establish_scientific_admissibility_or_optimality",
+            ],
+        )
+        for audit in audits
+    ]
+
+
+def _method_branch_assessments(
+    audits: list[MethodBranchAudit],
+) -> list[MethodBranchReplayAssessment]:
+    assessments: list[MethodBranchReplayAssessment] = []
+    for audit in audits:
+        fully_pinned = all(ref.manifest_profile_sha256 is not None for ref in audit.artifact_refs())
+        status: Literal["receipt_only", "unavailable"] = (
+            "receipt_only" if audit.audit_status == "reconciled" and fully_pinned else "unavailable"
+        )
+        limitations = []
+        if audit.audit_status != "reconciled":
+            limitations.append(f"branch_audit_status:{audit.audit_status}")
+        if not fully_pinned:
+            limitations.append("selected_artifact_profiles_not_established")
+        limitations.append("fresh_method_execution_not_performed")
+        if audit.target_binding_status == "not_established":
+            limitations.append("target_binding_not_established")
+        assessments.append(
+            MethodBranchReplayAssessment(
+                audit_id=audit.audit_id,
+                status=status,
+                limitations=limitations,
+            )
+        )
+    return assessments
 
 
 def _public_text(value: str, *, fallback: str) -> str:
@@ -298,9 +406,11 @@ def _topological_node_order(dag: ResearchDAGArtifact) -> list[str]:
 
 
 __all__ = [
+    "MethodBranchReplayAssessment",
     "ReplayMode",
     "ResearchDAGReplay",
     "ResearchReplayPlan",
+    "SearchLedgerReplayAssessment",
     "ResearchReplayStep",
     "legacy_replay_status",
     "legacy_research_dag_status",

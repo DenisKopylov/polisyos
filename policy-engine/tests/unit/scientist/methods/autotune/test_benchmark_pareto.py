@@ -9,12 +9,23 @@ from typing import Any, ClassVar
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    ProducerInfo,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.methods import MethodRegistry, MethodSignature
-from polisyos.scientist.methods.autotune.benchmark_pareto import MethodJobParetoCandidate
+from polisyos.scientist.methods.autotune.benchmark_pareto import (
+    MethodJobParetoCandidate,
+    MethodJobParetoReport,
+    _comparison_inputs,
+    load_method_job_front,
+    persist_method_job_front,
+)
 from polisyos.scientist.methods.autotune.models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
@@ -153,6 +164,15 @@ def test_method_job_front_reopens_two_splits_and_the_3d_indicator(tmp_path: Path
     fresh = ParetoRegistry(registry_root, source_store=FileSystemCAS(tmp_path / "cas"))
     report = fresh.load_method_job_front(selected)
     assert report.purpose == "candidate_comparison"
+    assert all(
+        set(candidate.execution_observations_by_coordinate) == set(axes)
+        for candidate in report.candidates
+    )
+    assert all(
+        observation.status == "unavailable" and observation.measurement is None
+        for candidate in report.candidates
+        for observation in candidate.execution_observations_by_coordinate.values()
+    )
     assert report.coordinate_refusals == ({}, {}, {})
     assert report.front.input_assessment is not None
     assert report.front.input_assessment.status == "complete"
@@ -281,3 +301,95 @@ def test_method_job_front_reopens_two_splits_and_the_3d_indicator(tmp_path: Path
 
     assert fresh.load_method_job_front(selected) == report
     assert _ParetoScoreMethod.calls == 9
+
+    legacy_payload = report.model_dump(mode="json")
+    legacy_payload["schema_version"] = "1.0"
+    for candidate_payload in legacy_payload["candidates"]:
+        candidate_payload.pop("execution_observations_by_coordinate", None)
+    legacy_report = MethodJobParetoReport.model_validate(legacy_payload)
+    legacy_ref = store.put_json(
+        legacy_report,
+        ArtifactWriteOptions(
+            kind="scientist.autotune.method_job.pareto_front",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.scientist.methods.autotune.MethodJobParetoReport",
+                version="1.0",
+            ),
+            producer=ProducerInfo(
+                component="polisyos.scientist.methods.autotune.benchmark_pareto",
+                version="1.0",
+            ),
+            inputs=_comparison_inputs(legacy_report),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    assert fresh.load_method_job_front(legacy_ref) == legacy_report
+
+
+def test_pareto_report_reopens_real_method_execution_measurement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.foundry.methods.catalog.causal import advanced_designs
+    from tests.unit.scientist.methods.autotune.test_methodjob_execution_work_packets import (
+        _evaluate,
+        _patch_lightweight_nuisance_layers,
+        _persist_source_inputs,
+    )
+
+    MethodRegistry.get_instance().register(advanced_designs.DRLearnerEstimator, override=True)
+    store = FileSystemCAS(tmp_path / "cas")
+    candidate_ref, suite_ref, snapshot_ref = _persist_source_inputs(
+        store,
+        return_selected_profiles=True,
+    )
+    _patch_lightweight_nuisance_layers(monkeypatch, 40)
+    evaluation = _evaluate(
+        store=store,
+        candidate_ref=candidate_ref,
+        suite_ref=suite_ref,
+        snapshot_ref=snapshot_ref,
+        draws=8,
+        attempt_id="pareto-resource-observation",
+        caller_context={"estimation_config": {"estimator": "dr_learner", "n_bootstrap": 80}},
+    )
+    assert evaluation.execution_work_packet_ref is not None
+    evaluation_ref = persist_benchmark_evaluation(
+        store,
+        evaluation,
+        inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
+        return_selected_profile=True,
+    )
+    policy = PromotionPolicy(
+        loop_id="b157_diagnostic",
+        primary_metric="ate",
+        compare_split=BenchmarkSplit.SELECTION,
+        min_sample_count=1,
+    )
+    axis = _coordinate_for_policy(policy).coordinate_id
+    selected = persist_method_job_front(
+        store,
+        suite_ref=suite_ref,
+        policies=(policy,),
+        candidates=(
+            MethodJobParetoCandidate(
+                candidate_ref=candidate_ref,
+                evaluation_refs_by_coordinate={axis: evaluation_ref},
+            ),
+        ),
+    )
+    report = load_method_job_front(FileSystemCAS(tmp_path / "cas"), selected)
+    observation = report.candidates[0].execution_observations_by_coordinate[axis]
+    assert observation.status == "available"
+    assert observation.method_job_key == evaluation.method_job_key
+    assert observation.evaluation_attempt_id == "pareto-resource-observation"
+    assert observation.execution_work_packet_ref == evaluation.execution_work_packet_ref
+    assert observation.measurement is not None
+    assert observation.measurement.wall_time_ms >= 0
+    assert observation.measurement.method_job_repeat_count == 1
+    assert observation.measurement.native_peak_memory_status == "not_measured"
+    assert observation.measurement.native_peak_memory_bytes is None
+    assert observation.measurement.energy_status == "not_measured"
+    assert observation.measurement.energy_joules is None

@@ -35,6 +35,9 @@ class ResearchTrajectoryComparisonReport(BaseModel):
     changed_governance_outcomes: list[str] = Field(default_factory=list)
     added_node_ids: list[str] = Field(default_factory=list)
     removed_node_ids: list[str] = Field(default_factory=list)
+    added_method_branch_audit_ids: list[str] = Field(default_factory=list)
+    removed_method_branch_audit_ids: list[str] = Field(default_factory=list)
+    changed_method_branch_audit_ids: list[str] = Field(default_factory=list)
     explanation: str
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -46,7 +49,37 @@ def compare_research_trajectories(
     """Compare two runs by research trajectory, not just artifact filenames."""
 
     diff = diff_research_dags(old, new)
-    return comparison_report_from_diff(diff, workflow_id=new.workflow_id)
+    report = comparison_report_from_diff(diff, workflow_id=new.workflow_id)
+    old_audits = {
+        audit.audit_id: audit.model_dump(mode="json") for audit in old.method_branch_audits
+    }
+    new_audits = {
+        audit.audit_id: audit.model_dump(mode="json") for audit in new.method_branch_audits
+    }
+    added_audits = sorted(set(new_audits) - set(old_audits))
+    removed_audits = sorted(set(old_audits) - set(new_audits))
+    changed_audits = sorted(
+        audit_id
+        for audit_id in set(old_audits) & set(new_audits)
+        if old_audits[audit_id] != new_audits[audit_id]
+    )
+    branch_changed = bool(added_audits or removed_audits or changed_audits)
+    if branch_changed:
+        report = report.model_copy(
+            update={
+                "added_method_branch_audit_ids": added_audits,
+                "removed_method_branch_audit_ids": removed_audits,
+                "changed_method_branch_audit_ids": changed_audits,
+                "explanation": report.explanation + " Method branch audit changed.",
+                "metadata": {
+                    **report.metadata,
+                    "method_branch_audit_change_count": (
+                        len(added_audits) + len(removed_audits) + len(changed_audits)
+                    ),
+                },
+            }
+        )
+    return report
 
 
 def comparison_report_from_diff(

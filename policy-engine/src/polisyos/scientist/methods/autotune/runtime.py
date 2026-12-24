@@ -15,6 +15,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError
 from polisyos.core.artifacts import (
     ArtifactWriteOptions,
     CoreJSONArtifactStore,
+    artifact_ref_identity_key,
     matches_runtime_protocol_definition,
     resolve_manifest_by_profile,
     validate_core_model_json_artifact,
@@ -643,6 +644,30 @@ class MethodJobBenchmarkEvaluator:
         input_refs = {"candidate": candidate_ref, "benchmark_suite": suite_ref}
         if data_snapshot_ref is not None and data_ref is not None:
             input_refs.update({"data_snapshot": data_snapshot_ref, "data": data_ref})
+        method_state_fingerprint = _search_source_fingerprint(method_state)
+        target_basis = {
+            "schema_version": "1",
+            "method_fqn": signature.fqn,
+            "method_version": signature.version,
+            "method_signature_digest": signature.abi_digest(),
+            "target_parameters": signature.target_parameter_values(configured_method_params),
+            "candidate_input_bindings": dict(sorted(self._candidate_input_bindings.items())),
+            "data_snapshot_bindings": dict(sorted(self._data_snapshot_bindings.items())),
+            "source_state_fingerprint": method_state_fingerprint,
+            "data_snapshot_ref": (
+                data_snapshot_ref.model_dump(mode="json") if data_snapshot_ref is not None else None
+            ),
+            "data_ref": data_ref.model_dump(mode="json") if data_ref is not None else None,
+        }
+        target_fingerprint = _search_source_fingerprint(target_basis)
+        if method_state_fingerprint is None or target_fingerprint is None:
+            return self._empty_evaluation(
+                loop_id=loop_id,
+                suite=suite,
+                candidate_ref=candidate_ref,
+                split=self._split,
+                status="method_target_fingerprint_unavailable",
+            )
         spec = JobSpec(
             job_kind="method",
             method_fqn=self._method_fqn,
@@ -656,9 +681,11 @@ class MethodJobBenchmarkEvaluator:
             "job_spec": spec.model_dump(mode="json", exclude_none=True),
             "candidate_ref": candidate_ref.model_dump(mode="json"),
             "suite_ref": suite_ref.model_dump(mode="json"),
-            "method_state_fingerprint": _search_source_fingerprint(method_state),
+            "method_state_fingerprint": method_state_fingerprint,
             "candidate_input_bindings": dict(self._candidate_input_bindings),
             "data_snapshot_bindings": dict(self._data_snapshot_bindings),
+            "target_basis": target_basis,
+            "target_fingerprint": target_fingerprint,
             "primary_metric": policy.primary_metric,
             "direction": policy.direction.value,
             "split": self._split.value,
@@ -1007,6 +1034,7 @@ class MethodJobBenchmarkEvaluator:
         from .execution_work import (
             MethodJobExecutionWorkPacket,
             _fingerprint_method_request_material,
+            method_execution_measurement_from_evidence,
             persist_method_job_execution_work_packet,
         )
 
@@ -1066,6 +1094,15 @@ class MethodJobBenchmarkEvaluator:
             )
 
         try:
+            evidence_payload = load_json_artifact(store, method_evidence_ref)
+            execution_measurement = method_execution_measurement_from_evidence(
+                evidence_payload,
+                method_fqn=self._method_fqn,
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return None, "unavailable", "method_execution_measurement_unavailable"
+
+        try:
             packet = MethodJobExecutionWorkPacket(
                 run_id=run_id,
                 evaluation_id=evaluation_id,
@@ -1080,7 +1117,7 @@ class MethodJobBenchmarkEvaluator:
                 method_fqn=self._method_fqn,
                 method_version=self._method_version,
                 method_seed=job_spec.seed,
-                schema_version=("1.3" if search_method_run_profile is not None else "1.2"),
+                schema_version="1.4",
                 configured_method_params=dict(job_spec.method_params),
                 effective_method_config=dict(effective_config),
                 candidate_slot_bindings=dict(self._candidate_input_bindings),
@@ -1090,6 +1127,7 @@ class MethodJobBenchmarkEvaluator:
                 method_profile_fingerprint=method_profile_fingerprint,
                 actual_sample_count=sample_count,
                 bootstrap_execution=work,
+                execution_measurement=execution_measurement,
             )
         except (TypeError, ValueError, ValidationError):
             return None, "rejected", "method_work_packet_contract_mismatch"
@@ -1125,6 +1163,7 @@ def read_method_job_execution_work_packet(
         MethodJobExecutionWorkPacket,
         _fingerprint_method_request_material,
         fingerprint_method_input_value,
+        method_execution_measurement_from_evidence,
     )
 
     if ref.kind != "scientist.autotune.method_execution_work_packet":
@@ -1135,7 +1174,7 @@ def read_method_job_execution_work_packet(
         or packet_manifest.artifact_schema is None
         or packet_manifest.artifact_schema.name
         != "polisyos.scientist.methods.autotune.MethodJobExecutionWorkPacket"
-        or packet_manifest.artifact_schema.version not in {"1.2", "1.3"}
+        or packet_manifest.artifact_schema.version not in {"1.2", "1.3", "1.4"}
     ):
         raise ValueError("method_work_packet_manifest_mismatch")
     packet = load_model_artifact(store, ref, MethodJobExecutionWorkPacket)
@@ -1165,7 +1204,7 @@ def read_method_job_execution_work_packet(
     candidate = load_json_artifact(store, packet.candidate_ref)
     if not isinstance(candidate, Mapping) or candidate.get("candidate_status") != "diagnostic_only":
         raise ValueError("method_work_packet_candidate_status_mismatch")
-    if packet.schema_version == "1.3":
+    if packet.schema_version in {"1.3", "1.4"} and packet.search_method_run_profile is not None:
         profile = packet.search_method_run_profile
         if (
             profile is None
@@ -1328,6 +1367,17 @@ def read_method_job_execution_work_packet(
         != expected_input_state_fingerprints
     ):
         raise ValueError("method_work_packet_dispatch_binding_mismatch")
+
+    if packet.schema_version == "1.4":
+        try:
+            observed_measurement = method_execution_measurement_from_evidence(
+                evidence_payload,
+                method_fqn=packet.method_fqn,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("method_work_packet_execution_measurement_unavailable") from exc
+        if observed_measurement != packet.execution_measurement:
+            raise ValueError("method_work_packet_execution_measurement_mismatch")
 
     method_result = load_json_artifact(store, packet.method_result_ref)
     if not isinstance(method_result, Mapping) or not isinstance(
@@ -1808,6 +1858,217 @@ def _persist_search_benchmark_evaluation(
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
+
+
+def _persist_execution_plan_search_ledger(
+    store: CoreJSONArtifactStore,
+    result: SearchResult,
+    *,
+    context: Mapping[str, Any],
+    evaluation_budget: int,
+) -> tuple[ArtifactRef, Any]:
+    """Persist and cold-read the observed execution-plan search trace.
+
+    The runtime history supplies only candidates actually proposed in this run.
+    They are recorded as an observed set, never as the complete generator space.
+    """
+    from polisyos.core.contracts import (
+        ExecutionPlan,
+        ExecutionPlanRef,
+        MethodCatalogSnapshot,
+        MethodCatalogSnapshotRef,
+        PreflightReport,
+        PreflightReportRef,
+    )
+    from polisyos.scientist.methods.autotune.execution_plan import (
+        ExecutionPlanSearchCandidateOutcome,
+        ExecutionPlanSearchConfig,
+        build_execution_plan_search_ledger,
+        execution_plan_search_candidate_id,
+    )
+    from polisyos.scientist.methods.research_dag import (
+        load_execution_plan_search_ledger,
+        persist_execution_plan_search_ledger,
+    )
+
+    def selected_source(
+        *,
+        model_cls: type[Any],
+        ref_cls: type[Any],
+        value_keys: tuple[str, ...],
+        ref_keys: tuple[str, ...],
+    ) -> tuple[Any | None, Any | None]:
+        supplied_value = next((context[key] for key in value_keys if key in context), None)
+        raw_ref = next((context[key] for key in ref_keys if key in context), None)
+        try:
+            ref = raw_ref if isinstance(raw_ref, ref_cls) else ref_cls.model_validate(raw_ref)
+        except (TypeError, ValueError):
+            return None, None
+        if ref.manifest_profile_sha256 is None:
+            return None, None
+        selected_value = load_model_artifact(store, ref, model_cls)
+        if supplied_value is not None and supplied_value != selected_value:
+            raise ValueError("execution_plan_search_context_source_differs_from_selected_ref")
+        return selected_value, ref
+
+    base_plan, base_plan_ref = selected_source(
+        model_cls=ExecutionPlan,
+        ref_cls=ExecutionPlanRef,
+        value_keys=("baseline_execution_plan", "execution_plan"),
+        ref_keys=("baseline_execution_plan_ref", "execution_plan_ref"),
+    )
+    catalog, catalog_ref = selected_source(
+        model_cls=MethodCatalogSnapshot,
+        ref_cls=MethodCatalogSnapshotRef,
+        value_keys=("catalog_snapshot", "method_catalog_snapshot"),
+        ref_keys=("catalog_snapshot_ref", "method_catalog_snapshot_ref"),
+    )
+    preflight, preflight_ref = selected_source(
+        model_cls=PreflightReport,
+        ref_cls=PreflightReportRef,
+        value_keys=("preflight_report",),
+        ref_keys=("preflight_report_ref",),
+    )
+
+    configs_by_id: dict[str, ExecutionPlanSearchConfig] = {}
+    outcomes_by_id: dict[str, ExecutionPlanSearchCandidateOutcome] = {}
+    occurrence_counts: dict[str, int] = {}
+    unresolved_occurrences: dict[str, int] = {}
+    evaluation_counts_by_id: dict[str, int] = {}
+    evidence_pairs_by_id: dict[str, list[tuple[ArtifactRef, ArtifactRef]]] = {}
+    evidence_pair_keys_by_id: dict[str, set[tuple[Any, Any]]] = {}
+    for iteration in result.history:
+        try:
+            config = ExecutionPlanSearchConfig.model_validate(iteration.candidate)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("execution_plan_search_history_candidate_invalid") from exc
+        candidate_id = execution_plan_search_candidate_id(config)
+        configs_by_id.setdefault(candidate_id, config)
+        occurrence_counts[candidate_id] = occurrence_counts.get(candidate_id, 0) + 1
+
+        stage_b = iteration.stage_b_result
+        metadata = stage_b.get("metadata") if isinstance(stage_b, Mapping) else None
+        raw_evaluation_ref = (
+            metadata.get("evaluation_artifact_ref") if isinstance(metadata, Mapping) else None
+        )
+        if raw_evaluation_ref is None and iteration.evaluation_ref is not None:
+            raw_evaluation_ref = iteration.evaluation_ref
+        try:
+            evaluation_ref = (
+                raw_evaluation_ref
+                if isinstance(raw_evaluation_ref, ArtifactRef)
+                else ArtifactRef.model_validate(raw_evaluation_ref)
+            )
+        except (TypeError, ValueError):
+            evaluation_ref = None
+
+        if evaluation_ref is None or evaluation_ref.manifest_profile_sha256 is None:
+            unresolved_occurrences[candidate_id] = unresolved_occurrences.get(candidate_id, 0) + 1
+            continue
+
+        evaluation = load_model_artifact(store, evaluation_ref, BenchmarkEvaluation)
+        if evaluation.loop_id != "execution_plan":
+            raise ValueError("execution_plan_search_evaluation_loop_mismatch")
+        candidate_ref = evaluation.candidate_ref
+        if candidate_ref.manifest_profile_sha256 is None:
+            unresolved_occurrences[candidate_id] = unresolved_occurrences.get(candidate_id, 0) + 1
+            continue
+        stored_config = load_model_artifact(store, candidate_ref, ExecutionPlanSearchConfig)
+        if stored_config != config:
+            raise ValueError("execution_plan_search_evaluation_candidate_mismatch")
+        evaluation_counts_by_id[candidate_id] = evaluation_counts_by_id.get(candidate_id, 0) + 1
+        pair_key = (
+            artifact_ref_identity_key(candidate_ref),
+            artifact_ref_identity_key(evaluation_ref),
+        )
+        seen_pairs = evidence_pair_keys_by_id.setdefault(candidate_id, set())
+        if pair_key not in seen_pairs:
+            seen_pairs.add(pair_key)
+            evidence_pairs_by_id.setdefault(candidate_id, []).append(
+                (candidate_ref, evaluation_ref)
+            )
+
+    if not configs_by_id:
+        raise ValueError("execution_plan_search_history_empty")
+    for candidate_id in configs_by_id:
+        evidence_pairs = evidence_pairs_by_id.get(candidate_id, [])
+        if evidence_pairs:
+            count = occurrence_counts[candidate_id]
+            unresolved_count = unresolved_occurrences.get(candidate_id, 0)
+            reason = None
+            if count > 1 or unresolved_count:
+                reason = (
+                    f"observed_occurrences={count}; unresolved_occurrences={unresolved_count}; "
+                    f"unique_selected_evaluation_pairs={len(evidence_pairs)}"
+                )
+            outcomes_by_id[candidate_id] = ExecutionPlanSearchCandidateOutcome(
+                status="evaluated",
+                reason=reason,
+                evaluation_count=evaluation_counts_by_id[candidate_id],
+                candidate_ref=evidence_pairs[-1][0],
+                additional_candidate_refs=tuple(pair[0] for pair in evidence_pairs[:-1]),
+                evaluation_ref=evidence_pairs[-1][1],
+                additional_evaluation_refs=tuple(pair[1] for pair in evidence_pairs[:-1]),
+            )
+        else:
+            outcomes_by_id[candidate_id] = ExecutionPlanSearchCandidateOutcome(
+                status="frontier",
+                reason="selected_evaluation_reference_unavailable",
+            )
+
+    selected_candidate_id = None
+    if result.best_candidate is not None:
+        try:
+            selected_config = ExecutionPlanSearchConfig.model_validate(result.best_candidate)
+        except (TypeError, ValueError):
+            selected_config = None
+        if selected_config is not None:
+            candidate_id = execution_plan_search_candidate_id(selected_config)
+            if (
+                candidate_id in outcomes_by_id
+                and outcomes_by_id[candidate_id].status == "evaluated"
+            ):
+                selected_candidate_id = candidate_id
+
+    stop_detail = result.stopping_reason
+    normalized_stop_detail = stop_detail.casefold() if isinstance(stop_detail, str) else ""
+    observed_budget_stop = any(
+        marker in normalized_stop_detail
+        for marker in (
+            "maximum iterations (",
+            "hard iteration limit (",
+            "search_evaluation_attempt_limit_reached",
+        )
+    )
+    stop_reason = (
+        "evaluation_budget_reached"
+        if evaluation_budget >= 0
+        and result.iterations_completed >= evaluation_budget
+        and observed_budget_stop
+        else "open_generation"
+    )
+    ledger = build_execution_plan_search_ledger(
+        ledger_id=f"execution-plan-search:{result.search_id}",
+        run_id=result.search_id,
+        candidate_configs=tuple(configs_by_id.values()),
+        candidate_outcomes=outcomes_by_id,
+        base_execution_plan=base_plan,
+        base_execution_plan_ref=base_plan_ref,
+        catalog_snapshot=catalog,
+        catalog_snapshot_ref=catalog_ref,
+        preflight_report=preflight,
+        preflight_report_ref=preflight_ref,
+        evaluation_budget=evaluation_budget,
+        selected_candidate_id=selected_candidate_id,
+        candidate_denominator_scope="observed_only",
+        stop_reason=stop_reason,
+        stop_detail=stop_detail,
+    )
+    ledger_ref = persist_execution_plan_search_ledger(store, ledger)
+    readback = load_execution_plan_search_ledger(store, ledger_ref)
+    if readback != ledger:
+        raise ValueError("execution_plan_search_ledger_cold_readback_mismatch")
+    return ledger_ref, ledger
 
 
 def _is_method_job_benchmark_evaluator(
@@ -2459,6 +2720,30 @@ class SearchLoopRunner:
             result.telemetry["sentinel_benchmark_evaluation_refs"] = [
                 ref.model_dump(mode="json") for ref in sentinel_evaluation_refs
             ]
+        if spec.loop_id == "execution_plan":
+            try:
+                search_ledger_ref, search_ledger = _persist_execution_plan_search_ledger(
+                    self._store,
+                    result,
+                    context=runtime_context,
+                    evaluation_budget=max_iterations,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError, ValidationError) as exc:
+                result.telemetry["execution_plan_search_ledger"] = {
+                    "status": "not_confirmed",
+                    "reason": type(exc).__name__,
+                }
+            else:
+                result.telemetry["execution_plan_search_ledger"] = {
+                    "status": "cold_read_verified",
+                    "ref": search_ledger_ref.model_dump(mode="json"),
+                    "completion_status": search_ledger.completion_status,
+                    "candidate_denominator_scope": search_ledger.candidate_denominator_scope,
+                    "stop_reason": search_ledger.stop_reason,
+                    "stop_detail": search_ledger.stop_detail,
+                    "authority_purpose": search_ledger.authority_purpose,
+                    "may_not_use_for": list(search_ledger.may_not_use_for),
+                }
         return result
 
     def _evaluate_candidate(
@@ -2511,6 +2796,7 @@ class SearchLoopRunner:
         candidate = codec.decode(projected_payload)
 
         claim_selected_profile = spec.loop_id == "claim_adjudication"
+        execution_plan_selected_profile = spec.loop_id == "execution_plan"
         method_job_selected_profile = isinstance(
             spec.benchmark_evaluator,
             MethodJobBenchmarkEvaluator,
@@ -2528,6 +2814,7 @@ class SearchLoopRunner:
             inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
             return_selected_profile=(
                 claim_selected_profile
+                or execution_plan_selected_profile
                 or method_job_selected_profile
                 or bayesian_selected_profile
                 or comparison_predecessor is not None

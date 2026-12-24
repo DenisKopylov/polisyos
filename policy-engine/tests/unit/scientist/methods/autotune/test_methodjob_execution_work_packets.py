@@ -49,6 +49,7 @@ from polisyos.scientist.methods.autotune.bayesian_generator import (
 from polisyos.scientist.methods.autotune.execution_work import (
     _fingerprint_method_request_material,
     fingerprint_method_input_value,
+    method_execution_measurement_from_evidence,
 )
 from polisyos.scientist.methods.autotune.runtime import (
     MethodJobBenchmarkEvaluator,
@@ -503,9 +504,9 @@ def test_source_bound_methodjob_work_packet_supports_same_input_l3_to_l4_witness
     chained_l4_packet = read_method_job_execution_work_packet(
         fresh_reader, chained_l4.execution_work_packet_ref
     )
-    assert direct_packet.schema_version == "1.2"
-    assert l3_packet.schema_version == "1.2"
-    assert chained_l4_packet.schema_version == "1.2"
+    assert direct_packet.schema_version == "1.4"
+    assert l3_packet.schema_version == "1.4"
+    assert chained_l4_packet.schema_version == "1.4"
     for packet, evaluation in (
         (direct_packet, direct_l4),
         (l3_packet, chained_l3),
@@ -529,6 +530,26 @@ def test_source_bound_methodjob_work_packet_supports_same_input_l3_to_l4_witness
         ]
     direct_evidence = load_json_artifact(fresh_reader, direct_packet.method_evidence_ref)
     assert isinstance(direct_evidence, dict)
+    direct_measurement = direct_packet.execution_measurement
+    assert direct_measurement is not None
+    assert direct_measurement == method_execution_measurement_from_evidence(
+        direct_evidence,
+        method_fqn=direct_packet.method_fqn,
+    )
+    assert direct_measurement.wall_time_ms >= 0
+    assert direct_measurement.dispatch_attempt_count == 1
+    assert direct_measurement.method_job_repeat_count == 1
+    assert direct_measurement.native_peak_memory_status == "not_measured"
+    assert direct_measurement.native_peak_memory_bytes is None
+    assert direct_measurement.energy_status == "not_measured"
+    assert direct_measurement.energy_joules is None
+    assert direct_packet.method_job_key == chained_l4_packet.method_job_key
+    assert direct_packet.evaluation_attempt_id != chained_l4_packet.evaluation_attempt_id
+    chained_l4_measurement = chained_l4_packet.execution_measurement
+    assert chained_l4_measurement is not None
+    assert chained_l4_measurement.method_job_repeat_count == 1
+    assert chained_l4_measurement.native_peak_memory_status == "not_measured"
+    assert chained_l4_measurement.energy_status == "not_measured"
     dispatch_binding = MethodDispatchBinding.model_validate(
         direct_evidence["method_dispatch_binding"]
     )
@@ -588,6 +609,24 @@ def test_source_bound_methodjob_work_packet_supports_same_input_l3_to_l4_witness
     forged_ref = persist_method_job_execution_work_packet(fresh_reader, forged_packet)
     with pytest.raises(ValueError, match="method_work_packet_result_measurement_mismatch"):
         read_method_job_execution_work_packet(fresh_reader, forged_ref)
+
+    forged_elapsed = direct_packet.model_dump(mode="json")
+    forged_elapsed["execution_measurement"]["wall_time_ms"] += 1.0
+    forged_measurement_packet = MethodJobExecutionWorkPacket.model_validate(forged_elapsed)
+    forged_measurement_ref = persist_method_job_execution_work_packet(
+        fresh_reader,
+        forged_measurement_packet,
+    )
+    with pytest.raises(
+        ValueError,
+        match="method_work_packet_execution_measurement_mismatch",
+    ):
+        read_method_job_execution_work_packet(fresh_reader, forged_measurement_ref)
+
+    forged_native_peak = direct_packet.model_dump(mode="json")
+    forged_native_peak["execution_measurement"]["native_peak_memory_bytes"] = 1024
+    with pytest.raises(ValueError, match="native peak memory cannot be claimed"):
+        MethodJobExecutionWorkPacket.model_validate(forged_native_peak)
 
     false_self_label = direct_packet.model_dump(mode="json")
     false_self_label["candidate_status"] = "publishable"
@@ -1053,7 +1092,9 @@ def test_native_methodjob_unitless_ate_explores_without_gp_admission(
         )
 
     generator = BayesianCandidateGenerator(
-        SearchSpace(bounds=[{"name": "search_coordinate", "lower": 0.01, "upper": 0.49}]),
+        # The fixed folds retain at least 20 rows through 0.43. Test
+        # complete loss of support separately below.
+        SearchSpace(bounds=[{"name": "search_coordinate", "lower": 0.01, "upper": 0.43}]),
         primary_metric="ate",
         direction=MetricDirection.MAXIMIZE,
         compare_split=BenchmarkSplit.SELECTION,
@@ -1087,7 +1128,11 @@ def test_native_methodjob_unitless_ate_explores_without_gp_admission(
             BenchmarkEvaluation,
         )
         assert isinstance(evaluation, BenchmarkEvaluation)
-        assert evaluation.execution_work_packet_status == "available"
+        assert evaluation.execution_work_packet_status == "available", (
+            evaluation.status,
+            evaluation.notes,
+            evaluation.execution_work_packet_note,
+        )
         assert evaluation.execution_work_packet_ref is not None
         assert stage_b["feedback"]["execution_work_packet_status"] == "available"
         assert stage_b["simulation_results"]["ate"] == evaluation.selection_metrics["ate"]
@@ -1096,7 +1141,9 @@ def test_native_methodjob_unitless_ate_explores_without_gp_admission(
         )
         candidate = item.candidate
         selected_clipping = candidate["search_coordinate"]
-        assert packet.schema_version == "1.3"
+        assert packet.schema_version == "1.4"
+        assert packet.execution_measurement is not None
+        assert packet.execution_measurement.dispatch_attempt_count == 1
         run_profile = packet.search_method_run_profile
         assert run_profile is not None
         assert run_profile.primary_metric == "ate"
@@ -1246,6 +1293,30 @@ def test_native_methodjob_unitless_ate_explores_without_gp_admission(
         candidate_after_skipped_history["search_coordinate"] == expected_params["search_coordinate"]
     )
     assert generator._optimizer._sobol_cursor == 8
+
+    unsupported = BayesianCandidateGenerator(
+        SearchSpace(bounds=[{"name": "search_coordinate", "lower": 0.45, "upper": 0.49}]),
+        primary_metric="ate",
+        direction=MetricDirection.MAXIMIZE,
+        compare_split=BenchmarkSplit.SELECTION,
+        n_initial=2,
+        seed=17,
+    )
+    refused = SearchLoopRunner(
+        store=store,
+        registry=ChampionRegistry(root=tmp_path / "unsupported-registry", store=store),
+    ).run(_spec(unsupported), suite_ref=suite_ref, context=context, max_iterations=1)
+    stage = refused.history[0].stage_b_result
+    assert stage is not None
+    rejected = load_model_artifact(
+        FileSystemCAS(tmp_path / "cas"), _selected_evaluation_ref(stage), BenchmarkEvaluation
+    )
+    assert isinstance(rejected, BenchmarkEvaluation)
+    assert rejected.status == "metric_unavailable"
+    assert not rejected.promotable
+    assert rejected.search_source_profile is None
+    assert "ate" not in stage["simulation_results"]
+    assert rejected.execution_work_packet_ref is None
 
 
 @pytest.mark.skipif(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -20,6 +20,7 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.canon import CanonSpec
 
+from .execution_work import MethodExecutionMeasurement
 from .models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
@@ -36,14 +37,50 @@ from .pareto import (
 from .registry import _methodjob_source_admission_failure
 
 _REPORT_KIND = "scientist.autotune.method_job.pareto_front"
+_REPORT_SCHEMA_V1 = SchemaInfo(
+    name="polisyos.scientist.methods.autotune.MethodJobParetoReport",
+    version="1.0",
+)
 _REPORT_SCHEMA = SchemaInfo(
     name="polisyos.scientist.methods.autotune.MethodJobParetoReport",
+    version="1.1",
+)
+_REPORT_PRODUCER_V1 = ProducerInfo(
+    component="polisyos.scientist.methods.autotune.benchmark_pareto",
     version="1.0",
 )
 _REPORT_PRODUCER = ProducerInfo(
     component="polisyos.scientist.methods.autotune.benchmark_pareto",
-    version="1.0",
+    version="1.1",
 )
+
+
+class MethodJobExecutionObservation(BaseModel):
+    """Consumer-side view of one selected MethodJob's diagnostic resource evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    evaluation_ref: ArtifactRef
+    status: Literal["available", "historical_limited", "unavailable", "rejected"]
+    method_job_key: str | None = Field(default=None, min_length=1, max_length=256)
+    evaluation_attempt_id: str | None = Field(default=None, min_length=1, max_length=256)
+    execution_work_packet_ref: ArtifactRef | None = None
+    measurement: MethodExecutionMeasurement | None = None
+    limitation: str | None = Field(default=None, max_length=256)
+
+    @model_validator(mode="after")
+    def _validate_execution_observation(self) -> MethodJobExecutionObservation:
+        if self.status == "available" and (
+            self.execution_work_packet_ref is None or self.measurement is None
+        ):
+            raise ValueError("available MethodJob observation requires its measured packet")
+        if self.status == "historical_limited" and (
+            self.execution_work_packet_ref is None or self.measurement is not None
+        ):
+            raise ValueError("historical MethodJob observation requires an unmeasured packet")
+        if self.status in {"unavailable", "rejected"} and self.measurement is not None:
+            raise ValueError("unavailable MethodJob observation cannot expose measurements")
+        return self
 
 
 class MethodJobParetoCandidate(BaseModel):
@@ -53,6 +90,9 @@ class MethodJobParetoCandidate(BaseModel):
 
     candidate_ref: ArtifactRef
     evaluation_refs_by_coordinate: dict[str, ArtifactRef] = Field(default_factory=dict)
+    execution_observations_by_coordinate: dict[str, MethodJobExecutionObservation] = Field(
+        default_factory=dict
+    )
 
 
 class MethodJobParetoReport(BaseModel):
@@ -60,7 +100,7 @@ class MethodJobParetoReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.1"
     purpose: Literal["candidate_comparison"] = "candidate_comparison"
     suite_ref: ArtifactRef
     policies: tuple[PromotionPolicy, ...]
@@ -126,6 +166,7 @@ def _reconcile_report(
     policies: tuple[PromotionPolicy, ...],
     candidates: tuple[MethodJobParetoCandidate, ...],
     declared_reference_point: dict[str, float] | None,
+    schema_version: Literal["1.0", "1.1"] = "1.1",
 ) -> MethodJobParetoReport:
     if (
         suite_ref.manifest_profile_sha256 is None
@@ -156,6 +197,7 @@ def _reconcile_report(
     metric_counts = Counter((policy.compare_split, policy.primary_metric) for policy in policies)
 
     evaluations: list[BenchmarkEvaluation] = []
+    reconciled_candidates: list[MethodJobParetoCandidate] = []
     coordinate_values: list[dict[str, float]] = []
     coordinate_refusals: list[dict[str, str]] = []
     for candidate in candidates:
@@ -165,6 +207,7 @@ def _reconcile_report(
             raise ValueError("Pareto comparison source names an undeclared coordinate")
         values: dict[str, float] = {}
         refusals: dict[str, str] = {}
+        observations: dict[str, MethodJobExecutionObservation] = {}
         selection: dict[str, float] = {}
         holdout: dict[str, float] = {}
         for axis, policy in policy_by_axis.items():
@@ -175,6 +218,19 @@ def _reconcile_report(
                 evaluation_ref=candidate.evaluation_refs_by_coordinate.get(axis),
                 policy=policy,
             )
+            evaluation_ref = candidate.evaluation_refs_by_coordinate.get(axis)
+            if schema_version == "1.1" and evaluation_ref is not None:
+                if refusal is None:
+                    observations[axis] = _selected_execution_observation(
+                        store,
+                        evaluation_ref=evaluation_ref,
+                    )
+                else:
+                    observations[axis] = MethodJobExecutionObservation(
+                        evaluation_ref=evaluation_ref,
+                        status="rejected",
+                        limitation=f"coordinate_not_admitted:{refusal}",
+                    )
             if value is None:
                 assert refusal is not None
                 refusals[axis] = refusal
@@ -196,6 +252,13 @@ def _reconcile_report(
                 status="candidate_comparison",
             )
         )
+        reconciled_candidates.append(
+            MethodJobParetoCandidate(
+                candidate_ref=candidate.candidate_ref,
+                evaluation_refs_by_coordinate=dict(candidate.evaluation_refs_by_coordinate),
+                execution_observations_by_coordinate=observations,
+            )
+        )
         coordinate_values.append(values)
         coordinate_refusals.append(refusals)
     front, indicator = promoter._compute_front_with_indicator(
@@ -204,13 +267,78 @@ def _reconcile_report(
         coordinate_values=coordinate_values,
     )
     return MethodJobParetoReport(
+        schema_version=schema_version,
         suite_ref=suite_ref,
         policies=policies,
-        candidates=candidates,
+        candidates=tuple(reconciled_candidates),
         declared_reference_point=declared_reference_point,
         coordinate_refusals=tuple(coordinate_refusals),
         front=front,
         hypervolume_indicator=indicator,
+    )
+
+
+def _selected_execution_observation(
+    store: CoreJSONArtifactStore,
+    *,
+    evaluation_ref: ArtifactRef,
+) -> MethodJobExecutionObservation:
+    """Read one admitted evaluation's actual work packet for a diagnostic projection."""
+    from .runtime import read_method_job_execution_work_packet
+
+    evaluation = load_model_artifact(store, evaluation_ref, BenchmarkEvaluation)
+    packet_ref = evaluation.execution_work_packet_ref
+    if packet_ref is None:
+        return MethodJobExecutionObservation(
+            evaluation_ref=evaluation_ref,
+            status=(
+                "unavailable"
+                if evaluation.execution_work_packet_status == "unavailable"
+                else "rejected"
+            ),
+            method_job_key=evaluation.method_job_key,
+            limitation=evaluation.execution_work_packet_note
+            or "execution_work_packet_not_available",
+        )
+    try:
+        packet = read_method_job_execution_work_packet(store, packet_ref)
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, ValidationError):
+        return MethodJobExecutionObservation(
+            evaluation_ref=evaluation_ref,
+            status="rejected",
+            method_job_key=evaluation.method_job_key,
+            execution_work_packet_ref=packet_ref,
+            limitation="persisted_execution_work_packet_failed_readback",
+        )
+    if (
+        packet.candidate_ref != evaluation.candidate_ref
+        or packet.method_result_ref != evaluation.method_result_ref
+        or packet.method_job_key != evaluation.method_job_key
+    ):
+        return MethodJobExecutionObservation(
+            evaluation_ref=evaluation_ref,
+            status="rejected",
+            method_job_key=evaluation.method_job_key,
+            execution_work_packet_ref=packet_ref,
+            evaluation_attempt_id=packet.evaluation_attempt_id,
+            limitation="execution_work_packet_evaluation_binding_mismatch",
+        )
+    if packet.execution_measurement is None:
+        return MethodJobExecutionObservation(
+            evaluation_ref=evaluation_ref,
+            status="historical_limited",
+            method_job_key=packet.method_job_key,
+            evaluation_attempt_id=packet.evaluation_attempt_id,
+            execution_work_packet_ref=packet_ref,
+            limitation="historical_packet_has_no_execution_measurement",
+        )
+    return MethodJobExecutionObservation(
+        evaluation_ref=evaluation_ref,
+        status="available",
+        method_job_key=packet.method_job_key,
+        evaluation_attempt_id=packet.evaluation_attempt_id,
+        execution_work_packet_ref=packet_ref,
+        measurement=packet.execution_measurement,
     )
 
 
@@ -267,13 +395,18 @@ def load_method_job_front(
     if ref.kind != _REPORT_KIND or ref.manifest_profile_sha256 is None:
         raise ValueError("Pareto comparison report requires its selected manifest profile")
     manifest, _ = read_core_manifest_profile(store, ref)
-    if (
-        manifest.kind != _REPORT_KIND
-        or manifest.artifact_schema != _REPORT_SCHEMA
-        or manifest.producer != _REPORT_PRODUCER
+    if manifest.kind != _REPORT_KIND or manifest.artifact_schema not in (
+        _REPORT_SCHEMA_V1,
+        _REPORT_SCHEMA,
     ):
         raise ValueError("Pareto comparison report manifest mismatch")
     report = validate_core_model_json_artifact(MethodJobParetoReport, store, ref)
+    expected_producer = _REPORT_PRODUCER_V1 if report.schema_version == "1.0" else _REPORT_PRODUCER
+    if (
+        manifest.artifact_schema.version != report.schema_version
+        or manifest.producer != expected_producer
+    ):
+        raise ValueError("Pareto comparison report manifest mismatch")
     if manifest.inputs != _comparison_inputs(report):
         raise ValueError("Pareto comparison report source edges mismatch")
     expected = _reconcile_report(
@@ -282,6 +415,7 @@ def load_method_job_front(
         policies=report.policies,
         candidates=report.candidates,
         declared_reference_point=report.declared_reference_point,
+        schema_version=report.schema_version,
     )
     if report != expected:
         raise ValueError("Pareto comparison report no longer matches the selected source")

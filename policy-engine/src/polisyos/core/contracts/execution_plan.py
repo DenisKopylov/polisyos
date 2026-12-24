@@ -117,6 +117,17 @@ class MethodDagNode(BaseModel):
     method_fqn: str = Field(..., min_length=1, max_length=256)
     method_version: str | None = Field(default=None, max_length=32)
     backend: str | None = Field(default=None, max_length=32)
+    execution_strategy: Literal["econml_direct", "custom", "bounds"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    backend_target: str | None = Field(default=None, max_length=256, exclude_if=lambda v: v is None)
+    is_nuisance: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    dataset_ref: str | None = Field(default=None, max_length=512, exclude_if=lambda v: v is None)
+    skip_if_failed: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
+    )
     params: dict[str, Any] = Field(default_factory=dict)
     depends_on: list[str] = Field(default_factory=list)
     reads_slots: list[str] = Field(default_factory=list)
@@ -475,7 +486,7 @@ class ExpectedOutputSpec(BaseModel):
 class ExecutionPlan(BaseModel):
     """First-class planning artifact for unified LLM execution loops."""
 
-    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3")
+    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3", "1.4")
 
     model_config = ConfigDict(extra="forbid")
 
@@ -510,17 +521,27 @@ class ExecutionPlan(BaseModel):
             raise ValueError("execution_plan_method_node_ids_not_unique")
         if any(
             node.state_writes is not None for node in self.method_dag
-        ) and self.schema_version not in {"1.1", "1.2", "1.3"}:
+        ) and self.schema_version not in {"1.1", "1.2", "1.3", "1.4"}:
             raise ValueError("execution_plan_state_writes_version_mismatch")
-        if self.composition_groups and self.schema_version != "1.3":
+        if self.composition_groups and self.schema_version not in {"1.3", "1.4"}:
             raise ValueError("execution_plan_composition_groups_version_mismatch")
+        compiler_fields_present = any(
+            node.execution_strategy is not None
+            or node.backend_target is not None
+            or node.is_nuisance
+            or node.dataset_ref is not None
+            or bool(node.skip_if_failed)
+            for node in self.method_dag
+        )
+        if compiler_fields_present and self.schema_version != "1.4":
+            raise ValueError("execution_plan_compiler_fields_version_mismatch")
         for node in self.method_dag:
             supplied = "input_ports" in node.model_fields_set
             if supplied and node.input_ports is None:
                 raise ValueError("execution_plan_input_ports_explicit_null")
             if node.input_ports is None:
                 continue
-            if self.schema_version not in {"1.2", "1.3"}:
+            if self.schema_version not in {"1.2", "1.3", "1.4"}:
                 raise ValueError("execution_plan_input_ports_version_mismatch")
             reads = tuple(node.reads_slots)
             if (

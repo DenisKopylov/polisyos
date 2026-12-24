@@ -70,10 +70,27 @@ def build_default_execution_plan(
     max_iterations: int = 3,
     run_budget_usd: float | None = None,
     per_model_budget_usd: float | None = None,
+    schema_version: str = "1.0",
     governance_constraints: list[dict[str, Any]] | None = None,
     expected_outputs: list[dict[str, Any]] | None = None,
 ) -> ExecutionPlan:
-    """Build default execution plan."""
+    """Build a typed execution plan with an optional explicit wire version.
+
+    Args:
+        run_id: Identifier for the planning run.
+        data_needs: Data requirements retained with the plan.
+        method_dag: Typed method nodes selected for candidate execution.
+        params: Additional plan-level parameters.
+        max_iterations: Maximum permitted iterations.
+        run_budget_usd: Optional overall budget bound.
+        per_model_budget_usd: Optional per-model budget bound.
+        schema_version: ExecutionPlan version; existing callers default to 1.0.
+        governance_constraints: Typed governance constraints as mappings.
+        expected_outputs: Expected outputs as mappings.
+
+    Returns:
+        A validated execution-plan candidate.
+    """
     payload_needs = [
         PlanDataNeed(
             metric=item.metric,
@@ -87,7 +104,7 @@ def build_default_execution_plan(
         for item in data_needs
     ]
     return ExecutionPlan(
-        schema_version="1.0",
+        schema_version=schema_version,
         plan_id=f"plan_{run_id}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}",
         run_id=run_id,
         iteration=1,
@@ -147,6 +164,26 @@ def preflight_execution_plan(
                 path=["entries"],
             )
         )
+
+    plan_node_ids = {node.node_id for node in plan.method_dag}
+    for node in plan.method_dag:
+        invalid_skip_targets = (
+            set(node.skip_if_failed) - plan_node_ids
+            if len(node.skip_if_failed) == len(set(node.skip_if_failed))
+            else set(node.skip_if_failed)
+        )
+        if node.node_id in node.skip_if_failed:
+            invalid_skip_targets.add(node.node_id)
+        if invalid_skip_targets:
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_plan.skip_if_failed_target_invalid",
+                    severity="blocker",
+                    message="Method skip-if-failed controls must name distinct other plan nodes",
+                    path=["method_dag", node.node_id, "skip_if_failed"],
+                    data={"invalid_targets": sorted(invalid_skip_targets)},
+                )
+            )
 
     for node in plan.method_dag:
         try:
@@ -962,7 +999,9 @@ def build_causal_execution_plan(
     Returns
     -------
     ExecutionPlan
-        A fully populated execution plan ready for preflight and execution.
+        A fully populated ExecutionPlan v1.4 ready for catalog preflight. The explicit adapter
+        retains compiler execution controls and converts only the compiler-owned method/version
+        pair to an exact versioned FQN; the legacy dict adapter remains unchanged.
     """
     from polisyos.foundry.methods.catalog.causal.estimand_compiler import compile_estimand
 
@@ -975,16 +1014,17 @@ def build_causal_execution_plan(
         knowledge_base=knowledge_base,
     )
 
-    method_dag = [MethodDagNode(**nd) for nd in nodes_dicts.to_method_dag_dicts()]
-
-    return build_default_execution_plan(
+    method_dag = [MethodDagNode(**nd) for nd in nodes_dicts.to_execution_plan_method_dag_dicts()]
+    plan = build_default_execution_plan(
         run_id=run_id,
         data_needs=data_needs,
         method_dag=method_dag,
         max_iterations=max_iterations,
         run_budget_usd=run_budget_usd,
         per_model_budget_usd=per_model_budget_usd,
+        schema_version="1.4",
     )
+    return plan
 
 
 def persist_reproducibility_manifest(

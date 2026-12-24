@@ -201,8 +201,45 @@ class ExecutorGraph:
     proof_steps: tuple = ()  # tuple[IRProofStep, ...] — do-calculus proof from lowering
 
     def to_method_dag_dicts(self) -> list:
-        """Backward-compat: returns list[dict] for existing callers in llm_cycle.py."""
+        """Return the legacy ExecutorNode shape for existing direct consumers."""
         return [dataclasses.asdict(n) for n in self.nodes]
+
+    def to_execution_plan_method_dag_dicts(self) -> list[dict[str, Any]]:
+        """Project executor nodes into the versioned core execution-plan contract.
+
+        This adapter is explicit because ``ExecutorNode.backend`` is an execution
+        strategy, while ``MethodDagNode.backend`` names a registered method backend.
+        The separate strategy and control fields are retained by ExecutionPlan v1.4.
+        """
+        result: list[dict[str, Any]] = []
+        for node in self.nodes:
+            method_fqn = node.method_fqn
+            if "@" in method_fqn:
+                base_fqn, declared_version = method_fqn.rsplit("@", 1)
+                if not base_fqn or declared_version != node.method_version:
+                    raise ValueError("executor_method_fqn_version_mismatch")
+                exact_fqn = method_fqn
+            else:
+                if not node.method_version:
+                    raise ValueError("executor_method_version_missing")
+                exact_fqn = f"{method_fqn}@{node.method_version}"
+            result.append(
+                {
+                    "node_id": node.node_id,
+                    "method_fqn": exact_fqn,
+                    "method_version": node.method_version,
+                    "execution_strategy": node.backend,
+                    "backend_target": node.backend_target,
+                    "is_nuisance": node.is_nuisance,
+                    "dataset_ref": node.dataset_ref,
+                    "params": dict(node.params),
+                    "depends_on": list(node.depends_on),
+                    "reads_slots": list(node.reads_slots),
+                    "writes_slots": list(node.writes_slots),
+                    "skip_if_failed": list(node.skip_if_failed),
+                }
+            )
+        return result
 
 
 # ---------------------------------------------------------------------------

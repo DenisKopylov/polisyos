@@ -160,6 +160,10 @@ class RunPreflightNode:
             report_inputs.append(
                 input_ref_from_artifact_ref(registry_bundle_ref, role="registry_bundle")
             )
+        if candidate_ref is not None:
+            report_inputs.append(
+                input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")
+            )
         report_ref = persist_preflight_report(
             ctx.store,
             report,

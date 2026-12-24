@@ -144,6 +144,66 @@ class TestExecutorGraph:
             assert isinstance(d, dict)
             assert "node_id" in d
 
+    def test_execution_plan_projection_versions_fqn_and_preserves_compiler_controls(self):
+        graph = ExecutorGraph(
+            nodes=(
+                ExecutorNode(
+                    node_id="nuisance",
+                    method_fqn="causal.nuisance.outcome_model",
+                    method_version="1.2.0",
+                    params={"model": "linear"},
+                    depends_on=(),
+                    reads_slots=("features",),
+                    writes_slots=("estimate",),
+                    is_nuisance=True,
+                    backend="custom",
+                    backend_target="sklearn.LinearRegression",
+                    dataset_ref="dataset:source",
+                ),
+                ExecutorNode(
+                    node_id="estimate",
+                    method_fqn="causal.hte.dr_learner",
+                    method_version="2.0.0",
+                    params={},
+                    depends_on=("nuisance",),
+                    reads_slots=("estimate",),
+                    writes_slots=("effect",),
+                    skip_if_failed=("nuisance",),
+                ),
+            ),
+            edges=(("nuisance", "estimate"),),
+            nuisance_schedule=("nuisance",),
+        )
+
+        projected = graph.to_execution_plan_method_dag_dicts()
+
+        assert projected[0]["method_fqn"] == "causal.nuisance.outcome_model@1.2.0"
+        assert projected[0]["execution_strategy"] == "custom"
+        assert projected[0]["backend_target"] == "sklearn.LinearRegression"
+        assert projected[0]["is_nuisance"] is True
+        assert projected[0]["dataset_ref"] == "dataset:source"
+        assert projected[1]["method_fqn"] == "causal.hte.dr_learner@2.0.0"
+        assert projected[1]["skip_if_failed"] == ["nuisance"]
+        assert graph.to_method_dag_dicts()[0]["method_fqn"] == "causal.nuisance.outcome_model"
+
+        mismatched_version = ExecutorGraph(
+            nodes=(
+                ExecutorNode(
+                    node_id="mismatch",
+                    method_fqn="causal.nuisance.outcome_model@1.0.0",
+                    method_version="2.0.0",
+                    params={},
+                    depends_on=(),
+                    reads_slots=(),
+                    writes_slots=(),
+                ),
+            ),
+            edges=(),
+            nuisance_schedule=(),
+        )
+        with pytest.raises(ValueError, match="executor_method_fqn_version_mismatch"):
+            mismatched_version.to_execution_plan_method_dag_dicts()
+
     def test_executor_graph_is_frozen(self):
         ast = make_backdoor_estimand(treatment="X", outcome="Y", adjustment_set=("Z",))
         rec = recommend_estimator(ast, n_obs=200, covariate_dim=2, knowledge_base=None)

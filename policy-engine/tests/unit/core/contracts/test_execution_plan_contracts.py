@@ -85,6 +85,48 @@ def test_execution_plan_legacy_input_port_wire_omits_new_field() -> None:
     )
 
 
+def test_compiler_method_metadata_is_v14_and_legacy_defaults_keep_wire_shape() -> None:
+    legacy = MethodDagNode(node_id="legacy", method_fqn="policy.example@1.0.0")
+    assert set(legacy.model_dump(mode="json")) == {
+        "node_id",
+        "method_fqn",
+        "method_version",
+        "backend",
+        "params",
+        "depends_on",
+        "reads_slots",
+        "writes_slots",
+        "incompatibilities",
+        "deprecations",
+        "notes",
+    }
+    with pytest.raises(ValueError, match="execution_plan_compiler_fields_version_mismatch"):
+        ExecutionPlan(
+            plan_id="compiler-fields-v13",
+            schema_version="1.3",
+            method_dag=[
+                legacy.model_copy(update={"execution_strategy": "custom", "is_nuisance": True})
+            ],
+        )
+
+    plan = ExecutionPlan(
+        plan_id="compiler-fields-v14",
+        schema_version="1.4",
+        method_dag=[
+            MethodDagNode(
+                node_id="compiler-node",
+                method_fqn="causal.nuisance.outcome_model@1.0.0",
+                execution_strategy="custom",
+                backend_target=None,
+                is_nuisance=True,
+                dataset_ref="sha256:" + "a" * 64,
+                skip_if_failed=["upstream"],
+            )
+        ],
+    )
+    assert ExecutionPlan.model_validate(plan.model_dump(mode="json")) == plan
+
+
 def test_execution_plan_input_ports_require_v12_and_exact_abi_keys() -> None:
     source = {"source_kind": "registry_slot", "slot_id": "ledger.flow"}
     node = MethodDagNode(

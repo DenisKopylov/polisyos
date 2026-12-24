@@ -45,6 +45,7 @@ import asyncio
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -53,6 +54,7 @@ from polisyos.foundry.methods._internal.logging import get_foundry_logger
 from polisyos.foundry.methods.backends.adapters import adapt_state
 from polisyos.foundry.methods.backends.chain_executor import (
     ChainExecutionResult,
+    MethodDispatchTiming,
     _build_level_parallel_reproducibility_contract,
     _build_node_param_payload,
     _validate_compiled_execution_plan,
@@ -95,10 +97,21 @@ class AsyncNodeError:
 
 @dataclass(frozen=True, slots=True)
 class _LevelExecution:
-    """Collect successes and failures from one concurrently executed level."""
+    """Collect successes, failures, and timings from one executed level."""
 
     results: tuple[tuple[UUID, MethodResult], ...]
     errors: tuple[AsyncNodeError, ...]
+    dispatch_timings: tuple[tuple[UUID, MethodDispatchTiming], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _NodeDispatchOutcome:
+    """One async node call with its exact dispatcher interval."""
+
+    node_id: UUID
+    result: MethodResult | None
+    error: Exception | None
+    timing: MethodDispatchTiming
 
 
 class AsyncChainExecutionError(Exception):
@@ -166,6 +179,8 @@ class AsyncChainExecutor:
         fx_rate_provider: Any | None = None,
         timeout_per_node: float | None = None,
         seed: int = 0,
+        node_seeds: Mapping[UUID, int] | None = None,
+        initial_state_by_node: Mapping[UUID, Any] | None = None,
     ) -> ChainExecutionResult:
         """
         Execute *chain* with level-wise parallelism.
@@ -210,6 +225,7 @@ class AsyncChainExecutor:
 
         state: Any = dict(initial_state) if isinstance(initial_state, dict) else initial_state
         all_node_results: list[tuple[UUID, MethodResult]] = []
+        all_dispatch_timings: dict[UUID, MethodDispatchTiming] = {}
         node_slot_outputs: dict[UUID, dict[str, Any]] = {}
 
         for level_idx, level in enumerate(levels):
@@ -227,6 +243,8 @@ class AsyncChainExecutor:
                 registry=reg,
                 dispatcher=disp,
                 seed=seed,
+                node_seeds=node_seeds,
+                initial_state_by_node=initial_state_by_node,
             )
             state = self._merge_level_results(
                 level_results=level_execution.results,
@@ -234,6 +252,7 @@ class AsyncChainExecutor:
                 node_slot_outputs=node_slot_outputs,
                 all_node_results=all_node_results,
             )
+            all_dispatch_timings.update(dict(level_execution.dispatch_timings))
 
             if level_execution.errors:
                 partial_result = ChainExecutionResult(
@@ -245,6 +264,7 @@ class AsyncChainExecutor:
                     ),
                     warnings=tuple(getattr(chain, "warnings", ())),
                     validation_context=getattr(chain, "validation_context", None),
+                    node_dispatch_timings=dict(all_dispatch_timings),
                 )
                 blocked_node_ids = tuple(
                     node_id
@@ -283,6 +303,7 @@ class AsyncChainExecutor:
             ),
             warnings=tuple(getattr(chain, "warnings", ())),
             validation_context=getattr(chain, "validation_context", None),
+            node_dispatch_timings=dict(all_dispatch_timings),
         )
 
     # ------------------------------------------------------------------
@@ -301,46 +322,82 @@ class AsyncChainExecutor:
         registry: MethodRegistry,
         dispatcher: MethodDispatcher,
         seed: int,
+        node_seeds: Mapping[UUID, int] | None = None,
+        initial_state_by_node: Mapping[UUID, Any] | None = None,
     ) -> _LevelExecution:
         """Execute all nodes in *level* concurrently."""
-        tasks = [
-            self._dispatch_node(
+
+        async def _dispatch_with_timing(node_id: UUID) -> _NodeDispatchOutcome:
+            started_at = datetime.now(UTC)
+            started = time.perf_counter()
+            try:
+                result = await self._dispatch_node(
+                    node_id=node_id,
+                    chain=chain,
+                    state=state if not isinstance(state, dict) else dict(state),
+                    fallback_state=(
+                        state
+                        if initial_state_by_node is None
+                        else initial_state_by_node.get(node_id, state)
+                    ),
+                    params=dict(params_map.get(node_id, {})),
+                    slot_outputs=slot_outputs,
+                    fx_rate_provider=fx_rate_provider,
+                    timeout=timeout_per_node,
+                    registry=registry,
+                    dispatcher=dispatcher,
+                    seed=(seed if node_seeds is None else node_seeds.get(node_id, seed)),
+                )
+            except Exception as error:
+                completed_at = datetime.now(UTC)
+                elapsed_ms = max((time.perf_counter() - started) * 1000.0, 0.0)
+                return _NodeDispatchOutcome(
+                    node_id=node_id,
+                    result=None,
+                    error=error,
+                    timing=MethodDispatchTiming(started_at, completed_at, elapsed_ms),
+                )
+            completed_at = datetime.now(UTC)
+            elapsed_ms = max((time.perf_counter() - started) * 1000.0, 0.0)
+            return _NodeDispatchOutcome(
                 node_id=node_id,
-                chain=chain,
-                state=state if not isinstance(state, dict) else dict(state),
-                params=dict(params_map.get(node_id, {})),
-                slot_outputs=slot_outputs,
-                fx_rate_provider=fx_rate_provider,
-                timeout=timeout_per_node,
-                registry=registry,
-                dispatcher=dispatcher,
-                seed=seed,
+                result=result,
+                error=None,
+                timing=MethodDispatchTiming(started_at, completed_at, elapsed_ms),
             )
-            for node_id in level
-        ]
 
+        tasks = [_dispatch_with_timing(node_id) for node_id in level]
         raw_results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        # Separate successes from failures
         node_errors: list[AsyncNodeError] = []
         level_results: list[tuple[UUID, MethodResult]] = []
+        dispatch_timings: list[tuple[UUID, MethodDispatchTiming]] = []
 
         for node_id, raw in zip(level, raw_results, strict=True):
             if isinstance(raw, BaseException):
+                if not isinstance(raw, Exception):
+                    raise raw
                 node = chain.get_node(node_id)
                 node_errors.append(
-                    AsyncNodeError(
-                        node_id=node_id,
-                        method_fqn=node.method_fqn,
-                        error=raw,
-                    )
+                    AsyncNodeError(node_id=node_id, method_fqn=node.method_fqn, error=raw)
                 )
+                continue
+            if not isinstance(raw, _NodeDispatchOutcome) or raw.node_id != node_id:
+                raise RuntimeError("async_chain_dispatch_outcome_identity_mismatch")
+            dispatch_timings.append((node_id, raw.timing))
+            if raw.error is not None:
+                node = chain.get_node(node_id)
+                node_errors.append(
+                    AsyncNodeError(node_id=node_id, method_fqn=node.method_fqn, error=raw.error)
+                )
+            elif raw.result is not None:
+                level_results.append((node_id, raw.result))
             else:
-                level_results.append((node_id, raw))
+                raise RuntimeError("async_chain_dispatch_outcome_missing_result")
 
         return _LevelExecution(
             results=tuple(level_results),
             errors=tuple(node_errors),
+            dispatch_timings=tuple(dispatch_timings),
         )
 
     @staticmethod
@@ -369,6 +426,7 @@ class AsyncChainExecutor:
         node_id: UUID,
         chain: Any,
         state: Any,
+        fallback_state: Any,
         params: dict[str, Any],
         slot_outputs: Mapping[UUID, Mapping[str, Any]],
         fx_rate_provider: Any | None,
@@ -452,7 +510,7 @@ class AsyncChainExecutor:
             method_class=method_class,
             signature=signature,
             bound_inputs=bound_inputs,
-            fallback_state=state,
+            fallback_state=fallback_state,
         )
         _validate_materialized_input_slots(
             signature=signature, materialized_state=materialized_state

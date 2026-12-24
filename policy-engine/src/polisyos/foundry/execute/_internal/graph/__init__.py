@@ -80,6 +80,7 @@ from polisyos.core.contracts.foundry import (
     MethodExecutionOutputSlot,
     MethodExecutionParameterValue,
     MethodExecutionReturnedSlot,
+    MethodExecutionRuntimeSchedule,
     MethodMetricBinding,
     MethodMetricBindingSet,
     MethodMetricBindingSetRef,
@@ -1038,6 +1039,389 @@ class _ClosedWorldMethodInputs:
     records: Mapping[str, Any]
     notes: tuple[str, ...] = ()
     source_resolution: MethodDataflowResolution | None = None
+
+
+@dataclass(frozen=True)
+class _ProgramGraphMethodExecution:
+    """Actual method-only DAG dispatch results and the attempted execution waves."""
+
+    results_by_node: Mapping[str, Any]
+    errors_by_node: Mapping[str, Exception]
+    blocked_node_ids: frozenset[str]
+    failed_wave_node_ids: frozenset[str]
+    waves: tuple[tuple[str, ...], ...]
+    dispatch_timings_by_node: Mapping[str, Any]
+
+
+def _program_graph_has_isolated_method_subgraph(
+    graph: ProgramGraph, *, order: tuple[str, ...]
+) -> bool:
+    """Admit only pure method subgraphs isolated before canonical terminal graph ops."""
+    graph_node_ids = {node.node_id for node in graph.nodes}
+    if (
+        not graph.nodes
+        or len(order) != len(graph.nodes)
+        or len(order) != len(set(order))
+        or set(order) != graph_node_ids
+    ):
+        return False
+    method_node_ids = {node.node_id for node in graph.nodes if node.node_kind == "method"}
+    if not method_node_ids:
+        return False
+    non_method_nodes = tuple(node for node in graph.nodes if node.node_kind != "method")
+    terminal_ops: dict[str, list[ProgramNode]] = {}
+    for node in non_method_nodes:
+        if (
+            node.node_kind != "op"
+            or node.op is None
+            or node.op.op_kind
+            not in {
+                "merge_state",
+                "check_constraints",
+            }
+        ):
+            return False
+        terminal_ops.setdefault(node.op.op_kind, []).append(node)
+    if non_method_nodes and (
+        set(terminal_ops) != {"merge_state", "check_constraints"}
+        or any(len(nodes) != 1 for nodes in terminal_ops.values())
+    ):
+        return False
+    merge_ids = [node.node_id for node in terminal_ops.get("merge_state", [])]
+    check_ids = [node.node_id for node in terminal_ops.get("check_constraints", [])]
+    expected_non_method_edges: set[tuple[str, str, str]] = set()
+    if non_method_nodes:
+        merge_id = merge_ids[0]
+        check_id = check_ids[0]
+        order_index = {node_id: index for index, node_id in enumerate(order)}
+        if (
+            any(order_index[node_id] >= order_index[merge_id] for node_id in method_node_ids)
+            or order_index[merge_id] >= order_index[check_id]
+        ):
+            return False
+        expected_non_method_edges.update(
+            (node_id, merge_id, "depends_on") for node_id in method_node_ids
+        )
+        expected_non_method_edges.add((merge_id, check_id, "depends_on"))
+    actual_non_method_edges = {
+        (edge.src, edge.dst, edge.relation)
+        for edge in graph.edges
+        if edge.src not in method_node_ids or edge.dst not in method_node_ids
+    }
+    return actual_non_method_edges == expected_non_method_edges
+
+
+class _ProgramGraphMethodDependencyBlockedError(ModuleNotFoundError):
+    """Explain why a downstream method was not dispatched after a failed input."""
+
+    code = "method_dag_required_input_unavailable"
+
+    def __init__(self, node: ProgramNode, failed_node_ids: tuple[str, ...]) -> None:
+        self.node_id = node.node_id
+        self.method_fqn = node.method_fqn
+        self.failed_node_ids = failed_node_ids
+        super().__init__(f"{self.code}:{node.node_id}:{','.join(failed_node_ids)}")
+
+    @property
+    def details(self) -> dict[str, object]:
+        return {
+            "code": self.code,
+            "failure_scope": "dependent_method_node",
+            "blocked_node_id": self.node_id,
+            "failed_node_ids": list(self.failed_node_ids),
+        }
+
+
+def _program_graph_method_initial_input_state(
+    graph: ProgramGraph,
+    *,
+    state: Any,
+    method_classes: Mapping[str, type[Any]],
+    slot_registry: SlotRegistry,
+    closed_world: _ClosedWorldMethodInputs | None,
+    model_state_context: ModelStatePatchContext | None,
+) -> Mapping[str, Any] | None:
+    """Build only explicit registry-slot inputs for a pure method DAG.
+
+    Method-output inputs are deliberately omitted here; the composed executor
+    can satisfy those only through a checked output-to-input binding.
+    """
+    if (
+        closed_world is None
+        or closed_world.source_resolution is None
+        or graph.schema_version != "0.3"
+    ):
+        return None
+    initial: dict[str, Any] = {}
+    source_maps = closed_world.source_resolution.input_sources
+    for node in graph.nodes:
+        if node.node_kind != "method":
+            continue
+        method_class = method_classes.get(node.node_id)
+        if method_class is None:
+            return None
+        inputs = source_maps.get(node.node_id)
+        if inputs is None or set(inputs) != {
+            slot.name for slot in method_class.signature.input_slots
+        }:
+            return None
+        for input_name, source in inputs.items():
+            if source.source_kind == "method_output":
+                continue
+            if source.source_kind != "registry_slot":
+                return None
+            slot_id = source.slot_id
+            slot = slot_registry.slots.get(slot_id)
+            if slot is None:
+                return None
+            if slot.state_path is not None:
+                if slot_id in closed_world.values or model_state_context is not None:
+                    return None
+                try:
+                    value = get_state_path(state, slot.state_path)
+                except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                    return None
+                if isinstance(value, np.ndarray):
+                    value = _immutable_method_array(value)
+            else:
+                if slot_id not in closed_world.values or slot_id not in closed_world.records:
+                    return None
+                value = _immutable_method_array(closed_world.values[slot_id])
+                expected = selected_method_input_tensor_identity(closed_world.records[slot_id])
+                identity = _bounded_value_identity(value)
+                if identity != (expected[0], expected[1], np.dtype(expected[2]).str):
+                    return None
+            try:
+                _validate_closed_world_method_input_value(
+                    value,
+                    node=node,
+                    method_class=method_class,
+                    slot=method_class.signature.get_input_slot(input_name),
+                )
+            except (ProgramNodeValidationError, TypeError, ValueError):
+                return None
+            previous = initial.get(input_name)
+            if previous is not None:
+                previous_identity = _bounded_value_identity(previous)
+                value_identity = _bounded_value_identity(value)
+                if previous_identity is None or previous_identity != value_identity:
+                    return None
+            else:
+                initial[input_name] = value
+    return MappingProxyType(initial)
+
+
+def _execute_program_graph_method_dag(
+    graph: ProgramGraph,
+    *,
+    order: tuple[str, ...],
+    method_classes: Mapping[str, type[Any]],
+    initial_state: Mapping[str, Any],
+    seed_by_node: Mapping[str, int],
+    allow_parallel: bool,
+) -> _ProgramGraphMethodExecution | None:
+    """Adapt exact compiled method ports to the existing composer and executor.
+
+    The adapter admits a fully mapped pure method subgraph whose only external
+    dependents are the canonical terminal state merge and constraint check.
+    Other profiles remain on the established Foundry execution loop.
+    """
+    method_nodes_by_id = {node.node_id: node for node in graph.nodes if node.node_kind == "method"}
+    if (
+        not allow_parallel
+        or not method_nodes_by_id
+        or len(order) != len(method_nodes_by_id)
+        or set(order) != set(method_nodes_by_id)
+    ):
+        return None
+    ordered_nodes = tuple(method_nodes_by_id.get(node_id) for node_id in order)
+    if any(node is None for node in ordered_nodes):
+        return None
+
+    from polisyos.foundry.methods import get_registry
+    from polisyos.foundry.methods.backends.async_chain_executor import AsyncChainExecutionError
+    from polisyos.foundry.methods.backends.chain_executor import (
+        LevelAwareExecutor,
+        execute_heterogeneous_chain,
+    )
+    from polisyos.foundry.methods.base import MethodKind, SideEffectProfile
+    from polisyos.foundry.methods.components.composer import MethodComposer
+
+    registry = get_registry()
+    composer = MethodComposer(registry=registry)
+    composer_nodes: dict[str, Any] = {}
+    for node in ordered_nodes:
+        assert node is not None
+        method_class = method_classes.get(node.node_id)
+        if method_class is None or node.method_fqn is None or node.input_ports is None:
+            return None
+        try:
+            registered = registry.get(node.method_fqn, version=node.method_version)
+        except Exception:
+            return None
+        signature = method_class.signature
+        if (
+            registered is not method_class
+            or signature.fqn != node.method_fqn
+            or signature.version != node.method_version
+            or signature.kind is not MethodKind.PURE
+            or getattr(method_class.metadata, "side_effect_profile", None)
+            is not SideEffectProfile.NONE
+            or set(node.input_ports) != {slot.name for slot in signature.input_slots}
+        ):
+            return None
+        composer_nodes[node.node_id] = composer.add(node.method_fqn, **dict(node.method_params))
+
+    method_output_pairs: set[tuple[str, str]] = set()
+    mappings_by_pair: dict[tuple[str, str], dict[str, str]] = {}
+    node_by_id = {node.node_id: node for node in ordered_nodes if node is not None}
+    for node in ordered_nodes:
+        assert node is not None
+        for input_name, source in (node.input_ports or {}).items():
+            if source.source_kind != "method_output":
+                if input_name not in initial_state:
+                    return None
+                continue
+            producer = node_by_id.get(source.producer_node_id)
+            producer_class = method_classes.get(source.producer_node_id)
+            if (
+                producer is None
+                or producer_class is None
+                or producer_class.signature.get_output_slot(source.output_slot_id) is None
+            ):
+                raise ValueError("method_graph_output_binding_source_not_in_selected_graph")
+            pair = (source.producer_node_id, node.node_id)
+            method_output_pairs.add(pair)
+            source_map = mappings_by_pair.setdefault(pair, {})
+            if (
+                source.output_slot_id in source_map
+                and source_map[source.output_slot_id] != input_name
+            ):
+                # MethodComposer currently models one source slot per target
+                # slot. A valid graph may reuse one producer output in several
+                # consumer slots, so decline this optimization and keep the
+                # sequential graph path instead of refusing the execution.
+                return None
+            source_map[source.output_slot_id] = input_name
+
+    method_node_ids = set(node_by_id)
+    graph_pairs: set[tuple[str, str]] = set()
+    for edge in graph.edges:
+        if edge.src not in method_node_ids or edge.dst not in method_node_ids:
+            continue
+        if edge.relation != "depends_on":
+            return None
+        graph_pairs.add((edge.src, edge.dst))
+    if graph_pairs != method_output_pairs:
+        return None
+    for (source_id, target_id), mapping in mappings_by_pair.items():
+        composer.connect(
+            composer_nodes[source_id],
+            composer_nodes[target_id],
+            slot_mapping=mapping,
+        )
+    chain = composer.build(validate_semantics=False)
+    expected_composer_edges = {
+        (composer_nodes[source_id].id, composer_nodes[target_id].id)
+        for source_id, target_id in method_output_pairs
+    }
+    if set(chain.dag.edges) != expected_composer_edges:
+        return None
+    raw_levels = chain.dag.compute_parallel_levels()
+    if not any(len(level) > 1 for level in raw_levels):
+        return None
+    graph_id_by_composer_id = {value.id: key for key, value in composer_nodes.items()}
+    order_index = {node_id: index for index, node_id in enumerate(order)}
+    waves = tuple(
+        tuple(
+            sorted(
+                (graph_id_by_composer_id[node_id] for node_id in level),
+                key=order_index.__getitem__,
+            )
+        )
+        for level in raw_levels
+    )
+    if set(seed_by_node) != method_node_ids:
+        raise ValueError("method_graph_seed_inventory_mismatch")
+    node_seeds = {composer_nodes[node_id].id: seed_by_node[node_id] for node_id in method_node_ids}
+    initial_state_by_node = {
+        composer_nodes[node.node_id].id: {
+            input_name: initial_state[input_name]
+            for input_name, source in (node.input_ports or {}).items()
+            if source.source_kind == "registry_slot"
+        }
+        for node in ordered_nodes
+        if node is not None
+    }
+    try:
+        result = execute_heterogeneous_chain(
+            chain,
+            state=initial_state,
+            seed=next(iter(node_seeds.values()), 0),
+            node_seeds=node_seeds,
+            initial_state_by_node=initial_state_by_node,
+            registry=registry,
+            executor_mode="async",
+        )
+    except AsyncChainExecutionError as error:
+        if error.partial_result is None:
+            raise
+        results = {
+            graph_id_by_composer_id[node_id]: method_result
+            for node_id, method_result in error.partial_result.node_results
+        }
+        errors = {
+            graph_id_by_composer_id[row.node_id]: row.error
+            for row in error.node_errors
+            if row.node_id in graph_id_by_composer_id and isinstance(row.error, Exception)
+        }
+        blocked = frozenset(
+            graph_id_by_composer_id[node_id]
+            for node_id in error.blocked_node_ids
+            if node_id in graph_id_by_composer_id
+        )
+        attempted_levels = raw_levels[: (error.failed_level_index or 0) + 1]
+        attempted_waves = tuple(
+            tuple(
+                sorted(
+                    (graph_id_by_composer_id[node_id] for node_id in level),
+                    key=order_index.__getitem__,
+                )
+            )
+            for level in attempted_levels
+        )
+        timings = {
+            graph_id_by_composer_id[node_id]: timing
+            for node_id, timing in error.partial_result.node_dispatch_timings.items()
+            if node_id in graph_id_by_composer_id
+        }
+        return _ProgramGraphMethodExecution(
+            results_by_node=MappingProxyType(results),
+            errors_by_node=MappingProxyType(errors),
+            blocked_node_ids=blocked,
+            failed_wave_node_ids=frozenset(attempted_waves[-1]) if attempted_waves else frozenset(),
+            waves=attempted_waves,
+            dispatch_timings_by_node=MappingProxyType(timings),
+        )
+    results = {
+        graph_id_by_composer_id[node_id]: method_result
+        for node_id, method_result in result.node_results
+    }
+    if set(results) != method_node_ids:
+        raise ValueError("method_graph_executor_result_inventory_mismatch")
+    timings = {
+        graph_id_by_composer_id[node_id]: timing
+        for node_id, timing in result.node_dispatch_timings.items()
+        if node_id in graph_id_by_composer_id
+    }
+    return _ProgramGraphMethodExecution(
+        results_by_node=MappingProxyType(results),
+        errors_by_node=MappingProxyType({}),
+        blocked_node_ids=frozenset(),
+        failed_wave_node_ids=frozenset(),
+        waves=waves,
+        dispatch_timings_by_node=MappingProxyType(timings),
+    )
 
 
 def _stored_method_input_port_sources(node: ProgramNode) -> Mapping[str, MethodInputPortSource]:
@@ -2169,9 +2553,11 @@ def _successful_method_dispatch_record(
     metric_input_capture_ref: MethodMetricInputCaptureRef | None,
     metric_input_capture_status: Literal["captured", "not_established", "not_required"],
     metric_input_capture_limitation: str | None,
+    dispatch_completed_at: datetime | None = None,
+    dispatch_elapsed_ms: float | None = None,
 ) -> MethodExecutionDispatchRecord:
     """Reconcile graph seed, runner identity, timing, and dispatcher trace."""
-    completed_at = datetime.now(UTC)
+    completed_at = dispatch_completed_at or datetime.now(UTC)
     reproducibility = method_result.reproducibility
     artifacts = method_result.artifacts if isinstance(method_result.artifacts, Mapping) else {}
     raw_trace = artifacts.get("dispatch_trace")
@@ -2264,7 +2650,11 @@ def _successful_method_dispatch_record(
         outcome="succeeded",
         started_at=started_at,
         completed_at=completed_at,
-        dispatch_elapsed_ms=max((time.perf_counter() - started_counter) * 1000.0, 0.0),
+        dispatch_elapsed_ms=(
+            max((time.perf_counter() - started_counter) * 1000.0, 0.0)
+            if dispatch_elapsed_ms is None
+            else max(float(dispatch_elapsed_ms), 0.0)
+        ),
         runner_wall_time_ms=float(timing.wall_time_ms),
         runner_cpu_time_ms=(None if timing.cpu_time_ms is None else float(timing.cpu_time_ms)),
         runner_compile_time_ms=(
@@ -2328,9 +2718,11 @@ def _failed_method_dispatch_record(
     metric_input_capture_ref: MethodMetricInputCaptureRef | None,
     metric_input_capture_status: Literal["captured", "not_established", "not_required"],
     metric_input_capture_limitation: str | None,
+    dispatch_completed_at: datetime | None = None,
+    dispatch_elapsed_ms: float | None = None,
 ) -> MethodExecutionDispatchRecord:
     """Record a failed invocation without inventing dispatcher observations."""
-    completed_at = datetime.now(UTC)
+    completed_at = dispatch_completed_at or datetime.now(UTC)
     has_selected_prestate = (
         prestate_identity is not None
         and input_state_ref is not None
@@ -2360,7 +2752,11 @@ def _failed_method_dispatch_record(
         outcome="failed",
         started_at=started_at,
         completed_at=completed_at,
-        dispatch_elapsed_ms=max((time.perf_counter() - started_counter) * 1000.0, 0.0),
+        dispatch_elapsed_ms=(
+            max((time.perf_counter() - started_counter) * 1000.0, 0.0)
+            if dispatch_elapsed_ms is None
+            else max(float(dispatch_elapsed_ms), 0.0)
+        ),
         input_state_ref=actual_prestate_ref,
         input_state_relation=(
             "current_visible_state" if has_selected_prestate else "not_established"
@@ -3591,6 +3987,54 @@ def _mark_unfinished_capture_occurrences_skipped(
             )
 
 
+def _record_method_execution_runtime_schedule(
+    capture: MethodExecutionCapture,
+    *,
+    invocation_id: str,
+    mode: Literal["sequential", "async"],
+    waves: Iterable[tuple[str, ...]],
+) -> None:
+    """Persist the actual attempted method waves for one exact invocation."""
+    if any(item.invocation_id == invocation_id for item in capture.runtime_schedules):
+        raise ValueError("method_execution_runtime_schedule_invocation_duplicate")
+    invocation_occurrences = tuple(
+        item
+        for item in capture.occurrences
+        if item.invocation_id == invocation_id and item.node_kind == "method"
+    )
+    occurrences_by_node = {item.node_id: item for item in invocation_occurrences}
+    recorded_waves: list[tuple[str, ...]] = []
+    for wave in waves:
+        occurrence_ids = tuple(
+            occurrences_by_node[node_id].occurrence_id
+            for node_id in wave
+            if node_id in occurrences_by_node
+            and occurrences_by_node[node_id].status in {"succeeded", "failed"}
+        )
+        if occurrence_ids:
+            recorded_waves.append(occurrence_ids)
+    scheduled_ids = {occurrence_id for wave in recorded_waves for occurrence_id in wave}
+    if not scheduled_ids:
+        return
+    attempted_occurrences = tuple(
+        item for item in invocation_occurrences if item.status in {"succeeded", "failed"}
+    )
+    expected_ids = {item.occurrence_id for item in attempted_occurrences}
+    completed = (
+        scheduled_ids == expected_ids
+        and len(attempted_occurrences) == len(invocation_occurrences)
+        and all(item.status == "succeeded" for item in attempted_occurrences)
+    )
+    capture.runtime_schedules.append(
+        MethodExecutionRuntimeSchedule(
+            invocation_id=invocation_id,
+            mode=mode,
+            waves=tuple(recorded_waves),
+            completion="completed" if completed else "partial",
+        )
+    )
+
+
 def persist_method_execution_capture(
     store: ArtifactStore,
     capture: MethodExecutionCapture,
@@ -3703,17 +4147,21 @@ def persist_method_execution_capture(
             )
     bundle = MethodExecutionBundle(
         schema_version=(
-            "1.3"
-            if capture.method_output_consumptions
-            or any(
-                slot.retention_status == "selected_dataflow_output"
-                for row in occurrences
-                for slot in row.returned_slots
-            )
+            "1.4"
+            if capture.runtime_schedules
             else (
-                "1.2"
-                if any(row.restricted_call_witness is not None for row in occurrences)
-                else "1.1"
+                "1.3"
+                if capture.method_output_consumptions
+                or any(
+                    slot.retention_status == "selected_dataflow_output"
+                    for row in occurrences
+                    for slot in row.returned_slots
+                )
+                else (
+                    "1.2"
+                    if any(row.restricted_call_witness is not None for row in occurrences)
+                    else "1.1"
+                )
             )
         ),
         program_graph_ref=capture.program_graph_ref,
@@ -3722,6 +4170,7 @@ def persist_method_execution_capture(
         environment_manifest_ref=capture.environment_manifest_ref,
         occurrences=occurrences,
         method_output_consumptions=(tuple(capture.method_output_consumptions) or None),
+        runtime_schedules=tuple(capture.runtime_schedules),
         limitations=tuple(dict.fromkeys(capture.limitations)),
     )
     if len(inputs) > _MAX_METHOD_CAPTURE_MANIFEST_EDGES:
@@ -3828,10 +4277,13 @@ def execute_program_graph(
     method_input_state_source_ref: ArtifactRef | None = None,
     finalize_method_execution_capture: bool = True,
     strictness: ExecutionStrictness = ExecutionStrictness.FAIL_CLOSED,
+    method_execution_mode: Literal["sequential", "async"] = "sequential",
     observer: ProgramGraphExecutionObserver | None = None,
     model_state_context: ModelStatePatchContext | None = None,
 ) -> ExecuteArtifacts:
     """Execute program graph."""
+    if method_execution_mode not in {"sequential", "async"}:
+        raise ValueError("program_graph_method_execution_mode_invalid")
     start_time = time.perf_counter()
     model_state_context = _validate_model_state_execution_context(
         store,
@@ -4108,6 +4560,85 @@ def execute_program_graph(
     effective_seed = (
         seed if seed is not None else ((exec_plan.random_seed or 0) if treasury is not None else 0)
     )
+    method_dag_execution: _ProgramGraphMethodExecution | None = None
+    method_schedule_mode: Literal["sequential", "async"] | None = None
+    method_schedule_waves: list[tuple[str, ...]] = []
+    tracks_method_schedule = (
+        capture is not None
+        and len(order) == len(set(order))
+        and any(
+            node_map.get(node_id) is not None and node_map[node_id].node_kind == "method"
+            for node_id in order
+        )
+    )
+    method_execution_order = tuple(
+        node_id
+        for node_id in order
+        if node_map.get(node_id) is not None and node_map[node_id].node_kind == "method"
+    )
+    isolated_method_subgraph = _program_graph_has_isolated_method_subgraph(
+        program_graph, order=tuple(order)
+    )
+    if tracks_method_schedule:
+        method_schedule_mode = "sequential"
+        if method_execution_mode == "async":
+            assert capture is not None
+            async_barrier_reasons: list[str] = []
+            if not isolated_method_subgraph:
+                async_barrier_reasons.append("method_dag_async_graph_isolation_not_established")
+            if parameter_overrides or parameter_override_bundle_ref is not None:
+                async_barrier_reasons.append(
+                    "method_dag_async_parameter_override_profile_not_supported"
+                )
+            if actuation is not None:
+                async_barrier_reasons.append("method_dag_async_actuation_profile_not_supported")
+            if closed_world_inputs is None:
+                async_barrier_reasons.append("method_dag_async_selected_inputs_not_established")
+            elif closed_world_inputs.source_resolution is None:
+                async_barrier_reasons.append("method_dag_async_input_ports_not_established")
+            if observer is not None:
+                async_barrier_reasons.append("method_dag_async_observer_order_not_supported")
+            if async_barrier_reasons:
+                capture.limitations.extend(async_barrier_reasons)
+            else:
+                method_input_state = _program_graph_method_initial_input_state(
+                    program_graph,
+                    state=base_state,
+                    method_classes=method_classes,
+                    slot_registry=slot_registry,
+                    closed_world=closed_world_inputs,
+                    model_state_context=model_state_context,
+                )
+                if method_input_state is not None:
+                    method_seed_by_node: dict[str, int] = {}
+                    root_seed_key = jax.random.PRNGKey(effective_seed)
+                    seed_key = root_seed_key
+                    for method_node_id in method_execution_order:
+                        node_key = (
+                            root_seed_key
+                            if treasury is None
+                            else _treasury_node_key(root_seed_key, treasury, method_node_id)
+                        )
+                        if treasury is None:
+                            seed_key, method_step_key = jax.random.split(seed_key)
+                        else:
+                            _, method_step_key = jax.random.split(node_key)
+                        method_seed_by_node[method_node_id] = _seed_from_key(method_step_key)
+                    method_dag_execution = _execute_program_graph_method_dag(
+                        program_graph,
+                        order=method_execution_order,
+                        method_classes=method_classes,
+                        initial_state=method_input_state,
+                        seed_by_node=method_seed_by_node,
+                        allow_parallel=True,
+                    )
+                    if method_dag_execution is not None:
+                        method_schedule_mode = "async"
+                        method_schedule_waves = list(method_dag_execution.waves)
+                    else:
+                        capture.limitations.append("method_dag_async_not_admitted")
+                else:
+                    capture.limitations.append("method_dag_async_runtime_barrier_present")
     if observer is not None:
         observer.graph_started(
             step=step,
@@ -4306,6 +4837,8 @@ def execute_program_graph(
         report_ref = persist_welfare_bound_report(store, report, inputs=report_inputs)
         derived_artifacts.append((f"welfare_bound_report:{node.node_id}", report_ref))
 
+    pending_method_dag_abort: tuple[MethodExecutionAbortError, Exception | None] | None = None
+    processed_method_dag_failed_wave: set[str] = set()
     for plan_index, node_id in enumerate(order):
         occurrence_id = invocation_occurrence_ids.get(plan_index)
         node = node_map.get(node_id)
@@ -4552,6 +5085,13 @@ def execute_program_graph(
                     merge_registry=merge_registry,
                     model_state_context=model_state_context,
                 )
+                if (
+                    method_dag_execution is not None
+                    and node_id in method_dag_execution.blocked_node_ids
+                ):
+                    raise _ProgramGraphMethodDependencyBlockedError(
+                        node, tuple(method_dag_execution.errors_by_node)
+                    )
                 dispatcher = MethodDispatcher.get_instance()
                 key, step_key = jax.random.split(node_key)
                 planned_occurrence = (
@@ -4587,6 +5127,14 @@ def execute_program_graph(
                 )
                 method_started_at = datetime.now(UTC)
                 method_started_counter = time.perf_counter()
+                precomputed_dispatch_timing = (
+                    None
+                    if method_dag_execution is None
+                    else method_dag_execution.dispatch_timings_by_node.get(node_id)
+                )
+                if precomputed_dispatch_timing is not None:
+                    method_started_at = precomputed_dispatch_timing.started_at
+                    method_started_counter -= precomputed_dispatch_timing.elapsed_ms / 1000.0
                 method_seed = _seed_from_key(step_key)
                 key_words = _method_key_words(step_key)
                 signature_input_ids = (
@@ -4690,7 +5238,7 @@ def execute_program_graph(
                     else ()
                 )
                 prepared_dispatch_call = None
-                if node_id in dataflow_nodes:
+                if node_id in dataflow_nodes and method_dag_execution is None:
                     prepared_dispatch_call = dispatcher.prepare_call(
                         method_class=method_class,
                         signature=signature,
@@ -4729,14 +5277,36 @@ def execute_program_graph(
                 observed_method_status: Literal["returned", "raised"] = "raised"
                 try:
                     try:
-                        method_result = dispatcher.dispatch(
-                            method_class=method_class,
-                            signature=signature,
-                            state=method_dispatch_state,
-                            params=node.method_params,
-                            seed=method_seed,
-                            _prepared_call=prepared_dispatch_call,
-                        )
+                        if method_dag_execution is None:
+                            if (
+                                tracks_method_schedule
+                                and method_schedule_mode == "sequential"
+                                and node.node_kind == "method"
+                            ):
+                                method_schedule_waves.append((node_id,))
+                            method_result = dispatcher.dispatch(
+                                method_class=method_class,
+                                signature=signature,
+                                state=method_dispatch_state,
+                                params=node.method_params,
+                                seed=method_seed,
+                                _prepared_call=prepared_dispatch_call,
+                            )
+                        elif node_id in method_dag_execution.errors_by_node:
+                            raise method_dag_execution.errors_by_node[node_id]
+                        elif node_id in method_dag_execution.blocked_node_ids:
+                            raise _ProgramGraphMethodDependencyBlockedError(
+                                node, tuple(method_dag_execution.errors_by_node)
+                            )
+                        else:
+                            method_result = method_dag_execution.results_by_node.get(node_id)
+                            if method_result is None:
+                                raise ProgramNodeValidationError(
+                                    "Parallel method DAG result is absent for an attempted node",
+                                    node_id=node_id,
+                                    method_fqn=method_fqn,
+                                    code="method_dag_runtime_result_missing",
+                                )
                         observed_method_status = "returned"
                     except KeyError as lookup_error:
                         if closed_world_inputs is None:
@@ -4765,7 +5335,9 @@ def execute_program_graph(
                     ):
                         raise ValueError("method_dataflow_consumer_argument_mutated")
                 except Exception as dispatch_error:
-                    if planned_dispatch is not None:
+                    if planned_dispatch is not None and not isinstance(
+                        dispatch_error, _ProgramGraphMethodDependencyBlockedError
+                    ):
                         occurrence_dispatch = _failed_method_dispatch_record(
                             planned_dispatch,
                             started_at=method_started_at,
@@ -4784,6 +5356,16 @@ def execute_program_graph(
                             metric_input_capture_ref=metric_input_capture_ref,
                             metric_input_capture_status=metric_input_capture_status,
                             metric_input_capture_limitation=metric_input_capture_limitation,
+                            dispatch_completed_at=(
+                                None
+                                if precomputed_dispatch_timing is None
+                                else precomputed_dispatch_timing.completed_at
+                            ),
+                            dispatch_elapsed_ms=(
+                                None
+                                if precomputed_dispatch_timing is None
+                                else precomputed_dispatch_timing.elapsed_ms
+                            ),
                         )
                         if method_output_consumptions:
                             assert capture is not None
@@ -4820,6 +5402,16 @@ def execute_program_graph(
                         metric_input_capture_ref=metric_input_capture_ref,
                         metric_input_capture_status=metric_input_capture_status,
                         metric_input_capture_limitation=metric_input_capture_limitation,
+                        dispatch_completed_at=(
+                            None
+                            if precomputed_dispatch_timing is None
+                            else precomputed_dispatch_timing.completed_at
+                        ),
+                        dispatch_elapsed_ms=(
+                            None
+                            if precomputed_dispatch_timing is None
+                            else precomputed_dispatch_timing.elapsed_ms
+                        ),
                     )
                     if node_id in dataflow_nodes:
                         _append_method_patch_records(
@@ -4930,7 +5522,10 @@ def execute_program_graph(
                 )
                 else None
             )
-            if (
+            if isinstance(exc, _ProgramGraphMethodDependencyBlockedError):
+                occurrence_status = "skipped"
+                skipped_nodes += 1
+            elif (
                 refusal_code is not None
                 or isinstance(exc, MethodPatchArithmeticPrecisionError)
                 or _should_abort(card, strictness)
@@ -4975,17 +5570,85 @@ def execute_program_graph(
                     restricted_call_witness=occurrence_restricted_call_witness,
                 )
         if abort_error is not None:
-            _mark_unfinished_capture_occurrences_skipped(
-                capture,
-                invocation_id=current_invocation_id or "",
-                after_plan_index=plan_index,
-            )
-            if capture is not None:
-                abort_error.method_execution_bundle_ref = persist_method_execution_capture(
-                    store,
+            if (
+                method_dag_execution is not None
+                and method_dag_execution.errors_by_node
+                and strictness is ExecutionStrictness.FAIL_CLOSED
+            ):
+                if pending_method_dag_abort is None:
+                    pending_method_dag_abort = (abort_error, abort_cause)
+            else:
+                if (
+                    tracks_method_schedule
+                    and capture is not None
+                    and current_invocation_id is not None
+                    and method_schedule_mode is not None
+                ):
+                    _record_method_execution_runtime_schedule(
+                        capture,
+                        invocation_id=current_invocation_id,
+                        mode=method_schedule_mode,
+                        waves=method_schedule_waves,
+                    )
+                _mark_unfinished_capture_occurrences_skipped(
                     capture,
+                    invocation_id=current_invocation_id or "",
+                    after_plan_index=plan_index,
                 )
-            raise abort_error from abort_cause
+                if capture is not None:
+                    abort_error.method_execution_bundle_ref = persist_method_execution_capture(
+                        store,
+                        capture,
+                    )
+                raise abort_error from abort_cause
+        if (
+            method_dag_execution is not None
+            and method_dag_execution.errors_by_node
+            and strictness is ExecutionStrictness.FAIL_CLOSED
+        ):
+            if node_id in method_dag_execution.failed_wave_node_ids:
+                processed_method_dag_failed_wave.add(node_id)
+            if (
+                pending_method_dag_abort is not None
+                and method_dag_execution.failed_wave_node_ids <= processed_method_dag_failed_wave
+            ):
+                pending_error, pending_cause = pending_method_dag_abort
+                if (
+                    tracks_method_schedule
+                    and capture is not None
+                    and current_invocation_id is not None
+                    and method_schedule_mode is not None
+                ):
+                    _record_method_execution_runtime_schedule(
+                        capture,
+                        invocation_id=current_invocation_id,
+                        mode=method_schedule_mode,
+                        waves=method_schedule_waves,
+                    )
+                _mark_unfinished_capture_occurrences_skipped(
+                    capture,
+                    invocation_id=current_invocation_id or "",
+                    after_plan_index=plan_index,
+                )
+                if capture is not None:
+                    pending_error.method_execution_bundle_ref = persist_method_execution_capture(
+                        store,
+                        capture,
+                    )
+                raise pending_error from pending_cause
+
+    if (
+        tracks_method_schedule
+        and capture is not None
+        and current_invocation_id is not None
+        and method_schedule_mode is not None
+    ):
+        _record_method_execution_runtime_schedule(
+            capture,
+            invocation_id=current_invocation_id,
+            mode=method_schedule_mode,
+            waves=method_schedule_waves,
+        )
 
     if dataflow_bindings:
         assert capture is not None

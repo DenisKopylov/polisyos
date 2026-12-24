@@ -33,6 +33,7 @@ from polisyos.foundry.methods.backends.protocol import (
 from polisyos.foundry.methods.backends.runtime_fingerprint import (
     augment_observed_tolerance_budget,
     capture_backend_runtime_fingerprint,
+    safe_version,
 )
 from polisyos.foundry.methods.backends.validated import (
     ValidatedMode,
@@ -109,6 +110,7 @@ _PREPARED_METHOD_SIGNATURE_FIELDS = frozenset(
         "commutes_with",
         "conflicts_with",
         "requires",
+        "preconditions",
         "supports_jit",
         "supports_vmap",
         "supports_grad",
@@ -671,6 +673,52 @@ _KNOWN_DISPATCH_FAILURES = (
 )
 
 
+class MethodDependencyUnavailableError(ModuleNotFoundError):
+    """Refuse one method whose declared required distribution is absent.
+
+    This deterministic method-local condition is recorded as a dispatch failure
+    but never reaches a process-wide backend circuit breaker.
+    """
+
+    code = "method_required_dependency_unavailable"
+
+    def __init__(self, method_fqn: str, missing_dependencies: tuple[str, ...]) -> None:
+        self.method_fqn = method_fqn
+        self.missing_dependencies = missing_dependencies
+        super().__init__(f"{self.code}:{method_fqn}:{','.join(missing_dependencies)}")
+
+    @property
+    def details(self) -> dict[str, object]:
+        return {
+            "code": self.code,
+            "method_fqn": self.method_fqn,
+            "missing_dependencies": list(self.missing_dependencies),
+            "failure_scope": "method",
+        }
+
+
+def _missing_required_method_dependencies(method_class: type) -> tuple[str, ...]:
+    """Resolve required distributions locally without importing method code."""
+    aliases = {"sklearn": "scikit-learn"}
+    metadata = getattr(method_class, "metadata", None)
+    required = getattr(metadata, "required_deps", None)
+    if not required:
+        required = getattr(method_class, "required_deps", None)
+    if not required:
+        required = getattr(method_class, "runtime_stack", ())
+    if isinstance(required, str):
+        required = (required,)
+    missing: list[str] = []
+    for dependency in required:
+        if not isinstance(dependency, str) or not dependency.strip():
+            continue
+        normalized = dependency.strip()
+        distribution = aliases.get(normalized, normalized)
+        if safe_version(distribution) is None:
+            missing.append(normalized)
+    return tuple(dict.fromkeys(missing))
+
+
 @dataclass(frozen=True)
 class DispatchDecision:
     """Resolved backend choice for one dispatch attempt."""
@@ -978,6 +1026,9 @@ class MethodDispatcher:
             last_exc: Exception | None = None
             attempts: list[tuple[ComputeBackend, str]] = []
             try:
+                missing_dependencies = _missing_required_method_dependencies(method_class)
+                if missing_dependencies:
+                    raise MethodDependencyUnavailableError(signature.fqn, missing_dependencies)
                 result = self._dispatch_with_candidates(
                     method_class=method_class,
                     signature=signature,

@@ -280,3 +280,91 @@ def test_circuit_breaker_thread_safe_under_concurrent_failures() -> None:
     assert breaker.state in {CircuitState.CLOSED, CircuitState.OPEN, CircuitState.HALF_OPEN}
     total = breaker.stats.total_calls + breaker.stats.total_rejected
     assert total == call_count
+
+
+def test_missing_required_method_dependency_does_not_open_backend_breaker() -> None:
+    from dataclasses import replace
+
+    from polisyos.foundry.methods.backends.dispatch import (
+        MethodDependencyUnavailableError,
+        MethodDispatcher,
+    )
+    from polisyos.foundry.methods.base import (
+        ComplexityClass,
+        ComputeBackend,
+        FidelityLevel,
+        MethodSignature,
+        SlotSpec,
+        SlotType,
+    )
+    from polisyos.foundry.methods.types.units import Units
+
+    CircuitBreakerRegistry.reset_instance()
+    MethodDispatcher.reset_instance()
+    dispatcher = MethodDispatcher(enable_runtime_selection=False)
+    breaker = get_circuit_breaker_registry().get(ComputeBackend.NUMPY.value)
+    calls: list[str] = []
+
+    base_signature = MethodSignature(
+        name="method",
+        namespace="test.dependency_scope",
+        version="1.0.0",
+        input_slots=frozenset(),
+        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, Units.UNITLESS)}),
+        parameters=(),
+        fidelity=FidelityLevel.LOW,
+        complexity=ComplexityClass.O_1,
+        backend=ComputeBackend.NUMPY,
+        supports_jit=False,
+        supports_vmap=False,
+        supports_grad=False,
+    )
+
+    class MissingDependencyMethod:
+        signature = base_signature
+        required_deps = ("policyos-test-missing-distribution-16-10",)
+
+        @staticmethod
+        def pure_step(state: Any, params: Any) -> dict[str, float]:
+            calls.append("missing")
+            return {"result": 1.0}
+
+    class HealthyMethod:
+        signature = replace(base_signature, name="healthy_method")
+        required_deps = ("numpy",)
+
+        @staticmethod
+        def pure_step(state: Any, params: Any) -> dict[str, float]:
+            calls.append("healthy")
+            return {"result": 2.0}
+
+    with pytest.raises(MethodDependencyUnavailableError) as refused:
+        dispatcher.dispatch(
+            method_class=MissingDependencyMethod,
+            signature=MissingDependencyMethod.signature,
+            state={},
+            params={},
+            seed=5,
+        )
+
+    assert refused.value.code == "method_required_dependency_unavailable"
+    assert refused.value.method_fqn == MissingDependencyMethod.signature.fqn
+    assert refused.value.missing_dependencies == ("policyos-test-missing-distribution-16-10",)
+    assert refused.value.details["failure_scope"] == "method"
+    assert calls == []
+    assert breaker.stats.total_calls == 0
+    assert breaker.stats.total_failures == 0
+
+    result = dispatcher.dispatch(
+        method_class=HealthyMethod,
+        signature=HealthyMethod.signature,
+        state={},
+        params={},
+        seed=5,
+    )
+
+    assert result.output == {"result": 2.0}
+    assert calls == ["healthy"]
+    assert breaker.state == CircuitState.CLOSED
+    assert breaker.stats.total_calls == 1
+    assert breaker.stats.total_failures == 0

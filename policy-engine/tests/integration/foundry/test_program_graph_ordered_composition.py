@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -597,3 +598,638 @@ def test_neither_a_compile_marker_nor_flat_graph_can_replace_ordered_prerequisit
         )
     finally:
         case.close()
+
+
+@pytest.mark.integration
+def test_persisted_method_dag_runs_parallel_join_and_retains_local_failure(
+    tmp_path: Path,
+) -> None:
+    """Exercise the saved method DAG through both runtime schedules and its consumer."""
+    import hashlib
+    import tracemalloc
+    from collections import Counter
+    from dataclasses import replace
+    from io import BytesIO
+    from time import perf_counter, process_time, sleep
+
+    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.foundry import (
+        FoundryExecConfig,
+        MethodExecutionBundle,
+        MethodOutputPayload,
+        MethodOutputPayloadV11,
+    )
+    from polisyos.core.contracts.method_input import (
+        MethodOutputInputPortSource,
+        RegistrySlotInputPortSource,
+    )
+    from polisyos.foundry.data_plane.bindings import load_input_bindings
+    from polisyos.foundry.methods.base import SideEffectProfile
+    from polisyos.foundry.methods.catalog.policy.accounting import PeriodFlowToStock
+    from polisyos.foundry.methods.registry import MethodRegistry
+    from tests._helpers.registered_derived_method_input import (
+        materialize_registered_method_input_case,
+    )
+    from tests._helpers.selected_method_output_input import (
+        SelectedMethodOutputConsumer,
+        SelectedMethodOutputProducer,
+        persist_and_compile_selected_method_output_plan,
+        prepare_selected_method_output_input_case,
+    )
+
+    calls: list[tuple[str, dict[str, float]]] = []
+    base_signature = SelectedMethodOutputProducer.signature
+    base_metadata = SelectedMethodOutputProducer.metadata
+    base_input = base_signature.get_input_slot("period_flow")
+    base_output = base_signature.get_output_slot("result")
+    assert base_input is not None and base_output is not None
+
+    def make_method(
+        name: str,
+        input_slots: tuple[Any, ...],
+        output_name: str,
+        calculate: Any,
+        *,
+        delay_seconds: float = 0.0,
+        required_deps: tuple[str, ...] = (),
+    ) -> type[Any]:
+        output_slot = replace(base_output, name=output_name, description=f"Output of {name}.")
+        signature = replace(
+            base_signature,
+            name=name,
+            input_slots=frozenset(input_slots),
+            output_slots=frozenset({output_slot}),
+        )
+        metadata = replace(
+            base_metadata,
+            description=f"Offline registered method fixture {name}.",
+            equations={output_name: f"fixture:{name}"},
+            assumptions={"empirical_status": "not_established"},
+            output_interpretation="Controlled scalar arithmetic for runtime integration only.",
+            required_deps=required_deps,
+            side_effect_profile=SideEffectProfile.NONE,
+        )
+
+        def pure_step(state: Any, params: dict[str, Any]) -> dict[str, np.float64]:
+            assert set(params) <= {"__rng__", "__seed__"}
+            expected_inputs = {slot.name for slot in input_slots}
+            if isinstance(state, Mapping):
+                assert set(state) == expected_inputs
+                values = {
+                    slot_id: float(np.asarray(value).item()) for slot_id, value in state.items()
+                }
+            else:
+                assert len(expected_inputs) == 1
+                (input_name,) = tuple(expected_inputs)
+                values = {input_name: float(np.asarray(state).item())}
+            calls.append((name, values))
+            if delay_seconds:
+                sleep(delay_seconds)
+            return {output_name: np.float64(calculate(values))}
+
+        return type(
+            f"RuntimeGraphMethod_{name}",
+            (SelectedMethodOutputProducer,),
+            {
+                "signature": signature,
+                "metadata": metadata,
+                "side_effect_profile": SideEffectProfile.NONE,
+                "runtime_stack": ("numpy",),
+                "required_deps": required_deps,
+                "pure_step": staticmethod(pure_step),
+            },
+        )
+
+    left = make_method(
+        "runtime_graph_left",
+        (base_input,),
+        "left_value",
+        lambda values: values["period_flow"] + 1.0,
+        delay_seconds=0.025,
+    )
+    right = make_method(
+        "runtime_graph_right",
+        (),
+        "right_value",
+        lambda _values: 7.0,
+        delay_seconds=0.025,
+    )
+    left_output = left.signature.get_output_slot("left_value")
+    right_output = right.signature.get_output_slot("right_value")
+    assert left_output is not None and right_output is not None
+    join = make_method(
+        "runtime_graph_join",
+        (replace(left_output, name="left_input"), replace(right_output, name="right_input")),
+        "joined_value",
+        lambda values: values["left_input"] + values["right_input"],
+    )
+    join_reusing_left_output = make_method(
+        "runtime_graph_join_reusing_left_output",
+        (
+            replace(left_output, name="left_input"),
+            replace(left_output, name="left_copy_input"),
+            replace(right_output, name="right_input"),
+        ),
+        "joined_value",
+        lambda values: (values["left_input"] + values["left_copy_input"] + values["right_input"]),
+    )
+    join_output = join.signature.get_output_slot("joined_value")
+    assert join_output is not None
+    tail = make_method(
+        "runtime_graph_tail",
+        (replace(join_output, name="joined_input"),),
+        "tail_value",
+        lambda values: values["joined_input"] * 3.0,
+    )
+    registry = MethodRegistry.get_instance()
+    case = None
+    fanout_case = None
+
+    def plan_for(
+        right_method: type[Any],
+        plan_id: str,
+        *,
+        join_method: type[Any] = join,
+        reuse_left_output: bool = False,
+    ) -> ExecutionPlan:
+        methods = {
+            "right": right_method,
+            "left": left,
+            "join": join_method,
+            "tail": tail,
+        }
+        join_ports = {
+            "left_input": MethodOutputInputPortSource(
+                source_kind="method_output",
+                producer_node_id="left",
+                output_slot_id="left_value",
+            ),
+            "right_input": MethodOutputInputPortSource(
+                source_kind="method_output",
+                producer_node_id="right",
+                output_slot_id="right_value",
+            ),
+        }
+        if reuse_left_output:
+            join_ports["left_copy_input"] = MethodOutputInputPortSource(
+                source_kind="method_output",
+                producer_node_id="left",
+                output_slot_id="left_value",
+            )
+        ports = {
+            "right": {},
+            "left": {
+                "period_flow": RegistrySlotInputPortSource(
+                    source_kind="registry_slot", slot_id="period_flow"
+                )
+            },
+            "join": join_ports,
+            "tail": {
+                "joined_input": MethodOutputInputPortSource(
+                    source_kind="method_output",
+                    producer_node_id="join",
+                    output_slot_id="joined_value",
+                )
+            },
+        }
+        nodes = []
+        for node_id in ("right", "left", "join", "tail"):
+            method_class = methods[node_id]
+            signature = method_class.signature
+            nodes.append(
+                MethodDagNode(
+                    node_id=node_id,
+                    method_fqn=signature.fqn,
+                    method_version=signature.version,
+                    backend=signature.execution_backend.value,
+                    params={},
+                    reads_slots=sorted(signature.input_slot_names),
+                    writes_slots=sorted(signature.output_slot_names),
+                    state_writes=[],
+                    input_ports=ports[node_id],
+                )
+            )
+        return ExecutionPlan(
+            schema_version="1.2",
+            plan_id=plan_id,
+            method_dag=nodes,
+        )
+
+    try:
+        case, metadata = prepare_selected_method_output_input_case(tmp_path / "method-dag")
+        for method_class in (left, right, join, join_reusing_left_output, tail):
+            registry.register(method_class, override=True)
+        compiled = persist_and_compile_selected_method_output_plan(
+            case,
+            plan_for(right, "runtime-parallel-method-dag"),
+        )
+        assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+        (graph_ref,) = [item.ref for item in compiled.derived_refs if item.role == "program_graph"]
+        case = replace(
+            case,
+            exec_plan_ref=compiled.exec_plan_ref,
+            program_graph_ref=graph_ref,
+            compile_report_ref=compiled.compile_report_ref,
+        )
+        materialized = materialize_registered_method_input_case(
+            case,
+            metadata,
+            ratio_value=Decimal("-0.03"),
+            denominator_value=Decimal("200000000000"),
+        )
+        bindings = load_input_bindings(case.store, materialized.input_bindings_ref)
+        (selected_input,) = bindings.selected_method_inputs
+        input_array = np.load(
+            BytesIO(case.store.get_bytes(selected_input.npy_value_ref)), allow_pickle=False
+        )
+        source_value = float(input_array.item())
+        expected = {
+            "left": source_value + 1.0,
+            "right": 7.0,
+            "join": source_value + 8.0,
+            "tail_input": source_value + 8.0,
+        }
+
+        def request_for(
+            plan_ref: Any,
+            mode: str,
+            input_bindings_ref: Any | None = None,
+            registry_bundle_ref: Any | None = None,
+        ) -> ExecuteRequest:
+            return ExecuteRequest(
+                exec_plan_ref=plan_ref,
+                registry_bundle_ref=(
+                    case.registry_bundle_ref if registry_bundle_ref is None else registry_bundle_ref
+                ),
+                input_bindings_ref=(
+                    materialized.input_bindings_ref
+                    if input_bindings_ref is None
+                    else input_bindings_ref
+                ),
+                exec_config=FoundryExecConfig(
+                    schema_version="1.1" if mode == "async" else "1.0",
+                    seed=31,
+                    method_execution_mode=mode,
+                ),
+                return_selected_profile=True,
+            )
+
+        def timed_execution(mode: str) -> tuple[Any, float, float, int]:
+            calls.clear()
+            tracemalloc.start()
+            tracemalloc.reset_peak()
+            cpu_start = process_time()
+            wall_start = perf_counter()
+            result = execute_foundry(case.store, request_for(compiled.exec_plan_ref, mode))
+            wall_ms = (perf_counter() - wall_start) * 1000.0
+            cpu_ms = (process_time() - cpu_start) * 1000.0
+            _, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            return result, wall_ms, cpu_ms, peak_bytes
+
+        sequential, sequential_wall_ms, sequential_cpu_ms, sequential_peak_bytes = timed_execution(
+            "sequential"
+        )
+        parallel, parallel_wall_ms, parallel_cpu_ms, parallel_peak_bytes = timed_execution("async")
+        assert sequential.ok and sequential.method_execution_bundle_ref is not None, (
+            sequential.notes
+        )
+        assert parallel.ok and parallel.method_execution_bundle_ref is not None, parallel.notes
+        sequential_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, case.store, sequential.method_execution_bundle_ref
+        )
+        parallel_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, case.store, parallel.method_execution_bundle_ref
+        )
+        assert all(item.status == "succeeded" for item in sequential_bundle.occurrences)
+        assert all(item.status == "succeeded" for item in parallel_bundle.occurrences)
+        assert len(sequential_bundle.runtime_schedules) == 1, (
+            "sequential runtime schedule missing: "
+            f"schedules={sequential_bundle.runtime_schedules!r}; "
+            f"occurrences={[(item.invocation_id, item.node_id, item.node_kind, item.status) for item in sequential_bundle.occurrences]!r}; "
+            f"limitations={sequential_bundle.limitations!r}"
+        )
+        assert len(parallel_bundle.runtime_schedules) == 1, (
+            "async runtime schedule missing: "
+            f"schedules={parallel_bundle.runtime_schedules!r}; "
+            f"occurrences={[(item.invocation_id, item.node_id, item.node_kind, item.status) for item in parallel_bundle.occurrences]!r}; "
+            f"limitations={parallel_bundle.limitations!r}"
+        )
+        (sequential_schedule,) = sequential_bundle.runtime_schedules
+        (parallel_schedule,) = parallel_bundle.runtime_schedules
+        assert sequential_schedule.mode == "sequential"
+        assert parallel_schedule.mode == "async", (
+            f"parallel mode fell back: schedule={parallel_schedule!r}; "
+            f"limitations={parallel_bundle.limitations!r}"
+        )
+        assert sequential_schedule.completion == parallel_schedule.completion == "completed"
+
+        def scheduled_node_waves(bundle: MethodExecutionBundle, schedule: Any) -> list[list[str]]:
+            node_by_occurrence = {item.occurrence_id: item.node_id for item in bundle.occurrences}
+            return [[node_by_occurrence[item] for item in wave] for wave in schedule.waves]
+
+        sequential_waves = scheduled_node_waves(sequential_bundle, sequential_schedule)
+        parallel_waves = scheduled_node_waves(parallel_bundle, parallel_schedule)
+        assert [len(wave) for wave in sequential_waves] == [1, 1, 1, 1]
+        assert len(parallel_waves) == 3 and {"left", "right"} == set(parallel_waves[0])
+        assert parallel_waves[1:] == [["join"], ["tail"]]
+        assert {name for name, _ in calls} == {
+            "runtime_graph_left",
+            "runtime_graph_right",
+            "runtime_graph_join",
+            "runtime_graph_tail",
+        }
+        assert dict(calls)["runtime_graph_tail"]["joined_input"] == expected["tail_input"]
+
+        def captured_values(bundle: MethodExecutionBundle) -> dict[str, float]:
+            values: dict[str, float] = {}
+            for occurrence in bundle.occurrences:
+                for slot in occurrence.output_slots:
+                    if slot.status != "captured" or slot.output_ref is None:
+                        continue
+                    manifest = case.store.get_manifest(slot.output_ref)
+                    if manifest.artifact_schema.version == "1.1":
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayloadV11, case.store, slot.output_ref
+                        )
+                        value = float(
+                            np.frombuffer(
+                                bytes.fromhex(payload.raw_bytes_hex),
+                                dtype=np.dtype(payload.value_identity.dtype),
+                            )[0]
+                        )
+                    else:
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayload, case.store, slot.output_ref
+                        )
+                        value = float(payload.value)
+                    values[occurrence.node_id] = value
+            return values
+
+        def captured_value_digests(
+            bundle: MethodExecutionBundle,
+            artifact_store: Any | None = None,
+        ) -> dict[str, str]:
+            output_store = case.store if artifact_store is None else artifact_store
+            digests: dict[str, str] = {}
+            for occurrence in bundle.occurrences:
+                for slot in occurrence.output_slots:
+                    if slot.status != "captured" or slot.output_ref is None:
+                        continue
+                    manifest = output_store.get_manifest(slot.output_ref)
+                    if manifest.artifact_schema.version == "1.1":
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayloadV11, output_store, slot.output_ref
+                        )
+                        digest = payload.raw_bytes_sha256
+                    else:
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayload, output_store, slot.output_ref
+                        )
+                        digest = hashlib.sha256(
+                            np.asarray(payload.value, dtype=np.float64).tobytes()
+                        ).hexdigest()
+                    digests[occurrence.node_id] = digest
+            return digests
+
+        sequential_values = captured_values(sequential_bundle)
+        parallel_values = captured_values(parallel_bundle)
+        assert sequential_values == parallel_values
+        assert sequential_values["left"] == expected["left"]
+        assert sequential_values["right"] == expected["right"]
+        assert sequential_values["join"] == expected["join"]
+        sequential_method_seeds = {
+            item.node_id: item.dispatch.method_seed
+            for item in sequential_bundle.occurrences
+            if item.dispatch is not None
+        }
+        parallel_method_seeds = {
+            item.node_id: item.dispatch.method_seed
+            for item in parallel_bundle.occurrences
+            if item.dispatch is not None
+        }
+        assert sequential_method_seeds == parallel_method_seeds
+        assert {
+            row.consumer_node_id for row in parallel_bundle.method_output_consumptions or ()
+        } == {
+            "join",
+            "tail",
+        }
+        parallel_dispatch_by_node = {
+            row.node_id: row.dispatch.dispatch_elapsed_ms
+            for row in parallel_bundle.occurrences
+            if row.dispatch is not None
+        }
+        sequential_dispatch_by_node = {
+            row.node_id: row.dispatch.dispatch_elapsed_ms
+            for row in sequential_bundle.occurrences
+            if row.dispatch is not None
+        }
+        parallel_critical_dispatch_ms = sum(
+            max(parallel_dispatch_by_node[node_id] or 0.0 for node_id in wave)
+            for wave in parallel_waves
+        )
+        sequential_critical_dispatch_ms = sum(
+            max(sequential_dispatch_by_node[node_id] or 0.0 for node_id in wave)
+            for wave in sequential_waves
+        )
+        input_bytes = len(case.store.get_bytes(selected_input.npy_value_ref))
+        captured_output_bytes = sum(
+            len(case.store.get_bytes(slot.output_ref))
+            for occurrence in parallel_bundle.occurrences
+            for slot in occurrence.output_slots
+            if slot.status == "captured" and slot.output_ref is not None
+        )
+        print(
+            json.dumps(
+                {
+                    "profile": "one controlled offline comparison; no p95 claim",
+                    "nodes": len(parallel_bundle.occurrences),
+                    "edges": len(
+                        validate_core_model_json_artifact(ProgramGraph, case.store, graph_ref).edges
+                    ),
+                    "input_bytes": input_bytes,
+                    "captured_output_bytes": captured_output_bytes,
+                    "sequential_wave_widths": [len(wave) for wave in sequential_waves],
+                    "async_wave_widths": [len(wave) for wave in parallel_waves],
+                    "sequential_dispatch_critical_ms": sequential_critical_dispatch_ms,
+                    "async_dispatch_critical_ms": parallel_critical_dispatch_ms,
+                    "sequential_end_to_end_wall_ms": sequential_wall_ms,
+                    "async_end_to_end_wall_ms": parallel_wall_ms,
+                    "sequential_process_cpu_ms": sequential_cpu_ms,
+                    "async_process_cpu_ms": parallel_cpu_ms,
+                    "sequential_python_peak_bytes": sequential_peak_bytes,
+                    "async_python_peak_bytes": parallel_peak_bytes,
+                },
+                sort_keys=True,
+            )
+        )
+
+        original_right_dependencies = right.required_deps
+        right.required_deps = ("policyos-test-missing-runtime-dependency-16-10",)
+        try:
+            calls.clear()
+            partial = execute_foundry(
+                case.store,
+                request_for(compiled.exec_plan_ref, "async"),
+            )
+        finally:
+            right.required_deps = original_right_dependencies
+        assert not partial.ok and partial.method_execution_bundle_ref is not None
+        partial_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, case.store, partial.method_execution_bundle_ref
+        )
+        statuses = {
+            item.node_id: item.status
+            for item in partial_bundle.occurrences
+            if item.node_kind == "method"
+        }
+        assert statuses == {
+            "right": "failed",
+            "left": "succeeded",
+            "join": "skipped",
+            "tail": "skipped",
+        }
+        assert {
+            item.node_id: item.status
+            for item in partial_bundle.occurrences
+            if item.node_kind == "op"
+        } == {"op.merge_state": "succeeded", "op.check_constraints": "succeeded"}
+        (partial_schedule,) = partial_bundle.runtime_schedules
+        assert partial_schedule.mode == "async" and partial_schedule.completion == "partial"
+        partial_waves = scheduled_node_waves(partial_bundle, partial_schedule)
+        assert len(partial_waves) == 1 and set(partial_waves[0]) == {"right", "left"}
+        assert calls == [("runtime_graph_left", {"period_flow": source_value})]
+        assert any(
+            occurrence.dispatch is not None
+            and occurrence.dispatch.failure_type.endswith(".MethodDependencyUnavailableError")
+            for occurrence in partial_bundle.occurrences
+            if occurrence.node_id == "right"
+        )
+
+        fanout_case, fanout_metadata = prepare_selected_method_output_input_case(
+            tmp_path / "method-dag-fanout"
+        )
+        fanout_compiled = persist_and_compile_selected_method_output_plan(
+            fanout_case,
+            plan_for(
+                right,
+                "runtime-method-dag-output-fanout",
+                join_method=join_reusing_left_output,
+                reuse_left_output=True,
+            ),
+        )
+        assert fanout_compiled.ok and fanout_compiled.exec_plan_ref is not None, (
+            fanout_compiled.notes
+        )
+        (fanout_graph_ref,) = [
+            item.ref for item in fanout_compiled.derived_refs if item.role == "program_graph"
+        ]
+        fanout_case = replace(
+            fanout_case,
+            exec_plan_ref=fanout_compiled.exec_plan_ref,
+            program_graph_ref=fanout_graph_ref,
+            compile_report_ref=fanout_compiled.compile_report_ref,
+        )
+        fanout_materialized = materialize_registered_method_input_case(
+            fanout_case,
+            fanout_metadata,
+            ratio_value=Decimal("-0.03"),
+            denominator_value=Decimal("200000000000"),
+        )
+        calls.clear()
+        fanout_sequential = execute_foundry(
+            fanout_case.store,
+            request_for(
+                fanout_compiled.exec_plan_ref,
+                "sequential",
+                fanout_materialized.input_bindings_ref,
+                fanout_case.registry_bundle_ref,
+            ),
+        )
+        fanout_sequential_calls = list(calls)
+        calls.clear()
+        fanout_async_request = execute_foundry(
+            fanout_case.store,
+            request_for(
+                fanout_compiled.exec_plan_ref,
+                "async",
+                fanout_materialized.input_bindings_ref,
+                fanout_case.registry_bundle_ref,
+            ),
+        )
+        fanout_async_request_calls = list(calls)
+        assert fanout_sequential.ok and fanout_sequential.method_execution_bundle_ref is not None, (
+            fanout_sequential.notes
+        )
+        assert (
+            fanout_async_request.ok and fanout_async_request.method_execution_bundle_ref is not None
+        ), fanout_async_request.notes
+        fanout_sequential_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle,
+            fanout_case.store,
+            fanout_sequential.method_execution_bundle_ref,
+        )
+        fanout_fallback_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle,
+            fanout_case.store,
+            fanout_async_request.method_execution_bundle_ref,
+        )
+        (fanout_sequential_schedule,) = fanout_sequential_bundle.runtime_schedules
+        (fanout_fallback_schedule,) = fanout_fallback_bundle.runtime_schedules
+        assert fanout_sequential_schedule.mode == "sequential"
+        assert fanout_fallback_schedule.mode == "sequential"
+        assert "method_dag_async_not_admitted" in fanout_fallback_bundle.limitations
+        expected_once = Counter(
+            {
+                "runtime_graph_left": 1,
+                "runtime_graph_right": 1,
+                "runtime_graph_join_reusing_left_output": 1,
+                "runtime_graph_tail": 1,
+            }
+        )
+        assert Counter(name for name, _ in fanout_sequential_calls) == expected_once
+        assert Counter(name for name, _ in fanout_async_request_calls) == expected_once
+        assert captured_value_digests(
+            fanout_sequential_bundle, fanout_case.store
+        ) == captured_value_digests(fanout_fallback_bundle, fanout_case.store)
+        fanout_join_call = next(
+            values
+            for name, values in fanout_async_request_calls
+            if name == "runtime_graph_join_reusing_left_output"
+        )
+        assert fanout_join_call["left_input"] == fanout_join_call["left_copy_input"]
+        fanout_digests = captured_value_digests(fanout_fallback_bundle, fanout_case.store)
+        join_consumptions = tuple(
+            row
+            for row in fanout_fallback_bundle.method_output_consumptions or ()
+            if row.consumer_node_id == "join"
+        )
+        assert {
+            (
+                row.consumer_input_slot_id,
+                row.producer_output_slot_id,
+                row.producer_raw_bytes_sha256,
+                row.consumer_argument_raw_bytes_sha256,
+            )
+            for row in join_consumptions
+        } == {
+            ("left_input", "left_value", fanout_digests["left"], fanout_digests["left"]),
+            (
+                "left_copy_input",
+                "left_value",
+                fanout_digests["left"],
+                fanout_digests["left"],
+            ),
+            ("right_input", "right_value", fanout_digests["right"], fanout_digests["right"]),
+        }
+    finally:
+        for method_class in (left, right, join, join_reusing_left_output, tail):
+            registry.unregister(method_class.signature.fqn)
+        if fanout_case is not None:
+            fanout_case.close()
+        if case is not None:
+            case.close()
+        registry.unregister(SelectedMethodOutputProducer.signature.fqn)
+        registry.unregister(SelectedMethodOutputConsumer.signature.fqn)
+        registry.register(PeriodFlowToStock, override=True)

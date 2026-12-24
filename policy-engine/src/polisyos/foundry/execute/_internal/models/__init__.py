@@ -32,6 +32,7 @@ from polisyos.core.contracts.foundry import (
     ExecPlanRef,
     MethodExecutionBundleRef,
     MethodExecutionOccurrence,
+    MethodExecutionRuntimeSchedule,
     MethodMetricBinding,
     MethodMetricBindingSetRef,
     MethodOutputConsumptionRecord,
@@ -147,6 +148,7 @@ class MethodExecutionCapture:
     method_metric_bindings: tuple[MethodMetricBinding, ...] | None = None
     occurrences: list[MethodExecutionOccurrence] = field(default_factory=list)
     method_output_consumptions: list[MethodOutputConsumptionRecord] = field(default_factory=list)
+    runtime_schedules: list[MethodExecutionRuntimeSchedule] = field(default_factory=list)
     environment_manifest_ref: EnvironmentManifestRef | None = None
     limitations: list[str] = field(default_factory=list)
     invocation_count: int = 0

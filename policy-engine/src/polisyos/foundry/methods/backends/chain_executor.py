@@ -9,6 +9,7 @@ import time as _time
 from collections import OrderedDict
 from collections.abc import Buffer, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol, SupportsFloat, SupportsIndex
 from uuid import UUID
 
@@ -186,6 +187,15 @@ class LevelAwareExecutor:
 
 
 @dataclass(frozen=True, slots=True)
+class MethodDispatchTiming:
+    """Observed wall interval for one actual dispatcher call."""
+
+    started_at: datetime
+    completed_at: datetime
+    elapsed_ms: float
+
+
+@dataclass(frozen=True, slots=True)
 class ChainExecutionResult:
     """Collect execution output and composition diagnostics consumed with it.
 
@@ -199,6 +209,7 @@ class ChainExecutionResult:
     reproducibility_contract: Mapping[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
     validation_context: ValidationContext | None = None
+    node_dispatch_timings: Mapping[UUID, MethodDispatchTiming] = field(default_factory=dict)
 
     @property
     def total_wall_time_ms(self) -> float:
@@ -682,6 +693,8 @@ def execute_heterogeneous_chain(
     state: Any,
     params_per_node: Mapping[UUID, Mapping[str, Any]] | None = None,
     seed: int = 0,
+    node_seeds: Mapping[UUID, int] | None = None,
+    initial_state_by_node: Mapping[UUID, Any] | None = None,
     registry: MethodRegistry | None = None,
     dispatcher: MethodDispatcher | None = None,
     fx_rate_provider: FxRateProvider | None = None,
@@ -690,9 +703,10 @@ def execute_heterogeneous_chain(
 ) -> ChainExecutionResult:
     """Execute heterogeneous chain."""
     _validate_compiled_execution_plan(chain, registry=registry)
-
     if executor_mode == "auto":
         executor_mode = LevelAwareExecutor().choose_mode(chain)
+    if initial_state_by_node is not None and executor_mode != "async":
+        raise ValueError("node_initial_states_require_async_executor")
 
     if executor_mode == "sequential":
         return _execute_sequential_chain(
@@ -710,11 +724,15 @@ def execute_heterogeneous_chain(
             state=state,
             params_per_node=params_per_node,
             seed=seed,
+            node_seeds=node_seeds,
+            initial_state_by_node=initial_state_by_node,
             registry=registry,
             dispatcher=dispatcher,
             fx_rate_provider=fx_rate_provider,
             async_node_timeout_sec=async_node_timeout_sec,
         )
+    if node_seeds is not None:
+        raise ValueError("node_seed_overrides_require_async_executor")
     if executor_mode == "ray":
         return _execute_ray_chain(
             chain,
@@ -1011,6 +1029,8 @@ def _execute_async_chain(
     state: Any,
     params_per_node: Mapping[UUID, Mapping[str, Any]] | None = None,
     seed: int = 0,
+    node_seeds: Mapping[UUID, int] | None = None,
+    initial_state_by_node: Mapping[UUID, Any] | None = None,
     registry: MethodRegistry | None = None,
     dispatcher: MethodDispatcher | None = None,
     fx_rate_provider: FxRateProvider | None = None,
@@ -1033,6 +1053,8 @@ def _execute_async_chain(
                 fx_rate_provider=fx_rate_provider,
                 timeout_per_node=async_node_timeout_sec,
                 seed=seed,
+                node_seeds=node_seeds,
+                initial_state_by_node=initial_state_by_node,
             )
         )
     raise RuntimeError(
@@ -1047,6 +1069,8 @@ async def execute_heterogeneous_chain_async(
     state: Any,
     params_per_node: Mapping[UUID, Mapping[str, Any]] | None = None,
     seed: int = 0,
+    node_seeds: Mapping[UUID, int] | None = None,
+    initial_state_by_node: Mapping[UUID, Any] | None = None,
     registry: MethodRegistry | None = None,
     dispatcher: MethodDispatcher | None = None,
     fx_rate_provider: FxRateProvider | None = None,
@@ -1065,6 +1089,8 @@ async def execute_heterogeneous_chain_async(
         fx_rate_provider=fx_rate_provider,
         timeout_per_node=async_node_timeout_sec,
         seed=seed,
+        node_seeds=node_seeds,
+        initial_state_by_node=initial_state_by_node,
     )
 
 

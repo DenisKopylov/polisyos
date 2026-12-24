@@ -2857,6 +2857,7 @@ def _execute(
             semantic_horizon_step=semantic_horizon_step,
             return_selected_profile=request.return_selected_profile,
             method_execution_capture=method_execution_capture,
+            method_execution_mode=request.exec_config.method_execution_mode,
             finalize_method_execution_capture=True,
             observer=program_graph_observer,
             model_state_context=model_state_context,
@@ -3513,6 +3514,7 @@ def _execute_with_feedback(
             registry_bundle_ref=request.registry_bundle_ref,
             input_bindings_ref=request.input_bindings_ref,
             method_execution_capture=method_execution_capture,
+            method_execution_mode=request.exec_config.method_execution_mode,
             finalize_method_execution_capture=True,
             method_input_state_source_ref=resolved_state.state_snapshot_ref,
         )
@@ -4012,6 +4014,7 @@ def _run_feedback_iteration(
         registry_bundle_ref=request.registry_bundle_ref,
         input_bindings_ref=request.input_bindings_ref,
         method_execution_capture=method_execution_capture,
+        method_execution_mode=request.exec_config.method_execution_mode,
         method_input_state_source_ref=method_input_state_source_ref,
         finalize_method_execution_capture=False,
     )

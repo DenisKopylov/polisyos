@@ -338,8 +338,32 @@ def test_selected_semantic_horizon_applies_late_steps_to_exact_previous_state(
             refs.append(run(index, 11, refs[-1]))
         fresh = FileSystemCAS(case.store_root)
         try:
+            from polisyos.foundry.execute.api import (
+                ExecutionSourceAdmissionRefusal,
+                admit_execution_source_bounded,
+            )
+            from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+                _BoundedExecutionSourceReader,
+                _ProjectionReadBudget,
+            )
+
             with pytest.raises(ValueError, match="semantic_horizon_consumer_required"):
                 admit_execution_source(fresh, refs[0])
+            # The first and last steps both belong to this five-step schedule.
+            # Neither is a complete one-step counterfactual on its own.
+            for fragment in (refs[0], refs[-1]):
+                budget = _ProjectionReadBudget()
+                with pytest.raises(
+                    ExecutionSourceAdmissionRefusal,
+                    match="execution_source_semantic_horizon_consumer_required",
+                ):
+                    admit_execution_source_bounded(
+                        fresh,
+                        fragment,
+                        reader=_BoundedExecutionSourceReader(fresh, budget),
+                        allow_complete_single_step_horizon=True,
+                    )
+                assert 0 < budget.observed_bytes <= budget.max_bytes
             with pytest.raises(ValueError, match="semantic_horizon_result_schedule_mismatch"):
                 admit_semantic_horizon_step_chain(fresh, tuple(refs[:-1]))
             with pytest.raises(ValueError, match="semantic_horizon_result_schedule_mismatch"):

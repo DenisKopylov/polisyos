@@ -2187,13 +2187,14 @@ class _BoundedSemanticInputView:
 
     This supported profile limits every semantic/registry JSON artifact to
     4 MiB, depth 32, 100,000 lexical elements and a 512 KiB manifest; state NPZ
-    members are limited to 16 MiB. These local limits also compose with the
+    members, selected method values and definition evidence are limited to 16 MiB.
+    These local limits also compose with the
     shared aggregate budget and do not guarantee replay of larger artifacts.
     """
 
     def __init__(self, reader: _BoundedExecutionSourceReader) -> None:
         self._reader = reader
-        self._state_blobs: dict[tuple[str, str, str, str | None], ArtifactRef] = {}
+        self._selected_blobs: dict[tuple[str, str, str, str | None], ArtifactRef] = {}
 
     @property
     def observed_source_bytes(self) -> int:
@@ -2366,9 +2367,7 @@ class _BoundedSemanticInputView:
         if type(max_member_bytes) is not int or max_member_bytes < 1:
             raise ValueError("semantic_bounded_member_limit_invalid")
         if artifact_id.media_type != "application/json" and (
-            artifact_id.kind != "foundry.state_blob"
-            or artifact_id.media_type != "application/x-npz"
-            or artifact_ref_identity_key(artifact_id) not in self._state_blobs
+            artifact_ref_identity_key(artifact_id) not in self._selected_blobs
         ):
             raise ValueError("semantic_bounded_state_blob_parent_required")
         selected = self._manifest(artifact_id, max_manifest_bytes=max_manifest_bytes)
@@ -2441,18 +2440,64 @@ class _BoundedSemanticInputView:
 
             value = validate_core_model_bounded_read(StateSnapshot, bounded)
             child = self._reader._state_blob_from_parent(ref, bounded.manifest, value)
-            self._state_blobs[artifact_ref_identity_key(child)] = child
+            self._selected_blobs[artifact_ref_identity_key(child)] = child
+        elif ref.kind == "catalog.variable_semantic_definition":
+            from polisyos.core.contracts import VariableSemanticDefinition
+
+            definition = validate_core_model_bounded_read(VariableSemanticDefinition, bounded)
+            for evidence in definition.definition_evidence_refs:
+                if evidence.media_type == "text/plain":
+                    self._register_selected_blob(bounded.manifest, "definition_evidence", evidence)
+        elif ref.kind == "foundry.input_bindings":
+            from polisyos.core.contracts.foundry import FoundryInputBindings
+
+            bindings = validate_core_model_bounded_read(FoundryInputBindings, bounded)
+            for step in bindings.selected_method_input_steps or ():
+                child_ref = step.input.npy_value_ref
+                if (
+                    child_ref.kind == "foundry.selected_method_input_value"
+                    and child_ref.media_type == "application/x-npy"
+                ):
+                    role = f"method_input.{step.input.binding_id}.value"
+                    self._register_selected_blob(bounded.manifest, role, child_ref)
+                    # The subsequent direct-edge inventory has no kind or media
+                    # information. Keep this exact typed selection for that read.
+                    self._reader._method_values[
+                        (
+                            artifact_ref_identity_key(ref),
+                            str(child_ref.artifact_id),
+                            role,
+                            child_ref.manifest_profile_sha256,
+                        )
+                    ] = child_ref
         return bounded
 
+    def _register_selected_blob(
+        self, parent: ArtifactManifest, role: str, child: ArtifactRef
+    ) -> None:
+        """Allow only a typed child also selected by the parent's actual input edge."""
+        if (
+            child.manifest_profile_sha256 is None
+            or sum(
+                edge.role == role
+                and edge.artifact_id == child.artifact_id
+                and edge.manifest_profile_sha256 == child.manifest_profile_sha256
+                for edge in parent.inputs
+            )
+            != 1
+        ):
+            raise ValueError("semantic_bounded_child_profile_mismatch")
+        self._selected_blobs[artifact_ref_identity_key(child)] = child
+
     def _binary(self, ref: ArtifactRef) -> bytes:
-        child = self._state_blobs.get(artifact_ref_identity_key(ref))
+        child = self._selected_blobs.get(artifact_ref_identity_key(ref))
         if child is None:
             raise ValueError("semantic_bounded_state_blob_parent_required")
         selected = self._manifest(ref)
         manifest = selected.manifest
         if (
-            manifest.kind != "foundry.state_blob"
-            or manifest.media_type != "application/x-npz"
+            manifest.kind != child.kind
+            or manifest.media_type != child.media_type
             or manifest.artifact_schema is not None
             or manifest.canon is not None
         ):
@@ -2487,7 +2532,9 @@ class _BoundedSemanticInputView:
         ref = selected.effective_ref
         if ref.media_type == "application/json":
             return self._json(selected).raw_payload_bytes
-        if ref.kind == "foundry.state_blob" and ref.media_type == "application/x-npz":
+        if (
+            ref.kind == "foundry.state_blob" and ref.media_type == "application/x-npz"
+        ) or artifact_ref_identity_key(ref) in self._selected_blobs:
             return self._binary(ref)
         raise ValueError("semantic_bounded_artifact_profile_not_established")
 
@@ -2516,6 +2563,9 @@ class _BoundedExecutionSourceReader:
         self._store = store
         self._read_budget = read_budget
         self.last_source_identity: str | None = None
+        self._method_values: dict[
+            tuple[tuple[str, str, str, str | None], str, str, str | None], ArtifactRef
+        ] = {}
         self._pending_state_blob_bindings: dict[
             tuple[tuple[str, str, str, str | None], str, str, str | None], ArtifactRef
         ] = {}
@@ -2637,15 +2687,14 @@ class _BoundedExecutionSourceReader:
         edge: InputRef,
     ) -> tuple[ArtifactRef, ArtifactManifest, int]:
         """Resolve one profiled input edge without synthesizing kind or media."""
-        pending_state_blob_ref = self._pending_state_blob_bindings.pop(
-            (
-                artifact_ref_identity_key(parent_ref),
-                str(edge.artifact_id),
-                edge.role,
-                edge.manifest_profile_sha256,
-            ),
-            None,
+        key = (
+            artifact_ref_identity_key(parent_ref),
+            str(edge.artifact_id),
+            edge.role,
+            edge.manifest_profile_sha256,
         )
+        pending_state_blob_ref = self._pending_state_blob_bindings.pop(key, None)
+        method_value = self._method_values.get(key)
         self.last_source_identity = (
             f"edge:{parent_ref.artifact_id}:{parent_ref.manifest_profile_sha256}:"
             f"{edge.role}:{edge.artifact_id}:{edge.manifest_profile_sha256}"
@@ -2654,8 +2703,12 @@ class _BoundedExecutionSourceReader:
         if remaining < 1:
             self._raise_budget_refusal(observed_bytes=0)
         limit = min(self._read_budget.max_manifest_bytes, remaining)
+        if method_value is not None:
+            return self._read_bound_blob_manifest(
+                edge, method_value, max_manifest_bytes=limit, method_value=True
+            )
         if pending_state_blob_ref is not None:
-            return self._read_bound_state_blob_manifest(
+            return self._read_bound_blob_manifest(
                 edge,
                 pending_state_blob_ref,
                 max_manifest_bytes=limit,
@@ -2681,22 +2734,32 @@ class _BoundedExecutionSourceReader:
         self._account_read(observed)
         return bounded.effective_ref, bounded.manifest, observed
 
-    def _read_bound_state_blob_manifest(
+    def _read_bound_blob_manifest(
         self,
         edge: InputRef,
         selected_ref: ArtifactRef,
         *,
         max_manifest_bytes: int,
+        method_value: bool = False,
     ) -> tuple[ArtifactRef, ArtifactManifest, int]:
-        """Read only the exact binary child selected by a validated snapshot parent."""
+        """Read the exact binary child of a validated snapshot or method input."""
+        kind, media = (
+            ("foundry.selected_method_input_value", "application/x-npy")
+            if method_value
+            else ("foundry.state_blob", "application/x-npz")
+        )
         if (
-            edge.role != "state_blob"
-            or edge != input_ref_from_artifact_ref(selected_ref, role="state_blob")
-            or selected_ref.kind != "foundry.state_blob"
-            or selected_ref.media_type != "application/x-npz"
+            (not method_value and edge.role != "state_blob")
+            or edge != input_ref_from_artifact_ref(selected_ref, role=edge.role)
+            or selected_ref.kind != kind
+            or selected_ref.media_type != media
             or selected_ref.manifest_profile_sha256 is None
         ):
-            raise _InvalidProjectionError("state_blob_selected_parent_binding_invalid")
+            raise _InvalidProjectionError(
+                "method_value_selected_parent_binding_invalid"
+                if method_value
+                else "state_blob_selected_parent_binding_invalid"
+            )
         try:
             bounded = read_core_manifest_profile_bounded(
                 self._store,
@@ -2705,7 +2768,9 @@ class _BoundedExecutionSourceReader:
                 allow_profile_absent=True,
             )
         except CoreJsonReadBoundsRefusalError as exc:
-            self._raise_core_read_refusal(exc, read_kind="state_blob_manifest")
+            self._raise_core_read_refusal(
+                exc, read_kind="method_value_manifest" if method_value else "state_blob_manifest"
+            )
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
             observed = getattr(exc, "observed_source_bytes", None)
             if type(observed) is not int or observed < 0:
@@ -2723,13 +2788,17 @@ class _BoundedExecutionSourceReader:
         if (
             bounded.effective_ref != selected_ref
             or manifest.artifact_id != selected_ref.artifact_id
-            or manifest.kind != "foundry.state_blob"
-            or manifest.media_type != "application/x-npz"
+            or manifest.kind != kind
+            or manifest.media_type != media
             or manifest.artifact_schema is not None
             or manifest.canon is not None
             or artifact_manifest_profile_sha256(manifest) != selected_ref.manifest_profile_sha256
         ):
-            raise _InvalidProjectionError("state_blob_manifest_identity_mismatch")
+            raise _InvalidProjectionError(
+                "method_value_manifest_identity_mismatch"
+                if method_value
+                else "state_blob_manifest_identity_mismatch"
+            )
         return selected_ref, manifest, observed
 
     def _raise_core_read_refusal(
@@ -3325,6 +3394,7 @@ def _admit_execution_source_candidate(
             store,
             typed_simulation_ref,
             reader=reader,
+            allow_complete_single_step_horizon=True,
         )
     except ExecutionSourceBoundedReadRefusal as exc:
         core_cause = exc.__cause__
@@ -3355,7 +3425,10 @@ def _admit_execution_source_candidate(
         or admission.source_read_bytes != observed_source_bytes
     ):
         raise _InvalidProjectionError("foundry_execution_source_read_accounting_mismatch")
-    if admission.mode != "single_step_basis" or admission.basis is None:
+    if (
+        admission.mode not in {"single_step_basis", "semantic_horizon_step"}
+        or admission.basis is None
+    ):
         raise _UnestablishedProjectionError(
             "foundry_execution_source_has_no_single_step_candidate_basis"
         )
@@ -3473,7 +3546,7 @@ def _admit_method_metric_observations(
         and bundle_schema.version not in _METRIC_WITNESS_BUNDLE_VERSIONS
     ):
         raise _UnestablishedProjectionError(
-            "restricted_exante_call_witness_requires_method_execution_bundle_v1_2"
+            "restricted_exante_call_witness_requires_supported_bundle_profile"
         )
     bundle = _validate_bounded_method_metric_model(
         MethodExecutionBundle,
@@ -3656,8 +3729,8 @@ def _admit_method_metric_observations(
         ref=graph_ref,
         model=ProgramGraph,
         expected_kind="foundry.program_graph",
-        expected_schema_name="polisyos.core.ProgramGraph",
-        expected_schema_versions={"0.2.0"},
+        expected_schema_name=ProgramGraph.ARTIFACT_SCHEMA_NAME,
+        expected_schema_versions=set(ProgramGraph.ARTIFACT_SCHEMA_VERSIONS),
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
@@ -4101,6 +4174,67 @@ def _admit_method_metric_observations(
     return tuple(observations)
 
 
+def _comparison_method_input_scope(
+    store: _MethodMetricProjectionArtifactReader,
+    *,
+    policy: TrinityBundle,
+    read_budget: _ProjectionReadBudget,
+) -> dict[str, Any]:
+    """Bind port meanings and ordered membership independently of scenario values."""
+    from polisyos.core.contracts import ModelInputPortDeclaration, SelectedEntityAxis
+
+    declaration_ref = policy.model_spec.model_input_port_declaration_ref
+    if declaration_ref is None:
+        raise _UnestablishedProjectionError("comparison_method_port_declaration_missing")
+    _, declaration = _load_method_metric_model(
+        store,
+        ref=_selected_ref(declaration_ref, kind=ModelInputPortDeclaration.ARTIFACT_KIND),
+        model=ModelInputPortDeclaration,
+        expected_kind=ModelInputPortDeclaration.ARTIFACT_KIND,
+        expected_schema_name=ModelInputPortDeclaration.ARTIFACT_SCHEMA_NAME,
+        expected_schema_versions={"1.2"},
+        max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
+        read_budget=read_budget,
+    )
+    selected_ports = [port for port in declaration.ports if port.carrier == "method_input"]
+    if len(selected_ports) != 2 or {port.slot_id for port in selected_ports} != {
+        "baseline",
+        "scenario",
+    }:
+        raise _UnestablishedProjectionError("comparison_method_pair_not_established")
+    axis_ref = selected_ports[0].entity_axis_ref
+    if (
+        axis_ref is None
+        or selected_ports[1].entity_axis_ref != axis_ref
+        or selected_ports[0].scope != selected_ports[1].scope
+    ):
+        raise _UnestablishedProjectionError("comparison_method_shared_axis_not_established")
+    _, axis = _load_method_metric_model(
+        store,
+        ref=_selected_ref(axis_ref, kind=SelectedEntityAxis.ARTIFACT_KIND),
+        model=SelectedEntityAxis,
+        expected_kind=SelectedEntityAxis.ARTIFACT_KIND,
+        expected_schema_name=SelectedEntityAxis.ARTIFACT_SCHEMA_NAME,
+        expected_schema_versions={SelectedEntityAxis.ARTIFACT_SCHEMA_VERSION},
+        max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
+        read_budget=read_budget,
+    )
+    if axis.membership_provenance != "recomputed_from_selected_view":
+        raise _UnestablishedProjectionError("comparison_method_membership_unverified")
+    # The shared source view also contains the varying scenario bytes. Core
+    # validates typed, canonically ordered members against membership_sha256.
+    return {
+        "schema_version": declaration.schema_version,
+        "ports": [
+            port.model_dump(mode="json", exclude={"entity_axis_ref"})
+            if port.carrier == "method_input"
+            else port.model_dump(mode="json")
+            for port in declaration.ports
+        ],
+        "axis": axis.model_dump(mode="json", exclude={"members", "axis_sha256", "source_view_ref"}),
+    }
+
+
 def _compiled_method_comparison_graph(
     store: _MethodMetricProjectionArtifactReader,
     *,
@@ -4145,10 +4279,15 @@ def _compiled_method_comparison_graph(
         model=ExecutionPlan,
         expected_kind="scientist.execution_plan",
         expected_schema_name="polisyos.core.ExecutionPlan",
-        expected_schema_versions={"1.0"},
+        expected_schema_versions=set(ExecutionPlan.SUPPORTED_SCHEMA_VERSIONS),
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
+    if (
+        method_manifest.artifact_schema is None
+        or method_manifest.artifact_schema.version != method_plan.schema_version
+    ):
+        raise _InvalidProjectionError("comparison_method_plan_schema_version_mismatch")
     _require_exact_manifest_edge(method_manifest, role="policy_candidate", ref=policy_ref)
     lowered_ref = _selected_ref(graph.lowered_ir_ref, kind="foundry.lowered_ir")
     _require_exact_manifest_edge(graph_manifest, role="lowered_ir", ref=lowered_ref)
@@ -4191,6 +4330,9 @@ def _compiled_method_comparison_graph(
             lowered_ir_ref=LoweredIRRef.model_validate(lowered_ref.model_dump(mode="python")),
             method_plan=method_plan,
             constraint_registry=constraints,
+            registry_reader=_BoundedExecutionSourceReader(
+                store, read_budget
+            ).semantic_input_reader(),
         )
     except (TypeError, ValueError) as exc:
         raise _InvalidProjectionError("comparison_canonical_method_graph_replay_failed") from exc
@@ -4202,6 +4344,11 @@ def _compiled_method_comparison_graph(
     ):
         raise _InvalidProjectionError("comparison_exec_plan_lowering_posture_mismatch")
     return {
+        "input_scope": (
+            _comparison_method_input_scope(store, policy=policy, read_budget=read_budget)
+            if graph.schema_version == "0.3"
+            else None
+        ),
         "graph": graph.model_dump(mode="json", exclude={"ir_ref", "lowered_ir_ref"}),
         "plan": plan.model_dump(mode="json", exclude={"program_ref"}),
         "lowering": lowered.model_dump(mode="json", exclude={"ir_ref"}),
@@ -6125,7 +6272,7 @@ def _validate_bounded_method_metric_model[ModelT: BaseModel](
 
 
 def _load_method_metric_model[ModelT: BaseModel](
-    store: _MethodMetricProjectionArtifactStore,
+    store: _MethodMetricProjectionArtifactReader,
     *,
     ref: SelectedMethodMetricArtifactRef,
     model: type[ModelT],

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
-from polisyos.core.artifacts.protocol import ArtifactStore
+from polisyos.core.artifacts.protocol import ArtifactReader, ArtifactStore
 from polisyos.core.compiler.report import CompileReport, put_compile_report
 from polisyos.core.contracts.execution_plan import ExecutionPlan
 from polisyos.core.contracts.foundry import (
@@ -154,8 +154,9 @@ def replay_method_program_graph(
     lowered_ir_ref: LoweredIRRef,
     method_plan: ExecutionPlan,
     constraint_registry: ConstraintRegistry,
+    registry_reader: ArtifactReader | None = None,
 ) -> tuple[ProgramGraph, list[str]]:
-    """Recompute the compiler's complete zero-mechanism method graph without CAS I/O.
+    """Recompute the compiler's complete zero-mechanism method graph.
 
     Callers own bounded content reads and exact selected-profile reconciliation.
     This facade validates the selected lowering against Trinity, then delegates
@@ -169,6 +170,8 @@ def replay_method_program_graph(
         lowered_ir_ref: Exact selected reference for that lowering.
         method_plan: Content-read selected Scientist method plan.
         constraint_registry: Content-read selected registry constraint member.
+        registry_reader: Caller-bounded reader for the lowering's selected registry.
+            Required when the method graph declares input ports.
 
     Returns:
         The complete canonical graph and its deterministic execution order.
@@ -205,10 +208,12 @@ def replay_method_program_graph(
     )
     if lowered_ir != expected_lowering:
         raise ValueError("method_graph_replay_lowering_mismatch")
-    # Both mechanism inventories are established empty above: the shared builder
-    # never enters its store-reading mechanism/slot-transfer branch in this profile.
+    if registry_reader is None and any(
+        node.input_ports is not None for node in method_plan.method_dag
+    ):
+        raise ValueError("method_graph_replay_selected_registry_reader_required")
     graph, _ = build_program_graph(
-        None,
+        registry_reader,
         ir_ref=policy_ref,
         lowered_ir_ref=lowered_ir_ref,
         mechanisms=lowered_ir.mechanisms,

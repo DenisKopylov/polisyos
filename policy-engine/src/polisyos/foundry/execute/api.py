@@ -934,7 +934,18 @@ def _admit_execution_source(
         raise ExecutionSourceAdmissionRefusal(
             "execution_source_actuation_bounded_replay_not_established"
         )
-    if semantic_step is not None and (not allow_semantic_horizon_step or read_session is not None):
+    bounded_horizon = semantic_step is not None and read_session is not None
+    if semantic_step is not None and (
+        not allow_semantic_horizon_step
+        or (
+            bounded_horizon
+            and (
+                semantic_step.steps != (basis.effective_step,)
+                or semantic_step.step_index != 0
+                or semantic_step.previous_result_ref is not None
+            )
+        )
+    ):
         raise ExecutionSourceAdmissionRefusal("execution_source_semantic_horizon_consumer_required")
 
     fields_set = basis.request_fields_set
@@ -1138,7 +1149,16 @@ def _admit_execution_source(
     require_resolved_input_binding_manifest_edge(bindings, binding_manifest)
     semantic_view = None
     if read_session is not None:
-        supports_bounded_semantic_replay = (
+        if bounded_horizon and (
+            bindings.schema_version != "1.5"
+            or bindings.resolved_binding_manifest_ref is None
+            or bindings.registered_sql_admission_ref is not None
+            or has_method_output_sources
+        ):
+            raise ExecutionSourceAdmissionRefusal(
+                "execution_source_semantic_bounded_replay_not_established"
+            )
+        supports_bounded_semantic_replay = bounded_horizon or (
             bindings.schema_version == "1.3"
             and bindings.registered_sql_admission_ref is not None
             and bindings.resolved_binding_manifest_ref is not None
@@ -1490,7 +1510,14 @@ def _admit_execution_source(
         raise ExecutionSourceAdmissionRefusal(
             "execution_source_model_state_bounded_replay_not_established"
         )
-    if semantic_step is not None or model_state_profile or feedback_basis:
+    if semantic_step is not None and read_session is not None:
+        # The selected base state, delta and poststate share the same transfer
+        # budget as input replay. Never reopen them on the unrestricted store.
+        with read_session.semantic_input_view() as poststate_store:
+            _verify_semantic_horizon_poststate(
+                poststate_store, basis, simulation_result, state_delta_ref
+            )
+    elif semantic_step is not None or model_state_profile or feedback_basis:
         _verify_semantic_horizon_poststate(store, basis, simulation_result, state_delta_ref)
 
     expected_inventory = _execution_input_basis_inventory(store, basis, read_session=read_session)
@@ -2219,7 +2246,7 @@ def _load_execution_base_state(
 
 
 def _verify_semantic_horizon_poststate(
-    store: ArtifactStore,
+    store: ArtifactStore | BoundedSemanticInputReader,
     basis: FoundryExecutionInputBasis,
     result: SimulationResult,
     delta_ref: ArtifactRef,
@@ -2380,6 +2407,7 @@ def admit_execution_source_bounded(
     simulation_result_ref: SimulationResultRef,
     *,
     reader: BoundedExecutionSourceReader,
+    allow_complete_single_step_horizon: bool = False,
 ) -> ExecutionSourceAdmission:
     """Recompute source admission through one required aggregate-bounded reader.
 
@@ -2395,6 +2423,9 @@ def admit_execution_source_bounded(
         simulation_result_ref: The exact selected-profile SimulationResult.
         reader: A server-owned reader that charges every actual read against a
             shared aggregate byte budget.
+        allow_complete_single_step_horizon: Opt into a complete one-step
+            selected-input schedule with bounded dispatch and poststate replay.
+            The returned mode remains ``semantic_horizon_step``.
 
     Returns:
         The recomputed source admission, including aggregate observed read bytes.
@@ -2412,6 +2443,7 @@ def admit_execution_source_bounded(
             store,
             simulation_result_ref,
             read_session=read_session,
+            allow_semantic_horizon_step=allow_complete_single_step_horizon is True,
         )
     except ExecutionSourceAdmissionRefusal:
         raise

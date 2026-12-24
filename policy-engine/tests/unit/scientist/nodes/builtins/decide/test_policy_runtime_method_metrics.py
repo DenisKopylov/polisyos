@@ -996,6 +996,8 @@ def _exercise_public_execute_method_metric_source(
     request: pytest.FixtureRequest | None = None,
     scenario_values: tuple[float, ...] | None = None,
     baseline_values: tuple[float, ...] | None = None,
+    population_ref: str = "population:captured_model_input_rows",
+    member_prefix: str = "member",
 ) -> dict[str, Any]:
     """Exercise compiler-backed capture or explicit scalar projection through Foundry."""
     import hashlib
@@ -1028,6 +1030,7 @@ def _exercise_public_execute_method_metric_source(
         ProgramGraph,
         ProgramGraphRef,
         ProgramNode,
+        SemanticHorizonStepContext,
         SimulationResult,
     )
     from polisyos.core.registry import build_registry_bundle
@@ -1078,7 +1081,8 @@ def _exercise_public_execute_method_metric_source(
         SlotSpec,
         SlotValueType,
     )
-    from polisyos.ir.kernel.units import GenericUnit
+    from polisyos.ir.kernel.time_semantics import TimeFrequency, TimeSemantics
+    from polisyos.ir.kernel.units import GenericUnit, UnitRef
     from polisyos.ir.model_layer.model_spec import ModelSpec
     from polisyos.ir.model_layer.types import OptimizationDirection
     from polisyos.ir.trinity import TrinityBundle
@@ -1188,29 +1192,49 @@ def _exercise_public_execute_method_metric_source(
         },
     )
     units_registry = DEFAULT_UNITS_REGISTRY.model_copy(
-        update={"units": {**DEFAULT_UNITS_REGISTRY.units, "value": target_unit}},
+        update={
+            "units": {
+                **DEFAULT_UNITS_REGISTRY.units,
+                "amount": GenericUnit(label="amount"),
+                "value": target_unit,
+            }
+        },
     )
     slots = dict(DEFAULT_SLOT_REGISTRY.slots)
-    slots["baseline"] = slots["agents.income"].model_copy(
-        update={"slot_id": "baseline", "state_path": "agents.income"},
-    )
-    slots["scenario"] = SlotSpec(
-        slot_id="scenario",
-        scope=SlotScope.PER_AGENT,
-        value_type=SlotValueType.DECIMAL,
-        unit=DEFAULT_SLOT_REGISTRY.slots["agents.income"].unit,
-        kind=SlotKind.STOCK,
-        merge_rule=DEFAULT_SLOT_REGISTRY.slots["agents.income"].merge_rule,
-        state_path="agents.savings",
-        description="Agent savings stock used as the selected scenario input.",
-        reset_rule="carry",
-    )
-    assert slots["scenario"].scope is SlotScope.PER_AGENT
-    assert slots["scenario"].value_type is SlotValueType.DECIMAL
-    assert slots["scenario"].unit is not None
-    assert slots["scenario"].unit.unit_id == "usd"
-    assert slots["scenario"].kind is SlotKind.STOCK
-    assert slots["scenario"].state_path == "agents.savings"
+    if canonical_compile:
+        for slot_id in ("baseline", "scenario"):
+            slots[slot_id] = SlotSpec(
+                slot_id=slot_id,
+                scope=SlotScope.GLOBAL,
+                value_type=SlotValueType.DECIMAL,
+                unit=UnitRef(unit_id="amount"),
+                kind=SlotKind.FLOW,
+                merge_rule=DEFAULT_SLOT_REGISTRY.slots["agents.income"].merge_rule,
+                state_path=None,
+                dtype="float64",
+                shape=["n_agents"],
+            )
+    else:
+        slots["baseline"] = slots["agents.income"].model_copy(
+            update={"slot_id": "baseline", "state_path": "agents.income"},
+        )
+        slots["scenario"] = SlotSpec(
+            slot_id="scenario",
+            scope=SlotScope.PER_AGENT,
+            value_type=SlotValueType.DECIMAL,
+            unit=DEFAULT_SLOT_REGISTRY.slots["agents.income"].unit,
+            kind=SlotKind.STOCK,
+            merge_rule=DEFAULT_SLOT_REGISTRY.slots["agents.income"].merge_rule,
+            state_path="agents.savings",
+            description="Agent savings stock used as the selected scenario input.",
+            reset_rule="carry",
+        )
+        assert slots["scenario"].scope is SlotScope.PER_AGENT
+        assert slots["scenario"].value_type is SlotValueType.DECIMAL
+        assert slots["scenario"].unit is not None
+        assert slots["scenario"].unit.unit_id == "usd"
+        assert slots["scenario"].kind is SlotKind.STOCK
+        assert slots["scenario"].state_path == "agents.savings"
     registry = build_registry_bundle(
         store,
         slot_registry=SlotRegistry(slots=slots),
@@ -1263,8 +1287,22 @@ def _exercise_public_execute_method_metric_source(
         )
         registry = RegistryBundle(bundle_ref=new_ref, **payload.model_dump(mode="python"))
 
+    source_payload: dict[str, object] = {
+        "baseline": baseline.tolist(),
+        "scenario": scenario.tolist(),
+    }
+    if canonical_compile:
+        if baseline.shape != scenario.shape or baseline.ndim != 1:
+            raise ValueError("selected_ex_ante_method_vectors_must_share_one_axis")
+        source_payload = {
+            "candidate_vectors": {
+                "baseline": baseline.tolist(),
+                "scenario": scenario.tolist(),
+            }
+        }
+        source_payload["members"] = [f"{member_prefix}-{index}" for index in range(len(baseline))]
     source_payload_ref = _put_selected(
-        {"baseline": baseline.tolist(), "scenario": scenario.tolist()},
+        source_payload,
         kind="test.method_metric_observational_input",
         schema_name="polisyos.tests.MethodMetricObservationalInput",
         schema_version="1.0",
@@ -1308,7 +1346,7 @@ def _exercise_public_execute_method_metric_source(
             ),
         ]
     else:
-        sql_rules = None
+        sql_rules = [] if canonical_compile else None
     input_bindings = build_input_bindings(
         store,
         data_snapshot_ref=execution_data_snapshot_ref or data_snapshot_ref,
@@ -1319,6 +1357,25 @@ def _exercise_public_execute_method_metric_source(
     )
     assert input_bindings.input_bindings_ref.manifest_profile_sha256 is not None
     assert input_bindings.bound_state_snapshot_ref.manifest_profile_sha256 is not None
+    selected_vector_inputs = None
+    if canonical_compile:
+        from tests._helpers.selected_ex_ante_method_inputs import (
+            prepare_selected_ex_ante_method_inputs,
+        )
+
+        # Keep the candidate model's declared snapshot independent from
+        # the materialized view used for actual execution and its preflight.
+        actual_snapshot_ref = execution_data_snapshot_ref or data_snapshot_ref
+        execution_payload_ref = validate_core_model_json_artifact(
+            DataSnapshot, store, actual_snapshot_ref
+        ).data_ref
+        selected_vector_inputs = prepare_selected_ex_ante_method_inputs(
+            store,
+            registry_bundle_ref=registry.bundle_ref,
+            source_view_ref=execution_payload_ref,
+            member_count=len(baseline),
+            population_ref=population_ref,
+        )
     problem_frame = ProblemFrame(
         problem_id="method_metric_execute_problem",
         domain=ProblemDomain.SOCIAL,
@@ -1338,6 +1395,19 @@ def _exercise_public_execute_method_metric_source(
             model_id="method_metric_execute_model",
             data_snapshot_ref=str(data_snapshot_ref.artifact_id),
             registry_bundle_ref=str(registry.bundle_ref.artifact_id),
+            **(
+                {
+                    "schema_version": "1.1",
+                    "time_semantics": TimeSemantics(
+                        frequency=TimeFrequency.YEAR,
+                        start_date="2024-01-01",
+                        step_count=1,
+                    ),
+                    "model_input_port_declaration_ref": selected_vector_inputs.declaration_ref,
+                }
+                if selected_vector_inputs is not None
+                else {}
+            ),
         ),
     )
     candidate = PolicyCandidateSchema(
@@ -1365,7 +1435,19 @@ def _exercise_public_execute_method_metric_source(
         kind=TrinityBundle.ARTIFACT_KIND,
         schema_name=TrinityBundle.ARTIFACT_SCHEMA_NAME,
         schema_version=TrinityBundle.ARTIFACT_SCHEMA_VERSION,
-        inputs=[input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")],
+        inputs=[
+            input_ref_from_artifact_ref(candidate_ref, role="policy_candidate"),
+            *(
+                [
+                    input_ref_from_artifact_ref(
+                        selected_vector_inputs.declaration_ref,
+                        role="model_input_port_declaration",
+                    )
+                ]
+                if selected_vector_inputs is not None
+                else []
+            ),
+        ],
     )
     if prepare_only:
         # Inputs only: no Foundry execute, owner selection, or fabricated finalization.
@@ -1552,12 +1634,27 @@ def _exercise_public_execute_method_metric_source(
             CompileRequest,
             MethodMetricBindingRequest,
         )
+        from polisyos.core.contracts.model_input_requirements import (
+            load_model_input_obligation_set,
+        )
+        from polisyos.core.contracts.semantic_step_binding import ModelInputStepSubject
+        from polisyos.data_forge.read_api.catalog import (
+            prepare_registered_entity_vector_input_steps,
+        )
         from polisyos.foundry.compile import compile as compile_actual
         from polisyos.scientist.orchestration.llm.cycle import (
             persist_candidate_execution_plan,
         )
+        from tests._helpers.program_graph_tax_subsidy_input import (
+            ProgramGraphTaxSubsidyInputCase,
+        )
+        from tests._helpers.registered_derived_method_input import (
+            prepare_registered_method_input_preflight,
+        )
+        from tests._helpers.selected_method_entity_vector import vector_read_limits
 
         selected_plan = ExecutionPlan(
+            schema_version="1.2",
             plan_id=f"{run_id}-comparison-method-plan",
             run_id=run_id,
             method_dag=[
@@ -1569,6 +1666,10 @@ def _exercise_public_execute_method_metric_source(
                     params={"poverty_line": None},
                     reads_slots=["baseline", "scenario"],
                     writes_slots=["result"],
+                    input_ports={
+                        "baseline": {"source_kind": "registry_slot", "slot_id": "baseline"},
+                        "scenario": {"source_kind": "registry_slot", "slot_id": "scenario"},
+                    },
                 )
             ],
         )
@@ -1603,6 +1704,60 @@ def _exercise_public_execute_method_metric_source(
             MethodMetricBindingSet, store, compiled_refs["method_metric_binding_set"]
         )
         assert len(compiled_bindings.bindings) == 1
+        assert selected_vector_inputs is not None
+        assert compiled.exec_plan_ref is not None
+        case = ProgramGraphTaxSubsidyInputCase(
+            store=store,
+            store_root=store.root,
+            source_ref=execution_payload_ref,
+            data_snapshot_ref=actual_snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=input_bindings.input_bindings_ref,
+            bound_state_snapshot_ref=input_bindings.bound_state_snapshot_ref,
+            policy_candidate_ref=candidate_ref,
+            trinity_ref=trinity_ref,
+            compile_report_ref=compiled.compile_report_ref,
+            exec_plan_ref=compiled.exec_plan_ref,
+            program_graph_ref=graph_ref,
+            model_input_port_declaration_ref=selected_vector_inputs.declaration_ref,
+            _owns_store=False,
+        )
+        preflight = prepare_registered_method_input_preflight(case, steps=(0,))
+        selected_set, obligations = load_model_input_obligation_set(
+            store, preflight.obligation_set_ref
+        )
+        obligation_refs_by_port = {
+            obligation.port.port_id: obligation_ref
+            for obligation_ref, obligation in zip(
+                selected_set.obligation_refs, obligations, strict=True
+            )
+        }
+        source_meanings_by_port = dict(selected_vector_inputs.source_meanings)
+        assert selected_set.required_step_scopes is not None
+        source_inputs = tuple(
+            (
+                ModelInputStepSubject(
+                    model_input_obligation_ref=obligation_refs_by_port[step_scope.port_id],
+                    step_scope=step_scope,
+                ),
+                source_meanings_by_port[step_scope.port_id],
+            )
+            for step_scope in selected_set.required_step_scopes
+        )
+        vector_manifest_ref = prepare_registered_entity_vector_input_steps(
+            store,
+            data_snapshot_ref=actual_snapshot_ref,
+            obligation_set_ref=preflight.obligation_set_ref,
+            source_inputs=source_inputs,
+            read_limits=vector_read_limits(),
+        )
+        input_bindings = build_input_bindings(
+            store,
+            data_snapshot_ref=actual_snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            resolved_binding_manifest_ref=vector_manifest_ref,
+            return_selected_profile=True,
+        )
     else:
         lowered_ir = LoweredIR(ir_ref=trinity_ref, mechanisms=[], constraints=[])
         lowered_ir_ref = store.put_json(
@@ -1764,7 +1919,22 @@ def _exercise_public_execute_method_metric_source(
         return_selected_profile=True,
     )
 
-    if foundry_port is None:
+    if canonical_compile:
+        from polisyos.foundry.execute.api import execute_semantic_horizon_step
+
+        result = execute_semantic_horizon_step(
+            store,
+            request,
+            expected_invocation=selected_set.invocation,
+            step=SemanticHorizonStepContext(
+                obligation_set_ref=preflight.obligation_set_ref,
+                steps=selected_set.invocation.steps,
+                step_index=0,
+                replication_seed=execution_seed,
+                previous_result_ref=None,
+            ),
+        )
+    elif foundry_port is None:
         result = execute_foundry(store, request)
     else:
         execute = getattr(foundry_port, "execute", None)
@@ -2049,106 +2219,116 @@ def _exercise_public_execute_method_metric_source(
     )
     assert selected_structured_slot is None
     assert structured_slot_limitation == "selected_method_scalar_return_not_fully_captured"
-    unavailable_result = execute_foundry(
-        store,
-        request.model_copy(update={"exec_plan_ref": unavailable_plan_ref}),
-    )
-    assert unavailable_result.ok is True
-    assert unavailable_result.schema_version == "1.1"
-    assert unavailable_result.simulation_result_ref is not None
-    assert unavailable_result.method_execution_bundle_ref is not None
-    unavailable_simulation_ref = unavailable_result.simulation_result_ref
-    unavailable_bundle_ref = unavailable_result.method_execution_bundle_ref
-    unavailable_binding_ref = next(
-        item.ref
-        for item in unavailable_result.derived_refs
-        if item.role == "method_metric_binding_set"
-    )
-    assert unavailable_binding_ref == declared_unavailable_binding_ref
-    unavailable_bundle_manifest = store.get_manifest(unavailable_bundle_ref)
-    # Foundry may bounded-read the source StateSnapshot JSON to reconcile provenance;
-    # keep its NPZ values and every selected output/input payload behind this removal guard.
-    blocked_payload_edges = [
-        edge
-        for edge in unavailable_bundle_manifest.inputs
-        if edge.role == "environment_manifest"
-        or edge.role.startswith(
-            (
-                "method_output:",
-                "method_artifact:",
-                "method_prestate:",
-                "method_metric_input_capture:",
+    if canonical_compile:
+        # The vector input is selected for one exact invocation. Replacing just
+        # the plan cannot authorize a second run with the original data.
+        with pytest.raises(ValueError, match="foundry_input_bindings_semantic_execution_mismatch"):
+            execute_foundry(
+                store, request.model_copy(update={"exec_plan_ref": unavailable_plan_ref})
             )
+    else:
+        # The legacy binding is plan-independent and can exercise the lazy
+        # unavailable-law consumer without replaying a selected invocation.
+        unavailable_result = execute_foundry(
+            store,
+            request.model_copy(update={"exec_plan_ref": unavailable_plan_ref}),
         )
-    ]
-    assert any(edge.role == "environment_manifest" for edge in blocked_payload_edges)
-    assert any(edge.role.startswith("method_output:") for edge in blocked_payload_edges)
-
-    class _ForbiddenPayloadReadTracker:
-        def __init__(self, wrapped: object, forbidden_artifact_roles: dict[str, str]) -> None:
-            self._wrapped = wrapped
-            self._forbidden_artifact_roles = forbidden_artifact_roles
-            self.blocked_reads: list[str] = []
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self._wrapped, name)
-
-        def _check(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
-            artifact_ref = args[0] if args else kwargs.get("artifact_id")
-            artifact_id = getattr(artifact_ref, "artifact_id", None)
-            artifact_key = None if artifact_id is None else str(artifact_id)
-            role = self._forbidden_artifact_roles.get(artifact_key or "")
-            if role is not None:
-                self.blocked_reads.append(f"{method_name}:{role}")
-            method = getattr(self._wrapped, method_name)
-            return method(*args, **kwargs)
-
-        def open_member_bounded(self, *args: Any, **kwargs: Any) -> Any:
-            return self._check("open_member_bounded", *args, **kwargs)
-
-        def open_member(self, *args: Any, **kwargs: Any) -> Any:
-            return self._check("open_member", *args, **kwargs)
-
-        def get_bytes(self, *args: Any, **kwargs: Any) -> Any:
-            return self._check("get_bytes", *args, **kwargs)
-
-    payload_tracker = _ForbiddenPayloadReadTracker(
-        store,
-        {str(edge.artifact_id): edge.role for edge in blocked_payload_edges},
-    )
-
-    def _unexpected_registry_lookup(cls: type[Any]) -> Any:
-        pytest.fail("unavailable_method_binding_must_not_load_positive_method_signature")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(MethodRegistry, "get_instance", classmethod(_unexpected_registry_lookup))
-        unavailable_outcome = prepare_method_metric_projection_admission(
-            payload_tracker,
-            source_tuple=_MethodMetricSourceTuple(
-                job_id="job-public-execute-unavailable",
-                run_id="run-public-execute-unavailable",
-                attempt=1,
-                method_result_ref=None,
-                simulation_result_ref=unavailable_simulation_ref,
-                method_execution_bundle_ref=unavailable_bundle_ref,
-                method_metric_binding_set_ref=unavailable_binding_ref,
-            ),
+        assert unavailable_result.ok is True
+        assert unavailable_result.schema_version == "1.1"
+        assert unavailable_result.simulation_result_ref is not None
+        assert unavailable_result.method_execution_bundle_ref is not None
+        unavailable_simulation_ref = unavailable_result.simulation_result_ref
+        unavailable_bundle_ref = unavailable_result.method_execution_bundle_ref
+        unavailable_binding_ref = next(
+            item.ref
+            for item in unavailable_result.derived_refs
+            if item.role == "method_metric_binding_set"
         )
-    assert unavailable_outcome.status == "verified", unavailable_outcome.limitations
-    assert unavailable_outcome.admission is not None
-    assert payload_tracker.blocked_reads == [], payload_tracker.blocked_reads
-    unavailable_vector = validate_core_model_json_artifact(
-        PolicyEvaluationVector,
-        store,
-        unavailable_outcome.admission.vector_ref,
-    )
-    assert len(unavailable_vector.method_metric_observations) == 1
-    unavailable_observation = unavailable_vector.method_metric_observations[0]
-    assert unavailable_observation.source_status == "unavailable"
-    assert unavailable_observation.value is None
-    assert unavailable_observation.output_ref is None
-    assert unavailable_observation.input_capture_ref is None
-    assert "registered_method_metric_law_unavailable" in unavailable_observation.limitations
+        assert unavailable_binding_ref == declared_unavailable_binding_ref
+        unavailable_bundle_manifest = store.get_manifest(unavailable_bundle_ref)
+        # Foundry may bounded-read the source StateSnapshot JSON to reconcile provenance;
+        # keep its NPZ values and every selected output/input payload behind this removal guard.
+        blocked_payload_edges = [
+            edge
+            for edge in unavailable_bundle_manifest.inputs
+            if edge.role == "environment_manifest"
+            or edge.role.startswith(
+                (
+                    "method_output:",
+                    "method_artifact:",
+                    "method_prestate:",
+                    "method_metric_input_capture:",
+                )
+            )
+        ]
+        assert any(edge.role == "environment_manifest" for edge in blocked_payload_edges)
+        assert any(edge.role.startswith("method_output:") for edge in blocked_payload_edges)
+
+        class _ForbiddenPayloadReadTracker:
+            def __init__(self, wrapped: object, forbidden_artifact_roles: dict[str, str]) -> None:
+                self._wrapped = wrapped
+                self._forbidden_artifact_roles = forbidden_artifact_roles
+                self.blocked_reads: list[str] = []
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._wrapped, name)
+
+            def _check(self, method_name: str, *args: Any, **kwargs: Any) -> Any:
+                artifact_ref = args[0] if args else kwargs.get("artifact_id")
+                artifact_id = getattr(artifact_ref, "artifact_id", None)
+                artifact_key = None if artifact_id is None else str(artifact_id)
+                role = self._forbidden_artifact_roles.get(artifact_key or "")
+                if role is not None:
+                    self.blocked_reads.append(f"{method_name}:{role}")
+                method = getattr(self._wrapped, method_name)
+                return method(*args, **kwargs)
+
+            def open_member_bounded(self, *args: Any, **kwargs: Any) -> Any:
+                return self._check("open_member_bounded", *args, **kwargs)
+
+            def open_member(self, *args: Any, **kwargs: Any) -> Any:
+                return self._check("open_member", *args, **kwargs)
+
+            def get_bytes(self, *args: Any, **kwargs: Any) -> Any:
+                return self._check("get_bytes", *args, **kwargs)
+
+        payload_tracker = _ForbiddenPayloadReadTracker(
+            store,
+            {str(edge.artifact_id): edge.role for edge in blocked_payload_edges},
+        )
+
+        def _unexpected_registry_lookup(cls: type[Any]) -> Any:
+            pytest.fail("unavailable_method_binding_must_not_load_positive_method_signature")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(MethodRegistry, "get_instance", classmethod(_unexpected_registry_lookup))
+            unavailable_outcome = prepare_method_metric_projection_admission(
+                payload_tracker,
+                source_tuple=_MethodMetricSourceTuple(
+                    job_id="job-public-execute-unavailable",
+                    run_id="run-public-execute-unavailable",
+                    attempt=1,
+                    method_result_ref=None,
+                    simulation_result_ref=unavailable_simulation_ref,
+                    method_execution_bundle_ref=unavailable_bundle_ref,
+                    method_metric_binding_set_ref=unavailable_binding_ref,
+                ),
+            )
+        assert unavailable_outcome.status == "verified", unavailable_outcome.limitations
+        assert unavailable_outcome.admission is not None
+        assert payload_tracker.blocked_reads == [], payload_tracker.blocked_reads
+        unavailable_vector = validate_core_model_json_artifact(
+            PolicyEvaluationVector,
+            store,
+            unavailable_outcome.admission.vector_ref,
+        )
+        assert len(unavailable_vector.method_metric_observations) == 1
+        unavailable_observation = unavailable_vector.method_metric_observations[0]
+        assert unavailable_observation.source_status == "unavailable"
+        assert unavailable_observation.value is None
+        assert unavailable_observation.output_ref is None
+        assert unavailable_observation.input_capture_ref is None
+        assert "registered_method_metric_law_unavailable" in unavailable_observation.limitations
 
     # A v1.0 label cannot self-upgrade even when copied edges happen to resemble
     # the newer contract. Older production bundles remain a bounded limitation.
@@ -2206,11 +2386,19 @@ def _exercise_public_execute_method_metric_source(
         ),
         resolver=_ProjectionStoreResolver(store, expected_job_id="job-legacy-bundle"),
     )
-    assert legacy_outcome.status == "verification_missing"
     assert legacy_outcome.admission is None
-    assert legacy_outcome.limitations == (
-        "legacy_method_execution_bundle_v1_0_lacks_current_prestate_contract",
-    )
+    if canonical_compile:
+        # Dispatch replay must reject a relabelled current call as an invalid
+        # input before the weaker legacy compatibility path can run.
+        assert legacy_outcome.status == "invalid"
+        assert legacy_outcome.limitations == (
+            "method_metric_projection_source_read_or_validation_failed",
+        )
+    else:
+        assert legacy_outcome.status == "verification_missing"
+        assert legacy_outcome.limitations == (
+            "legacy_method_execution_bundle_v1_0_lacks_current_prestate_contract",
+        )
 
     # Exercise the cold completed-source reader and the same owner-basis hook used
     # by L3/L4. The Runtime contract is represented by this narrow test double; the
@@ -2325,7 +2513,7 @@ def _exercise_public_execute_method_metric_source(
             media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
-                version=MethodExecutionBundle.ARTIFACT_SCHEMA_VERSION,
+                version=bundle.schema_version,
             ),
             inputs=[edge for edge in original_bundle_manifest.inputs if edge.role != prestate_role],
         ),
@@ -2372,6 +2560,7 @@ def _exercise_public_execute_method_metric_source(
     return {
         "store": store,
         "execute_result": result,
+        "selected_input_bindings_ref": request.input_bindings_ref,
         "work": work,
         "candidate_ref": candidate_ref,
         "experiment_state_ref": experiment_state_ref,
@@ -4331,6 +4520,59 @@ def test_completed_ex_ante_rank_projection_replays_selected_source_and_refuses_s
     assert projection.maximizing_coordinate == pytest.approx(1.0)
     assert projection.comparison_contract_sha256
 
+    from polisyos.foundry.execute.api import (
+        ExecutionSourceAdmissionRefusal,
+        ExecutionSourceBoundedReadRefusal,
+        admit_execution_source_bounded,
+    )
+
+    store = artifacts["store"]
+    simulation_ref = artifacts["execute_result"].simulation_result_ref
+    with pytest.raises(ExecutionSourceAdmissionRefusal, match="semantic_horizon_consumer_required"):
+        admit_execution_source_bounded(
+            store,
+            simulation_ref,
+            reader=_BoundedExecutionSourceReader(store, _ProjectionReadBudget()),
+        )
+
+    budget = _ProjectionReadBudget()
+
+    class PoststateCut(_BoundedExecutionSourceReader):
+        views = 0
+
+        def semantic_input_reader(self):
+            self.views += 1
+            if self.views == 2:
+                # Refuse the first poststate read after successful input replay.
+                budget.max_bytes = budget.observed_bytes + 1
+            return super().semantic_input_reader()
+
+    reader = PoststateCut(store, budget)
+    with pytest.raises(ExecutionSourceBoundedReadRefusal):
+        admit_execution_source_bounded(
+            store, simulation_ref, reader=reader, allow_complete_single_step_horizon=True
+        )
+    assert reader.views == 2
+    assert 0 < budget.observed_bytes <= budget.max_bytes
+    parent = artifacts["selected_input_bindings_ref"]
+    tensor_edge = next(
+        edge
+        for edge in store.get_manifest(parent).inputs
+        if edge.role.startswith("method_input.") and edge.role.endswith(".value")
+    )
+    counter = _ProjectionReadBudget()
+    inventory = _BoundedExecutionSourceReader(store, counter)
+    inventory.semantic_input_reader().get_bytes(parent)
+    before = counter.observed_bytes
+    selected, _, charged = inventory.read_edge_manifest(parent, tensor_edge)
+    assert selected.kind == "foundry.selected_method_input_value"
+    assert counter.observed_bytes - before == charged > 0
+    alternate_parent = parent.model_copy(update={"manifest_profile_sha256": "sha256:" + "f" * 64})
+    with pytest.raises(_InvalidProjectionError, match="canon_profile_absent"):
+        inventory.read_edge_manifest(alternate_parent, tensor_edge)
+    with pytest.raises(_InvalidProjectionError, match="canon_profile_absent"):
+        inventory.read_edge_manifest(parent, tensor_edge.model_copy(update={"role": "other"}))
+
     changed = ArtifactRef.model_validate(
         {
             **candidate_ref.model_dump(mode="json"),
@@ -4480,6 +4722,35 @@ def test_ex_ante_rank_comparison_detects_changed_baseline(
     assert a.status == b.status == "selected"
     assert (a.maximizing_coordinate, b.maximizing_coordinate) == (1.0, 0.0)
     assert a.comparison_contract_sha256 != b.comparison_contract_sha256
+
+
+def test_rank_preserves_population_and_membership_for_equal_numeric_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither a different population nor new rows can borrow the same baseline."""
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+        recompute_completed_ex_ante_rank_projection,
+    )
+
+    contracts = set()
+    for name, change in (
+        ("original", {}),
+        ("other-population", {"population_ref": "population:other_model_input_rows"}),
+        ("other-members", {"member_prefix": "other-member"}),
+    ):
+        source = _exercise_public_execute_method_metric_source(
+            tmp_path / name, monkeypatch, canonical_compile=True, **change
+        )
+        projection = recompute_completed_ex_ante_rank_projection(
+            source["store"],
+            basis=source["projection"].basis,
+            candidate_ref=source["candidate_ref"],
+        )
+        assert projection.status == "selected", projection.limitations
+        assert projection.maximizing_coordinate == pytest.approx(1.0)
+        assert projection.comparison_contract_sha256 is not None
+        contracts.add(projection.comparison_contract_sha256)
+    assert len(contracts) == 3
 
 
 def test_ex_ante_rank_refuses_actual_snapshot_different_from_candidate(

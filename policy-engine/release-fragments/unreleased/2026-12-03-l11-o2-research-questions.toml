@@ -44,13 +44,25 @@ runbook_docs = []
 
 [[compatibility_change]]
 id = "o2-control-nl-question-selection"
-change_class = "schema-openapi-abi; python-public-api"
+change_class = "schema-openapi-abi"
 impact = "additive"
 surface = "POST /api/v1/control/runs/nl request.exploratory_question_selection"
 owner = "team-polisyos"
 version_owner = "team-polisyos"
 deprecation_window = "not_applicable"
 release_note = "An authenticated commissioned recipient can select one exact current O2 question as a bounded candidate-only NL case; request context alone cannot assert that provenance."
-generated_client_compatibility = "requires_regeneration"
+generated_client_compatibility = "declared_compatible"
+migration_docs = []
+
+[[compatibility_change]]
+id = "o2-control-nl-question-selection-python-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "polisyos.runtime.quality.exploratory_question_case_selection.ExploratoryQuestionCaseSelectionOwner"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "The Runtime quality facade exposes a tenant/cell-scoped O2 candidate selection owner for the optional Control NL selection path."
+generated_client_compatibility = "not_applicable"
 migration_docs = []
 runbook_docs = []

@@ -1,4 +1,8 @@
+id = "2026-10-29-dynamic-escaped-source-class-temporal"
+title = "Preserve nominal source classes across deferred imports"
 type = "fixed"
+owner = "team-runtime-quality"
+evidence = ["tools/quality/validation/decomposition_preflight.py", "tests/repo_quality/architecture/test_decomposition_preflight_gates.py"]
 area = "tools"
 summary = "Preserve nominal source class identity while refusing deferred importer rebinds across unknown class and inherited effects."
 notes = "The temporal check conservatively follows selected bases and all joined carriers; field/model summaries remain invalidated. The nominal-bridge positive has a summary-proxy removal discriminator; a single helper removal still retains the independent module-time refusal. Static selected-source scope only; arbitrary externally injected code and current owner review authority are not established."

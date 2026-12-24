@@ -15,6 +15,8 @@ public_surface_inventory_reviewed = true
 migration_docs = ["src/polisyos/core/artifacts/README.md"]
 runbook_docs = []
 
+evidence = ["src/polisyos/core/artifacts/ir_adapter.py", "tests/unit/core/artifacts/test_ir_adapter_read_only.py", "tests/unit/ir/analytics/test_ncm.py"]
+
 [[compatibility_change]]
 id = "readonly-core-ir-artifact-reader"
 change_class = "python-public-api"

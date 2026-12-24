@@ -1,4 +1,8 @@
+id = "2026-10-30-dynamic-source-code-reconstitution"
+title = "Refuse deferred source effects without a verified transfer"
 type = "fixed"
+owner = "team-runtime-quality"
+evidence = ["tools/quality/validation/decomposition_preflight.py", "tests/repo_quality/architecture/test_dynamic_code_reconstitution.py"]
 area = "tools"
 summary = "Inventory selected reconstructed function bodies and callbacks through the existing source-effect interpreter."
 notes = "Untransferred ordinary deferred source calls remain opaque effects before protected reconstruction/invocation. Bind frozen selected code separately from mutable functions, live same-origin globals and construction-time native builtins. Normalize executable uncertainty at binding construction across existing guarded fallbacks, while exact selected bodies remain separately verified. Unsupported defaults, closure cells, opaque mutations/dispatch and executor/context effects fail closed. The bounded source subset does not establish full Runtime resilience collection clearance; registry schema and review authority are unchanged."

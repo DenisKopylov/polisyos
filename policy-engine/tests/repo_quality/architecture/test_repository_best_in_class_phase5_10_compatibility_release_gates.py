@@ -1318,7 +1318,7 @@ def test_current_unreleased_public_api_review_findings_are_preserved(tmp_path: P
     expected = {
         (
             "2026-10-09-e02-c12-catalog-search-status.toml",
-            "catalog-result-search-status-fields-and-atomic-tool-envelope",
+            "catalog-result-search-status-python-dtos",
         ),
         (
             "2026-10-14-lex-runtime-material-binding-candidate.toml",
@@ -1353,6 +1353,24 @@ def test_current_unreleased_public_api_review_findings_are_preserved(tmp_path: P
         ]
         == "not_established"
     )
+
+
+def test_current_unreleased_fragments_have_typed_metadata_and_resolved_docs(
+    tmp_path: Path,
+) -> None:
+    report = _build_review_report(tmp_path)
+    invalid_metadata_checks = {
+        "fragment-schema",
+        "fragment-schema-policy",
+        "fragment-compatibility",
+        "fragment-docs",
+        "generated-client",
+        "generated-client-enum",
+    }
+    invalid = [
+        item for item in report["contract_errors"] if item["check"] in invalid_metadata_checks
+    ]
+    assert not invalid, invalid
 
 
 @pytest.mark.parametrize("impact", ["breaking", "additive"])

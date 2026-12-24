@@ -23,7 +23,7 @@ surface_classification = "public_stable: typed Phase-4 ABMResult artifact read/w
 migration = "Readers and writers resolve exact registered manifest/payload tuples. Historical ABMResult 1.3 bytes remain readable and explicitly writable when the actual producer payload is 1.3. The other three Phase-4 owners register only their currently selected 1.0/1.0 tuple. No blobs are rewritten; future representations require an owner declaration and reviewed compatibility edge."
 api = "ABM persistence uses its existing default manifest and source-owned identities; the alignment-report helper retains its exact declared identity. The three Phase-4 report/certificate producers and typed readers use the same shared owner admission path. Malformed version selectors fail before mutation, typed reads resolve exact manifest and payload rows, and returned DTOs retain their recorded versions."
 limitations = "The two observed Core manifest profiles under polisyos.ir.ABMResult@1.0 are preserved exactly: the attractor producer uses forbid_nan_inf=true, while the identifiability producer retains forbid_nan_inf=false. CanonInfo does not identify which Foundry producer emitted an artifact, so admission accepts this finite source-observed profile set without inventing producer provenance. The three report/certificate producer paths currently select only their 1.0/1.0 rows; no additional historical tuple was observed. This does not establish law, authority, custody, or currentness."
-generated_client_compatibility = "no_http_api_change"
+generated_client_compatibility = "not_applicable"
 public_surface_inventory_reviewed = false
 migration_docs = ["docs/reference/ir/schema-catalog.md", "src/polisyos/ir/analytics/README.md"]
 runbook_docs = []

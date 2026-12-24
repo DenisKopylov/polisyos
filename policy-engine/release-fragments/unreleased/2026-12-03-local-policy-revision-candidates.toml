@@ -4,14 +4,36 @@ type = "added"
 component = "runtime-dashboard"
 owner = "team-policyos-runtime"
 summary = "The policy revision editor can prepare an authorized offline file, retain its candidate after reconnection, and record a deliberate choice to keep the existing edition."
-change_class = "internal"
+change_class = "schema-openapi-abi"
 surface_classification = "public_experimental: Runtime policy revision branch API; internal: Runtime Dashboard policy revision editor"
 compatibility = "Existing editable JSON, online revision operations, and historical previews remain usable. Offline grants and protected keep-decision history are additive."
 migration = "Select the eligible offline editors and trusted grant key in the revision enrollment. Set POLISYOS_POLICY_REVISION_OFFLINE_KEY_FILE to the operator's Ed25519 PEM. Prepare the signed file while connected and reopen it through the editor upon return."
 api = "Offline grants bind the actor, run, selected base, operation and validity window. Protected candidate history verifies the original grant signature. A confirmed source-bound keep decision records its actor and unchanged edition without creating a second revision."
 limitations = "A form edit held only in memory is ephemeral. Local files and retained branches remain candidates. Reconnecting requires current Runtime authority. Physical-site and air-gapped continuity require separate qualification."
-generated_client_compatibility = "additive; regenerate Runtime OpenAPI and both client families"
+generated_client_compatibility = "declared_compatible"
 public_surface_inventory_reviewed = true
 migration_docs = []
 runbook_docs = []
 evidence = ["apps/runtime-dashboard/src/features/runs/components/PolicyRevisionEditor.test.tsx", "apps/runtime-dashboard/src/features/runs/components/PolicyRevisionEditor.a11y.test.tsx", "tests/integration/runtime/http/test_policy_revision.py"]
+
+[[compatibility_change]]
+id = "policy-revision-http-api"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "Runtime policy revision branch API"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Add offline preparation, branch, preview, confirmation and exact readback routes while retaining existing online revision operations."
+generated_client_compatibility = "declared_compatible"
+
+[[compatibility_change]]
+id = "policy-revision-generated-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "@polisyos/runtime-api-client"
+owner = "team-policyos-runtime"
+version_owner = "team-policyos-runtime"
+deprecation_window = "not_applicable"
+release_note = "Generated clients expose typed policy-revision routes and their versioned request and response records."
+generated_client_compatibility = "declared_compatible"

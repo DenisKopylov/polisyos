@@ -4,6 +4,8 @@ Repo snapshot date: 2026-02-04
 
 > Historical snapshot note: Repository-state statements describe the dated snapshot above; phase labels and completion criteria belong to that historical plan. They do not establish current E02 status or end-to-end functionality.
 
+> **Extraction identity update:** The initial Phase 17 design used extraction identity v1. Current production extraction emits claim-set stage `lex_norm_extract_v2` and world-event pipeline `lex.normpack.extract_norm_claims_v2`, reflecting the stricter temporal metadata handling. Existing v1 claim-set artifacts and events remain historical records and are not relabelled; newly produced artifacts use v2.
+
 ## 0) Phase goal
 
 Lex gains the ability to assemble an **applicable** `NormPack` (the IR contract from `polisyos.ir.loading.norm_pack`) for a given `LegalContext` / `NormPackBuildRequest`:
@@ -518,7 +520,7 @@ For each claim:
 
 Recommended `claim_set` (per doc_version):
 
-- kind: `lex.norms.claim_set` (or `fabric.claims.claim_set`, with `stage="lex_norm_extract_v1"`)
+- kind: `lex.norms.claim_set` (or `fabric.claims.claim_set`, with `stage="lex_norm_extract_v2"`)
 - payload includes:
   - `extractor_id`
   - `doc_meta_artifact_id`
@@ -532,7 +534,7 @@ WorldEvent for the step:
 - `event_kind = EventKind.EXTRACT_CLAIMS`
 - `agent_id = "prov.agent.lex_norms"`
 - `activity_id = "prov.activity.lex_norms.extract"`
-- `props.pipeline = "lex.normpack.extract_norm_claims_v1"`
+- `props.pipeline = "lex.normpack.extract_norm_claims_v2"`
 - inputs:
   - doc_meta_artifact_id (artifact)
   - normalized_ref (artifact)
@@ -772,7 +774,7 @@ Contains:
   - `DEFAULT_INCLUDED_PROVISION_KINDS: set[str]`
 - algorithm versions:
   - `ASSEMBLY_PIPELINE_ID = "lex.normpack.assembly_v1"`
-  - `NORM_CLAIM_EXTRACT_PIPELINE_ID = "lex.normpack.extract_norm_claims_v1"`
+  - `NORM_CLAIM_EXTRACT_PIPELINE_ID = "lex.normpack.extract_norm_claims_v2"`
 
 ### 7.2. `polisyos/lex/normpack/select_sources.py`
 

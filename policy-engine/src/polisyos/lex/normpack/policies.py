@@ -12,7 +12,7 @@ NORM_PACK_KIND = "lex.norm_pack"
 NORM_CLAIM_SET_KIND = "lex.norms.claim_set"
 
 ASSEMBLY_PIPELINE_ID = "lex.normpack.assembly_v1"
-NORM_CLAIM_EXTRACT_PIPELINE_ID = "lex.normpack.extract_norm_claims_v1"
+NORM_CLAIM_EXTRACT_PIPELINE_ID = "lex.normpack.extract_norm_claims_v2"
 
 CLAIMS_NORMALIZE_VERSION = "normalize_v1"
 CONFLICT_TRUST_ALGORITHM_VERSION = "trust_v1"

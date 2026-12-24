@@ -24,10 +24,13 @@ from polisyos.data_forge.domains.legal.source_relation import (
 from polisyos.data_forge.read_api.legal import export_normative_claim_sets
 from polisyos.fabric.claims.persist import load_doc_meta, load_json_artifact
 from polisyos.fabric.io.db import SimulationDB
+from polisyos.fabric.world import load_world_facts
 from polisyos.fabric.world.materialize import materialize_world_duckdb_from_fact_log
 from polisyos.ir.loading.citations import CitationRef, DocumentRef
 from polisyos.ir.loading.norm_pack import NormPack
+from polisyos.ir.world.abi import NodeKind
 from polisyos.ir.world.claim import Claim, ClaimSourceKind
+from polisyos.ir.world.predicates import WORLD_ARTIFACT_ID, WORLD_KIND
 from polisyos.lex.api import assemble_norm_pack
 from polisyos.lex.normpack.assemble_pack import (
     _claim_set_matches_request,
@@ -452,6 +455,43 @@ norm: roads.max_speed_kmh <= 60 [km]
     )
 
     assert result_1.claim_set_artifact_ids
+    fact_rows = load_world_facts(
+        tmp_path,
+        columns=["subject_id", "predicate_id", "object_value"],
+    ).to_dict("records")
+    node_kinds: dict[str, str] = {}
+    node_artifacts: dict[str, str] = {}
+    for row in fact_rows:
+        if row["predicate_id"] == WORLD_KIND:
+            node_kinds[str(row["subject_id"])] = str(row["object_value"])
+        elif row["predicate_id"] == WORLD_ARTIFACT_ID:
+            node_artifacts[str(row["subject_id"])] = str(row["object_value"])
+    event_payloads = [
+        load_json_artifact(cas, artifact_id)
+        for node_id, artifact_id in node_artifacts.items()
+        if node_kinds.get(node_id) == NodeKind.WORLD_EVENT.value
+    ]
+    extraction_events = [
+        event
+        for event in event_payloads
+        if event["activity"]["activity_id"] == "prov.activity.lex_norms.extract"
+    ]
+    assert extraction_events
+    assert all(
+        event["props"]["pipeline"] == "lex.normpack.extract_norm_claims_v2"
+        for event in extraction_events
+    )
+    raw_claim_set_artifact_ids = [
+        ref["artifact_id"]
+        for event in extraction_events
+        for ref in event["outputs"]
+        if isinstance(ref.get("artifact_id"), str)
+    ]
+    assert raw_claim_set_artifact_ids
+    raw_claim_set_payloads = [
+        load_json_artifact(cas, artifact_id) for artifact_id in raw_claim_set_artifact_ids
+    ]
+    assert all(payload["stage"] == "lex_norm_extract_v2" for payload in raw_claim_set_payloads)
     assert all(
         load_doc_meta(cas, row.doc_meta_artifact_id).props.get("source_type") == "legal_manual_seed"
         for row in result_1.selected_doc_versions

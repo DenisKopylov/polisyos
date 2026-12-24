@@ -90,9 +90,12 @@ class NormClaimExtractResult:
     omitted_claim_ids: list[str] = field(default_factory=list)
 
 
-def _to_datetime_utc(value: str | None) -> datetime | None:
+def _to_datetime_utc(value: object, *, field_name: str) -> datetime | None:
+    """Parse an optional temporal bound without making malformed data look open-ended."""
     if value is None:
         return None
+    if not isinstance(value, str):
+        raise ValueError(f"norm_claim_{field_name}_invalid")
     raw = value.strip()
     if not raw:
         return None
@@ -104,9 +107,9 @@ def _to_datetime_utc(value: str | None) -> datetime | None:
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
-    except Exception:
-        logger.debug("Failed to parse datetime value: %r", value)
-        return None
+    except (OverflowError, ValueError) as exc:
+        logger.debug("Failed to parse %s temporal bound: %r", field_name, value)
+        raise ValueError(f"norm_claim_{field_name}_invalid") from exc
 
 
 def _claim_tie_key(claim: Claim) -> tuple[str, str, str]:
@@ -183,14 +186,50 @@ def _candidate_to_norm_claim(
     lex_meta = meta.props.get("lex") if isinstance(meta.props, dict) else None
     if not isinstance(lex_meta, dict):
         lex_meta = {}
-    effective_from_raw = (
-        lex_meta.get("effective_from") if isinstance(lex_meta.get("effective_from"), str) else None
-    )
-    effective_to_raw = (
-        lex_meta.get("effective_to") if isinstance(lex_meta.get("effective_to"), str) else None
-    )
-    valid_from = _to_datetime_utc(effective_from_raw)
-    valid_to = _to_datetime_utc(effective_to_raw)
+    temporal_present = "temporal" in lex_meta
+    temporal_meta = lex_meta.get("temporal")
+    if temporal_present and not isinstance(temporal_meta, dict):
+        warnings.append(f"warning:norm_claim_temporal_metadata_invalid:{meta.doc_version_id}")
+        return None
+    temporal_meta = temporal_meta if isinstance(temporal_meta, dict) else {}
+
+    def _temporal_value(name: str) -> object:
+        if name in temporal_meta:
+            return temporal_meta[name]
+        return lex_meta.get(name)
+
+    effective_from_raw = _temporal_value("effective_from")
+    effective_to_raw = _temporal_value("effective_to")
+    effective_to_status = _temporal_value("effective_to_status")
+    try:
+        valid_from = _to_datetime_utc(effective_from_raw, field_name="effective_from")
+        valid_to = _to_datetime_utc(effective_to_raw, field_name="effective_to")
+    except ValueError as exc:
+        warnings.append(f"warning:{exc}:{meta.doc_version_id}")
+        return None
+
+    if effective_to_status is not None and (
+        not isinstance(effective_to_status, str)
+        or effective_to_status not in ("", "open", "bounded", "unknown")
+    ):
+        warnings.append(f"warning:norm_claim_effective_to_status_invalid:{meta.doc_version_id}")
+        return None
+    if effective_to_status == "open" and valid_to is not None:
+        warnings.append(f"warning:norm_claim_effective_to_status_conflict:{meta.doc_version_id}")
+        return None
+    if valid_from is None:
+        warnings.append(f"warning:norm_claim_effective_from_unresolved:{meta.doc_version_id}")
+        return None
+    if effective_to_status == "bounded" and valid_to is None:
+        warnings.append(f"warning:norm_claim_bounded_effective_to_missing:{meta.doc_version_id}")
+        return None
+    # A valid concrete end is bounded even when older metadata omitted or marked its status unknown.
+    if effective_to_status in {None, "", "unknown"} and valid_to is None:
+        warnings.append(f"warning:norm_claim_effective_to_unresolved:{meta.doc_version_id}")
+        return None
+    if valid_to is not None and valid_to < valid_from:
+        warnings.append(f"warning:norm_claim_effective_interval_invalid:{meta.doc_version_id}")
+        return None
 
     citation = minimal_doc_citation(meta, fragment_id=provision.fragment_id)
     claim_payload = {
@@ -400,7 +439,7 @@ def extract_norm_claims(
 
         claim_set_payload: dict[str, Any] = {
             "schema_version": "1.0",
-            "stage": "lex_norm_extract_v1",
+            "stage": "lex_norm_extract_v2",
             "extractor_id": extractor_id,
             "doc_meta_artifact_id": per_doc[0].doc_meta_artifact_id,
             "doc_source_id": per_doc[0].doc_source_id,

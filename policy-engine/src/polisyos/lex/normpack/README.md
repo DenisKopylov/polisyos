@@ -26,22 +26,31 @@ with provenance, warnings, and a deterministic `pack_id`.
 
 ## Source and currency limits
 
-This description was checked by reading the implementation at source pin
-`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`; tests were not run for this edit.
+The effective date used by selection is distinct from retrieval time and fact-log
+transaction time. Selecting a version does not authenticate its publisher or
+prove that it is the version currently in force.
 
-`as_of` selects by effective-date metadata supplied with local source artifacts.
-This is distinct from retrieval time and fact-log transaction time; the
-selection result does not authenticate the publisher or prove that the selected
-version is the version currently in force.
-In the implementation reviewed, `src/polisyos/data_forge/domains/legal/corpus/versioning.py::resolve_active_version()`
-and `src/polisyos/lex/normpack/select_sources.py::_fallback_select_active_version()`
-currently treat a non-empty but invalid `effective_to` as an unbounded upper
-bound because it parses as `None`. `src/polisyos/lex/normpack/extract_norm_claims.py::_to_datetime_utc()`
-also returns `None` for an invalid end date, so the upper bound is absent in
-`src/polisyos/lex/normpack/applicability.py::applies_to_context()`. This is a
-bounded validation gap, not evidence that the legal interval is actually open.
-Amendment-window receipts use a separate path and leave invalid non-empty
-windows unresolved. Details:
+The version-index owner and fallback selector retain malformed non-empty
+`effective_to` values as unresolved. Norm claim extraction reads the nested
+`lex.temporal` values used by selection. A field present in that object, even
+with value `null`, takes precedence over its legacy top-level counterpart; a
+missing nested field may fall back to the legacy value. A present but malformed
+`temporal` object rejects the candidate with a warning.
+
+Extraction rejects malformed boundaries, a missing effective start, an unknown
+end with no usable date, a bounded end without a date, an inverted interval,
+and a mismatch between an end date and explicit `open` status. A valid
+non-empty end date is treated as bounded even when legacy metadata omitted its
+status or marked it `unknown`. Rejected candidates are not emitted with a
+falsely open interval. Focused semantic regressions cover nested nulls,
+malformed temporal objects, legacy fallback, and these refusal cases. The raw
+claim-set artifact and its world event carry the v2 extraction identity;
+downstream normalization has its own stage identity. Existing v1 artifacts
+remain historical records and are not relabelled.
+
+This still does not establish that the selected source profile is complete or
+currently authoritative as a statement of law. Amendment-window receipts use
+a separate path with their own replay checks. Details are in the
 [NormPack reference](../../../../docs/reference/lex/normpack.md#time-identity-and-replay)
 and [Lex Pipeline explanation](../../../../docs/explanation/lex-pipeline.md#unresolved-integration).
 

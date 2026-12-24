@@ -23,6 +23,8 @@ SCHEMA_VERSION = "policyos.foundry.method_quality_report.v1"
 REPORT_KIND = "foundry.method_quality_report"
 REPORT_REF_KEY = "foundry_method_report_ref"
 OBLIGATION_REPORT_REF_KEY = "foundry_method_obligation_report_ref"
+_SYNTHETIC_REFERENCE_AUDIT_KEY = "synthetic_reference_audit"
+_SYNTHETIC_REFERENCE_REF_KEY = "synthetic_reference_comparison_ref"
 _FOUNDRY_INPUT_REF_KEYS = (
     "data_snapshot_ref",
     "input_bindings_ref",
@@ -2538,6 +2540,15 @@ def normalize_foundry_method_report(
             method_requirements=method_requirements,
             canary_kind=canary_kind,
         )
+    has_synthetic_reference_input = any(
+        key in report for key in (_SYNTHETIC_REFERENCE_AUDIT_KEY, _SYNTHETIC_REFERENCE_REF_KEY)
+    )
+    synthetic_reference_ref_value = report.get(_SYNTHETIC_REFERENCE_REF_KEY)
+    report = {
+        key: value
+        for key, value in report.items()
+        if key not in {_SYNTHETIC_REFERENCE_AUDIT_KEY, _SYNTHETIC_REFERENCE_REF_KEY}
+    }
     selected_methods = [
         _reopen_method_sensitivity(method)
         for method in report.get("selected_methods", [])
@@ -2572,7 +2583,217 @@ def normalize_foundry_method_report(
         canary_kind=canary_kind,
     )
     normalized.update(_representation_audit_limits(report))
+    if has_synthetic_reference_input:
+        reference_ref = _aipw_comparison_ref(synthetic_reference_ref_value)
+        if reference_ref is None:
+            reason_code = (
+                "synthetic_reference_comparison_ref_missing"
+                if synthetic_reference_ref_value is None
+                else "synthetic_reference_comparison_ref_invalid"
+            )
+        else:
+            reason_code = "synthetic_reference_cas_recompute_required"
+            normalized[_SYNTHETIC_REFERENCE_REF_KEY] = reference_ref.model_dump(mode="json")
+        normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = _untrusted_aipw_reference_audit(
+            reason_code,
+            reference_ref,
+            raw_ref=synthetic_reference_ref_value,
+        )
     return {**report, **normalized}
+
+
+def normalize_foundry_method_report_with_aipw_reference(
+    store: object,
+    report: dict[str, Any],
+    *,
+    comparison_ref: object | None,
+) -> dict[str, Any]:
+    """Recompute a method report and attach one source-bound synthetic AIPW check.
+
+    Caller-supplied ``synthetic_reference_audit`` fields are discarded. The only
+    measurements emitted here come from the canonical persisted comparison
+    consumer, and remain explicitly outside method-validity and publication authority.
+    """
+    sanitized = {
+        key: value
+        for key, value in report.items()
+        if key not in {_SYNTHETIC_REFERENCE_AUDIT_KEY, _SYNTHETIC_REFERENCE_REF_KEY}
+    }
+    normalized = normalize_foundry_method_report(
+        sanitized,
+        canary_kind=_to_trimmed_text(sanitized.get("canary_kind")) or "production",
+    )
+    reference_ref = _aipw_comparison_ref(comparison_ref)
+    if reference_ref is None:
+        reason_code = (
+            "synthetic_reference_comparison_ref_missing"
+            if comparison_ref is None
+            else "synthetic_reference_comparison_ref_invalid"
+        )
+        normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = _untrusted_aipw_reference_audit(
+            reason_code,
+            None,
+            raw_ref=comparison_ref,
+        )
+        return normalized
+
+    normalized[_SYNTHETIC_REFERENCE_REF_KEY] = reference_ref.model_dump(mode="json")
+    try:
+        from polisyos.foundry.validation.causal_validity import (
+            read_aipw_synthetic_reference_comparison,
+        )
+
+        comparison = read_aipw_synthetic_reference_comparison(store, reference_ref)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        reason_code = _aipw_reference_error_code(exc)
+        normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = _untrusted_aipw_reference_audit(
+            reason_code,
+            reference_ref,
+        )
+        return normalized
+
+    if not _method_report_matches_aipw_comparison(normalized, comparison):
+        normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = _untrusted_aipw_reference_audit(
+            "method_quality_aipw_binding_mismatch",
+            reference_ref,
+        )
+        return normalized
+
+    normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = {
+        "record_state": "recomputed_synthetic_reference_only",
+        "authority_role": "candidate_diagnostic",
+        "authoritative_for": [],
+        "may_not_use_for": ["method_validity", "publication_authority"],
+        "source_ref": comparison.source_ref.model_dump(mode="json"),
+        "method_fqn": comparison.method_fqn,
+        "estimand": comparison.estimand,
+        "outcome_unit": comparison.outcome_unit,
+        "synthetic_measurement_status": comparison.status,
+        "expected_effect": comparison.expected_effect,
+        "observed_effect": comparison.observed_effect,
+        "absolute_error": comparison.absolute_error,
+        "tolerance": comparison.tolerance,
+        "authority_scope": comparison.authority_scope,
+        "method_validity": "not_established",
+        "publication_authority": False,
+    }
+    return normalized
+
+
+def read_foundry_method_report_with_aipw_reference(
+    store: object,
+    report_ref: ArtifactRef,
+) -> dict[str, Any]:
+    """Freshly read and recompute a persisted method report's synthetic AIPW audit."""
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    try:
+        if getattr(store.verify(report_ref), "ok", False) is not True:
+            raise ValueError("foundry_method_report_unavailable")
+        manifest = store.get_manifest(report_ref)
+        if (
+            report_ref.kind != REPORT_KIND
+            or manifest.kind != REPORT_KIND
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema
+            != SchemaInfo(name="polisyos.foundry.MethodQualityReport", version="1.0")
+        ):
+            raise ValueError("foundry_method_report_contract_mismatch")
+        report = load_core_json_artifact(store, report_ref)
+    except (AttributeError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("foundry_method_report_unavailable") from exc
+    if not isinstance(report, Mapping):
+        raise ValueError("foundry_method_report_payload_invalid")
+    report_payload = dict(report)
+    raw_reference_ref = report_payload.get(_SYNTHETIC_REFERENCE_REF_KEY)
+    reference_ref = _aipw_comparison_ref(raw_reference_ref)
+    normalized = normalize_foundry_method_report_with_aipw_reference(
+        store,
+        report_payload,
+        comparison_ref=raw_reference_ref,
+    )
+    if reference_ref is None:
+        return normalized
+
+    from polisyos.core.artifacts.manifest import InputRef
+
+    expected = InputRef(
+        artifact_id=reference_ref.artifact_id,
+        role="synthetic_reference_comparison",
+        manifest_profile_sha256=reference_ref.manifest_profile_sha256,
+    )
+    matching_inputs = [
+        item for item in manifest.inputs if item.role == "synthetic_reference_comparison"
+    ]
+    if matching_inputs != [expected]:
+        normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = _untrusted_aipw_reference_audit(
+            "method_quality_comparison_lineage_mismatch",
+            reference_ref,
+        )
+    return normalized
+
+
+def _aipw_comparison_ref(value: object) -> ArtifactRef | None:
+    if value is None:
+        return None
+    try:
+        return ArtifactRef.model_validate(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _untrusted_aipw_reference_audit(
+    reason_code: str,
+    reference_ref: ArtifactRef | None,
+    *,
+    raw_ref: object = None,
+) -> dict[str, Any]:
+    audit: dict[str, Any] = {
+        "record_state": "untrusted",
+        "reason_code": reason_code,
+        "authority_role": "candidate_diagnostic",
+        "authoritative_for": [],
+        "may_not_use_for": ["method_validity", "publication_authority"],
+        "authority_scope": "synthetic_numerical_reference_only",
+        "method_validity": "not_established",
+        "publication_authority": False,
+    }
+    if reference_ref is not None:
+        audit["comparison_ref_id"] = str(reference_ref.artifact_id)
+        if reference_ref.manifest_profile_sha256 is not None:
+            audit["comparison_manifest_profile_sha256"] = reference_ref.manifest_profile_sha256
+    else:
+        artifact_id = _ref_id(raw_ref)
+        if artifact_id is not None:
+            audit["comparison_ref_id"] = artifact_id
+    return audit
+
+
+def _aipw_reference_error_code(error: BaseException) -> str:
+    code = str(error).split(":", maxsplit=1)[0]
+    return code if code.startswith("aipw_reference_") else "aipw_reference_comparison_unavailable"
+
+
+def _method_report_matches_aipw_comparison(
+    report: Mapping[str, Any],
+    comparison: Any,
+) -> bool:
+    expected_refs = {
+        "method_result_ref": str(comparison.method_result_ref.artifact_id),
+        "method_evidence_ref": str(comparison.method_evidence_ref.artifact_id),
+        "causal_report_ref": str(comparison.causal_report_ref.artifact_id),
+    }
+    matching_methods = []
+    methods = report.get("selected_methods")
+    if not isinstance(methods, list):
+        return False
+    for method in methods:
+        if not isinstance(method, Mapping) or _method_id(dict(method)) != comparison.method_fqn:
+            continue
+        refs = _result_refs(dict(method))
+        if all(refs.get(key) == artifact_id for key, artifact_id in expected_refs.items()):
+            matching_methods.append(method)
+    return len(matching_methods) == 1
 
 
 def build_foundry_method_report_from_execution_outputs(
@@ -2842,7 +3063,11 @@ def _lineage_input_ref(role: str, artifact_id: str) -> InputRef | None:
         return None
 
 
-def _method_report_lineage_inputs(report: dict[str, Any]) -> list[InputRef]:
+def _method_report_lineage_inputs(
+    report: dict[str, Any],
+    *,
+    store: object | None = None,
+) -> list[InputRef]:
     inputs: list[InputRef] = []
     seen: set[tuple[str, str]] = set()
 
@@ -2864,6 +3089,20 @@ def _method_report_lineage_inputs(report: dict[str, Any]) -> list[InputRef]:
         result_refs = _normalize_ref_mapping(method.get("result_refs"))
         for role, artifact_id in result_refs.items():
             _append(f"method_{index}:{role}", artifact_id)
+    reference_ref = _aipw_comparison_ref(report.get(_SYNTHETIC_REFERENCE_REF_KEY))
+    if reference_ref is not None and reference_ref.manifest_profile_sha256 is not None:
+        try:
+            verified = store.verify(reference_ref).ok is True
+        except (AttributeError, OSError, TypeError, ValueError):
+            verified = False
+        if verified:
+            inputs.append(
+                InputRef(
+                    artifact_id=reference_ref.artifact_id,
+                    role="synthetic_reference_comparison",
+                    manifest_profile_sha256=reference_ref.manifest_profile_sha256,
+                )
+            )
     return inputs
 
 
@@ -2893,6 +3132,12 @@ def _authority_envelope() -> dict[str, tuple[str, ...] | str]:
 
 def persist_foundry_method_report(store: object, report: dict[str, Any]) -> ArtifactRef:
     """Persist a Foundry method-quality report as a CAS artifact."""
+    if any(key in report for key in (_SYNTHETIC_REFERENCE_AUDIT_KEY, _SYNTHETIC_REFERENCE_REF_KEY)):
+        report = normalize_foundry_method_report_with_aipw_reference(
+            store,
+            report,
+            comparison_ref=report.get(_SYNTHETIC_REFERENCE_REF_KEY),
+        )
     report = {**report, **_representation_audit_limits(report)}
     return store.put_json(
         _jsonable(report),
@@ -2900,9 +3145,10 @@ def persist_foundry_method_report(store: object, report: dict[str, Any]) -> Arti
             kind=REPORT_KIND,
             media_type="application/json",
             schema=SchemaInfo(name="polisyos.foundry.MethodQualityReport", version="1.0"),
-            inputs=_method_report_lineage_inputs(report),
+            inputs=_method_report_lineage_inputs(report, store=store),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=report.get(_SYNTHETIC_REFERENCE_REF_KEY) is not None,
     )
 
 
@@ -3015,8 +3261,10 @@ __all__ = [
     "build_foundry_method_report_from_state",
     "expected_method_expectations_from_state",
     "normalize_foundry_method_report",
+    "normalize_foundry_method_report_with_aipw_reference",
     "persist_foundry_method_obligation_report_for_state",
     "persist_foundry_method_report",
     "method_candidate_from_execution_result",
     "persist_foundry_method_report_for_state",
+    "read_foundry_method_report_with_aipw_reference",
 ]

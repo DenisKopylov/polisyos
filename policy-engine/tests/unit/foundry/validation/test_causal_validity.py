@@ -177,6 +177,16 @@ def test_aipw_reference_comparison_is_source_bound_and_recomputed_on_fresh_read(
     from polisyos.foundry.methods.catalog.causal import ensure_causal_methods_registered
     from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
     from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
+    from polisyos.foundry.validation.method_quality import (
+        REPORT_KIND as METHOD_QUALITY_REPORT_KIND,
+    )
+    from polisyos.foundry.validation.method_quality import (
+        build_foundry_method_report_from_execution_outputs,
+        normalize_foundry_method_report,
+        normalize_foundry_method_report_with_aipw_reference,
+        persist_foundry_method_report,
+        read_foundry_method_report_with_aipw_reference,
+    )
     from polisyos.ir.analytics.causal import persist_causal_effect_report
     from polisyos.scientist.compute.job_spec import JobSpec
     from polisyos.scientist.compute.runner import run_job
@@ -272,6 +282,107 @@ def test_aipw_reference_comparison_is_source_bound_and_recomputed_on_fresh_read(
     assert comparison.outcome_unit == "usd"
     assert comparison.method_validity == "not_established"
     assert comparison.publication_authority is False
+
+    method_quality_report = build_foundry_method_report_from_execution_outputs(
+        method_outputs=[
+            {
+                "method_fqn": comparison.method_fqn,
+                "method_result_ref": job.method_result_ref,
+                "method_evidence_ref": job.method_evidence_ref,
+                "causal_report_ref": report_ref_core,
+                "method_result": load_core_json_artifact(fresh, job.method_result_ref),
+                "method_evidence": load_core_json_artifact(fresh, job.method_evidence_ref),
+                "causal_report": load_core_json_artifact(fresh, report_ref_core),
+            }
+        ],
+        canary_kind="local",
+    )
+    forged_audit = {
+        "record_state": "approved",
+        "synthetic_measurement_status": "within_tolerance",
+        "method_validity": "established",
+        "publication_authority": True,
+    }
+    normalized_without_ref = normalize_foundry_method_report(
+        {**method_quality_report, "synthetic_reference_audit": forged_audit}
+    )
+    untrusted_without_ref = normalized_without_ref["synthetic_reference_audit"]
+    assert untrusted_without_ref["record_state"] == "untrusted"
+    assert untrusted_without_ref["reason_code"] == "synthetic_reference_comparison_ref_missing"
+    assert "synthetic_measurement_status" not in untrusted_without_ref
+    assert untrusted_without_ref["publication_authority"] is False
+
+    bound_method_quality_report = normalize_foundry_method_report_with_aipw_reference(
+        fresh,
+        {
+            **method_quality_report,
+            "synthetic_reference_audit": forged_audit,
+            "synthetic_reference_comparison_ref": {"artifact_id": "sha256:" + "f" * 64},
+        },
+        comparison_ref=comparison_ref,
+    )
+    assert bound_method_quality_report["status"] == method_quality_report["status"]
+    assert [method["method_id"] for method in bound_method_quality_report["selected_methods"]] == [
+        method["method_id"] for method in method_quality_report["selected_methods"]
+    ]
+    audit_projection = bound_method_quality_report["synthetic_reference_audit"]
+    assert audit_projection["record_state"] == "recomputed_synthetic_reference_only"
+    assert audit_projection["synthetic_measurement_status"] == "within_tolerance"
+    assert audit_projection["observed_effect"] == pytest.approx(2.0, abs=1e-8)
+    assert audit_projection["authority_role"] == "candidate_diagnostic"
+    assert audit_projection["authoritative_for"] == []
+    assert "method_validity" in audit_projection["may_not_use_for"]
+    assert audit_projection["method_validity"] == "not_established"
+    assert audit_projection["publication_authority"] is False
+
+    wrong_method_binding = deepcopy(method_quality_report)
+    wrong_method_binding["selected_methods"][0]["result_refs"]["method_result_ref"] = (
+        "sha256:" + "0" * 64
+    )
+    rejected_method_binding = normalize_foundry_method_report_with_aipw_reference(
+        fresh,
+        wrong_method_binding,
+        comparison_ref=comparison_ref,
+    )["synthetic_reference_audit"]
+    assert rejected_method_binding["record_state"] == "untrusted"
+    assert rejected_method_binding["reason_code"] == "method_quality_aipw_binding_mismatch"
+    assert "synthetic_measurement_status" not in rejected_method_binding
+
+    method_quality_ref = persist_foundry_method_report(fresh, bound_method_quality_report)
+    persisted_method_quality = load_core_json_artifact(fresh, method_quality_ref)
+    quality_manifest = fresh.get_manifest(method_quality_ref)
+    comparison_inputs = [
+        item for item in quality_manifest.inputs if item.role == "synthetic_reference_comparison"
+    ]
+    assert len(comparison_inputs) == 1
+    assert comparison_inputs[0].artifact_id == comparison_ref.artifact_id
+    assert comparison_inputs[0].manifest_profile_sha256 == comparison_ref.manifest_profile_sha256
+    fresh_method_quality = read_foundry_method_report_with_aipw_reference(fresh, method_quality_ref)
+    assert (
+        fresh_method_quality["synthetic_reference_audit"]
+        == persisted_method_quality["synthetic_reference_audit"]
+    )
+    assert fresh_method_quality["synthetic_reference_audit"]["publication_authority"] is False
+
+    unbound_method_quality_ref = fresh.put_json(
+        {**persisted_method_quality, "synthetic_reference_audit": forged_audit},
+        PutOptions(
+            kind=METHOD_QUALITY_REPORT_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.foundry.MethodQualityReport", version="1.0"),
+            inputs=[],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    unbound_readback = read_foundry_method_report_with_aipw_reference(
+        fresh, unbound_method_quality_ref
+    )["synthetic_reference_audit"]
+    assert unbound_readback["record_state"] == "untrusted"
+    assert unbound_readback["reason_code"] == "method_quality_comparison_lineage_mismatch"
+    assert unbound_readback["comparison_ref_id"] == str(comparison_ref.artifact_id)
+    assert "synthetic_measurement_status" not in unbound_readback
+
     neutral_json = json.dumps(comparison.model_dump(mode="json"), indent=2)
     assert type(comparison).model_validate(json.loads(neutral_json)) == comparison
 

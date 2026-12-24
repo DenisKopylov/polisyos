@@ -21,7 +21,7 @@ from polisyos.core.artifacts.manifest import (
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
-from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
+from polisyos.core.canon import CanonSpec, content_hash, from_canonical_bytes, to_canonical_bytes
 
 from .fabric import DataSnapshotOwnerBound, data_snapshot_owner_input_requirements
 
@@ -66,6 +66,7 @@ class DecisionDependencyKind(str, Enum):
     TRANSPORTABILITY = "transportability"
     NORMATIVE_ARBITRATION = "normative_arbitration"
     SEMANTIC_EPOCH = "semantic_epoch"
+    POLICY_SPEC = "policy_spec"
 
 
 class DecisionTriggerType(str, Enum):
@@ -147,6 +148,7 @@ class DecisionValidityEnvelope(BaseModel):
     custody_assignment_ref: ArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    policy_ref: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
     source_context_fingerprint: str | None = None
     target_context_fingerprint: str | None = None
     normative_basis: DecisionBasisSection = Field(default_factory=DecisionBasisSection)
@@ -154,6 +156,31 @@ class DecisionValidityEnvelope(BaseModel):
     knowledge_basis: DecisionBasisSection = Field(default_factory=DecisionBasisSection)
     transportability_basis: DecisionBasisSection = Field(default_factory=DecisionBasisSection)
     watched_triggers: list[DecisionTriggerSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _exact_policy_dependency(self) -> DecisionValidityEnvelope:
+        policy_dependencies = [
+            dependency
+            for section in (
+                self.normative_basis,
+                self.data_basis,
+                self.knowledge_basis,
+                self.transportability_basis,
+            )
+            for dependency in section.dependencies
+            if dependency.kind is DecisionDependencyKind.POLICY_SPEC
+        ]
+        if self.policy_ref is None:
+            if policy_dependencies:
+                raise ValueError("decision_validity_policy_exact_ref_not_established")
+            return self
+        if self.policy_ref.manifest_profile_sha256 is None:
+            raise ValueError("decision_validity_policy_ref_must_be_profiled")
+        if len(policy_dependencies) != 1 or policy_dependencies[0].artifact_id != str(
+            self.policy_ref.artifact_id
+        ):
+            raise ValueError("decision_validity_policy_dependency_mismatch")
+        return self
 
     def dependency_keys(self) -> list[str]:
         """Return unique dependency keys in first-seen order across all basis sections."""
@@ -209,6 +236,91 @@ class DecisionDependencyEvent(BaseModel):
     dependency_keys: list[str] = Field(default_factory=list)
     source_ref: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class DecisionMonitoringConsentTerms(BaseModel):
+    """Exact packet, monitoring plan, recipient, source, and budget authorized by a human."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.decision-monitoring-consent.v1"] = (
+        "polisyos.decision-monitoring-consent.v1"
+    )
+    purpose: Literal["decision_monitoring"] = "decision_monitoring"
+    decision_packet_ref: ArtifactRef
+    decision_lineage_key: str = Field(min_length=1, max_length=300)
+    monitoring_contract_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    recipient_ref: str = Field(min_length=1, max_length=300)
+    scope_ref: ArtifactRef
+    scope_claim_ids: tuple[str, ...] = Field(default=(), max_length=100)
+    source_refs: tuple[ArtifactRef, ...] = Field(min_length=1, max_length=40)
+    cadence_seconds: int = Field(gt=0, le=31_536_000)
+    response_rule: Literal["warning_only", "review_required"]
+    budget_limit_micro_usd: int = Field(gt=0)
+    expires_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _references_are_exact_and_unique(self) -> DecisionMonitoringConsentTerms:
+        refs = (
+            self.decision_packet_ref,
+            self.scope_ref,
+            *self.source_refs,
+        )
+        if any(ref.manifest_profile_sha256 is None for ref in refs):
+            raise ValueError("decision_monitoring_consent_requires_profiled_refs")
+        if (
+            self.decision_packet_ref.kind != "scientist.decision_packet"
+            or self.decision_packet_ref.media_type != "application/json"
+        ):
+            raise ValueError("decision_monitoring_consent_packet_profile_invalid")
+        source_keys = tuple(artifact_ref_identity_key(ref) for ref in self.source_refs)
+        if len(source_keys) != len(set(source_keys)):
+            raise ValueError("decision_monitoring_consent_sources_not_unique")
+        if self.scope_claim_ids != tuple(sorted(set(self.scope_claim_ids))):
+            raise ValueError("decision_monitoring_consent_claim_scope_not_canonical")
+        return self
+
+    def content_digest(self) -> str:
+        """Return a canonical digest for this exact signed consent scope."""
+        return content_hash(
+            to_canonical_bytes(self.model_dump(mode="json"), CanonSpec()),
+            prefix=True,
+        )
+
+
+class DecisionMonitoringCostAssessment(BaseModel):
+    """Separately signed cost check for one exact monitoring consent and contract."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.decision-monitoring-cost-assessment.v1"] = (
+        "polisyos.decision-monitoring-cost-assessment.v1"
+    )
+    decision_packet_ref: ArtifactRef
+    monitoring_contract_ref: ArtifactRef
+    consent_record_ref: ArtifactRef
+    consent_terms_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    pricing_basis_ref: ArtifactRef
+    estimated_cost_micro_usd: int = Field(ge=0)
+    budget_limit_micro_usd: int = Field(gt=0)
+    checked_at: AwareDatetime
+    valid_until: AwareDatetime
+
+    @model_validator(mode="after")
+    def _cost_window_and_refs_are_valid(self) -> DecisionMonitoringCostAssessment:
+        refs = (
+            self.decision_packet_ref,
+            self.monitoring_contract_ref,
+            self.consent_record_ref,
+            self.pricing_basis_ref,
+        )
+        if any(ref.manifest_profile_sha256 is None for ref in refs):
+            raise ValueError("decision_monitoring_cost_requires_profiled_refs")
+        if self.valid_until <= self.checked_at:
+            raise ValueError("decision_monitoring_cost_window_invalid")
+        if self.estimated_cost_micro_usd > self.budget_limit_micro_usd:
+            raise ValueError("decision_monitoring_cost_exceeds_budget")
+        return self
 
 
 class DecisionValidityTransition(BaseModel):
@@ -1198,6 +1310,14 @@ class DecisionLifecycleJob(BaseModel):
     scheduled_for: datetime = Field(default_factory=_utc_now)
     trigger_event_id: str | None = None
     monitoring_contract_ref: str | None = None
+    monitoring_consent_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    monitoring_cost_assessment_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     completed_at: datetime | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
 

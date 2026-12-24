@@ -153,6 +153,8 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "DecisionLifecycleJob",
         "DecisionLifecycleJobKind",
         "DecisionLifecycleJobState",
+        "DecisionMonitoringConsentTerms",
+        "DecisionMonitoringCostAssessment",
         "DecisionTriggerRecord",
         "DecisionTriggerSpec",
         "DecisionTriggerType",
@@ -646,6 +648,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "RunModelInputInitialObservation",
         "RunModelInputInitialObservationsProjection",
         "RunRetainedFabricInputScope",
+        "RunCandidateSimulationN5EvidenceBoundary",
         "RunCandidateSimulationN5ResultBody",
         "AgentPipelineAttempt",
         "CompletedMethodHTESource",
@@ -1379,6 +1382,8 @@ if TYPE_CHECKING:
         DecisionLifecycleJob,
         DecisionLifecycleJobKind,
         DecisionLifecycleJobState,
+        DecisionMonitoringConsentTerms,
+        DecisionMonitoringCostAssessment,
         DecisionTriggerRecord,
         DecisionTriggerSpec,
         DecisionTriggerType,
@@ -2113,6 +2118,7 @@ __all__ = [
     "RetainedFabricInputScope",
     "RetainedFabricInputScopeProjection",
     "RetainedFabricInputSource",
+    "RunCandidateSimulationN5EvidenceBoundary",
     "RunCandidateSimulationN5ResultBody",
     "ScopedCorrespondenceBasis",
     "ScopedCorrespondenceBasisRef",
@@ -2328,6 +2334,8 @@ __all__ = [
     "DecisionTriggerRecord",
     "DecisionTriggerSpec",
     "DecisionTriggerType",
+    "DecisionMonitoringConsentTerms",
+    "DecisionMonitoringCostAssessment",
     "DecisionValidityEnvelope",
     "DecisionValidityEpochImpactOwnerRow",
     "DecisionValidityEpochImpactSnapshot",
@@ -2935,6 +2943,7 @@ if TYPE_CHECKING:
         ModelScalarStateSlot,
     )
     from .runtime import (
+        RunCandidateSimulationN5EvidenceBoundary,
         RunCandidateSimulationN5ResultBody,
     )
     from .scientist import (

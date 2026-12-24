@@ -13,6 +13,8 @@ from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.canon import content_hash
 from polisyos.core.contracts.decision_validity import (
     DecisionBasisSection,
+    DecisionDependencyKind,
+    DecisionDependencyRef,
     DecisionTriggerRecord,
     DecisionTriggerSpec,
     DecisionTriggerType,
@@ -35,6 +37,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
     INPUT_DECISION_CUSTODY_ASSIGNMENT_REF,
+    INPUT_POLICY_SPEC_REF,
     INPUT_TRINITY_BUNDLE_REF,
     REPORT_COMPILE_REPORT_REF,
     REPORT_LINK_REPORT_REF,
@@ -113,6 +116,9 @@ def _missing_serious_decision_contracts(
     *,
     state: ExperimentState,
     monitoring_contract_ref: str | None,
+    monitoring_order_status: str = "not_ordered",
+    monitoring_consent_ref: str | None = None,
+    monitoring_cost_assessment_ref: str | None = None,
 ) -> list[str]:
     profile = (
         str(state.execution_profile or state.params.get("execution_profile") or "").strip().lower()
@@ -128,8 +134,20 @@ def _missing_serious_decision_contracts(
         missing.append(ARTIFACT_TRANSPORTABILITY_RESULT_REF)
     if ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF not in state.artifacts_index:
         missing.append(ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF)
-    if not monitoring_contract_ref:
-        missing.append("monitoring_contract_ref")
+    if monitoring_order_status == "active":
+        if not monitoring_contract_ref:
+            missing.append("monitoring_contract_ref")
+        if not monitoring_consent_ref:
+            missing.append("monitoring_consent_ref")
+        if not monitoring_cost_assessment_ref:
+            missing.append("monitoring_cost_assessment_ref")
+    elif monitoring_order_status not in {
+        "not_ordered",
+        "approved_pending_cost",
+        "revoked",
+        "expired",
+    }:
+        missing.append("monitoring_order_status")
     return missing
 
 
@@ -361,11 +379,61 @@ def _build_decision_validity_envelope(
         )
         decision_lineage_key = assignment.lineage_key()
 
+    policy_ref = state.inputs.get(INPUT_POLICY_SPEC_REF)
+    verified_policy_ref = None
+    if policy_ref is not None:
+        if policy_ref.manifest_profile_sha256 is None or not ctx.store.verify(policy_ref).ok:
+            summary = dict(normative_basis.summary)
+            summary["policy_ref_binding"] = "not_established"
+            normative_basis = normative_basis.model_copy(update={"summary": summary})
+            packet_inputs = packet_payload.get("inputs")
+            if isinstance(packet_inputs, dict):
+                packet_inputs[INPUT_POLICY_SPEC_REF] = None
+        else:
+            verified_policy_ref = policy_ref
+            policy_dependency = DecisionDependencyRef(
+                kind=DecisionDependencyKind.POLICY_SPEC,
+                key=f"policy_spec:{policy_ref.artifact_id}",
+                artifact_id=str(policy_ref.artifact_id),
+                label="policy_spec_ref",
+            )
+            dependencies = [
+                dependency
+                for section in (
+                    normative_basis,
+                    data_basis,
+                    knowledge_basis,
+                    transportability_basis,
+                )
+                for dependency in section.dependencies
+                if dependency.kind is DecisionDependencyKind.POLICY_SPEC
+            ]
+            if dependencies and dependencies != [policy_dependency]:
+                raise ValueError("decision_validity_policy_dependency_mismatch")
+            if not dependencies:
+                normative_basis = normative_basis.model_copy(
+                    update={
+                        "dependencies": [*normative_basis.dependencies, policy_dependency],
+                    }
+                )
+            packet_inputs = packet_payload.get("inputs")
+            if isinstance(packet_inputs, dict):
+                packet_inputs[INPUT_POLICY_SPEC_REF] = str(policy_ref.artifact_id)
+            else:
+                packet_payload["inputs"] = {INPUT_POLICY_SPEC_REF: str(policy_ref.artifact_id)}
+
     return DecisionValidityEnvelope(
-        schema_version="1.1" if custody_assignment_ref is not None else "1.0",
+        schema_version=(
+            "1.2"
+            if verified_policy_ref is not None
+            else "1.1"
+            if custody_assignment_ref is not None
+            else "1.0"
+        ),
         decision_lineage_key=decision_lineage_key,
         policy_fingerprint=policy_fingerprint,
         custody_assignment_ref=custody_assignment_ref,
+        policy_ref=verified_policy_ref,
         source_context_fingerprint=source_context_fingerprint,
         target_context_fingerprint=target_context_fingerprint,
         normative_basis=normative_basis,

@@ -516,6 +516,7 @@ if TYPE_CHECKING:
         FiveRightsRequirement,
         HumanDecisionRecord,
         HumanDecisionRequest,
+        MonitoringConsentTerms,
         P26ResponsibilityIntegrityError,
         ResponsibilityIntegrityCheck,
         ResponsibilityIntegrityStatus,
@@ -523,6 +524,7 @@ if TYPE_CHECKING:
         build_delegation_contract,
         build_governance_decision_class_registry,
         build_human_decision_request,
+        build_monitoring_consent_request,
         evaluate_delegation_for_case,
         record_human_decision,
         s7_delegation_integrity,
@@ -1593,6 +1595,7 @@ __all__ = [
     "ModePolicyError",
     "ModePolicyViolation",
     "ModuleDiscoveryResult",
+    "MonitoringConsentTerms",
     "MultiverseSpecificationCurveError",
     "NLProvenance",
     "ObjectiveFunctionProvenanceRecord",
@@ -1843,6 +1846,7 @@ __all__ = [
     "build_legacy_migration_sandbox",
     "build_mechanism_generality_report",
     "build_memory_influence_record",
+    "build_monitoring_consent_request",
     "build_multiverse_specification_curve_record",
     "build_objective_function_provenance",
     "build_pareto_archive",
@@ -3771,6 +3775,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",
         "HumanDecisionRequest",
     ),
+    "MonitoringConsentTerms": (
+        "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",
+        "MonitoringConsentTerms",
+    ),
     "P26ResponsibilityIntegrityError": (
         "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",
         "P26ResponsibilityIntegrityError",
@@ -3798,6 +3806,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "build_human_decision_request": (
         "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",
         "build_human_decision_request",
+    ),
+    "build_monitoring_consent_request": (
+        "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",
+        "build_monitoring_consent_request",
     ),
     "evaluate_delegation_for_case": (
         "polisyos.runtime.quality.design_axes.mandate_bounded_delegation",

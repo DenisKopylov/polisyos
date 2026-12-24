@@ -14,6 +14,10 @@ from pydantic import (
     model_validator,
 )
 
+from polisyos.core.artifacts import ArtifactRef  # noqa: TC001 - Pydantic field type
+from polisyos.core.contracts import (
+    DecisionMonitoringConsentTerms as MonitoringConsentTerms,  # noqa: TC001 - Pydantic field type
+)
 from polisyos.pdc import AuthorityBoundary, GovernanceDecisionClass, Layer2ReadinessModel
 from polisyos.runtime.http.permissions import (  # noqa: TC001 - canonical Pydantic enum
     RuntimePermission,
@@ -506,6 +510,25 @@ class HumanDecisionRequest(Layer2ReadinessModel):
     requested_at: AwareDatetime
     decision_due_at: AwareDatetime | None = None
     decidable_until: AwareDatetime | None = None
+    monitoring_consent_terms: MonitoringConsentTerms | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    framing_revision_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    framing_frame_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        exclude_if=lambda value: value is None,
+    )
+    framing_scope_ref: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     decision_options: list[DecisionOption] = Field(default_factory=list, max_length=10)
     recommendation_ref: str | None = Field(default=None, max_length=300)
     provenance_refs: list[str] = Field(default_factory=list, max_length=40)
@@ -537,6 +560,26 @@ class HumanDecisionRequest(Layer2ReadinessModel):
             raise ValueError("human-decision five-rights binding differs from the request")
         if not self.material_limitations or not self.what_changes_under_each_choice:
             raise ValueError("human-decision information right lacks limitations or consequences")
+        framing_values = (
+            self.framing_revision_ref,
+            self.framing_frame_id,
+            self.framing_scope_ref,
+        )
+        if any(value is not None for value in framing_values) and not all(
+            value is not None for value in framing_values
+        ):
+            raise ValueError("human-decision framing binding must be complete")
+        consent = self.monitoring_consent_terms
+        if consent is not None:
+            expected_sources = tuple(str(ref.artifact_id) for ref in consent.source_refs)
+            if (
+                self.decision_class_id != "decision_monitoring_consent"
+                or self.case_id != str(consent.decision_packet_ref.artifact_id)
+                or tuple(self.source_seed_refs) != expected_sources
+                or self.available_actions != ["approve", "reject"]
+                or [option.action for option in self.decision_options] != self.available_actions
+            ):
+                raise ValueError("monitoring consent request does not bind exact terms and choices")
         option_actions = [option.action for option in self.decision_options]
         if option_actions != self.available_actions or len(option_actions) != len(
             set(option_actions)
@@ -911,6 +954,7 @@ def build_governance_decision_class_registry(
     role_by_class: dict[str, tuple[str, bool]] = {
         "a_spec_gap": ("policy_design_governance_reviewer", True),
         "budget_use": ("budget_owner", True),
+        "decision_monitoring_consent": ("budget_owner", True),
         "acquisition": ("legal_approver", True),
         "final_choice": ("governance_board", True),
         "value_authorization": ("principal", True),
@@ -1026,11 +1070,22 @@ def build_human_decision_request(
     s6_mandate_record_ref: str,
     s6_mandate_firewall_disposition: str,
     rule_version_ref: str,
+    monitoring_consent_terms: MonitoringConsentTerms | None = None,
+    requested_at: datetime | None = None,
 ) -> HumanDecisionRequest:
     """Build an S7 human decision request that fails closed around critical decisions."""
 
     slug = _slug(case_id)
     row = _row_for_decision_class(contract.decision_rights_matrix_rows, decision_class_id)
+    if monitoring_consent_terms is not None and (
+        decision_class_id != "decision_monitoring_consent"
+        or case_id != str(monitoring_consent_terms.decision_packet_ref.artifact_id)
+        or contract.case_id != case_id
+        or row.available_actions != ["approve", "reject"]
+    ):
+        raise ValueError("monitoring_consent_request_not_bound_to_exact_packet_rights")
+    if monitoring_consent_terms is None and decision_class_id == "decision_monitoring_consent":
+        raise ValueError("monitoring_consent_terms_required")
     typed_reasons = _typed_need_reasons(need_reasons)
     reason_set = set(typed_reasons)
     critical = bool(reason_set & _CRITICAL_REASONS)
@@ -1042,15 +1097,57 @@ def build_human_decision_request(
         interaction_mode: DelegationInteractionMode = "request_driven"
     else:
         interaction_mode = row.default_interaction_mode
+    if monitoring_consent_terms is not None:
+        no_interrupt = False
     disposition: DelegationDisposition = (
         "no_interrupt" if no_interrupt else "request_human_decision"
     )
     disconfirming_evidence_refs = (
         f"pdc://layer2/s7/{slug}/disconfirming-evidence/{decision_class_id}",
     )
+    current_requested_at = requested_at or _CREATED_AT
+    if (
+        monitoring_consent_terms is not None
+        and current_requested_at >= monitoring_consent_terms.expires_at
+    ):
+        raise ValueError("monitoring_consent_request_expired")
+    request_digest_suffix = (
+        f".{monitoring_consent_terms.content_digest().removeprefix('sha256:')[:16]}"
+        f".{int(current_requested_at.timestamp())}"
+        if monitoring_consent_terms is not None
+        else ""
+    )
+    request_id = (
+        f"layer2.s7.monitoring.{monitoring_consent_terms.content_digest().removeprefix('sha256:')[:12]}."
+        f"{int(current_requested_at.timestamp())}"
+        if monitoring_consent_terms is not None
+        else f"layer2.s7.request.{slug}.{decision_class_id}"
+    )
+    decision_options = _decision_options(row.available_actions)
+    if monitoring_consent_terms is not None:
+        decision_options = [
+            DecisionOption(
+                option_id="s7.monitoring.approve",
+                action="approve",
+                label="Enable monitoring",
+                consequence=(
+                    "This exact scope may be scheduled only after a separate cost check; "
+                    "the decision itself authorizes no charge."
+                ),
+            ),
+            DecisionOption(
+                option_id="s7.monitoring.reject",
+                action="reject",
+                label="Do not enable monitoring",
+                consequence="No monitoring job, source access, or associated charge is created.",
+            ),
+        ]
     return HumanDecisionRequest(
-        request_id=f"layer2.s7.request.{slug}.{decision_class_id}",
-        request_ref=f"pdc://layer2/s7/{slug}/human-decision-request/{decision_class_id}",
+        request_id=request_id,
+        request_ref=(
+            f"pdc://layer2/s7/{slug}/human-decision-request/{decision_class_id}"
+            f"{request_digest_suffix}"
+        ),
         case_id=case_id,
         delegation_contract_ref=contract.contract_ref,
         decision_rights_matrix_ref=contract.decision_rights_matrix_ref,
@@ -1059,25 +1156,61 @@ def build_human_decision_request(
         interaction_mode=interaction_mode,
         disposition=disposition,
         need_reasons=typed_reasons,
-        requested_at=_CREATED_AT,
-        decision_due_at=None if no_interrupt else _CREATED_AT,
-        decidable_until=None if no_interrupt else _CREATED_AT,
-        decision_options=_decision_options(row.available_actions),
+        requested_at=current_requested_at,
+        decision_due_at=(
+            monitoring_consent_terms.expires_at
+            if monitoring_consent_terms is not None
+            else None
+            if no_interrupt
+            else current_requested_at
+        ),
+        decidable_until=(
+            monitoring_consent_terms.expires_at
+            if monitoring_consent_terms is not None
+            else None
+            if no_interrupt
+            else current_requested_at
+        ),
+        monitoring_consent_terms=monitoring_consent_terms,
+        decision_options=decision_options,
         recommendation_ref=f"pdc://layer2/s7/{slug}/recommendation/{decision_class_id}",
         provenance_refs=[contract.contract_ref, s6_mandate_record_ref],
-        source_seed_refs=[f"scientist://supervisor-eval/{slug}"],
-        material_limitations=[
-            "S7 can route and record a decision, but cannot grant production authority.",
-        ],
+        source_seed_refs=(
+            [str(ref.artifact_id) for ref in monitoring_consent_terms.source_refs]
+            if monitoring_consent_terms is not None
+            else [f"scientist://supervisor-eval/{slug}"]
+        ),
+        material_limitations=(
+            [
+                "The choice applies only to the packet, recipient, scope, sources, cadence, "
+                "response rule, budget, and expiry bound in this request.",
+                "No source access or charge is allowed before a separate verified cost check.",
+                "Monitoring results do not establish causal effects by themselves.",
+            ]
+            if monitoring_consent_terms is not None
+            else [
+                "S7 can route and record a decision, but cannot grant production authority.",
+            ]
+        ),
         disconfirming_evidence_refs=list(disconfirming_evidence_refs),
         value_stakes_impact=(
-            "Decision routing affects governance accountability and mandate bounds."
+            "Explicit monitoring can access the named sources and incur charges up to the "
+            "signed cap, so the budget owner decides whether this bounded subscription is wanted."
+            if monitoring_consent_terms is not None
+            else "Decision routing affects governance accountability and mandate bounds."
         ),
-        what_changes_under_each_choice=[
-            "approve records a bounded decision",
-            "request_evidence keeps the route pending",
-            "escalate routes accountability upward",
-        ],
+        what_changes_under_each_choice=(
+            [
+                "approve records consent for this exact plan, subject to a separate cost check",
+                "reject creates no schedule, source access, or charge",
+            ]
+            if monitoring_consent_terms is not None
+            else [
+                "approve records a bounded decision",
+                "request_evidence keeps the route pending",
+                "escalate routes accountability upward",
+            ]
+        ),
         five_rights_requirements=FiveRightsRequirement(
             right_decision=f"Decide {decision_class_id}.",
             right_person=row.required_role,
@@ -1104,6 +1237,31 @@ def build_human_decision_request(
             authoritative_for=["human_decision_routing", "human_decision_request_ranking"],
         ),
         rule_version_ref=rule_version_ref,
+        created_at=(current_requested_at if monitoring_consent_terms is not None else _CREATED_AT),
+    )
+
+
+def build_monitoring_consent_request(
+    terms: MonitoringConsentTerms,
+    contract: DelegationContract,
+    *,
+    s6_mandate_record_ref: str,
+    s6_mandate_firewall_disposition: str,
+    rule_version_ref: str,
+    requested_at: datetime | None = None,
+) -> HumanDecisionRequest:
+    """Build a current, budget-owner request bound to exact monitoring terms."""
+    return build_human_decision_request(
+        case_id=str(terms.decision_packet_ref.artifact_id),
+        contract=contract,
+        decision_class_id="decision_monitoring_consent",
+        need_reasons=["high_stakes", "budget_required"],
+        voi_rank=1,
+        s6_mandate_record_ref=s6_mandate_record_ref,
+        s6_mandate_firewall_disposition=s6_mandate_firewall_disposition,
+        rule_version_ref=rule_version_ref,
+        monitoring_consent_terms=terms,
+        requested_at=requested_at or datetime.now(UTC),
     )
 
 
@@ -1346,7 +1504,11 @@ def _matrix_row(
         ai_first_allowed=False,
         delegated_autonomous_allowed=delegated_autonomous_allowed,
         non_overridable=governance_decision_class.high_stakes,
-        available_actions=list(_ACTIONS),
+        available_actions=(
+            ["approve", "reject"]
+            if governance_decision_class.decision_class_id == "decision_monitoring_consent"
+            else list(_ACTIONS)
+        ),
         five_rights_dimensions=list(_FIVE_RIGHTS),
     )
 
@@ -1365,6 +1527,7 @@ def _role_for_decision_class(decision_class_id: str, fallback: str) -> DecisionR
         {
             "a_spec_gap": "policy_design_governance_reviewer",
             "budget_use": "budget_owner",
+            "decision_monitoring_consent": "budget_owner",
             "acquisition": "legal_approver",
             "final_choice": "governance_board",
             "value_authorization": "principal",

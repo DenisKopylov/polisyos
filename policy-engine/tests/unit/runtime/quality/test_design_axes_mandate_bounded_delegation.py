@@ -3,12 +3,15 @@ from __future__ import annotations
 import importlib
 import inspect
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import polisyos.runtime.quality as runtime_quality
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 
 FIXTURE_ROOT = Path(__file__).resolve().parents[3] / "fixtures/layer2/s7"
 CASE_ID = "ua-msme-affordable-loans-2022"
@@ -23,26 +26,26 @@ def _s7(name: str) -> Any:
     return getattr(runtime_quality, name)
 
 
-def _registry() -> object:
+def _registry(case_id: str = CASE_ID) -> object:
     return _s7("build_governance_decision_class_registry")(
-        case_id=CASE_ID,
+        case_id=case_id,
         rule_version_ref=RULE_VERSION_REF,
     )
 
 
-def _matrix() -> object:
+def _matrix(case_id: str = CASE_ID) -> object:
     return _s7("build_decision_rights_matrix")(
-        case_id=CASE_ID,
-        governance_decision_classes=_registry(),
+        case_id=case_id,
+        governance_decision_classes=_registry(case_id),
         rule_version_ref=RULE_VERSION_REF,
     )
 
 
-def _contract() -> object:
+def _contract(case_id: str = CASE_ID) -> object:
     return _s7("build_delegation_contract")(
-        case_id=CASE_ID,
-        matrix=_matrix(),
-        governance_decision_classes=_registry(),
+        case_id=case_id,
+        matrix=_matrix(case_id),
+        governance_decision_classes=_registry(case_id),
         s6_mandate_record_ref="pdc://layer2/s6/ua-msme/mandate-legitimacy",
         s6_mandate_firewall_disposition="pass",
         rule_version_ref=RULE_VERSION_REF,
@@ -79,6 +82,15 @@ def _request_from_probe(probe: dict[str, object]) -> object:
     )
 
 
+def _profiled_ref(suffix: str, *, kind: str) -> ArtifactRef:
+    return ArtifactRef(
+        artifact_id="sha256:" + suffix * 64,
+        kind=kind,
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + suffix * 64,
+    )
+
+
 def test_s7_artifacts_are_strict_replayable_and_exported() -> None:
     for model_name in (
         "DelegationContract",
@@ -89,6 +101,107 @@ def test_s7_artifacts_are_strict_replayable_and_exported() -> None:
         model = _s7(model_name)
         assert model.model_config.get("extra") == "forbid"
         assert hasattr(runtime_quality, model_name)
+
+
+def test_monitoring_consent_request_binds_exact_terms_without_legacy_digest_changes() -> None:
+    base = _request()
+    legacy_payload = base.model_dump(mode="json")
+    assert "monitoring_consent_terms" not in legacy_payload
+    assert "framing_revision_ref" not in legacy_payload
+    assert "framing_frame_id" not in legacy_payload
+    assert "framing_scope_ref" not in legacy_payload
+
+    packet_ref = _profiled_ref("a", kind="scientist.decision_packet")
+    scope_ref = _profiled_ref("c", kind="policyos.scope")
+    source_ref = _profiled_ref("d", kind="fixture.monitoring_source")
+    terms = runtime_quality.MonitoringConsentTerms(
+        decision_packet_ref=packet_ref,
+        decision_lineage_key="lineage.monitoring.1",
+        monitoring_contract_digest="sha256:" + "e" * 64,
+        recipient_ref="institution://recipient/1",
+        scope_ref=scope_ref,
+        scope_claim_ids=("claim-a",),
+        source_refs=(source_ref,),
+        cadence_seconds=86_400,
+        response_rule="review_required",
+        budget_limit_micro_usd=2_000_000,
+        expires_at="2026-12-31T00:00:00Z",
+    )
+    payload = dict(legacy_payload)
+    payload.update(
+        {
+            "case_id": str(packet_ref.artifact_id),
+            "decision_class_id": "decision_monitoring_consent",
+            "source_seed_refs": [str(source_ref.artifact_id)],
+            "monitoring_consent_terms": terms.model_dump(mode="json"),
+            "available_actions": ["approve", "reject"],
+            "decision_options": [
+                {
+                    "option_id": "approve-monitoring",
+                    "action": "approve",
+                    "label": "Enable monitoring",
+                    "consequence": "Run the scoped checks until expiry within the budget cap.",
+                },
+                {
+                    "option_id": "reject-monitoring",
+                    "action": "reject",
+                    "label": "Do not enable monitoring",
+                    "consequence": "No scheduled checks or associated charges are created.",
+                },
+            ],
+        }
+    )
+    payload["five_rights_binding"]["decision_class_id"] = "decision_monitoring_consent"
+    request = runtime_quality.HumanDecisionRequest.model_validate(payload)
+    assert request.monitoring_consent_terms == terms
+
+    mismatched_sources = {**payload, "source_seed_refs": []}
+    with pytest.raises(ValueError, match="exact terms and choices"):
+        runtime_quality.HumanDecisionRequest.model_validate(mismatched_sources)
+
+    incomplete_framing = {**payload, "framing_frame_id": "frame-1"}
+    with pytest.raises(ValueError, match="framing binding must be complete"):
+        runtime_quality.HumanDecisionRequest.model_validate(incomplete_framing)
+
+
+def test_monitoring_consent_request_builder_uses_budget_owner_and_exact_scope() -> None:
+    packet_ref = _profiled_ref("a", kind="scientist.decision_packet")
+    scope_ref = _profiled_ref("c", kind="policyos.scope")
+    source_ref = _profiled_ref("d", kind="fixture.monitoring_source")
+    contract = _contract(str(packet_ref.artifact_id))
+    contract_digest = content_hash(
+        to_canonical_bytes(contract.model_dump(mode="json"), CanonSpec()),
+        prefix=True,
+    )
+    terms = runtime_quality.MonitoringConsentTerms(
+        decision_packet_ref=packet_ref,
+        decision_lineage_key="lineage.monitoring.1",
+        monitoring_contract_digest=contract_digest,
+        recipient_ref="institution://recipient/1",
+        scope_ref=scope_ref,
+        scope_claim_ids=("claim-a",),
+        source_refs=(source_ref,),
+        cadence_seconds=86_400,
+        response_rule="review_required",
+        budget_limit_micro_usd=2_000_000,
+        expires_at="2026-12-31T00:00:00Z",
+    )
+
+    request = runtime_quality.build_monitoring_consent_request(
+        terms,
+        contract,
+        s6_mandate_record_ref="pdc://layer2/s6/packet/budget-owner-mandate",
+        s6_mandate_firewall_disposition="pass",
+        rule_version_ref=RULE_VERSION_REF,
+        requested_at=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+
+    assert request.decision_class_id == "decision_monitoring_consent"
+    assert request.required_role == "budget_owner"
+    assert request.available_actions == ["approve", "reject"]
+    assert request.source_seed_refs == [str(source_ref.artifact_id)]
+    assert request.monitoring_consent_terms == terms
+    assert request.requested_at == datetime(2026, 12, 1, tzinfo=UTC)
 
 
 def test_v1_human_decision_record_cannot_mint_custody_claim() -> None:

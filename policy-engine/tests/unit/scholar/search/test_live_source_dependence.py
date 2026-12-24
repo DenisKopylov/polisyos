@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from hashlib import sha256
 from urllib.parse import urlparse
 
@@ -19,6 +20,7 @@ from polisyos.scholar.search.models import (
 )
 from polisyos.scholar.search.providers import ProviderFailoverPolicy
 from polisyos.scholar.search.service import ScholarDeepSearchService
+from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
 
 _CLAIM = "credit grants increased firm survival"
 _ORIGINS = {
@@ -30,6 +32,86 @@ _ORIGINS = {
     "model_1": ("model-a",),
     "model_2": ("model-b",),
 }
+
+
+class _ExplicitRelationsIndex:
+    name = "bounded-explicit-relations-index"
+
+    async def search(self, query, *, constraints, max_results, timeout_s):
+        names = (
+            "original",
+            "ukrainian_repost",
+            "spanish_summary",
+            "same_name_other_region",
+            "unmarked_link",
+            "dangling_target",
+        )
+        return [
+            WebSearchHit(
+                url=f"https://research.example/{name}",
+                title="C17 credit support",
+                provider=self.name,
+                query=query,
+                rank=index,
+                source_type="academic",
+                underlying_study_id=f"study:{name}",
+            )
+            for index, name in enumerate(names[:max_results])
+        ]
+
+
+async def _fetch_explicit_relation_page(url, *, cache, source_type_hint, **_kwargs):
+    name = urlparse(url).path.removeprefix("/")
+    pages = {
+        "original": (
+            "<article><h1>C17 credit support</h1>"
+            "<p>The C17 credit support improved firm survival in this study.</p></article>"
+        ),
+        "ukrainian_repost": (
+            "<article><h1>C17 кредитна підтримка</h1>"
+            "<p>C17 credit support improved firm survival.</p>"
+            "<p>Перепубліковано з "
+            "<a href='https://research.example/original'>оригінальної публікації</a>.</p>"
+            "</article>"
+        ),
+        "spanish_summary": (
+            "<article><h1>C17 credit support</h1>"
+            "<p>C17 credit support improved firm survival.</p>"
+            "<p>Resumen del informe original: "
+            "<a href='https://research.example/original'>C17 report</a>.</p></article>"
+        ),
+        "same_name_other_region": (
+            "<article><h1>C17 credit support</h1>"
+            "<p>The C17 credit support improved firm survival in a separate region and cohort."
+            "</p></article>"
+        ),
+        "unmarked_link": (
+            "<article><h1>C17 credit support</h1>"
+            "<p>C17 credit support improved firm survival.</p>"
+            "<p>Read more about this topic at "
+            "<a href='https://research.example/original'>the original report</a>.</p></article>"
+        ),
+        "dangling_target": (
+            "<article><h1>C17 credit support</h1>"
+            "<p>C17 credit support improved firm survival.</p>"
+            "<p>Summary of the other report: "
+            "<a href='https://research.example/not-fetched'>C17 report</a>.</p></article>"
+        ),
+    }
+    raw = (
+        "<html><head><title>C17 credit support</title></head>" + pages[name] + "</html>"
+    ).encode()
+    title, text = _extract_title_and_text(raw, mime="text/html", final_url=url)
+    result = FetchResult(
+        url=url,
+        final_url=url,
+        title=title,
+        text=text,
+        content_type="text/html",
+        source_type=source_type_hint,
+        content_sha256=sha256(raw).hexdigest(),
+    )
+    return cache.put(result, raw_bytes=raw).to_fetch_result()
 
 
 class _LocalPublicationIndex:
@@ -70,6 +152,114 @@ async def _fetch_local_publication(url, *, cache, source_type_hint, **_kwargs):
     )
     cache.put(result, raw_bytes=raw)
     return result
+
+
+@pytest.mark.asyncio
+async def test_search_emits_explicit_source_link_candidates_to_claim_audit(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(
+        "polisyos.scholar.search.service.fetch_open_page",
+        _fetch_explicit_relation_page,
+    )
+    cas = FileSystemCAS(tmp_path / "cas")
+    service = ScholarService(
+        fact_log_root=tmp_path / "events",
+        web_search_service=ScholarDeepSearchService(
+            provider_policy=ProviderFailoverPolicy([_ExplicitRelationsIndex()]),
+            cas=cas,
+        ),
+    )
+    claim = "C17 credit support improved firm survival"
+    bundle = await service.web_search_service.deep_search(
+        question=claim,
+        claim_texts=[claim],
+        constraints=SearchConstraints(
+            allowed_domains=["research.example"],
+            locale="uk-UA",
+        ),
+        budgets=SearchBudgetControls(
+            max_search_queries=1,
+            max_fetch_pages=6,
+            max_depth=0,
+        ),
+    )
+
+    binding = validate_web_evidence_source_binding(bundle, cas=cas, require_all_sources=True)
+    assert binding.passed is True
+    sources = {source.title: source for source in bundle.sources}
+    by_url = {str(source.url).rsplit("/", 1)[-1]: source for source in bundle.sources}
+    original = by_url["original"]
+    ukrainian = by_url["ukrainian_repost"]
+    summary = by_url["spanish_summary"]
+    same_name = by_url["same_name_other_region"]
+    unmarked = by_url["unmarked_link"]
+    dangling_target = by_url["dangling_target"]
+
+    assert len(sources) == 1
+    assert len(ukrainian.source_relationships) == 1
+    assert ukrainian.source_relationships[0].relation_type == "reposts"
+    assert ukrainian.source_relationships[0].target_source_id == original.source_id
+    assert ukrainian.source_relationships[0].assertion_status == "candidate_unverified"
+    assert len(summary.source_relationships) == 1
+    assert summary.source_relationships[0].relation_type == "summarizes"
+    assert summary.source_relationships[0].target_source_id == original.source_id
+    assert not same_name.source_relationships
+    assert not unmarked.source_relationships
+    assert not dangling_target.source_relationships
+
+    support = bundle.claim_supports[0]
+    assert set(support.source_relationship_ids) == {
+        ukrainian.source_relationships[0].relation_id,
+        summary.source_relationships[0].relation_id,
+    }
+    report = evidence.build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref="sha256:" + "a" * 64,
+        bundle=bundle,
+        corpus_snapshot_ref="corpus-explicit-source-links",
+        lineage_ref="lineage-explicit-source-links",
+        source_binding_status="recomputed",
+    )
+    audit_support = report["support_links"][0]
+    assert audit_support["raw_support_count"] == 6
+    assert audit_support["effective_support_count"] == 3
+    assert audit_support["independence_status"] == "overlap_unknown"
+    assert all(
+        row["effective_source_count"] == row["raw_source_count"] == 1
+        for row in report["dependence_records"]
+    )
+
+    mutated = bundle.model_copy(deep=True)
+    basis_id = ukrainian.source_relationships[0].basis_snippet_id
+    mutated.snippets = [
+        snippet.model_copy(update={"text": snippet.text + " changed"})
+        if snippet.snippet_id == basis_id
+        else snippet
+        for snippet in mutated.snippets
+    ]
+    mutated_binding = validate_web_evidence_source_binding(mutated, cas=cas)
+    assert mutated_binding.passed is False
+    assert any(
+        violation.startswith("source_relationship_basis_span_unbound:")
+        for violation in mutated_binding.violations
+    )
+
+    persisted_ref = service.web_search_service.persist_bundle(bundle)
+    persisted = json.loads(cas.get_bytes(persisted_ref))
+    persisted_sources = {source["source_id"]: source for source in persisted["sources"]}
+    assert (
+        persisted_sources[ukrainian.source_id]["source_relationships"][0]["relation_id"]
+        == ukrainian.source_relationships[0].relation_id
+    )
+    assert (
+        persisted_sources[ukrainian.source_id]["source_relationships"][0]["assertion_status"]
+        == "candidate_unverified"
+    )
+    assert (
+        persisted_sources[ukrainian.source_id]["source_relationships"][0]["target_source_id"]
+        == original.source_id
+    )
 
 
 @pytest.mark.asyncio

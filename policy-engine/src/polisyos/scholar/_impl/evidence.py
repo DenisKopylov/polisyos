@@ -1285,6 +1285,37 @@ def _is_model_source(source: Mapping[str, Any]) -> bool:
     return source_type in _MODEL_SOURCE_TYPES
 
 
+def _candidate_relationship_dependence_keys(
+    *,
+    link: Mapping[str, Any],
+    source_ids: set[str],
+    selected_by_id: Mapping[str, Mapping[str, Any]],
+    independence_tags: Mapping[str, str],
+) -> set[str]:
+    """Return source families whose independence a cited candidate relation leaves unresolved."""
+    relationship_ids = set(_text_list(link.get("source_relationship_ids")))
+    if not relationship_ids:
+        return set()
+
+    unresolved_keys: set[str] = set()
+    for owner_id in source_ids:
+        owner = selected_by_id[owner_id]
+        owner_key = _source_dependence_key(owner, independence_tags)
+        for relation in _mapping_list(owner.get("source_relationships")):
+            relation_id = _text(relation.get("relation_id"))
+            target_id = _text(relation.get("target_source_id"))
+            if (
+                relation_id not in relationship_ids
+                or _text(relation.get("assertion_status")) != "candidate_unverified"
+                or target_id not in source_ids
+            ):
+                continue
+            target_key = _source_dependence_key(selected_by_id[target_id], independence_tags)
+            if owner_key != target_key:
+                unresolved_keys.update((owner_key, target_key))
+    return unresolved_keys
+
+
 def _source_family_tags_from_sources(sources: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     by_source_id = {source_id: source for source in sources if (source_id := _source_id(source))}
     parents = {source_id: source_id for source_id in by_source_id}
@@ -1740,12 +1771,19 @@ def _effective_support_by_claim(
             for source_id in source_ids
             if source_id in independence_tags and _has_study_ancestry(selected_by_id[source_id])
         }
+        unresolved_relationship_keys = _candidate_relationship_dependence_keys(
+            link=link,
+            source_ids=source_ids,
+            selected_by_id=selected_by_id,
+            independence_tags=independence_tags,
+        )
+        dependence_keys.difference_update(unresolved_relationship_keys)
         empirical = [
             selected_by_id[source_id]
             for source_id in source_ids
             if not _is_model_source(selected_by_id[source_id])
         ]
-        if any(not _has_study_ancestry(row) for row in empirical):
+        if unresolved_relationship_keys or any(not _has_study_ancestry(row) for row in empirical):
             status = "overlap_unknown"
         elif dependence_keys:
             status = "declared_ancestry_resolved"

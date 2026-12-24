@@ -58,6 +58,8 @@ from polisyos.scholar.search.scoring import (
     score_search_hit,
     source_rank_key,
 )
+from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
+from polisyos.scholar.search.source_relations import build_candidate_source_relationships
 from polisyos.scholar_requirement import (
     ScholarSupportRequirementSpec,
     normalize_scholar_support_requirement_specs,
@@ -607,6 +609,29 @@ class ScholarDeepSearchService:
                     ),
                     bundle,
                 )
+
+        if bundle.sources:
+            if self._cas is None:
+                bundle.uncertainty_notes.append(
+                    "candidate_source_relationships_not_checked:raw_page_cas_unavailable"
+                )
+            else:
+                binding = validate_web_evidence_source_binding(
+                    bundle,
+                    cas=self._cas,
+                    require_all_sources=True,
+                )
+                if binding.passed:
+                    bundle.sources = build_candidate_source_relationships(
+                        sources=bundle.sources,
+                        snippets=bundle.snippets,
+                        source_text_by_id=binding.source_text_by_id,
+                        cas=self._cas,
+                    )
+                else:
+                    bundle.uncertainty_notes.append(
+                        "candidate_source_relationships_not_checked:source_binding_unavailable"
+                    )
 
         bundle.claim_supports = _build_claim_supports(
             claim_texts=active_claim_texts or [active_brief.question],

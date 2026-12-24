@@ -25,6 +25,7 @@ from polisyos.scholar.search.models import (
     SourceSnippet,
     WebEvidenceBundle,
 )
+from polisyos.scholar.search.service import _build_claim_supports
 from polisyos.scholar_requirement import (
     ScholarSupportRequirementCompiler,
     ScholarSupportRequirementSpec,
@@ -619,6 +620,135 @@ def test_social_media_source_type_cannot_bypass_participation_boundary() -> None
     assert "policy_design_scholar_participation_authority_leak" in {
         issue["code"] for issue in report["issues"]
     }
+
+
+def test_candidate_source_relationship_limits_independence_in_claim_bound_search() -> None:
+    claim = "C17 credit support and C17 кредитна підтримка"
+    brief = ResearchBrief(question=claim, locale="uk-UA")
+    graph = QueryGraph(
+        brief=brief,
+        nodes=[
+            QueryNode(
+                node_id="q1",
+                query=claim,
+                perspective="study support",
+                status="searched",
+                hit_count=3,
+            )
+        ],
+        root_node_ids=["q1"],
+    )
+    source_ids = ("source:english", "source:ukrainian", "source:other-jurisdiction")
+    texts = (
+        "C17 credit support improved firm survival in this study.",
+        (
+            "C17 кредитна підтримка покращила виживання фірм. "
+            "Це перепублікація матеріалу джерела source:english."
+        ),
+        "C17 credit support improved firm survival in a different jurisdiction and cohort.",
+    )
+    sources = [
+        SourceMetadata(
+            source_id=source_id,
+            url=f"https://research.example/{index}",
+            title=title,
+            domain="research.example",
+            source_type="academic",
+            provider="fixture",
+            content_sha256=f"content-{index}",
+            underlying_study_id=f"study-{index}",
+        )
+        for index, (source_id, title) in enumerate(
+            zip(
+                source_ids,
+                (
+                    "C17 credit support",
+                    "C17 кредитна підтримка",
+                    "C17 credit support",
+                ),
+                strict=True,
+            )
+        )
+    ]
+    snippets = [
+        SourceSnippet(
+            snippet_id=f"snippet:{index}",
+            source_id=source_id,
+            url=f"https://research.example/{index}",
+            query_node_id="q1",
+            perspective="study support",
+            text=text,
+            start_char=0,
+            end_char=len(text),
+        )
+        for index, (source_id, text) in enumerate(zip(source_ids, texts, strict=True))
+    ]
+    relation = SourceRelationship(
+        relation_id="relation:ukrainian-repost",
+        relation_type="reposts",
+        target_source_id=source_ids[0],
+        basis_snippet_id="snippet:1",
+        asserted_by="source_text_candidate",
+    )
+    sources[1] = sources[1].model_copy(update={"source_relationships": [relation]})
+    supports = _build_claim_supports(claim_texts=[claim], snippets=snippets, sources=sources)
+    assert supports[0].source_relationship_ids == [relation.relation_id]
+    assert set(supports[0].source_ids) == set(source_ids)
+
+    bundle = WebEvidenceBundle(
+        bundle_id="bundle.multilingual-candidate-origin",
+        brief=brief,
+        query_graph=graph,
+        sources=sources,
+        snippets=snippets,
+        claim_supports=supports,
+    )
+    report = build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref=sha("candidate-origin"),
+        bundle=bundle,
+        corpus_snapshot_ref=sha("candidate-corpus"),
+        lineage_ref=sha("candidate-lineage"),
+    )
+    support = report["support_links"][0]
+    assert support["source_relationship_ids"] == [relation.relation_id]
+    assert support["independence_status"] == "overlap_unknown"
+    assert support["raw_support_count"] == 3
+    assert support["effective_support_count"] == 1
+    assert {row["raw_source_count"] for row in report["dependence_records"]} == {1}
+    assert all(row["effective_source_count"] == 1 for row in report["dependence_records"])
+    assert (
+        next(row for row in report["selected_sources"] if row["source_id"] == source_ids[1])[
+            "source_relationships"
+        ][0]["assertion_status"]
+        == "candidate_unverified"
+    )
+
+    # Same-name material from another jurisdiction stays separately counted.
+    relation_free_sources = [
+        source.model_copy(update={"source_relationships": []}) for source in sources
+    ]
+    relation_free_supports = _build_claim_supports(
+        claim_texts=[claim],
+        snippets=snippets,
+        sources=relation_free_sources,
+    )
+    relation_free = build_scholar_academic_evidence_report_from_web_bundle(
+        scholar_evidence_ref=sha("same-name-separate-origin"),
+        bundle=WebEvidenceBundle(
+            bundle_id="bundle.same-name-separate-origin",
+            brief=brief,
+            query_graph=graph,
+            sources=relation_free_sources,
+            snippets=snippets,
+            claim_supports=relation_free_supports,
+        ),
+        corpus_snapshot_ref=sha("separate-corpus"),
+        lineage_ref=sha("separate-lineage"),
+    )
+    assert relation_free["support_links"][0]["independence_status"] == (
+        "declared_ancestry_resolved"
+    )
+    assert relation_free["support_links"][0]["effective_support_count"] == 3
 
 
 def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrade() -> None:

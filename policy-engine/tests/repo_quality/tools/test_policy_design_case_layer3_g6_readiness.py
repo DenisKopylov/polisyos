@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts import FileSystemCAS
 from polisyos.runtime.quality.proving_ground import bounded_request_agent as g6
 from tools.lib.fs import external_output_directory
 from tools.quality.validation import check_policy_design_case_layer3_g6_readiness as validator
@@ -122,14 +124,69 @@ def test_layer3_g6_readiness_passes_for_persisted_runtime_bundle(tmp_path: Path)
     validation = validator.validate_layer3_g6_readiness(REPO_ROOT)
 
     assert write_report["status"] == "pass"
+    assert write_report["artifacts"]["tool_result_store_directory"] == "g6-tool-results"
+    assert validation["artifacts"]["tool_result_store_directory"] is None
     assert write_report["artifacts"]["written_artifact_paths"] == [
         path.as_posix() for path in validator.EXPECTED_ARTIFACT_PATHS
     ]
     assert all((output_dir / path).is_file() for path in validator.EXPECTED_ARTIFACT_PATHS)
     assert _artifact_hashes(REPO_ROOT, validator.EXPECTED_ARTIFACT_PATHS) == source_hashes
+    dependency_snapshot = json.loads(
+        (output_dir / validator.DEPENDENCY_READINESS_SNAPSHOT_PATH).read_text(encoding="utf-8")
+    )
+    from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
+    from polisyos.scientist.agent.tools.registry import (
+        ToolExecutionArtifact,
+        load_tool_execution_artifact,
+    )
+
+    tool_result_store = FileSystemCAS(output_dir / "g6-tool-results")
+    readback_evidence = dependency_snapshot["dependency_evidence"][
+        "tool_execution_artifact_readback"
+    ]
+    persisted_call_refs = readback_evidence["verified_call_refs"]
+    persisted_output_refs = readback_evidence["verified_output_refs"]
+    assert persisted_call_refs
+    assert len(persisted_call_refs) == len(persisted_output_refs)
+    for call_ref, output_ref in zip(persisted_call_refs, persisted_output_refs, strict=True):
+        call_artifact = load_tool_execution_artifact(
+            tool_result_store,
+            ArtifactRef.model_validate_json(call_ref),
+        )
+        output_payload = load_core_json_artifact(
+            tool_result_store,
+            ArtifactRef.model_validate_json(output_ref),
+        )
+        assert call_artifact.status == "completed"
+        assert ToolExecutionArtifact.model_validate(output_payload) == call_artifact
+
     assert validation["status"] == "pass"
     assert validation["artifacts"]["missing_persisted_artifact_paths"] == []
     assert validation["summary"]["g6_g5_bridge_status"] == "pass"
+    assert dependency_snapshot["readiness_scope"] == "bounded_g6_producer_consumer_wiring"
+    assert dependency_snapshot["dependency_statuses"]["layer3_g5_bridge"] == "pass"
+    assert dependency_snapshot["dependency_statuses"]["tool_execution_artifact_readback"] == "pass"
+    assert (
+        dependency_snapshot["dependency_evidence"]["tool_execution_artifact_readback"]["store_ref"]
+        == "g6-tool-results"
+    )
+    assert dependency_snapshot["dependency_evidence"]["tool_execution_artifact_readback"][
+        "verified_artifact_count"
+    ] == len(persisted_call_refs)
+    assert (
+        dependency_snapshot["dependency_evidence"]["layer3_g5_bridge"]["upstream_evidence_status"]
+        == "blocked_unchanged_blocker"
+    )
+    assert (
+        dependency_snapshot["dependency_evidence"]["policy_grammar_projection"]["source_status"]
+        == "not_established_fixture"
+    )
+    assert (
+        dependency_snapshot["dependency_evidence"]["replay_orchestration"][
+            "independent_replay_status"
+        ]
+        == "not_established"
+    )
     assert validation["summary"]["g6_policy_grammar_status"] == "pass"
     assert validation["summary"]["g6_agent_loop_trace_status"] == "pass"
     assert validation["summary"]["g6_llm_client_status"] in {
@@ -152,6 +209,95 @@ def test_layer3_g6_readiness_passes_for_persisted_runtime_bundle(tmp_path: Path)
         "pass",
         "blocked_by_current_g5_unchanged_blocker",
     }
+
+
+def test_layer3_g6_dependency_snapshot_fails_closed_without_g5_gate_binding(
+    tmp_path: Path,
+) -> None:
+    tool_result_store = FileSystemCAS(tmp_path / "g6-tool-results")
+    bundle = validator._build_runtime_bundle(
+        REPO_ROOT,
+        tool_result_store=tool_result_store,
+        tool_result_store_scope="temporary_test",
+        tool_result_store_ref=None,
+    )
+    record = bundle["agent_run_records"][0]
+    plan_payload = record.g5_invocation_plan.model_dump(mode="python")
+    plan_payload["g5_w12d_consumer_gate_ref"] = None
+    unbound_plan = g6.Layer3G6G5InvocationPlan.model_validate(plan_payload)
+    record_payload = record.model_dump(mode="python")
+    record_payload["g5_invocation_plan"] = unbound_plan
+    unbound_record = g6.Layer3G6AgentRunRecord.model_validate(record_payload)
+
+    dependencies = {
+        "agent_loop": bundle["agent_loop_result"],
+        "continuity": bundle["orchestration_continuity"],
+        "replay_manifest": bundle["replay_manifest"],
+        "replay_drift": bundle["replay_drift"],
+        "tool_result_store": tool_result_store,
+        "tool_result_store_scope": "temporary_test",
+        "tool_result_store_ref": None,
+    }
+    valid_snapshot = bundle["dependency_readiness_snapshot"]
+    loop = bundle["agent_loop_result"]
+    for changed in (
+        {"request_id": "different-request"},
+        {
+            "policy_grammar_projection": loop.policy_grammar_projection.model_copy(
+                update={"projection_id": "different-projection"}
+            )
+        },
+        {
+            "request_envelope": loop.request_envelope.model_copy(
+                update={"raw_request_fingerprint": "sha256:" + "0" * 64}
+            )
+        },
+    ):
+        mismatched = validator._dependency_readiness_snapshot(
+            record=record, **{**dependencies, "agent_loop": loop.model_copy(update=changed)}
+        )
+        assert mismatched["status"] == "fail"
+        assert mismatched["dependency_statuses"]["policy_grammar_projection"] == "fail"
+    first_readback = validator._g6_tool_execution_artifact_readback(
+        agent_loop=bundle["agent_loop_result"],
+        tool_result_store=tool_result_store,
+    )
+    repeated_readback = validator._g6_tool_execution_artifact_readback(
+        agent_loop=bundle["agent_loop_result"],
+        tool_result_store=tool_result_store,
+    )
+    assert first_readback == repeated_readback
+    assert first_readback["status"] == "pass"
+    assert (
+        first_readback["verified_artifact_count"]
+        == valid_snapshot["dependency_evidence"]["tool_execution_artifact_readback"][
+            "verified_artifact_count"
+        ]
+    )
+
+    empty_store = FileSystemCAS(tmp_path / "empty-tool-results")
+    missing_readback = validator._g6_tool_execution_artifact_readback(
+        agent_loop=bundle["agent_loop_result"],
+        tool_result_store=empty_store,
+    )
+    assert missing_readback["status"] == "fail"
+
+    unbound_snapshot = validator._dependency_readiness_snapshot(
+        record=unbound_record,
+        **dependencies,
+    )
+
+    assert valid_snapshot["dependency_statuses"]["layer3_g5_bridge"] == "pass"
+    assert (
+        valid_snapshot["dependency_evidence"]["layer3_g5_bridge"]["upstream_evidence_status"]
+        == "blocked_unchanged_blocker"
+    )
+    assert unbound_snapshot["status"] == "fail"
+    assert unbound_snapshot["dependency_statuses"]["layer3_g5_bridge"] == "fail"
+    assert (
+        unbound_snapshot["dependency_evidence"]["layer3_g5_bridge"]["upstream_evidence_status"]
+        == "not_established"
+    )
 
 
 def test_layer3_g6_readiness_mirrors_exact_artifact_and_drift_scaffold(
@@ -386,7 +532,36 @@ def test_layer3_g6_external_generation_preserves_source_and_is_order_independent
     source_manifest = REPO_ROOT / validator.READINESS_MANIFEST_PATH
     source_hashes = _artifact_hashes(REPO_ROOT, expected_paths)
     original_payload = json.loads(source_manifest.read_text(encoding="utf-8"))
-    bundle = validator._build_runtime_bundle(REPO_ROOT)
+    # Freeze one actual bounded invocation including its small CAS receipt. The
+    # order check compares writes of identical inputs, not new timed executions.
+    seed = FileSystemCAS(tmp_path / "seed")
+    bundle = validator._build_runtime_bundle(
+        REPO_ROOT,
+        tool_result_store=seed,
+        tool_result_store_scope="external_output_directory",
+        tool_result_store_ref="g6-tool-results",
+    )
+
+    def replay_frozen_input(
+        root: Path,
+        *,
+        tool_result_store: FileSystemCAS,
+        tool_result_store_scope: str,
+        tool_result_store_ref: str | None,
+    ) -> dict[str, Any]:
+        assert root == REPO_ROOT
+        assert tool_result_store_scope == "external_output_directory"
+        assert tool_result_store_ref == "g6-tool-results"
+        assert tool_result_store.root.is_relative_to(tmp_path.resolve())
+        shutil.copytree(
+            seed.root / "artifacts", tool_result_store.root / "artifacts", dirs_exist_ok=True
+        )
+        readback = validator._g6_tool_execution_artifact_readback(
+            agent_loop=bundle["agent_loop_result"], tool_result_store=tool_result_store
+        )
+        assert readback["status"] == "pass" and readback["verified_artifact_count"] > 0
+        return bundle
+
     drift_key = "g6_engineering_readiness_status"
     corrupted_payload = json.loads(json.dumps(original_payload))
     corrupted_payload["summary"][drift_key] = "blocked"
@@ -397,7 +572,7 @@ def test_layer3_g6_external_generation_preserves_source_and_is_order_independent
     )
     corrupted_bytes = corrupted_manifest.read_bytes()
     original_resolver = validator._resolve_repo_path
-    monkeypatch.setattr(validator, "_build_runtime_bundle", lambda _root: bundle)
+    monkeypatch.setattr(validator, "_build_runtime_bundle", replay_frozen_input)
 
     def resolve_with_corrupted_source(repo_root: Path, path: Path) -> Path:
         if (
@@ -425,6 +600,17 @@ def test_layer3_g6_external_generation_preserves_source_and_is_order_independent
     assert not list(output_dir.iterdir())
 
     monkeypatch.setattr(validator, "_resolve_repo_path", original_resolver)
+    # Keep the original positive snapshot but omit the actual tool artifacts.
+    # The full producer must refuse output even with an intact source manifest.
+    missing = tmp_path / "missing-tool-result"
+    missing.mkdir()
+    with monkeypatch.context() as omitted:
+        omitted.setattr(validator, "_build_runtime_bundle", lambda _root, **_kwargs: bundle)
+        rejected = validator.validate_layer3_g6_readiness(REPO_ROOT, write=True, output_dir=missing)
+    assert rejected["status"] == rejected["summary"]["status"] == "fail"
+    assert "layer3_g6_persisted_artifact_missing" in rejected["summary"]["issue_codes"]
+    assert not rejected["artifacts"]["written_artifact_paths"] and not list(missing.iterdir())
+
     output_dirs = (tmp_path / "first", tmp_path / "second")
     for output_dir in output_dirs:
         output_dir.mkdir()
@@ -470,8 +656,8 @@ def test_layer3_g6_persisted_compression_tamper_fails_closed(
     tmp_path: Path,
 ) -> None:
     validator = _validator()
-    bundle = validator._build_runtime_bundle(REPO_ROOT)
-    validator._write_artifacts(tmp_path, bundle)
+    report = validator.validate_layer3_g6_readiness(REPO_ROOT, write=True, output_dir=tmp_path)
+    assert report["status"] == "pass"
     run_records_path = tmp_path / validator.AGENT_RUN_RECORDS_PATH
     payload = json.loads(run_records_path.read_text(encoding="utf-8"))
     receipt = payload["agent_run_records"][0]["prompt_tool_ledger_projection"][
@@ -492,8 +678,8 @@ def test_layer3_g6_persisted_public_export_tamper_fails_closed(
     tmp_path: Path,
 ) -> None:
     validator = _validator()
-    bundle = validator._build_runtime_bundle(REPO_ROOT)
-    validator._write_artifacts(tmp_path, bundle)
+    report = validator.validate_layer3_g6_readiness(REPO_ROOT, write=True, output_dir=tmp_path)
+    assert report["status"] == "pass"
     public_export_path = tmp_path / validator.PUBLIC_EXPORT_PROJECTION_REFS_PATH
     payload = json.loads(public_export_path.read_text(encoding="utf-8"))
     compression_result = payload["public_export_bundle"]["artifacts"][

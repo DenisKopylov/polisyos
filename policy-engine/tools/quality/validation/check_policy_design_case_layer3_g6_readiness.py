@@ -11,11 +11,17 @@ import sys
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, load_core_json_artifact
 from polisyos.runtime.quality.proving_ground import bounded_request_agent as g6
+from polisyos.scientist.agent.tools.registry import (
+    ToolExecutionArtifact,
+    load_tool_execution_artifact,
+)
 from tools.lib.fs import (
     SecureOutputRoot,
     active_secure_output_root,
@@ -365,39 +371,82 @@ def _build_readiness_report(
     output_root: Path | None,
 ) -> dict[str, Any]:
     """Build the readiness report, keeping source checks on their input tree."""
-    bundle = _build_runtime_bundle(root)
-    written_artifact_paths: list[str] = []
-    drift_keys = _manifest_runtime_drift_keys(root, bundle)
-    registration_statuses = _registration_statuses(root)
-    issues: list[dict[str, str]] = []
-    issues.extend(_validate_persisted_artifacts(root))
-    issues.extend(_manifest_runtime_drift_issues(drift_keys))
-    issues.extend(_validate_registration_and_docs(registration_statuses))
-    issues.extend(_validate_runtime_surfaces(bundle))
-    # A failed source check must leave the separate output station untouched.
-    if write and not issues:
-        if output_root is None:
-            raise ValueError("write=True requires an admitted output directory")
-        written_artifact_paths = _write_artifacts(output_root, bundle)
-        issues.extend(_validate_written_artifact_set(written_artifact_paths))
-    normalized_issues = _deduplicate_issues(issues)
-    return {
-        "schema_version": G6_SCHEMA_VERSION,
-        "status": "fail" if normalized_issues else "pass",
-        "issues": normalized_issues,
-        "summary": _summary(root, bundle, drift_keys, registration_statuses),
-        "artifacts": {
-            "expected_artifact_paths": [path.as_posix() for path in EXPECTED_ARTIFACT_PATHS],
-            "written_artifact_paths": written_artifact_paths,
-            "missing_persisted_artifact_paths": [
-                path.as_posix()
-                for path in EXPECTED_ARTIFACT_PATHS
-                if not _resolve_repo_path(root, path).exists()
-            ],
-        },
-        "write": write,
-        "issue_code_dictionary": list(ALL_ISSUE_CODES),
-    }
+    temporary_parent = output_root if write else None
+    with TemporaryDirectory(
+        prefix=".layer3-g6-tool-results-" if write else "policyos-layer3-g6-readiness-",
+        dir=temporary_parent,
+    ) as temporary_root:
+        tool_result_store_root = Path(temporary_root) / "store"
+        tool_result_store = FileSystemCAS(tool_result_store_root)
+        store_scope = "external_output_directory" if write else "temporary_validation"
+        store_ref = "g6-tool-results" if write else None
+        bundle = _build_runtime_bundle(
+            root,
+            tool_result_store=tool_result_store,
+            tool_result_store_scope=store_scope,
+            tool_result_store_ref=store_ref,
+        )
+        written_artifact_paths: list[str] = []
+        drift_keys = _manifest_runtime_drift_keys(root, bundle)
+        registration_statuses = _registration_statuses(root)
+        issues: list[dict[str, str]] = []
+        issues.extend(_validate_persisted_artifacts(root))
+        issues.extend(_manifest_runtime_drift_issues(drift_keys))
+        issues.extend(_validate_registration_and_docs(registration_statuses))
+        issues.extend(_validate_runtime_surfaces(bundle))
+        # A passing call trace can outlive the bytes it names. Reopen them in
+        # this output station before letting the manifest or the store escape.
+        observed = _dependency_readiness_snapshot(
+            record=bundle["agent_run_records"][0],
+            agent_loop=bundle["agent_loop_result"],
+            continuity=bundle["orchestration_continuity"],
+            replay_manifest=bundle["replay_manifest"],
+            replay_drift=bundle["replay_drift"],
+            tool_result_store=tool_result_store,
+            tool_result_store_scope=store_scope,
+            tool_result_store_ref=store_ref,
+        )
+        if observed["status"] != "pass" or observed != bundle.get("dependency_readiness_snapshot"):
+            issues.append(
+                _issue(
+                    "layer3_g6_persisted_artifact_missing",
+                    DEPENDENCY_READINESS_SNAPSHOT_PATH.as_posix(),
+                    "The G6 dependency snapshot must match the current tool and bridge readbacks.",
+                )
+            )
+        # A failed source check must leave the separate output station untouched.
+        if write and not issues:
+            if output_root is None:
+                raise ValueError("write=True requires an admitted output directory")
+            final_store_root = output_root / store_ref if store_ref is not None else None
+            if final_store_root is None or final_store_root.exists():
+                raise ValueError("G6 tool result store output path is not available")
+            os.replace(tool_result_store_root, final_store_root)
+            written_artifact_paths = _write_artifacts(output_root, bundle)
+            issues.extend(_validate_written_artifact_set(written_artifact_paths))
+        normalized_issues = _deduplicate_issues(issues)
+        summary = _summary(root, bundle, drift_keys, registration_statuses)
+        if normalized_issues:
+            summary["status"] = "fail"
+            summary["issue_codes"] = sorted({issue["code"] for issue in normalized_issues})
+        return {
+            "schema_version": G6_SCHEMA_VERSION,
+            "status": "fail" if normalized_issues else "pass",
+            "issues": normalized_issues,
+            "summary": summary,
+            "artifacts": {
+                "expected_artifact_paths": [path.as_posix() for path in EXPECTED_ARTIFACT_PATHS],
+                "written_artifact_paths": written_artifact_paths,
+                "tool_result_store_directory": store_ref if written_artifact_paths else None,
+                "missing_persisted_artifact_paths": [
+                    path.as_posix()
+                    for path in EXPECTED_ARTIFACT_PATHS
+                    if not _resolve_repo_path(root, path).exists()
+                ],
+            },
+            "write": write,
+            "issue_code_dictionary": list(ALL_ISSUE_CODES),
+        }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -478,7 +527,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if report["status"] == "pass" else 1
 
 
-def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
+def _build_runtime_bundle(
+    repo_root: Path,
+    *,
+    tool_result_store: FileSystemCAS,
+    tool_result_store_scope: str,
+    tool_result_store_ref: str | None,
+) -> dict[str, Any]:
     request_id = "req-layer3-g6-readiness"
     raw_request = "Can Ukraine improve affordable loans for wartime MSMEs?"
     projection = _default_policy_grammar_projection(request_id)
@@ -489,6 +544,7 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
             request_id=request_id,
             policy_grammar_projection=projection,
             client=g6.FakeG6ToolCallingClient(("layer3_g6_build_g5_bundle",)),
+            result_store=tool_result_store,
         )
     )
     record = g6.build_layer3_g6_agent_run_record(
@@ -529,7 +585,16 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
     public_export_bundle = g6.build_g6_authority_preserving_public_export(record)
     conformance = g6.build_g6_conformance_report(repo_root=repo_root)
     bundle: dict[str, Any] = {
-        "dependency_readiness_snapshot": _dependency_readiness_snapshot(),
+        "dependency_readiness_snapshot": _dependency_readiness_snapshot(
+            record=record,
+            agent_loop=agent_loop,
+            continuity=continuity,
+            replay_manifest=replay_manifest,
+            replay_drift=replay_drift,
+            tool_result_store=tool_result_store,
+            tool_result_store_scope=tool_result_store_scope,
+            tool_result_store_ref=tool_result_store_ref,
+        ),
         "policy_grammar_projection": record.policy_grammar_projection,
         "request_envelope": record.request_envelope,
         "request_classification": _request_classification(record),
@@ -575,12 +640,13 @@ def _build_runtime_bundle(repo_root: Path) -> dict[str, Any]:
 
 def _write_artifacts(output_dir: Path, bundle: Mapping[str, Any]) -> list[str]:
     """Materialize the artifact bundle into one admitted external directory."""
-    output_root = _admit_output_directory(output_dir, source_root=REPO_ROOT)
     active_output = active_secure_output_root()
     if active_output is not None:
+        output_root = Path(output_dir).resolve()
         if active_output.root != output_root:
             raise ValueError("output_dir differs from the active pinned output root")
         return _write_artifacts_in_scope(output_root, bundle)
+    output_root = _admit_output_directory(output_dir, source_root=REPO_ROOT)
     with SecureOutputRoot(output_root) as output_scope, bind_secure_output_root(output_scope):
         return _write_artifacts_in_scope(output_root, bundle)
 
@@ -1224,17 +1290,233 @@ def _default_policy_grammar_projection(request_id: str) -> dict[str, Any]:
     }
 
 
-def _dependency_readiness_snapshot() -> dict[str, Any]:
+def _dependency_readiness_snapshot(
+    *,
+    record: g6.Layer3G6AgentRunRecord,
+    agent_loop: g6.Layer3G6BoundedAgentLoopResult,
+    continuity: g6.Layer3G6OrchestrationContinuity,
+    replay_manifest: g6.Layer3G6ReplayManifest,
+    replay_drift: g6.Layer3G6ReplayDriftReport,
+    tool_result_store: FileSystemCAS,
+    tool_result_store_scope: str,
+    tool_result_store_ref: str | None,
+) -> dict[str, Any]:
+    """Derive bounded dependency wiring from the emitted G6 producer records.
+
+    A passing dependency status means that the named producer output is linked
+    to its G6 consumer. It does not establish that fixture inputs are grounded,
+    that G5 accepted upstream evidence, or that an independent replay occurred.
+    """
+
+    projection = record.policy_grammar_projection
+    envelope = record.request_envelope
+    projection_bound = bool(
+        projection.status == "pass"
+        and projection.request_id == record.request_id
+        and agent_loop.request_id == record.request_id
+        and agent_loop.policy_grammar_projection == projection
+        and envelope.request_id == record.request_id
+        and envelope.raw_request_fingerprint == record.raw_request_fingerprint
+        and envelope.raw_request_ref == record.raw_request_ref
+        # Independent capture times may differ. Request content, audience,
+        # projection and selected case must all describe the same request.
+        and agent_loop.request_envelope.model_dump(exclude={"request_received_at"})
+        == envelope.model_dump(exclude={"request_received_at"})
+        and envelope.policy_grammar_projection_ref == projection.projection_id
+        and envelope.compiled_policy_case_ref == projection.compiled_case_ref
+        and projection.compiled_case_ref
+    )
+
+    tool_summary = record.tool_contract_summary
+    agent_loop_summary_matches = agent_loop.tool_contract_summary.model_dump(
+        mode="json"
+    ) == tool_summary.model_dump(mode="json")
+    tool_contracts_ready = bool(
+        tool_summary.status == "pass"
+        and tool_summary.tool_contract_summary.default_enable_ready
+        and not tool_summary.blocker_codes
+        and set(tool_summary.observed_tool_names).issubset(set(tool_summary.allowed_tool_names))
+        and agent_loop_summary_matches
+    )
+    tool_result_readback = _g6_tool_execution_artifact_readback(
+        agent_loop=agent_loop,
+        tool_result_store=tool_result_store,
+    )
+
+    g5_plan = record.g5_invocation_plan
+    g5_bridge_ready = bool(
+        g5_plan.status == "pass"
+        and g5_plan.envelope_match_status == "same_class_as_g5_pinned_case"
+        and g5_plan.requested_case_id
+        and g5_plan.g5_case_id == g5_plan.requested_case_id
+        and g5_plan.g5_bundle_ref
+        and g5_plan.g5_conversion_record_ref
+        and g5_plan.g5_w12d_consumer_gate_ref
+        == "repo://architecture/policy_design_case/layer3_g5_w12d_consumer_gate.json"
+        and g5_plan.g5_w12d_consumer_gate_status == "pass"
+        and not g5_plan.g5_bypass_detected
+        and not g5_plan.issue_codes
+    )
+    if not g5_bridge_ready:
+        g5_evidence_status = "not_established"
+    elif (
+        g5_plan.g5_conversion_outcome == "unchanged_blocker"
+        and g5_plan.g5_grounding_disposition == "ungrounded_blocked"
+    ):
+        g5_evidence_status = "blocked_unchanged_blocker"
+    elif (
+        g5_plan.g5_conversion_outcome == "typed_blocker -> grounded_limited"
+        and g5_plan.g5_grounding_disposition == "grounded_limited"
+    ):
+        g5_evidence_status = "accepted_grounded_limited"
+    elif (
+        g5_plan.g5_conversion_outcome == "typed_blocker -> grounded_abstention"
+        and g5_plan.g5_grounding_disposition == "grounded_abstention"
+    ):
+        g5_evidence_status = "accepted_grounded_abstention"
+    else:
+        g5_evidence_status = "not_established"
+
+    continuity_embedded = bool(
+        continuity.status == "pass"
+        and continuity.request_id == record.request_id
+        and replay_manifest.status == "pass"
+        and replay_manifest.request_id == record.request_id
+        and replay_drift.status == "pass"
+        and replay_manifest.manifest.get("orchestration_continuity") == continuity.record
+        and replay_manifest.manifest.get("source_refs", {}).get("g5_invocation_plan_ref")
+        == g5_plan.invocation_plan_id
+        and replay_manifest.manifest.get("registry_refs", {}).get("tool_contract_summary_ref")
+        == tool_summary.summary_id
+    )
+
+    dependency_statuses = {
+        "policy_grammar_projection": "pass" if projection_bound else "fail",
+        "scientist_tool_contracts": "pass" if tool_contracts_ready else "fail",
+        "tool_execution_artifact_readback": tool_result_readback["status"],
+        "layer3_g5_bridge": "pass" if g5_bridge_ready else "fail",
+        "replay_orchestration": "pass" if continuity_embedded else "fail",
+    }
     return {
         "schema_version": G6_SCHEMA_VERSION,
         "rule_version": G6_RULE_VERSION,
-        "status": "pass",
-        "dependency_statuses": {
-            "policy_grammar_projection": "pass",
-            "scientist_tool_contracts": "pass",
-            "layer3_g5_bridge": "pass",
-            "replay_orchestration": "pass",
+        "status": "pass"
+        if all(value == "pass" for value in dependency_statuses.values())
+        else "fail",
+        "readiness_scope": "bounded_g6_producer_consumer_wiring",
+        "dependency_statuses": dependency_statuses,
+        "dependency_evidence": {
+            "policy_grammar_projection": {
+                "projection_ref": projection.projection_id,
+                "envelope_ref": envelope.policy_grammar_projection_ref,
+                "consumer_binding_status": dependency_statuses["policy_grammar_projection"],
+                "source_status": "not_established_fixture",
+            },
+            "scientist_tool_contracts": {
+                "summary_ref": tool_summary.summary_id,
+                "producer_consumer_match": agent_loop_summary_matches,
+                "default_enable_ready": tool_summary.tool_contract_summary.default_enable_ready,
+                "consumer_binding_status": dependency_statuses["scientist_tool_contracts"],
+            },
+            "tool_execution_artifact_readback": {
+                "status": tool_result_readback["status"],
+                "verified_artifact_count": tool_result_readback["verified_artifact_count"],
+                "verified_result_sha256": tool_result_readback["verified_result_sha256"],
+                "verified_call_refs": tool_result_readback["verified_call_refs"],
+                "verified_output_refs": tool_result_readback["verified_output_refs"],
+                "store_scope": tool_result_store_scope,
+                "store_ref": tool_result_store_ref,
+                "authority_effect": "audit_only",
+            },
+            "layer3_g5_bridge": {
+                "invocation_plan_ref": g5_plan.invocation_plan_id,
+                "conversion_record_ref": g5_plan.g5_conversion_record_ref,
+                "consumer_gate_ref": g5_plan.g5_w12d_consumer_gate_ref,
+                "consumer_gate_status": g5_plan.g5_w12d_consumer_gate_status,
+                "conversion_outcome": g5_plan.g5_conversion_outcome,
+                "grounding_disposition": g5_plan.g5_grounding_disposition,
+                "bridge_status": dependency_statuses["layer3_g5_bridge"],
+                "upstream_evidence_status": g5_evidence_status,
+            },
+            "replay_orchestration": {
+                "continuity_ref": continuity.continuity_id,
+                "replay_manifest_ref": replay_manifest.manifest_id,
+                "continuity_embedded": continuity_embedded,
+                "consumer_binding_status": dependency_statuses["replay_orchestration"],
+                "replay_drift_status": replay_drift.status,
+                "comparison_scope": "same_manifest_self_comparison",
+                "independent_replay_status": "not_established",
+            },
         },
+    }
+
+
+def _g6_tool_execution_artifact_readback(
+    *,
+    agent_loop: g6.Layer3G6BoundedAgentLoopResult,
+    tool_result_store: FileSystemCAS,
+) -> dict[str, Any]:
+    """Read back each exact G6 tool call and output artifact from its local CAS."""
+
+    projection = agent_loop.prompt_tool_ledger_projection
+    ledger_records = tuple(
+        call_record
+        for step in projection.prompt_tool_ledger.steps
+        for call_record in step.tool_call_refs
+    )
+    projected_call_refs = tuple(projection.tool_call_refs)
+    ledger_call_refs = tuple(call_record.call_ref for call_record in ledger_records)
+    trace_tool_names = tuple(
+        str(call.get("tool_name", "")) for call in agent_loop.agent_loop_trace.tool_calls_made
+    )
+    issue_codes: list[str] = []
+    if (
+        projection.status != "pass"
+        or agent_loop.agent_loop_trace.status != "pass"
+        or not ledger_records
+        or projected_call_refs != ledger_call_refs
+        or len(ledger_records) != len(trace_tool_names)
+        or tuple(call_record.tool_name for call_record in ledger_records) != trace_tool_names
+    ):
+        issue_codes.append("layer3_g6_tool_execution_readback_binding_missing")
+
+    verified_result_sha256: list[str] = []
+    verified_call_refs: list[str] = []
+    verified_output_refs: list[str] = []
+    expected_run_id = projection.prompt_tool_ledger.run_id
+    for call_record in ledger_records:
+        if call_record.status != "pass" or call_record.output_ref is None:
+            issue_codes.append("layer3_g6_tool_execution_readback_binding_missing")
+            continue
+        try:
+            call_ref = ArtifactRef.model_validate_json(call_record.call_ref)
+            output_ref = ArtifactRef.model_validate_json(call_record.output_ref)
+            execution = load_tool_execution_artifact(tool_result_store, call_ref)
+            output_payload = load_core_json_artifact(tool_result_store, output_ref)
+            output_artifact = ToolExecutionArtifact.model_validate(output_payload)
+        except (OSError, RuntimeError, TypeError, ValueError, ValidationError):
+            issue_codes.append("layer3_g6_tool_execution_readback_failed")
+            continue
+        if (
+            execution.run_id != expected_run_id
+            or execution.tool_name != call_record.tool_name
+            or execution.status != "completed"
+            or output_artifact != execution
+            or execution.result_sha256 is None
+        ):
+            issue_codes.append("layer3_g6_tool_execution_readback_failed")
+            continue
+        verified_result_sha256.append(execution.result_sha256)
+        verified_call_refs.append(call_record.call_ref)
+        verified_output_refs.append(call_record.output_ref)
+
+    return {
+        "status": "pass" if not issue_codes else "fail",
+        "verified_artifact_count": len(verified_result_sha256),
+        "verified_result_sha256": verified_result_sha256,
+        "verified_call_refs": verified_call_refs,
+        "verified_output_refs": verified_output_refs,
+        "issue_codes": list(dict.fromkeys(issue_codes)),
     }
 
 

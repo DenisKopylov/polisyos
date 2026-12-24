@@ -10,10 +10,14 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.welfare.frontier_emitter import (
     AlternativeOutcome,
     ObjectiveSpec,
+    UnselectedWelfareFrontierEmission,
+    UnselectedWelfareFrontierSurface,
+    WelfareFrontierEmission,
     WelfareFrontierError,
     assert_welfare_publication_not_scalar_only,
     build_welfare_frontier_surface,
     emit_welfare_frontier,
+    load_unselected_welfare_frontier,
     load_welfare_frontier_emission,
     persist_welfare_frontier_emission,
 )
@@ -109,8 +113,11 @@ def _provenance() -> SocialWeightProvenance:
             mandate_ref="mandate://budget-act/2026/section-4",
             mandate_type="statutory",
             authority_scope="distributional welfare weights for this budget cycle",
+            expires_at=datetime(2027, 5, 24, tzinfo=UTC),
         ),
         chosen_at=datetime(2026, 5, 24, tzinfo=UTC),
+        valid_from=datetime(2026, 5, 24, tzinfo=UTC),
+        valid_until=datetime(2027, 5, 24, tzinfo=UTC),
         affected_groups=(
             AffectedGroupWeight(group_id="low_income", weight=2.0),
             AffectedGroupWeight(group_id="fixed_income", weight=1.4),
@@ -193,15 +200,152 @@ def test_public_surface_exposes_frontier_and_blocks_scalar_only_payload() -> Non
     assert "scalar_welfare_authority" in surface.may_not_use_for
 
 
-def test_emit_frontier_rejects_scalar_aggregation_without_provenance() -> None:
-    with pytest.raises(WelfareFrontierError, match="social_weight_provenance_required"):
-        emit_welfare_frontier(
-            claim_refs=("claim:welfare:1",),
-            objectives=_objectives(),
-            outcomes=_outcomes(),
-            social_weight_provenance=None,
-            selected_alternative_id="targeted_credit",
-        )
+def test_emit_frontier_keeps_requested_choice_unselected_without_provenance() -> None:
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=None,
+        selected_alternative_id="targeted_credit",
+    )
+
+    assert isinstance(emission, UnselectedWelfareFrontierEmission)
+    assert emission.decision_status == "review_required"
+    assert emission.value_choice_candidate.selected_alternative_id is None
+    assert emission.value_choice_candidate.proposed_alternative_id == "targeted_credit"
+    assert emission.value_choice_candidate.review_reason_codes == (
+        "social_weight_provenance_missing",
+    )
+    assert "value_choice_authority" in emission.may_not_use_for
+    surface = build_welfare_frontier_surface(emission, audience="reviewer")
+    assert isinstance(surface, UnselectedWelfareFrontierSurface)
+    assert surface.decision_status == "review_required"
+    assert surface.value_choice_candidate.selected_alternative_id is None
+    assert surface.frontier.frontier_alternative_ids
+
+
+def test_emit_frontier_rejects_expired_value_choice_mandate() -> None:
+    provenance = _provenance().model_copy(
+        update={
+            "valid_until": datetime(2026, 6, 1, tzinfo=UTC),
+            "mandate": _provenance().mandate.model_copy(
+                update={"expires_at": datetime(2026, 6, 1, tzinfo=UTC)}
+            ),
+        }
+    )
+
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=provenance,
+        selected_alternative_id="targeted_credit",
+        generated_at=datetime(2026, 6, 2, tzinfo=UTC),
+    )
+
+    assert isinstance(emission, UnselectedWelfareFrontierEmission)
+    assert emission.value_choice_candidate.selected_alternative_id is None
+    assert (
+        "social_weight_provenance_out_of_scope"
+        in emission.value_choice_candidate.review_reason_codes
+    )
+
+
+def test_surface_downgrades_selection_after_mandate_expiry() -> None:
+    provenance = _provenance().model_copy(
+        update={
+            "valid_until": datetime(2026, 6, 1, tzinfo=UTC),
+            "mandate": _provenance().mandate.model_copy(
+                update={"expires_at": datetime(2026, 6, 1, tzinfo=UTC)}
+            ),
+        }
+    )
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=provenance,
+        selected_alternative_id="targeted_credit",
+        generated_at=datetime(2026, 5, 24, tzinfo=UTC),
+    )
+
+    assert isinstance(emission, WelfareFrontierEmission)
+    surface = build_welfare_frontier_surface(
+        emission,
+        audience="reviewer",
+        as_of=datetime(2026, 6, 2, tzinfo=UTC),
+    )
+
+    assert isinstance(surface, UnselectedWelfareFrontierSurface)
+    assert surface.value_choice_candidate.selected_alternative_id is None
+    assert surface.value_choice_candidate.proposed_alternative_id == "targeted_credit"
+    assert (
+        "social_weight_provenance_out_of_scope"
+        in surface.value_choice_candidate.review_reason_codes
+    )
+
+
+def test_emit_frontier_without_selection_preserves_unranked_options() -> None:
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=_provenance(),
+        selected_alternative_id=None,
+        generated_at=datetime(2026, 5, 24, tzinfo=UTC),
+    )
+
+    assert isinstance(emission, UnselectedWelfareFrontierEmission)
+    assert emission.value_choice_candidate.selected_alternative_id is None
+    assert emission.value_choice_candidate.proposed_alternative_id is None
+    assert emission.value_choice_candidate.review_reason_codes == ("selection_not_requested",)
+    assert emission.frontier.frontier_alternative_ids == (
+        "targeted_credit",
+        "broad_subsidy",
+        "cash_transfer",
+    )
+
+
+def test_emit_frontier_keeps_pending_value_review_unselected() -> None:
+    pending = _provenance().model_copy(update={"review_status": "pending_review"})
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=pending,
+        selected_alternative_id="targeted_credit",
+        generated_at=datetime(2026, 5, 24, tzinfo=UTC),
+    )
+
+    assert isinstance(emission, UnselectedWelfareFrontierEmission)
+    assert emission.value_choice_candidate.selected_alternative_id is None
+    assert emission.value_choice_candidate.review_reason_codes == ("social_weight_review_required",)
+
+
+def test_unselected_frontier_has_distinct_versioned_cas_readback(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path)
+    emission = emit_welfare_frontier(
+        claim_refs=("claim:welfare:1",),
+        objectives=_objectives(),
+        outcomes=_outcomes(),
+        social_weight_provenance=None,
+        selected_alternative_id="targeted_credit",
+        generated_at=datetime(2026, 5, 24, tzinfo=UTC),
+    )
+
+    assert isinstance(emission, UnselectedWelfareFrontierEmission)
+    ref = persist_welfare_frontier_emission(store, emission)
+    loaded = load_unselected_welfare_frontier(store, ref)
+
+    assert ref.kind == "foundry.unselected_welfare_frontier"
+    assert loaded.schema_version == "policyos.foundry.welfare.unselected_frontier.v1"
+    assert loaded.decision_status == "review_required"
+    assert loaded.value_choice_candidate.selected_alternative_id is None
+    assert loaded.frontier.frontier_id == emission.frontier.frontier_id
+    with pytest.raises(ValueError):
+        WelfareFrontierEmission.model_validate(loaded.model_dump(mode="json"))
+    with pytest.raises(ValueError):
+        load_welfare_frontier_emission(store, ref)
 
 
 def test_persisted_emission_round_trips_claim_bound_audit_trail(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from polisyos.scientist.orchestration.llm.provider_verification import (
-    is_provider_capability_verified,
+    is_model_profile_capability_verified,
 )
 
 from .models import ModelProfile
@@ -40,16 +40,17 @@ _QWEN_GONKA_PRESET_ID = _env_text(
 )
 _QWEN_GONKA_CAPABILITIES = ["json"]
 if (
-    _env_bool("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE", default=False)
-    or _env_bool(
-        "POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED",
-        default=False,
+    _env_bool("POLISYOS_LLM_SIMULATION_MODE", default=False)
+    and (
+        _env_bool("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE", default=False)
+        or _env_bool("POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED", default=False)
     )
-    or is_provider_capability_verified(
-        provider="gonka",
-        model_id=_QWEN_GONKA_MODEL_ID,
-        capability="tool_calling",
-    )
+) or is_model_profile_capability_verified(
+    profile_id="qwen3_235b_gonka",
+    provider="gonka",
+    model_id=_QWEN_GONKA_MODEL_ID,
+    base_url=_QWEN_GONKA_BASE_URL,
+    requested_capabilities=("tool_calling",),
 ):
     _QWEN_GONKA_CAPABILITIES.append("tool_calling")
 

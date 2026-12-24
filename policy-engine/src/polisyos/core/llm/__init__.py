@@ -62,6 +62,9 @@ from polisyos.core.llm.settlement import (
     LLMProducerIntent as LLMProducerIntent,
 )
 from polisyos.core.llm.settlement import (
+    LLMProducerOperationBinding as LLMProducerOperationBinding,
+)
+from polisyos.core.llm.settlement import (
     LLMProducerSettlement as LLMProducerSettlement,
 )
 from polisyos.core.llm.settlement import (
@@ -76,6 +79,12 @@ from polisyos.core.llm.settlement import (
 from polisyos.core.llm.settlement import (
     LLMSettlementOwnershipError as LLMSettlementOwnershipError,
 )
+from polisyos.core.llm.settlement import (
+    producer_operation_binding_digest as producer_operation_binding_digest,
+)
+from polisyos.core.llm.settlement import (
+    verify_producer_operation_binding as verify_producer_operation_binding,
+)
 from polisyos.core.llm.traced_client import (
     has_managed_prepared_producer_request as has_managed_prepared_producer_request,
 )
@@ -86,6 +95,7 @@ __all__.extend(
         "LLMProducerAdmissionGuard",
         "LLMProducerEvent",
         "LLMProducerIntent",
+        "LLMProducerOperationBinding",
         "LLMProducerSettlement",
         "LLMSettledResponse",
         "LLMSettlementAck",
@@ -93,5 +103,7 @@ __all__.extend(
         "LLMSettlementOwnershipError",
         "has_managed_prepared_producer_request",
         "normalize_llm_cost_evidence",
+        "producer_operation_binding_digest",
+        "verify_producer_operation_binding",
     ]
 )

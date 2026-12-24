@@ -15,12 +15,104 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+
 CostOrigin = Literal["reported", "estimated", "reuse", "unknown"]
 SettlementStatus = Literal["committed", "unknown", "unmanaged"]
 
 
 class LLMSettlementOwnershipError(RuntimeError):
     """Nested traced clients cannot agree on one exact settlement-store owner."""
+
+
+class LLMProducerOperationBinding(BaseModel):
+    """Bind one producer result to its selected operation, inputs, grant, and consumer."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.core.llm.producer_operation_binding.v1"] = (
+        "polisyos.core.llm.producer_operation_binding.v1"
+    )
+    operation_ref: SelectedArtifactRef
+    input_refs: tuple[SelectedArtifactRef, ...] = Field(min_length=1)
+    input_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
+    result_schema_ref: SelectedArtifactRef
+    consumer_ref: SelectedArtifactRef
+    permission_ref: SelectedArtifactRef
+    profile_id: str = Field(min_length=1, strict=True)
+    profile_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
+    endpoint_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
+    operation_id: str = Field(min_length=1, strict=True)
+    spend_identity: str = Field(min_length=1, strict=True)
+
+    @model_validator(mode="after")
+    def _require_selected_operation_facts(self) -> LLMProducerOperationBinding:
+        """Reject placeholders and unselected artifact views in an operation binding."""
+        identities = (self.profile_id, self.operation_id, self.spend_identity)
+        if any(
+            not value.strip()
+            or value != value.strip()
+            or value.casefold() in {"unknown", "none", "null", "anonymous"}
+            for value in identities
+        ):
+            raise ValueError("producer_operation_binding_identity_not_established")
+        refs = (
+            self.operation_ref,
+            *self.input_refs,
+            self.result_schema_ref,
+            self.consumer_ref,
+            self.permission_ref,
+        )
+        if any(type(ref) is not SelectedArtifactRef for ref in refs):
+            raise ValueError("producer_operation_binding_reference_not_selected")
+        return self
+
+
+def producer_operation_binding_digest(binding: LLMProducerOperationBinding) -> str:
+    """Return the canonical digest used to persist and reconcile an operation binding.
+
+    Args:
+        binding: Exact operation contract, input, result, permission, and consumer facts.
+
+    Returns:
+        str: Plain lowercase 64-character SHA-256 digest of canonical JSON.
+
+    Raises:
+        TypeError: If the input is not an exact typed operation binding.
+    """
+    if type(binding) is not LLMProducerOperationBinding:
+        raise TypeError("producer_operation_binding_untyped")
+    payload = json.dumps(
+        binding.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verify_producer_operation_binding(
+    producer: LLMProducerIntent | LLMProducerEvent,
+    expected: LLMProducerOperationBinding,
+) -> str:
+    """Verify that a producer fact names the exact expected operation binding.
+
+    Args:
+        producer: Immutable begin intent or terminal provider event.
+        expected: Caller-owned exact operation binding to reconcile.
+
+    Returns:
+        str: The verified canonical SHA-256 binding digest.
+
+    Raises:
+        LLMSettlementIntegrityError: If the producer fact is unbound or differs.
+    """
+    digest = producer_operation_binding_digest(expected)
+    if producer.operation_binding != expected or producer.binding_digest != digest:
+        raise LLMSettlementIntegrityError("producer_operation_binding_mismatch")
+    return digest
 
 
 class LLMSettlementIntegrityError(RuntimeError):
@@ -57,6 +149,16 @@ class LLMProducerIntent:
     key: str
     model: str
     provider: str
+    operation_binding: LLMProducerOperationBinding | None = None
+
+    @property
+    def binding_digest(self) -> str | None:
+        """Return the binding digest, when this begin is bound to an operation."""
+        return (
+            producer_operation_binding_digest(self.operation_binding)
+            if self.operation_binding is not None
+            else None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,12 +174,39 @@ class LLMProducerEvent:
     cost_origin: CostOrigin
     kind: Literal["provider", "reuse"] = "provider"
     origin_event_id: str | None = None
+    operation_binding: LLMProducerOperationBinding | None = None
+    physical_attempt_id: str | None = None
+    physical_payload_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not self.event_id or not self.request_digest or not self.response_digest:
             raise ValueError("producer event identity and digests are required")
         if self.cost_origin not in {"reported", "estimated", "reuse", "unknown"}:
             raise ValueError("unsupported producer cost origin")
+        if self.operation_binding is not None and type(self.operation_binding) is not (
+            LLMProducerOperationBinding
+        ):
+            raise ValueError("producer operation binding must use the typed contract")
+        if (self.physical_attempt_id is None) != (self.physical_payload_sha256 is None):
+            raise ValueError("physical producer identity must include attempt and payload digest")
+        if self.physical_attempt_id is not None and (
+            len(self.physical_attempt_id) != 32
+            or any(character not in "0123456789abcdef" for character in self.physical_attempt_id)
+        ):
+            raise ValueError("physical producer attempt ID must be 32 lowercase hex characters")
+        if self.physical_payload_sha256 is not None and (
+            len(self.physical_payload_sha256) != 64
+            or any(
+                character not in "0123456789abcdef" for character in self.physical_payload_sha256
+            )
+        ):
+            raise ValueError("physical producer payload digest must be lowercase SHA-256 hex")
+        if (
+            self.operation_binding is not None
+            and self.physical_payload_sha256 is not None
+            and self.operation_binding.input_sha256 != f"sha256:{self.physical_payload_sha256}"
+        ):
+            raise ValueError("physical producer payload differs from the bound input")
         if self.amount is None:
             if self.kind != "provider" or self.cost_origin != "unknown":
                 raise ValueError("only an unknown provider amount may be absent")
@@ -104,9 +233,25 @@ class LLMProducerEvent:
             "request_digest": self.request_digest,
             "response_digest": self.response_digest,
         }
+        if self.operation_binding is not None:
+            payload["operation_binding_digest"] = producer_operation_binding_digest(
+                self.operation_binding
+            )
+        if self.physical_attempt_id is not None:
+            payload["physical_attempt_id"] = self.physical_attempt_id
+            payload["physical_payload_sha256"] = self.physical_payload_sha256
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
+
+    @property
+    def binding_digest(self) -> str | None:
+        """Return the binding digest committed by this event, when present."""
+        return (
+            producer_operation_binding_digest(self.operation_binding)
+            if self.operation_binding is not None
+            else None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +280,11 @@ class LLMProducerSettlement:
         if self.ack.status == "committed" and self.event.amount is None:
             raise ValueError("an unknown provider amount cannot be committed")
 
+    @property
+    def operation_binding_digest(self) -> str | None:
+        """Expose only a digest observed on the immutable producer event."""
+        return self.event.binding_digest
+
 
 @dataclass(frozen=True, slots=True)
 class LLMSettledResponse:
@@ -150,6 +300,11 @@ class LLMSettledResponse:
     @property
     def _polisyos_settlement(self) -> LLMProducerSettlement:
         return self.settlement
+
+    @property
+    def operation_binding_digest(self) -> str | None:
+        """Expose the operation binding observed on the settled provider event."""
+        return self.settlement.operation_binding_digest
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.response, name)

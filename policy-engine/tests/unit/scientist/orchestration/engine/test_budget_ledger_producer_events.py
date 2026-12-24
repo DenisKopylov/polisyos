@@ -10,6 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.core.llm import LLMSettlementOwnershipError
+from polisyos.core.llm.settlement import (
+    LLMProducerOperationBinding,
+    producer_operation_binding_digest,
+)
 from polisyos.scientist.orchestration.engine import budget_ledger as ledger_module
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
@@ -28,6 +33,33 @@ def _middleware(path: Path) -> BudgetMiddleware:
 
 def _dig(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _operation_binding(seed: str = "operation") -> tuple[dict[str, object], str]:
+    ref: dict[str, object] = {
+        "artifact_id": f"sha256:{_dig(seed)}",
+        "kind": "runtime.operation_contract",
+        "media_type": "application/json",
+        "manifest_profile_sha256": f"sha256:{_dig(seed + '-manifest')}",
+    }
+    binding: dict[str, object] = {
+        "schema_version": "polisyos.core.llm.producer_operation_binding.v1",
+        "operation_ref": ref,
+        "input_refs": [ref],
+        "input_sha256": f"sha256:{_dig(seed + '-input')}",
+        "result_schema_ref": ref,
+        "consumer_ref": ref,
+        "permission_ref": ref,
+        "profile_id": "research",
+        "profile_fingerprint": f"sha256:{_dig(seed + '-profile')}",
+        "endpoint_fingerprint": f"sha256:{_dig(seed + '-endpoint')}",
+        "operation_id": seed,
+        "spend_identity": f"event:{seed}",
+    }
+    digest = hashlib.sha256(
+        json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    return binding, digest
 
 
 @pytest.mark.parametrize("operation", ["settle", "resolve"])
@@ -97,6 +129,7 @@ def test_pending_intent_cannot_authorize_dispatch_before_directory_sync(
     assert calls == 2
     pending = json.loads(path.read_bytes())["producer_settlements"]["pending"]
     assert pending["status"] == "pending" and pending.get("amount") is None
+    assert "operation_binding" not in pending and "binding_digest" not in pending
 
     monkeypatch.setattr(ledger_module, "_fsync_dir", sync)
     accepted = ledger.begin_producer_event("pending", _dig("request"), "run", "m", "p")
@@ -165,6 +198,202 @@ def test_visible_producer_event_requires_confirmed_directory_sync(
     assert record.run_binding == owner and record.control_job_attempt == 2
     assert reopened.state.spent["nl-run:run-sync"] == Decimal("0.12")
     assert reopened.spend_receipts["producer-sync"].amount == Decimal("0.12")
+
+
+def test_typed_operation_binding_json_round_trips_through_producer_ledger(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "typed-operation-binding.json"
+    owner = _middleware(path)
+    ref = {
+        "artifact_id": f"sha256:{_dig('typed-operation-ref')}",
+        "kind": "runtime.operation_contract",
+        "media_type": "application/json",
+        "manifest_profile_sha256": f"sha256:{_dig('typed-operation-manifest')}",
+    }
+    typed = LLMProducerOperationBinding(
+        operation_ref=ref,
+        input_refs=(ref,),
+        input_sha256=f"sha256:{_dig('typed-operation-input')}",
+        result_schema_ref=ref,
+        consumer_ref=ref,
+        permission_ref=ref,
+        profile_id="research",
+        profile_fingerprint=f"sha256:{_dig('typed-operation-profile')}",
+        endpoint_fingerprint=f"sha256:{_dig('typed-operation-endpoint')}",
+        operation_id="typed-operation",
+        spend_identity="event:typed-operation",
+    )
+    binding = typed.model_dump(mode="json")
+    digest = producer_operation_binding_digest(typed)
+    pending = owner.begin_producer_event_safe(
+        "typed-binding-event",
+        _dig("typed-binding-request"),
+        key="run",
+        model="m",
+        provider="p",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    assert pending.operation_binding == binding
+    committed = owner.settle_producer_event_safe(
+        "typed-binding-event",
+        _dig("typed-binding-request"),
+        _dig("typed-binding-response"),
+        key="run",
+        model="m",
+        provider="p",
+        amount=Decimal("0.02"),
+        cost_origin="reported",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    reopened = owner.resolve_producer_event_safe(
+        "typed-binding-event", expected_binding_digest=digest
+    )
+    assert reopened == committed
+    assert reopened is not None and reopened.operation_binding == typed.model_dump(mode="json")
+    assert reopened.binding_digest == producer_operation_binding_digest(typed)
+
+
+def test_bound_producer_event_persists_and_checks_operation_identity_on_readback(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "operation-binding.json"
+    owner = _middleware(path)
+    binding, digest = _operation_binding()
+    event_id = "bound-producer"
+    request_digest = _dig("bound-request")
+    record = owner.begin_producer_event_safe(
+        event_id,
+        request_digest,
+        key="run",
+        model="m",
+        provider="p",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    assert record.status == "pending"
+    assert record.operation_binding == binding
+    assert record.binding_digest == digest
+
+    settled = owner.settle_producer_event_safe(
+        event_id,
+        request_digest,
+        _dig("bound-response"),
+        key="run",
+        model="m",
+        provider="p",
+        amount=Decimal("0.12"),
+        cost_origin="reported",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    assert settled.operation_binding == binding
+    assert settled.binding_digest == digest
+    reopened = FileBudgetLedger(path).resolve_producer_event(event_id)
+    assert reopened == settled
+    assert owner.resolve_producer_event_safe(event_id, expected_binding_digest=digest) == settled
+    with pytest.raises(LLMSettlementOwnershipError, match="operation_binding_conflict"):
+        owner.resolve_producer_event_safe(event_id, expected_binding_digest=_dig("other-binding"))
+
+    wire = json.loads(path.read_bytes())
+    persisted = wire["producer_settlements"][event_id]
+    assert persisted["operation_binding"] == binding
+    assert persisted["binding_digest"] == digest
+
+
+@pytest.mark.parametrize("retry", ["begin", "settle"])
+def test_bound_producer_event_rejects_changed_operation_binding_on_replay(
+    tmp_path: Path, retry: str
+) -> None:
+    path = tmp_path / f"operation-replay-{retry}.json"
+    owner = _middleware(path)
+    binding, digest = _operation_binding()
+    changed, changed_digest = _operation_binding("changed")
+    request_digest = _dig("operation-replay-request")
+    owner.begin_producer_event_safe(
+        "bound-replay",
+        request_digest,
+        key="run",
+        model="m",
+        provider="p",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    if retry == "begin":
+
+        def action() -> BudgetLedgerProducerRecord:
+            return owner.begin_producer_event_safe(
+                "bound-replay",
+                request_digest,
+                key="run",
+                model="m",
+                provider="p",
+                operation_binding=changed,
+                binding_digest=changed_digest,
+            )
+    else:
+
+        def action() -> BudgetLedgerProducerRecord:
+            return owner.settle_producer_event_safe(
+                "bound-replay",
+                request_digest,
+                _dig("operation-replay-response"),
+                key="run",
+                model="m",
+                provider="p",
+                amount=Decimal("0.01"),
+                cost_origin="reported",
+                operation_binding=changed,
+                binding_digest=changed_digest,
+            )
+
+    with pytest.raises(ValueError, match="conflicts with.*existing intent"):
+        action()
+    assert (
+        owner.resolve_producer_event_safe("bound-replay", expected_binding_digest=digest).status
+        == "pending"
+    )
+
+
+def test_bound_producer_event_rejects_binding_digest_mismatch_before_write(tmp_path: Path) -> None:
+    path = tmp_path / "operation-digest.json"
+    owner = _middleware(path)
+    binding, _ = _operation_binding()
+    with pytest.raises(ValueError, match="producer_operation_binding_digest_mismatch"):
+        owner.begin_producer_event_safe(
+            "bad-binding",
+            _dig("bad-binding-request"),
+            key="run",
+            model="m",
+            provider="p",
+            operation_binding=binding,
+            binding_digest=_dig("wrong-digest"),
+        )
+    assert "bad-binding" not in FileBudgetLedger(path).snapshot().producer_settlements
+
+
+def test_bound_producer_event_read_rejects_mutated_persisted_binding(tmp_path: Path) -> None:
+    path = tmp_path / "operation-tamper.json"
+    owner = _middleware(path)
+    binding, digest = _operation_binding()
+    owner.begin_producer_event_safe(
+        "tampered-binding",
+        _dig("tampered-request"),
+        key="run",
+        model="m",
+        provider="p",
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    wire = json.loads(path.read_bytes())
+    wire["producer_settlements"]["tampered-binding"]["operation_binding"]["operation_id"] = (
+        "other-operation"
+    )
+    path.write_text(json.dumps(wire), encoding="utf-8")
+    with pytest.raises(ValueError, match="producer_operation_binding_digest_mismatch"):
+        FileBudgetLedger(path).snapshot()
 
 
 def test_pending_unknown_estimated_reported_zero_and_reuse_survive_reopen(tmp_path: Path) -> None:

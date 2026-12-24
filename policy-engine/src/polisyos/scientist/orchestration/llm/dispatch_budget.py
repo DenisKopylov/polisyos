@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 from cryptography.exceptions import InvalidSignature
@@ -20,7 +22,11 @@ from polisyos.core.artifacts import (
     SchemaInfo,
 )
 from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.core.llm import LLMSettlementOwnershipError
+from polisyos.core.llm import (
+    LLMProducerOperationBinding,
+    LLMSettlementOwnershipError,
+    producer_operation_binding_digest,
+)
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
     BudgetLedgerComputeReservation,
@@ -50,7 +56,7 @@ class GatewayRouteTariff(_Contract):
     tariff_id: str = Field(min_length=1)
     provider_route: str = Field(min_length=1)
     model: str = Field(min_length=1)
-    provider_receipt_public_key: _HexDigest
+    provider_receipt_public_key: _HexDigest | None
     max_charge_usd: Decimal = Field(gt=0, allow_inf_nan=False)
     max_request_bytes: int = Field(gt=0)
     max_completion_tokens: int = Field(gt=0)
@@ -110,6 +116,19 @@ class GatewayRouteBudget:
     tariff: GatewayRouteTariff
     budget_key: str
     attempt_number: int
+    operation_binding: LLMProducerOperationBinding | None = None
+
+    def __post_init__(self) -> None:
+        """Require the configured operation scope to use the canonical typed binding."""
+        if self.operation_binding is not None and type(self.operation_binding) is not (
+            LLMProducerOperationBinding
+        ):
+            raise TypeError("gateway_route_operation_binding_untyped")
+
+    def _operation_binding_digest(self) -> str | None:
+        if self.operation_binding is None:
+            return None
+        return producer_operation_binding_digest(self.operation_binding)
 
     def _profile(self) -> str:
         return _digest(self.tariff.model_dump(mode="json"))
@@ -118,20 +137,56 @@ class GatewayRouteBudget:
         return f"gateway:{attempt_id}"
 
     def _request_digest(self, attempt_id: str, payload_sha256: str) -> str:
-        return _digest(
-            {
-                "attempt_id": attempt_id,
-                "payload_sha256": payload_sha256,
-                "tariff_sha256": self._profile(),
-                "budget_key": self.budget_key,
-            }
-        )
+        identity = {
+            "attempt_id": attempt_id,
+            "payload_sha256": payload_sha256,
+            "tariff_sha256": self._profile(),
+            "budget_key": self.budget_key,
+        }
+        binding_digest = self._operation_binding_digest()
+        if binding_digest is not None:
+            identity["operation_binding_sha256"] = binding_digest
+        return _digest(identity)
+
+    def _provider_dispatch_matches(
+        self,
+        provider_dispatch: BudgetLedgerComputeProviderDispatch | None,
+        payload_sha256: str,
+    ) -> bool:
+        """Check a reopened ledger attempt against this route's durable admission scope."""
+        if (
+            provider_dispatch is None
+            or provider_dispatch.profile_sha256 != self._profile()
+            or provider_dispatch.control_job_attempt > self.attempt_number
+            or provider_dispatch.operation_binding != self.operation_binding
+        ):
+            return False
+        if provider_dispatch.payload_sha256 is None:
+            return self.operation_binding is None
+        return provider_dispatch.payload_sha256 == payload_sha256
 
     def admit(self, dispatch: GatewayDispatch) -> None:
         """Reserve the selected route's maximum before one physical attempt."""
         tariff = self.tariff
+        dispatch_binding = getattr(dispatch, "operation_binding", None)
+        if dispatch_binding is not None and type(dispatch_binding) is not (
+            LLMProducerOperationBinding
+        ):
+            raise GatewayRouteUnavailable("gateway_route_operation_binding_mismatch")
+        dispatch_binding_digest = (
+            producer_operation_binding_digest(dispatch_binding)
+            if dispatch_binding is not None
+            else None
+        )
+        expected_binding_digest = self._operation_binding_digest()
         if (
             (dispatch.url, dispatch.model) != (tariff.provider_route, tariff.model)
+            or dispatch_binding_digest != expected_binding_digest
+            or (tariff.provider_receipt_public_key is None and self.operation_binding is None)
+            or (
+                self.operation_binding is not None
+                and self.operation_binding.spend_identity != self.budget_key
+            )
             or dispatch.request_size_bytes > tariff.max_request_bytes
             or dispatch.max_completion_tokens is None
             or not 0 < dispatch.max_completion_tokens <= tariff.max_completion_tokens
@@ -152,6 +207,8 @@ class GatewayRouteBudget:
                 provider_dispatch=BudgetLedgerComputeProviderDispatch(
                     profile_sha256=self._profile(),
                     control_job_attempt=self.attempt_number,
+                    payload_sha256=dispatch.payload_sha256,
+                    operation_binding=self.operation_binding,
                 ),
             )
         except ValueError as exc:
@@ -163,10 +220,32 @@ class GatewayRouteBudget:
         if not created:
             raise LLMSettlementOwnershipError("gateway_route_attempt_already_reserved")
 
+    def read_admitted(self, attempt_id: str, payload_sha256: str) -> BudgetLedgerComputeReservation:
+        """Reopen one attempt and independently validate its complete admission scope."""
+        if len(attempt_id) != 32 or any(
+            character not in "0123456789abcdef" for character in attempt_id
+        ):
+            raise LLMSettlementOwnershipError("gateway_route_budget_attempt_id_invalid")
+        if len(payload_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in payload_sha256
+        ):
+            raise LLMSettlementOwnershipError("gateway_route_budget_payload_digest_invalid")
+        record = self.ledger.resolve_compute(self._event_id(attempt_id))
+        if (
+            record is None
+            or record.request_digest != self._request_digest(attempt_id, payload_sha256)
+            or record.key != self.budget_key
+            or record.reserved_amount != self.tariff.max_charge_usd
+            or not self._provider_dispatch_matches(record.provider_dispatch, payload_sha256)
+        ):
+            raise LLMSettlementOwnershipError("gateway_route_budget_attempt_scope_mismatch")
+        return record
+
     def mark_unknown(self, dispatch: GatewayDispatch) -> BudgetLedgerComputeReservation:
         """Keep the full reservation while physical provider completion is unknown."""
         event_id = self._event_id(dispatch.attempt_id)
         request_digest = self._request_digest(dispatch.attempt_id, dispatch.payload_sha256)
+        self.read_admitted(dispatch.attempt_id, dispatch.payload_sha256)
         try:
             return self.ledger.mark_compute_unknown(event_id, request_digest)
         except ValueError as exc:
@@ -183,6 +262,8 @@ class GatewayRouteBudget:
     def _verify(
         self, signed: SignedGatewayProviderReceipt
     ) -> tuple[GatewayProviderReceipt, BudgetLedgerComputeReservation]:
+        if self.tariff.provider_receipt_public_key is None:
+            raise ValueError("gateway_provider_receipt_verification_key_missing")
         receipt = signed.receipt
         profile = self._profile()
         tariff_ref = ArtifactRef(
@@ -202,16 +283,12 @@ class GatewayRouteBudget:
             key.verify(bytes.fromhex(signed.signature), _bytes(receipt.model_dump(mode="json")))
         except InvalidSignature as exc:
             raise ValueError("gateway_provider_receipt_signature_invalid") from exc
-        record = self.ledger.resolve_compute(self._event_id(receipt.attempt_id))
+        try:
+            record = self.read_admitted(receipt.attempt_id, receipt.payload_sha256)
+        except LLMSettlementOwnershipError as exc:
+            raise ValueError("gateway_provider_receipt_scope_mismatch") from exc
         if (
-            record is None
-            or record.provider_dispatch is None
-            or record.provider_dispatch.profile_sha256 != self._profile()
-            or record.key != self.budget_key
-            or record.request_digest
-            != self._request_digest(receipt.attempt_id, receipt.payload_sha256)
-            or record.reserved_amount != self.tariff.max_charge_usd
-            or (receipt.provider_route, receipt.model)
+            (receipt.provider_route, receipt.model)
             != (self.tariff.provider_route, self.tariff.model)
             or receipt.completion_tokens > self.tariff.max_completion_tokens
             or Decimal(receipt.cost_usd) > record.reserved_amount
@@ -233,6 +310,8 @@ class GatewayRouteBudget:
 
     def read_settled(self, attempt_id: str) -> SignedGatewayProviderReceipt:
         """Independently reopen the selected receipt and check it against the ledger."""
+        if self.tariff.provider_receipt_public_key is None:
+            raise ValueError("gateway_provider_receipt_verification_key_missing")
         record = self.ledger.resolve_compute(self._event_id(attempt_id))
         if record is None or record.status != "settled" or record.selected_receipt_ref is None:
             raise ValueError("gateway_provider_receipt_unresolved")
@@ -253,3 +332,54 @@ class GatewayRouteBudget:
         ):
             raise ValueError("gateway_provider_receipt_readback_mismatch")
         return signed
+
+
+def validate_shared_gateway_route_budgets(
+    route_budgets: Mapping[str, GatewayRouteBudget],
+) -> None:
+    """Require routes in one governed operation to share its durable account cap."""
+    refusal = GatewayRouteUnavailable("gateway_route_budget_scope_mismatch")
+    if not route_budgets:
+        raise refusal
+
+    identity: tuple[Path, tuple[str, str, str], str, Decimal, str | None] | None = None
+    for route, budget in route_budgets.items():
+        try:
+            ledger_path = Path(budget.ledger._path)
+            if ledger_path.is_symlink():
+                raise refusal
+            owner = budget.ledger.settlement_owner_identity
+            snapshot = budget.ledger.snapshot()
+            limit = snapshot.state.limits.get(budget.budget_key)
+            if (
+                route != budget.tariff.provider_route
+                or limit is None
+                or limit.key != budget.budget_key
+                or not limit.max_usd.is_finite()
+                or limit.max_usd <= 0
+                or budget.tariff.max_charge_usd > limit.max_usd
+                or (
+                    budget.tariff.provider_receipt_public_key is None
+                    and budget.operation_binding is None
+                )
+                or (
+                    budget.operation_binding is not None
+                    and budget.operation_binding.spend_identity != budget.budget_key
+                )
+            ):
+                raise refusal
+            current = (
+                ledger_path.resolve(strict=True),
+                owner,
+                budget.budget_key,
+                limit.max_usd,
+                budget._operation_binding_digest(),
+            )
+            if identity is None:
+                identity = current
+            elif current != identity:
+                raise refusal
+        except GatewayRouteUnavailable:
+            raise
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise GatewayRouteUnavailable("gateway_route_budget_scope_mismatch") from exc

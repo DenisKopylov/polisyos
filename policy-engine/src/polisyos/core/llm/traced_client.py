@@ -46,11 +46,14 @@ from .settlement import (
     LLMProducerAdmissionGuard,
     LLMProducerEvent,
     LLMProducerIntent,
+    LLMProducerOperationBinding,
     LLMProducerSettlement,
     LLMSettledResponse,
     LLMSettlementAck,
     LLMSettlementIntegrityError,
     LLMSettlementOwnershipError,
+    producer_operation_binding_digest,
+    verify_producer_operation_binding,
 )
 
 if TYPE_CHECKING:
@@ -87,6 +90,31 @@ def _load_runtime_trace_types() -> tuple[Any, Any, Any]:
 
 
 _RuntimeSpanKind, _RuntimeStatus, _RuntimeStatusCode = _load_runtime_trace_types()
+
+
+def _producer_operation_binding_kwargs(
+    binding: LLMProducerOperationBinding | None,
+) -> dict[str, Any]:
+    """Return the exact JSON boundary used to persist a selected binding."""
+    if binding is None:
+        return {}
+    return {
+        "operation_binding": binding.model_dump(mode="json"),
+        "binding_digest": producer_operation_binding_digest(binding),
+    }
+
+
+def _record_operation_binding_matches(
+    record: object, binding: LLMProducerOperationBinding | None
+) -> bool:
+    """Require a durable record to preserve the event's full binding commitment."""
+    recorded_binding = getattr(record, "operation_binding", None)
+    recorded_digest = getattr(record, "binding_digest", None)
+    if binding is None:
+        return recorded_binding is None and recorded_digest is None
+    return recorded_binding == binding.model_dump(
+        mode="json"
+    ) and recorded_digest == producer_operation_binding_digest(binding)
 
 
 class LLMAccountingError(RuntimeError):
@@ -380,6 +408,7 @@ class TracedLLMClient:
         producer_intent_observer: Callable[[LLMProducerIntent, object], None] | None = None,
         producer_begin_executor: LLMProducerAdmissionGuard | None = None,
         producer_direct_transport: _ManagedDirectProducerTransport | None = None,
+        producer_operation_binding: LLMProducerOperationBinding | None = None,
     ) -> None:
         if prompt_mode not in {"auto", "native", "user"}:
             raise ValueError("prompt_mode must be 'auto', 'native', or 'user'")
@@ -398,7 +427,13 @@ class TracedLLMClient:
         self._producer_intent_observer = producer_intent_observer
         self._producer_begin_executor = producer_begin_executor
         self._producer_direct_transport = producer_direct_transport
+        if producer_operation_binding is not None and type(producer_operation_binding) is not (
+            LLMProducerOperationBinding
+        ):
+            raise TypeError("producer_operation_binding_untyped")
+        self._producer_operation_binding = producer_operation_binding
         self._producer_intents_by_event: dict[str, Any] = {}
+        self._producer_operation_bindings_by_event: dict[str, LLMProducerOperationBinding] = {}
         self._pending_ledger_observation_ids: set[str] = set()
         self._producer_intents_lock = threading.Lock()
         self._cache_settlement_hooks = False
@@ -782,7 +817,11 @@ class TracedLLMClient:
         admission_guard: LLMProducerAdmissionGuard | None = None,
     ) -> Any | None:
         store = self._producer_settlement_store
+        operation_binding = self._producer_operation_binding
         if store is None:
+            if operation_binding is not None:
+                with self._producer_intents_lock:
+                    self._producer_operation_bindings_by_event[event_id] = operation_binding
             return None
         begin = getattr(store, "begin_producer_event_safe", None)
         if not callable(begin):
@@ -794,12 +833,17 @@ class TracedLLMClient:
             and active_route.store is not store
         ):
             raise LLMSettlementOwnershipError("producer_settlement_owner_conflict")
+        if operation_binding is not None:
+            with self._producer_intents_lock:
+                self._producer_operation_bindings_by_event[event_id] = operation_binding
 
         scoped_admission = getattr(store, "_scoped_producer_admission", None)
         finish_attempt = getattr(store, "_finish_scoped_producer_attempt", None)
         requires_scope = self._producer_begin_executor is not None
         scoped_begin = callable(scoped_admission) and callable(finish_attempt)
         if requires_scope and not scoped_begin:
+            with self._producer_intents_lock:
+                self._producer_operation_bindings_by_event.pop(event_id, None)
             raise LLMSettlementOwnershipError("producer_spend_admission_unavailable")
         issued_lock = threading.Lock()
         issued_intent: Any | None = None
@@ -812,12 +856,14 @@ class TracedLLMClient:
                 nonlocal issued_intent
 
                 def issue() -> Any:
+                    binding_kwargs = _producer_operation_binding_kwargs(operation_binding)
                     return begin(
                         event_id,
                         request_digest,
                         key=self._producer_budget_key,
                         model=self._model_name,
                         provider=selected_provider,
+                        **binding_kwargs,
                     )
 
                 if scoped_begin:
@@ -841,24 +887,29 @@ class TracedLLMClient:
 
             executor = self._producer_begin_executor
             intent = executor(durable_begin) if executor is not None else durable_begin()
+            producer_intent = LLMProducerIntent(
+                event_id,
+                request_digest,
+                self._producer_budget_key,
+                self._model_name,
+                selected_provider,
+                operation_binding,
+            )
+            if operation_binding is not None and not _record_operation_binding_matches(
+                intent, operation_binding
+            ):
+                raise LLMSettlementIntegrityError("producer_operation_binding_begin_mismatch")
             observer = self._producer_intent_observer
             if observer is not None:
-                observer(
-                    LLMProducerIntent(
-                        event_id,
-                        request_digest,
-                        self._producer_budget_key,
-                        self._model_name,
-                        selected_provider,
-                    ),
-                    intent,
-                )
+                observer(producer_intent, intent)
             return intent
 
         guard = admission_guard if admission_guard is not None else self._producer_admission_guard
         try:
             intent = guard(begin_owned) if guard is not None else begin_owned()
         except BaseException:
+            with self._producer_intents_lock:
+                self._producer_operation_bindings_by_event.pop(event_id, None)
             # A bounded begin may finish after its waiter was refused. Retire
             # the actual issued handle in either ordering, leaving the durable
             # pending outcome visible to the next owner's admission.
@@ -879,6 +930,32 @@ class TracedLLMClient:
     ) -> LLMProducerSettlement:
         parsed = extract_llm_response_data(response)
         intent = self._producer_intent_for_event(event_id)
+        operation_binding = self._take_producer_operation_binding(event_id)
+        physical_attempt_id = (
+            getattr(response, "physical_attempt_id", None)
+            if operation_binding is not None
+            else None
+        )
+        physical_payload_sha256 = (
+            getattr(response, "physical_payload_sha256", None)
+            if operation_binding is not None
+            else None
+        )
+        if operation_binding is not None and (
+            not isinstance(physical_attempt_id, str)
+            or len(physical_attempt_id) != 32
+            or any(character not in "0123456789abcdef" for character in physical_attempt_id)
+            or not isinstance(physical_payload_sha256, str)
+            or len(physical_payload_sha256) != 64
+            or any(character not in "0123456789abcdef" for character in physical_payload_sha256)
+            or operation_binding.input_sha256 != f"sha256:{physical_payload_sha256}"
+        ):
+            error = LLMSettlementIntegrityError("producer_physical_identity_mismatch")
+            with suppress(Exception):
+                self._settle_unknown_provider_event(
+                    event_id, request_digest, error, route=_ACTIVE_PRODUCER_ROUTE.get()
+                )
+            raise error
         if parsed.cost_status == "known" and parsed.cost_usd is not None:
             cost_origin = "reported"
             amount = Decimal(str(parsed.cost_usd))
@@ -907,6 +984,9 @@ class TracedLLMClient:
             provider=provider,
             amount=amount,
             cost_origin=cost_origin,
+            operation_binding=operation_binding,
+            physical_attempt_id=physical_attempt_id,
+            physical_payload_sha256=physical_payload_sha256,
         )
         route = _ACTIVE_PRODUCER_ROUTE.get()
         settlement = self._persist_producer_event(event, route=route)
@@ -922,13 +1002,20 @@ class TracedLLMClient:
         *,
         admission_guard: LLMProducerAdmissionGuard | None = None,
     ) -> tuple[str, str] | None:
-        if self._producer_settlement_store is None or route.owner is not self:
+        if route.owner is not self or (
+            self._producer_settlement_store is None and self._producer_operation_binding is None
+        ):
             return None
         event_id = f"llm-provider:{uuid.uuid4().hex}"
         request_digest = self._request_digest(args, kwargs)
-        self._begin_provider_event(
-            event_id, request_digest, provider, route=route, admission_guard=admission_guard
-        )
+        try:
+            self._begin_provider_event(
+                event_id, request_digest, provider, route=route, admission_guard=admission_guard
+            )
+        except BaseException:
+            with self._producer_intents_lock:
+                self._producer_operation_bindings_by_event.pop(event_id, None)
+            raise
         return event_id, request_digest
 
     def _traced_client_chain(self) -> tuple[TracedLLMClient, ...]:
@@ -1019,6 +1106,8 @@ class TracedLLMClient:
         response_digest = hashlib.sha256(parsed.content.encode("utf-8")).hexdigest()
         if settlement.event.response_digest != response_digest:
             raise LLMSettlementIntegrityError("producer_response_digest_mismatch")
+        if self._producer_operation_binding is not None:
+            verify_producer_operation_binding(settlement.event, self._producer_operation_binding)
 
         ack = settlement.ack
         if route.store is None:
@@ -1032,7 +1121,13 @@ class TracedLLMClient:
                 raise LLMSettlementIntegrityError("producer_settlement_readback_missing")
             return
         try:
-            current = resolve(settlement.event.event_id)
+            if settlement.event.binding_digest is None:
+                current = resolve(settlement.event.event_id)
+            else:
+                current = resolve(
+                    settlement.event.event_id,
+                    expected_binding_digest=settlement.event.binding_digest,
+                )
         except Exception as exc:
             raise LLMSettlementIntegrityError("producer_settlement_readback_unavailable") from exc
         if current is None:
@@ -1083,6 +1178,7 @@ class TracedLLMClient:
             provider=provider,
             amount=None,
             cost_origin="unknown",
+            operation_binding=self._take_producer_operation_binding(event_id),
         )
         try:
             active_route = route or _ACTIVE_PRODUCER_ROUTE.get()
@@ -1217,6 +1313,22 @@ class TracedLLMClient:
         with self._producer_intents_lock:
             return self._producer_intents_by_event.get(event_id)
 
+    def _producer_operation_binding_for_event(
+        self, event_id: str
+    ) -> LLMProducerOperationBinding | None:
+        """Return the binding captured before dispatch for this event."""
+        with self._producer_intents_lock:
+            return self._producer_operation_bindings_by_event.get(
+                event_id, self._producer_operation_binding
+            )
+
+    def _take_producer_operation_binding(self, event_id: str) -> LLMProducerOperationBinding | None:
+        """Remove and return one event's captured operation binding."""
+        with self._producer_intents_lock:
+            return self._producer_operation_bindings_by_event.pop(
+                event_id, self._producer_operation_binding
+            )
+
     async def _await_direct_provider(
         self, result: Any, intent: tuple[str, str] | None
     ) -> tuple[Any, LLMProducerSettlement | None]:
@@ -1260,6 +1372,7 @@ class TracedLLMClient:
         """Release local ownership of an existing begin without reporting a provider call."""
         with self._producer_intents_lock:
             intent = self._producer_intents_by_event.pop(event_id, None)
+            self._producer_operation_bindings_by_event.pop(event_id, None)
         finish_attempt = getattr(
             self._producer_settlement_store, "_finish_scoped_producer_attempt", None
         )
@@ -1284,6 +1397,7 @@ class TracedLLMClient:
             raise TypeError("producer settlement store lacks durable settlement operation")
         with self._producer_intents_lock:
             intent = self._producer_intents_by_event.get(event.event_id)
+        binding_kwargs = _producer_operation_binding_kwargs(event.operation_binding)
         active_route = route or _ACTIVE_PRODUCER_ROUTE.get()
         if active_route is not None and active_route.owner is self:
             if active_route.store is not store:
@@ -1308,6 +1422,7 @@ class TracedLLMClient:
                 amount=event.amount,
                 cost_origin=event.cost_origin,
                 origin_event_id=event.origin_event_id,
+                **binding_kwargs,
                 **reuse_kwargs,
             )
             if self._readback_matches_producer_event(record, intent, event):
@@ -1326,7 +1441,15 @@ class TracedLLMClient:
             receipts = ()
             try:
                 resolve = getattr(store, "resolve_producer_event_safe", None)
-                record = resolve(event.event_id) if callable(resolve) else None
+                if not callable(resolve):
+                    record = None
+                elif event.binding_digest is None:
+                    record = resolve(event.event_id)
+                else:
+                    record = resolve(
+                        event.event_id,
+                        expected_binding_digest=event.binding_digest,
+                    )
             except Exception:
                 record = None
             if self._readback_matches_producer_event(record, intent, event):
@@ -1342,6 +1465,7 @@ class TracedLLMClient:
         finally:
             with self._producer_intents_lock:
                 self._producer_intents_by_event.pop(event.event_id, None)
+                self._producer_operation_bindings_by_event.pop(event.event_id, None)
             finish_attempt = getattr(store, "_finish_scoped_producer_attempt", None)
             if callable(finish_attempt) and intent is not None:
                 finish_attempt(event.event_id, intent)
@@ -1372,6 +1496,10 @@ class TracedLLMClient:
             and record.run_binding == intent.run_binding
         )
         if not common_fields_match:
+            return False
+        if not _record_operation_binding_matches(intent, event.operation_binding):
+            return False
+        if not _record_operation_binding_matches(record, event.operation_binding):
             return False
         if record.status == "pending":
             return (
@@ -1482,8 +1610,11 @@ class TracedLLMClient:
                 cost_origin=cost_origin,
                 kind="reuse" if parsed.cache_hit else "provider",
                 origin_event_id=parsed.origin_event_id if parsed.cache_hit else None,
+                operation_binding=self._producer_operation_binding_for_event(event_id),
             )
         )
+        if prior is not None and self._producer_operation_binding is not None:
+            verify_producer_operation_binding(prior.event, self._producer_operation_binding)
 
         event = {
             "model": producer_event.model,

@@ -1395,6 +1395,35 @@ class TestResponseFormatFallback:
 
 class TestModelCatalog:
     @pytest.mark.asyncio
+    async def test_catalog_cannot_silently_switch_recipient(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        arrivals = []
+
+        async def catalog(request):
+            arrivals.append(request.path)
+            raise web.HTTPTemporaryRedirect(location="/different/models")
+
+        async def unselected(request):
+            arrivals.append(request.path)
+            return web.json_response({"data": [{"id": "m"}]})
+
+        app = web.Application()
+        app.router.add_get("/v1/models", catalog)
+        app.router.add_get("/different/models", unselected)
+        async with TestServer(app) as server:
+            client = GatewayLLMClient(
+                base_url=str(server.make_url("/v1")), api_key="key", model="m"
+            )
+            try:
+                with pytest.raises(RuntimeError, match="catalog request failed .*307"):
+                    await client.list_model_ids()
+            finally:
+                await client.aclose()
+        assert arrivals == ["/v1/models"]
+
+    @pytest.mark.asyncio
     async def test_list_model_ids_reads_openai_models_payload(self):
         client = GatewayLLMClient(
             base_url="http://test.local/v1",

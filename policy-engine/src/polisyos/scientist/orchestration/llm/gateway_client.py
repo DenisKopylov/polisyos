@@ -538,15 +538,14 @@ class GatewayLLMClient:
         async with session.get(
             url,
             headers=headers,
+            allow_redirects=False,
             timeout=self._request_timeout(
                 float(timeout) if timeout is not None else self.timeout_s,
             ),
         ) as response:
             raw_text = await response.text()
-            if response.status >= 400:
-                raise RuntimeError(
-                    f"Gateway model catalog request failed ({response.status}): {raw_text[:400]}"
-                )
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"Gateway model catalog request failed ({response.status})")
             if not raw_text:
                 return []
             try:

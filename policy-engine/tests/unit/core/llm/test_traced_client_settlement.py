@@ -6,17 +6,22 @@ import asyncio
 import json
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from polisyos.core.artifacts import ArtifactID
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import LLMProducerOperationBinding, producer_operation_binding_digest
 from polisyos.core.llm.settlement import (
     LLMProducerEvent,
     LLMSettledResponse,
     LLMSettlementIntegrityError,
     LLMSettlementOwnershipError,
+    verify_producer_operation_binding,
 )
 from polisyos.core.llm.traced_client import TracedLLMClient, _settlement_ack
 from polisyos.core.security.tenant_context import tenant_scope
@@ -135,6 +140,50 @@ class _Provider:
         )
 
 
+class _PhysicalProvider(_Provider):
+    def __init__(
+        self,
+        *,
+        cost: float | None,
+        physical_attempt_id: str,
+        physical_payload_sha256: str,
+    ) -> None:
+        super().__init__(cost=cost)
+        self.physical_attempt_id = physical_attempt_id
+        self.physical_payload_sha256 = physical_payload_sha256
+
+    async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
+        response = await super().generate(*_args, **_kwargs)
+        response.physical_attempt_id = self.physical_attempt_id
+        response.physical_payload_sha256 = self.physical_payload_sha256
+        return response
+
+
+def _selected_ref(index: int) -> SelectedArtifactRef:
+    return SelectedArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex(f"{index:064x}"),
+        kind="test.llm.operation_binding_input",
+        media_type="application/json",
+        manifest_profile_sha256=f"sha256:{index + 10:064x}",
+    )
+
+
+def _operation_binding(*, input_sha256: str = "e" * 64) -> LLMProducerOperationBinding:
+    return LLMProducerOperationBinding(
+        operation_ref=_selected_ref(1),
+        input_refs=(_selected_ref(2),),
+        input_sha256=f"sha256:{input_sha256}",
+        result_schema_ref=_selected_ref(3),
+        consumer_ref=_selected_ref(4),
+        permission_ref=_selected_ref(5),
+        profile_id="fixture-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="fixture-operation",
+        spend_identity="fixture-spend",
+    )
+
+
 def _middleware(path: Path) -> BudgetMiddleware:
     state = BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))})
     return BudgetMiddleware(state, ledger=FileBudgetLedger(path))
@@ -147,6 +196,121 @@ def test_producer_request_digest_binds_current_tenant_and_cell() -> None:
         second = TracedLLMClient._request_digest((), {"user": "policy question"})
 
     assert first != second
+
+
+def test_operation_binding_digest_and_producer_event_bind_physical_attempt() -> None:
+    binding = _operation_binding()
+    digest = producer_operation_binding_digest(binding)
+    event = LLMProducerEvent(
+        event_id="event-bound",
+        request_digest="request-digest",
+        response_digest="response-digest",
+        model="fixture-model",
+        provider="fixture-route",
+        amount=Decimal("0.25"),
+        cost_origin="reported",
+        operation_binding=binding,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    swapped_attempt = replace(event, physical_attempt_id="2" * 32)
+
+    assert event.binding_digest == digest
+    assert verify_producer_operation_binding(event, binding) == digest
+    assert event.payload_digest != swapped_attempt.payload_digest
+    with pytest.raises(LLMSettlementIntegrityError, match="producer_operation_binding_mismatch"):
+        verify_producer_operation_binding(
+            event,
+            binding.model_copy(update={"operation_id": "different-operation"}),
+        )
+
+
+@pytest.mark.asyncio
+async def test_bound_unmanaged_response_exposes_observed_physical_attempt() -> None:
+    binding = _operation_binding()
+    provider = _PhysicalProvider(
+        cost=0.25,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    client = TracedLLMClient(
+        provider,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        metrics=_Metrics(),
+        producer_operation_binding=binding,
+    )
+
+    response = await client.generate(user="policy question")
+
+    event = response.settlement.event
+    assert response.operation_binding_digest == producer_operation_binding_digest(binding)
+    assert event.operation_binding == binding
+    assert event.physical_attempt_id == "1" * 32
+    assert event.physical_payload_sha256 == "e" * 64
+    assert not client._producer_operation_bindings_by_event
+
+
+@pytest.mark.asyncio
+async def test_bound_response_payload_mismatch_is_persisted_unknown(
+    tmp_path: Path,
+) -> None:
+    binding = _operation_binding()
+    ledger_path = tmp_path / "ledger.json"
+    provider = _PhysicalProvider(
+        cost=0.25,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="d" * 64,
+    )
+    client = TracedLLMClient(
+        provider,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        metrics=_Metrics(),
+        producer_settlement_store=_middleware(ledger_path),
+        producer_operation_binding=binding,
+    )
+
+    with pytest.raises(LLMSettlementIntegrityError, match="producer_physical_identity_mismatch"):
+        await client.generate(user="policy question")
+
+    records = FileBudgetLedger(ledger_path).snapshot().producer_settlements
+    assert len(records) == 1
+    record = next(iter(records.values()))
+    assert record.status == "unknown"
+    assert record.operation_binding == binding.model_dump(mode="json")
+    assert record.binding_digest == producer_operation_binding_digest(binding)
+    assert not client._producer_operation_bindings_by_event
+
+
+@pytest.mark.asyncio
+async def test_bound_pre_send_admission_refusal_cleans_binding_without_dispatch() -> None:
+    binding = _operation_binding()
+    begin_calls: list[object] = []
+    provider = _PhysicalProvider(
+        cost=0.25,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    store = SimpleNamespace(
+        begin_producer_event_safe=lambda *args, **kwargs: begin_calls.append((args, kwargs))
+    )
+    client = TracedLLMClient(
+        provider,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        metrics=_Metrics(),
+        producer_settlement_store=store,
+        producer_begin_executor=lambda operation: operation(),
+        producer_operation_binding=binding,
+    )
+
+    with pytest.raises(LLMSettlementOwnershipError, match="producer_spend_admission_unavailable"):
+        await client.generate(user="policy question")
+
+    assert provider.calls == 0
+    assert not begin_calls
+    assert not client._producer_operation_bindings_by_event
 
 
 @pytest.mark.asyncio

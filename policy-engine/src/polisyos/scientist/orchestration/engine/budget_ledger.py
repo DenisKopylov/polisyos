@@ -25,7 +25,11 @@ from polisyos.core import errors as core_errors
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.core.llm.cache_settlement import CacheSettlementSession
-from polisyos.core.llm.settlement import LLMProducerEvent
+from polisyos.core.llm.settlement import (
+    LLMProducerEvent,
+    LLMProducerOperationBinding,
+    producer_operation_binding_digest,
+)
 from polisyos.scientist.orchestration.engine.budget import BudgetState
 
 _CANONICAL_LEDGER_CONTRACT = "scientist.multi_host_budget_ledger.v1"
@@ -278,6 +282,36 @@ def _verified_cache_reuse_admission(
     )
 
 
+def _canonical_producer_operation_binding(
+    operation_binding: dict[str, Any] | None,
+    binding_digest: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate and canonicalize one typed Core binding before ledger persistence."""
+    if operation_binding is None and binding_digest is None:
+        return None, None
+    if type(operation_binding) is not dict or not isinstance(binding_digest, str):
+        raise ValueError("producer_operation_binding_pair_invalid")
+    if not re.fullmatch(r"[a-f0-9]{64}", binding_digest):
+        raise ValueError("producer_operation_binding_digest_invalid")
+    try:
+        encoded = json.dumps(
+            operation_binding,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+        if len(encoded) > 65_536:
+            raise ValueError("producer_operation_binding_too_large")
+        binding = LLMProducerOperationBinding.model_validate_json(encoded)
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError("producer_operation_binding_invalid") from exc
+    actual = producer_operation_binding_digest(binding)
+    if binding_digest != actual:
+        raise ValueError("producer_operation_binding_digest_mismatch")
+    return binding.model_dump(mode="json"), actual
+
+
 class BudgetLedgerProducerRecord(BaseModel):
     """Durable state of one provider outcome, including unresolved attempts."""
 
@@ -308,6 +342,14 @@ class BudgetLedgerProducerRecord(BaseModel):
         pattern=r"^[a-f0-9]{32}$",
         json_schema_extra={"introduced_in": "1.4"},
     )
+    operation_binding: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    binding_digest: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     reuse_admission: BudgetLedgerCacheReuseAdmission | None = Field(
         default=None, json_schema_extra={"introduced_in": "1.5"}
     )
@@ -315,6 +357,7 @@ class BudgetLedgerProducerRecord(BaseModel):
     committed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     def model_post_init(self, __context: Any) -> None:
+        _canonical_producer_operation_binding(self.operation_binding, self.binding_digest)
         if self.status == "pending" and (
             self.payload_digest is not None or self.amount is not None
         ):
@@ -435,12 +478,27 @@ class BudgetLedgerInvocationQuotaExhaustedError(ValueError):
 
 
 class BudgetLedgerComputeProviderDispatch(BaseModel):
-    """Durable selection of the provider account profile and originating attempt."""
+    """Durable provider profile, exact request body, and originating operation."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     profile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     control_job_attempt: int = Field(ge=1)
+    payload_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
+    operation_binding: LLMProducerOperationBinding | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def _validate_operation_body_binding(self) -> BudgetLedgerComputeProviderDispatch:
+        if self.operation_binding is not None and self.payload_sha256 is None:
+            raise ValueError("compute_provider_dispatch_binding_requires_body_digest")
+        return self
 
 
 class BudgetLedgerComputeReservation(BaseModel):
@@ -1293,6 +1351,8 @@ class BudgetLedger(Protocol):
         run_binding: BudgetLedgerProducerRunBinding | None = None,
         control_job_attempt: int | None = None,
         pre_admission_attempt_id: str | None = None,
+        operation_binding: dict[str, Any] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord: ...
     def settle_producer_event(
         self,
@@ -1310,6 +1370,8 @@ class BudgetLedger(Protocol):
         pre_admission_attempt_id: str | None = None,
         cache_reuse_session: CacheSettlementSession | None = None,
         cache_reuse_response: object | None = None,
+        operation_binding: dict[str, Any] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord: ...
     def resolve_producer_event(self, event_id: str) -> BudgetLedgerProducerRecord | None: ...
     def list_producer_events_for_run(
@@ -1734,6 +1796,12 @@ class FileBudgetLedger:
             BudgetLedgerComputeProviderDispatch
         ):
             raise TypeError("compute_reservation_requires_typed_provider_dispatch")
+        if (
+            provider_dispatch is not None
+            and provider_dispatch.operation_binding is not None
+            and provider_dispatch.operation_binding.spend_identity != key
+        ):
+            raise ValueError("compute_provider_dispatch_spend_identity_mismatch")
         if request_limit_usd is not None and (
             type(request_limit_usd) is not Decimal
             or not request_limit_usd.is_finite()
@@ -1772,11 +1840,28 @@ class FileBudgetLedger:
                 return existing, False
             if event_id in snapshot.spend_receipts or event_id in snapshot.producer_settlements:
                 raise ValueError("compute_reservation_event_conflict")
-            if any(
-                item.key == key and item.status in {"reserved", "unknown"}
+            pending = [
+                item
                 for item in snapshot.compute_reservations.values()
-            ):
-                raise ValueError("compute_budget_unresolved_reservation")
+                if item.key == key and item.status in {"reserved", "unknown"}
+            ]
+            if pending:
+                can_share_scoped_budget = (
+                    provider_dispatch is not None
+                    and provider_dispatch.operation_binding is not None
+                    and provider_dispatch.payload_sha256 is not None
+                    and all(
+                        item.provider_dispatch is not None
+                        and item.provider_dispatch.operation_binding is not None
+                        and item.provider_dispatch.payload_sha256 is not None
+                        and item.provider_dispatch.operation_binding.spend_identity == key
+                        and item.provider_dispatch.operation_binding.operation_id
+                        != provider_dispatch.operation_binding.operation_id
+                        for item in pending
+                    )
+                )
+                if not can_share_scoped_budget:
+                    raise ValueError("compute_budget_unresolved_reservation")
             state = _branch_budget_state(snapshot.state)
             if state.remaining(key) is None:
                 raise ValueError("compute_budget_limit_not_configured")
@@ -2764,8 +2849,13 @@ class FileBudgetLedger:
         run_binding: BudgetLedgerProducerRunBinding | None = None,
         control_job_attempt: int | None = None,
         pre_admission_attempt_id: str | None = None,
+        operation_binding: dict[str, Any] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord:
         """Persist the provider intent before dispatch; pending is never zero."""
+        operation_binding, binding_digest = _canonical_producer_operation_binding(
+            operation_binding, binding_digest
+        )
         return self._begin_producer_event(
             event_id,
             request_digest,
@@ -2775,6 +2865,8 @@ class FileBudgetLedger:
             run_binding=run_binding,
             control_job_attempt=control_job_attempt,
             pre_admission_attempt_id=pre_admission_attempt_id,
+            operation_binding=operation_binding,
+            binding_digest=binding_digest,
             is_live_attempt=self._producer_admission.get(),
         )
 
@@ -2789,6 +2881,8 @@ class FileBudgetLedger:
         run_binding: BudgetLedgerProducerRunBinding | None = None,
         control_job_attempt: int | None = None,
         pre_admission_attempt_id: str | None = None,
+        operation_binding: dict[str, Any] | None = None,
+        binding_digest: str | None = None,
         is_live_attempt: Callable[[BudgetLedgerProducerRecord], bool] | None = None,
     ) -> BudgetLedgerProducerRecord:
         """Check the current run and issue one intent in a single ledger transaction.
@@ -2837,6 +2931,8 @@ class FileBudgetLedger:
                         or existing.run_binding != run_binding
                         or existing.control_job_attempt != control_job_attempt
                         or existing.pre_admission_attempt_id != pre_admission_attempt_id
+                        or existing.operation_binding != operation_binding
+                        or existing.binding_digest != binding_digest
                     ):
                         raise ValueError("producer event ID conflicts with an existing intent")
                     self._confirm_snapshot_durability(
@@ -2853,6 +2949,8 @@ class FileBudgetLedger:
                     run_binding=run_binding,
                     control_job_attempt=control_job_attempt,
                     pre_admission_attempt_id=pre_admission_attempt_id,
+                    operation_binding=operation_binding,
+                    binding_digest=binding_digest,
                     amount=None,
                     cost_origin="unknown",
                     status="pending",
@@ -2903,8 +3001,13 @@ class FileBudgetLedger:
         pre_admission_attempt_id: str | None = None,
         cache_reuse_session: CacheSettlementSession | None = None,
         cache_reuse_response: object | None = None,
+        operation_binding: dict[str, Any] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord:
         """Atomically publish one terminal producer status and any known charge."""
+        operation_binding, binding_digest = _canonical_producer_operation_binding(
+            operation_binding, binding_digest
+        )
         event_id = _normalize_public_event_id(event_id)
         status: Literal["committed", "unknown"] = "unknown" if amount is None else "committed"
         if cost_origin != "reuse" and (
@@ -2940,6 +3043,8 @@ class FileBudgetLedger:
             run_binding=run_binding,
             control_job_attempt=control_job_attempt,
             pre_admission_attempt_id=pre_admission_attempt_id,
+            operation_binding=operation_binding,
+            binding_digest=binding_digest,
             revision=1,
         )
         with self._thread_lock:
@@ -2960,6 +3065,8 @@ class FileBudgetLedger:
                         "model",
                         "provider",
                         "run_binding",
+                        "operation_binding",
+                        "binding_digest",
                     )
                     if any(
                         getattr(existing_record, field) != getattr(candidate, field)
@@ -2990,6 +3097,8 @@ class FileBudgetLedger:
                             "reuse_admission",
                             "control_job_attempt",
                             "pre_admission_attempt_id",
+                            "operation_binding",
+                            "binding_digest",
                         )
                         if any(
                             getattr(existing_record, field) != getattr(candidate, field)

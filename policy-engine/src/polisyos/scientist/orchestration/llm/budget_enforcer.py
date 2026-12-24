@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from polisyos.common.logger import get_logger
 from polisyos.core.llm.response import extract_llm_response_data
@@ -41,6 +42,7 @@ def _default_operational_monitor() -> ScientistOperationalMonitor:
 @dataclass(slots=True)
 class _BudgetReservation:
     estimated_cost: Decimal
+    reservation_id: str = field(default_factory=lambda: uuid4().hex)
     reserved_amounts: dict[str, Decimal] = field(default_factory=dict)
 
     def outstanding_items(self) -> list[tuple[str, Decimal]]:
@@ -82,6 +84,7 @@ class LLMBudgetEnforcer:
         self._audit_log = audit_log
         self._run_id = run_id
         self._lock = threading.Lock()
+        self._unresolved_reservations: dict[str, _BudgetReservation] = {}
         self._anomaly_detector = CostAnomalyDetector()
         self._metrics = metrics
         self._operational_monitor = operational_monitor
@@ -89,6 +92,12 @@ class LLMBudgetEnforcer:
     @property
     def budget_state(self) -> BudgetState:
         return self._budget_state
+
+    @property
+    def unresolved_reservation_ids(self) -> tuple[str, ...]:
+        """Return physical-call reservations whose outcome still needs reconciliation."""
+        with self._lock:
+            return tuple(sorted(self._unresolved_reservations))
 
     def remaining_budget(self) -> Decimal | None:
         """Return the smallest remaining budget across configured keys."""
@@ -218,6 +227,42 @@ class LLMBudgetEnforcer:
                     "reason": reason,
                 },
             )
+
+    def _retain_unknown_reservation(
+        self,
+        reservation: _BudgetReservation,
+        *,
+        run_id: str,
+        reason: str,
+    ) -> None:
+        """Keep capacity reserved after a client call whose physical outcome is unknown."""
+        with self._lock:
+            self._unresolved_reservations[reservation.reservation_id] = reservation
+
+        if self._audit_log:
+            try:
+                self._audit_log.append(
+                    run_id=run_id,
+                    actor="budget_enforcer",
+                    action="BUDGET_OUTCOME_UNKNOWN",
+                    metadata={
+                        "reservation_id": reservation.reservation_id,
+                        "budget_keys": self._budget_keys,
+                        "reserved_amounts_usd": {
+                            key: str(amount) for key, amount in reservation.reserved_amounts.items()
+                        },
+                        "estimated_cost_usd": str(reservation.estimated_cost),
+                        "model": self._model_name,
+                        "reason": reason,
+                    },
+                )
+            except Exception as exc:
+                self._report_degraded(
+                    operation="retain_unknown_reservation",
+                    reason="unknown_outcome_audit_failed",
+                    exc=exc,
+                    details={"reservation_id": reservation.reservation_id},
+                )
 
     def _post_record(
         self,
@@ -477,10 +522,12 @@ class LLMBudgetEnforcer:
             return response
         finally:
             if not committed and reservation.has_outstanding():
-                self._release_reservation(
+                # Once the wrapped call starts, a timeout or cancellation cannot
+                # establish whether the provider received and billed the request.
+                self._retain_unknown_reservation(
                     reservation,
                     run_id=run_id,
-                    reason="generate_error",
+                    reason="generate_outcome_unknown",
                 )
 
     def invoke(self, prompt: str, **kwargs: Any) -> Any:
@@ -501,8 +548,8 @@ class LLMBudgetEnforcer:
             return response
         finally:
             if not committed and reservation.has_outstanding():
-                self._release_reservation(
+                self._retain_unknown_reservation(
                     reservation,
                     run_id=run_id,
-                    reason="invoke_error",
+                    reason="invoke_outcome_unknown",
                 )

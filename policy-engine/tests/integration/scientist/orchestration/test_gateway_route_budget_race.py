@@ -6,7 +6,7 @@ import asyncio
 import json
 import multiprocessing
 import time
-from contextlib import suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +19,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from contextlib import AbstractContextManager
+
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm.traced_client import TracedLLMClient
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion.source_rights import SourceRightsJournal, SourceUseRequest
     from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteTariff
@@ -112,7 +118,11 @@ def _serve_metered_model(root: Path) -> None:
                     "id": provider_id,
                     "model": _MODEL,
                     "choices": [{"message": {"content": str(result)}}],
-                    "usage": {"prompt_tokens": units, "completion_tokens": len(str(result))},
+                    "usage": {
+                        "prompt_tokens": units,
+                        "completion_tokens": len(str(result)),
+                        "total_tokens": units + len(str(result)),
+                    },
                 }
             )
             with suppress(BrokenPipeError, ConnectionResetError):
@@ -410,3 +420,322 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
             provider.kill()
             provider.join(timeout=5)
     assert provider.exitcode == 0
+
+
+def _operation_ref(cas: FileSystemCAS, kind: str, value: str) -> SelectedArtifactRef:
+    from polisyos.core.artifacts import ArtifactGovernanceInfo, PutOptions, SchemaInfo
+    from polisyos.core.contracts import SelectedArtifactRef
+
+    ref = cas.put_json(
+        {"value": value},
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=kind, version="1"),
+            governance=ArtifactGovernanceInfo(classification="restricted"),
+        ),
+        return_selected_profile=True,
+    )
+    return SelectedArtifactRef.model_validate(ref, from_attributes=True)
+
+
+@pytest.mark.asyncio
+async def test_operation_dispatch_matches_selected_profile_body_and_current_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the selected recipient receives the approved body, once, on a real socket."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.llm import (
+        LLMProducerOperationBinding,
+        LLMSettlementOwnershipError,
+        producer_operation_binding_digest,
+    )
+    from polisyos.scientist import GatewayDispatch, GatewayLLMConfig, GatewayRouteBudget
+    from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
+    from polisyos.scientist.orchestration.llm.dispatch_budget import SignedGatewayProviderReceipt
+    from polisyos.scientist.orchestration.llm.factory import create_traced_gateway_client
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        ProviderCapabilityVerification,
+        ProviderSyntheticProbeObservation,
+        load_provider_verification,
+        save_provider_verification,
+    )
+
+    root = tmp_path / "provider"
+    root.mkdir()
+    (root / "release-success").touch()
+    worker = multiprocessing.get_context("spawn").Process(target=_serve_metered_model, args=(root,))
+    worker.start()
+    try:
+        endpoints = json.loads(await _read_when_present(root / "ready.json", timeout=45))
+        registry = ModelProfileRegistry()
+        monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
+        monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "capabilities"))
+        for name in ("alternate", "primary"):
+            registry.register(
+                ModelProfile(
+                    profile_id=name,
+                    display_name="Same visible model",
+                    provider=name,
+                    model_id=_MODEL,
+                    base_url=endpoints[name]["url"],
+                )
+            )
+        url = endpoints["primary"]["url"]
+        alternate = endpoints["alternate"]["url"]
+        config = GatewayLLMConfig(base_url=url, default_provider="primary", api_key="", timeout_s=4)
+        profile, endpoint = config.profile_fingerprints("primary")
+        cas = FileSystemCAS(tmp_path / "cas")
+        ledger = FileBudgetLedger(tmp_path / "budget.json")
+        tariff = _route_tariff("primary", endpoints["primary"])
+        ledger.load_or_bootstrap(
+            BudgetState(limits={_ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=Decimal("0.06"))})
+        )
+        request = {"user": _PRIMARY_PROMPT, "max_tokens": 12}
+        binding = LLMProducerOperationBinding(
+            operation_ref=_operation_ref(cas, "test.operation", "difference"),
+            input_refs=(_operation_ref(cas, "test.source", _SOURCE),),
+            input_sha256=config.completion_input_sha256(model_name=_MODEL, request=request),
+            result_schema_ref=_operation_ref(cas, "test.schema", "integer"),
+            consumer_ref=_operation_ref(cas, "test.consumer", "compare"),
+            permission_ref=_operation_ref(cas, "test.permission", "primary"),
+            operation_id="difference-01",
+            profile_id="primary",
+            profile_fingerprint=profile,
+            endpoint_fingerprint=endpoint,
+            spend_identity=_ACCOUNT,
+        )
+        budget = GatewayRouteBudget(ledger, cas, tariff, _ACCOUNT, 1, operation_binding=binding)
+        rights, source, scope = _scoped_source(tmp_path)
+        trace: list[GatewayDispatch] = []
+        active = True
+
+        @contextmanager
+        def hold() -> Iterator[None]:
+            with rights.admit(scope, source, effects=("read", "model")):
+                if not active:
+                    raise LLMSettlementOwnershipError("operation_permission_withdrawn")
+                yield
+
+        def admit(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+            if not active or dispatch.operation_binding != binding:
+                raise LLMSettlementOwnershipError("operation_permission_mismatch")
+            trace.append(dispatch)
+            return hold()
+
+        def create(
+            selected: LLMProducerOperationBinding, route: GatewayLLMConfig = config
+        ) -> TracedLLMClient | None:
+            return create_traced_gateway_client(
+                model_name=_MODEL,
+                config=route,
+                allow_simulation=False,
+                dispatch_admission=admit,
+                producer_operation_binding=selected,
+                route_budgets={url: budget},
+            )
+
+        with pytest.raises(LLMSettlementOwnershipError):
+            create(binding, replace(config, fallback_urls=(alternate,)))
+        with pytest.raises(LLMSettlementOwnershipError):
+            replace(config, base_url=alternate).profile_fingerprints("primary")
+        with pytest.raises(ValueError, match="input_refs"):
+            create(binding.model_copy(update={"input_refs": ()}))
+        client = create(binding)
+        assert client is not None
+        try:
+            with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                await client.generate(**request)
+            proof = ProviderCapabilityVerification(
+                diagnostic_only=False,
+                profile_id="primary",
+                provider="primary",
+                model_id=_MODEL,
+                base_url=url,
+                endpoint_fingerprint=endpoint,
+                profile_fingerprint=profile,
+                verified_capabilities=["chat"],
+                successful_probe_observations=[
+                    ProviderSyntheticProbeObservation(
+                        capability="chat",
+                        input_bytes=2_000,
+                        context_tokens=4_096,
+                        probe_payload_sha256=sha256(b"fixture").hexdigest(),
+                        physical_attempt_id="1" * 32,
+                        producer_event_id="llm-provider:fixture",
+                    )
+                ],
+                model_available_verified=True,
+                available_model_ids=[_MODEL],
+                largest_successful_input_bytes=2_000,
+                largest_successful_context_tokens=4_096,
+                request_ids=["1" * 32],
+            )
+            save_provider_verification(proof)
+            with pytest.raises(LLMSettlementOwnershipError, match="dispatch_mismatch"):
+                await client.generate(user=_NESTED_PROMPT, max_tokens=12)
+            with pytest.raises(LLMSettlementOwnershipError, match="payload_route_mismatch"):
+                await client.generate(**request, model_override="different-model")
+            for extra in (
+                {"preset": "unapproved"},
+                {"plugins": [{"id": "external-search"}]},
+                {"n": 2},
+                {"stream": True},
+                {"provider": {"order": ["alternate"]}},
+            ):
+                with pytest.raises(LLMSettlementOwnershipError, match="payload_route_mismatch"):
+                    await client.generate(**request, **extra)
+            swapped = binding.model_copy(update={"operation_id": "unrelated"})
+            with pytest.raises(LLMSettlementOwnershipError, match="budget_mismatch"):
+                create(swapped)
+            missing = binding.model_copy(
+                update={
+                    "permission_ref": binding.permission_ref.model_copy(
+                        update={"manifest_profile_sha256": "sha256:" + "0" * 64}
+                    )
+                }
+            )
+            unresolved = create_traced_gateway_client(
+                model_name=_MODEL,
+                config=config,
+                allow_simulation=False,
+                producer_operation_binding=missing,
+                route_budgets={url: replace(budget, operation_binding=missing)},
+                dispatch_admission=lambda _: nullcontext(),
+            )
+            assert unresolved is not None
+            try:
+                with pytest.raises(LLMSettlementOwnershipError, match="artifact_unresolved"):
+                    await unresolved.generate(**request)
+            finally:
+                await unresolved.aclose()
+            original = registry.get("primary")
+            assert original is not None
+            registry.register(original.model_copy(update={"base_url": alternate}), override=True)
+            with pytest.raises(LLMSettlementOwnershipError, match="recipient_mismatch"):
+                await client.generate(**request)
+            registry.register(original, override=True)
+            for change in (
+                {"largest_successful_input_bytes": 1},
+                {"largest_successful_context_tokens": 1},
+            ):
+                save_provider_verification(proof.model_copy(update=change))
+                with pytest.raises(LLMSettlementOwnershipError):
+                    await client.generate(**request)
+            save_provider_verification(proof)
+            assert not trace and not list((root / "received").iterdir())
+            assert not ledger.snapshot().compute_reservations
+            reply = await client.generate(**request)
+            assert reply.content == "11"
+            assert len(trace) == 1
+            attempt = trace[0].attempt_id
+            assert reply.physical_attempt_id == attempt
+            assert reply.settlement.event.physical_attempt_id == attempt
+            assert reply.settlement.event.operation_binding == binding
+            assert reply.operation_binding_digest == producer_operation_binding_digest(binding)
+            assert reply.settlement.event.physical_payload_sha256 == trace[0].payload_sha256
+            assert reply.physical_payload_sha256 == trace[0].payload_sha256
+            assert trace[0].operation_binding == binding
+            received = json.loads((root / "received" / f"{attempt}.json").read_bytes())
+            assert received["route"] == "primary"
+            assert binding.input_sha256 == "sha256:" + received["sha256"]
+            signed = SignedGatewayProviderReceipt.model_validate_json(
+                (root / "receipts" / f"{attempt}.json").read_bytes()
+            )
+            budget.settle(signed)
+            assert budget.read_settled(attempt) == signed
+            with pytest.raises(ValueError):
+                replace(budget, operation_binding=swapped).read_settled(attempt)
+            active = False
+            with pytest.raises(LLMSettlementOwnershipError):
+                await client.generate(**request)
+            assert len(list((root / "received").iterdir())) == 1
+            assert len(ledger.snapshot().compute_reservations) == 1
+
+            # The second recipient has no grant to the source. Independently
+            # approve only the fixed synthetic probe, using the same account.
+            from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
+
+            route = replace(config, base_url=alternate, default_provider="alternate")
+            alt_profile, alt_endpoint = route.profile_fingerprints("alternate")
+            synthetic = route.synthetic_chat_probe()
+            probe = binding.model_copy(
+                update={
+                    "operation_ref": _operation_ref(cas, "scientist.gateway.chat_probe", "chat-v1"),
+                    "input_refs": (_operation_ref(cas, "test.synthetic", synthetic["user"]),),
+                    "operation_id": "chat-probe-01",
+                    "profile_id": "alternate",
+                    "profile_fingerprint": alt_profile,
+                    "endpoint_fingerprint": alt_endpoint,
+                    "permission_ref": _operation_ref(cas, "test.permission", "synthetic-only"),
+                    "consumer_ref": _operation_ref(cas, "test.consumer", "verify-chat"),
+                    "input_sha256": route.completion_input_sha256(
+                        model_name=_MODEL, request=synthetic
+                    ),
+                }
+            )
+            alt_tariff = _route_tariff("alternate", endpoints["alternate"]).model_copy(
+                update={"max_request_bytes": 6000, "max_completion_tokens": 256}
+            )
+            alt_budget = replace(budget, tariff=alt_tariff, operation_binding=probe)
+            copied = probe.model_copy(update={"input_sha256": binding.input_sha256})
+            unauthorized = create_traced_gateway_client(
+                model_name=_MODEL,
+                config=route,
+                allow_simulation=False,
+                producer_operation_binding=copied,
+                route_budgets={alternate: replace(alt_budget, operation_binding=copied)},
+                dispatch_admission=lambda _: nullcontext(),
+            )
+            assert unauthorized is not None
+            try:
+                with pytest.raises(LLMSettlementOwnershipError, match="synthetic_payload_required"):
+                    await unauthorized.generate(**request)
+            finally:
+                await unauthorized.aclose()
+            assert len(list((root / "received").iterdir())) == 1
+            assert len(ledger.snapshot().compute_reservations) == 1
+
+            def approve_probe(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+                assert dispatch.operation_binding == probe
+                assert dispatch.url == alternate
+                return nullcontext()
+
+            measured = await verify_selected_chat(
+                config=route,
+                budget=alt_budget,
+                dispatch_admission=approve_probe,
+            )
+            new_attempt = measured.physical_attempt_id
+            assert new_attempt != attempt
+            second = json.loads((root / "received" / f"{new_attempt}.json").read_bytes())
+            assert second["route"] == "alternate"
+            assert "sha256:" + second["sha256"] == probe.input_sha256
+            report = load_provider_verification(
+                provider="alternate", model_id=_MODEL, profile_id="alternate"
+            )
+            assert report is not None and report.request_ids == [new_attempt]
+            assert not report.diagnostic_only
+            assert report.verified_capabilities == ["chat"]
+            [observation] = report.successful_probe_observations
+            assert observation.physical_attempt_id == new_attempt
+            assert observation.producer_event_id == measured.settlement.event.event_id
+            assert observation.probe_payload_sha256 == second["sha256"]
+            assert report.largest_successful_context_tokens == 5
+            assert len(list((root / "received").iterdir())) == 2
+            assert len(ledger.snapshot().compute_reservations) == 2
+            alt_budget.settle(
+                SignedGatewayProviderReceipt.model_validate_json(
+                    (root / "receipts" / f"{new_attempt}.json").read_bytes()
+                )
+            )
+        finally:
+            await client.aclose()
+    finally:
+        (root / "stop").touch()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            worker.kill()
+            worker.join(timeout=5)
+    assert worker.exitcode == 0

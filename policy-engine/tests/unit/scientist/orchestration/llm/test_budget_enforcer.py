@@ -447,7 +447,7 @@ class TestLLMBudgetEnforcer:
         assert budget_state.reserved.get("run", Decimal(0)) == Decimal(0)
 
     @pytest.mark.asyncio
-    async def test_releases_reservation_when_generate_raises(self):
+    async def test_keeps_reservation_when_generate_raises_after_client_entry(self):
         client = AsyncMock()
         client.generate.side_effect = RuntimeError("boom")
         audit = MagicMock()
@@ -473,14 +473,55 @@ class TestLLMBudgetEnforcer:
             await enforcer.generate(system="sys", user="hello")
 
         assert budget_state.spent.get("run", Decimal(0)) == Decimal(0)
-        assert budget_state.reserved.get("run", Decimal(0)) == Decimal(0)
+        assert budget_state.reserved.get("run", Decimal(0)) == Decimal("0.4")
+        assert len(enforcer.unresolved_reservation_ids) == 1
         release_calls = [
             c for c in audit.append.call_args_list if c[1].get("action") == "BUDGET_RELEASED"
         ]
-        assert len(release_calls) >= 1
+        unknown_calls = [
+            c for c in audit.append.call_args_list if c[1].get("action") == "BUDGET_OUTCOME_UNKNOWN"
+        ]
+        assert release_calls == []
+        assert len(unknown_calls) == 1
 
     @pytest.mark.asyncio
-    async def test_releases_reservation_when_task_is_cancelled(self):
+    async def test_unknown_attempt_keeps_shared_capacity_for_later_calls(self):
+        client = AsyncMock()
+        client.generate.side_effect = [RuntimeError("reply lost"), _make_response_mock()]
+        budget_state = BudgetState(
+            limits={"run": BudgetLimit(key="run", max_usd=Decimal("0.5"))},
+        )
+        enforcer = LLMBudgetEnforcer(
+            client=client,
+            budget_state=budget_state,
+            budget_keys=["run"],
+            model_name="test-model",
+        )
+
+        with (
+            patch(
+                "polisyos.scientist.orchestration.llm.budget_enforcer.estimate_llm_cost_usd",
+                side_effect=[0.4, 0.2],
+            ),
+            pytest.raises(RuntimeError, match="reply lost"),
+        ):
+            await enforcer.generate(system="sys", user="hello")
+
+        with (
+            patch(
+                "polisyos.scientist.orchestration.llm.budget_enforcer.estimate_llm_cost_usd",
+                return_value=0.2,
+            ),
+            pytest.raises(BudgetExhaustedError),
+        ):
+            await enforcer.generate(system="sys", user="retry")
+
+        client.generate.assert_awaited_once()
+        assert budget_state.reserved["run"] == Decimal("0.4")
+        assert len(enforcer.unresolved_reservation_ids) == 1
+
+    @pytest.mark.asyncio
+    async def test_keeps_reservation_when_task_is_cancelled_after_client_entry(self):
         started = asyncio.Event()
 
         async def _generate(**kwargs):
@@ -514,7 +555,8 @@ class TestLLMBudgetEnforcer:
                 await _cancel_and_wait(task)
 
         assert budget_state.spent.get("run", Decimal(0)) == Decimal(0)
-        assert budget_state.reserved.get("run", Decimal(0)) == Decimal(0)
+        assert budget_state.reserved.get("run", Decimal(0)) == Decimal("0.4")
+        assert len(enforcer.unresolved_reservation_ids) == 1
 
     @pytest.mark.asyncio
     async def test_actual_cost_commit_reconciles_estimate_delta(self):

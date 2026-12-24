@@ -6,8 +6,18 @@ from unittest.mock import patch
 
 from polisyos.scientist.orchestration.llm.token_estimator import (
     estimate_request_tokens,
+    estimate_scoped_prompt_tokens,
     estimate_tokens,
 )
+
+
+def test_scoped_prompt_estimate_counts_context_separately_from_transport() -> None:
+    payload = {"messages": [{"role": "user", "content": "Что изменилось?"}]}
+    estimate = estimate_scoped_prompt_tokens(payload)
+    assert estimate > len("Что изменилось?".encode())
+    assert estimate_scoped_prompt_tokens({**payload, "model": "m" * 512}) == estimate
+    for key in ("tools", "tool_choice", "response_format"):
+        assert estimate_scoped_prompt_tokens({**payload, key: {"name": "probe"}}) > estimate
 
 
 class TestEstimateTokens:

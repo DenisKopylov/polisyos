@@ -26,5 +26,19 @@ class ModelProfile(BaseModel):
     output_cost_per_mtoken_usd: float | None = Field(default=None, ge=0.0)
     enabled: bool = True
 
+    @property
+    def verification_fingerprint(self) -> str:
+        """Return a digest binding this profile to its configured provider endpoint."""
+        from polisyos.scientist.orchestration.llm.provider_verification import (
+            provider_profile_fingerprint,
+        )
+
+        return provider_profile_fingerprint(
+            profile_id=self.profile_id,
+            provider=self.provider,
+            model_id=self.model_id,
+            base_url=self.base_url,
+        )
+
 
 __all__ = ["ModelProfile"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -55,6 +56,23 @@ def estimate_tokens(
         )
 
 
+def estimate_scoped_prompt_tokens(payload: dict[str, Any]) -> int:
+    """Budget one token per UTF-8 byte of model input plus framing.
+
+    This admission estimate avoids fetching a tokenizer during a source
+    permission check. It can overestimate usage. The physical tariff has
+    separate limits on serialized request bytes and generated tokens.
+    """
+    messages = payload["messages"]
+    inputs = {
+        key: payload[key]
+        for key in ("messages", "tools", "tool_choice", "response_format")
+        if key in payload
+    }
+    encoded = json.dumps(inputs, ensure_ascii=False, separators=(",", ":")).encode()
+    return len(encoded) + 12 + 8 * len(messages) + (24 if payload.get("tools") else 0)
+
+
 def estimate_request_tokens(
     *,
     system: str | None = None,
@@ -96,8 +114,6 @@ def estimate_request_tokens(
                 + 8
             )
     if tools:
-        import json
-
         tools_text = json.dumps(tools, ensure_ascii=False, default=str)
         total += (
             estimate_tokens(
@@ -116,8 +132,6 @@ def _estimate_messages_tokens(
     model: str | None = None,
     provider_hint: str | None = None,
 ) -> int:
-    import json
-
     total = 0
     for message in messages:
         if not isinstance(message, dict):
@@ -234,5 +248,6 @@ def _tiktoken_count(text: str, *, model: str | None = None) -> int:
 
 __all__ = [
     "estimate_request_tokens",
+    "estimate_scoped_prompt_tokens",
     "estimate_tokens",
 ]

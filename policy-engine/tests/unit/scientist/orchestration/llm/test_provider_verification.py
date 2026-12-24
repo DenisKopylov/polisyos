@@ -14,12 +14,20 @@ import pytest
 from polisyos.scientist.orchestration.llm.provider_verification import (
     ProviderCapabilityVerification,
     ProviderPreflightReport,
+    ProviderSyntheticProbeObservation,
     _probe_json_completion,
+    _probe_json_schema_completion,
     _probe_response_healing,
     _run_named_check,
+    is_model_profile_capability_verified,
     is_provider_capability_verified,
     load_provider_verification,
+    normalize_provider_endpoint,
+    provider_endpoint_fingerprint,
+    provider_profile_fingerprint,
+    provider_verification_path,
     resolve_gonka_api_key,
+    run_gonka_provider_smoke,
     run_provider_preflight,
     save_provider_verification,
 )
@@ -36,8 +44,59 @@ class _WrappedJSONProviderClient:
         )
 
 
+def _scoped_verification(
+    *,
+    base_url: str = "http://127.0.0.1:19191/v1",
+    profile_id: str = "test_profile",
+    model_id: str = "model-a",
+    capabilities: list[str] | None = None,
+    checked_at: datetime | None = None,
+    input_bytes: int | None = 4096,
+    context_tokens: int | None = 32,
+) -> ProviderCapabilityVerification:
+    capability_names = (
+        capabilities
+        if capabilities is not None
+        else [
+            "chat",
+            "json",
+            "tool_calling",
+        ]
+    )
+    return ProviderCapabilityVerification(
+        provider="local",
+        model_id=model_id,
+        base_url=base_url,
+        checked_at=checked_at or datetime.now(UTC),
+        profile_id=profile_id,
+        diagnostic_only=False,
+        model_available_verified=True,
+        verified_capabilities=capability_names,
+        largest_successful_input_bytes=input_bytes,
+        largest_successful_context_tokens=context_tokens,
+        successful_probe_observations=(
+            [
+                ProviderSyntheticProbeObservation(
+                    capability=capability,
+                    input_bytes=input_bytes,
+                    context_tokens=context_tokens,
+                    probe_payload_sha256="0" * 64,
+                    physical_attempt_id=f"attempt-{capability}",
+                    producer_event_id=f"event-{capability}",
+                )
+                for capability in capability_names
+            ]
+            if input_bytes is not None
+            else []
+        ),
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("probe", [_probe_json_completion, _probe_response_healing])
+@pytest.mark.parametrize(
+    "probe",
+    [_probe_json_completion, _probe_json_schema_completion, _probe_response_healing],
+)
 async def test_provider_conformance_probes_reject_wrapped_json(probe) -> None:
     result = await probe(_WrappedJSONProviderClient())
 
@@ -88,7 +147,7 @@ def test_provider_capability_verified_respects_artifact_freshness(tmp_path):
     )
 
 
-def test_builtin_qwen_profile_enables_tool_calling_from_verification_artifact(
+def test_builtin_qwen_profile_ignores_legacy_tool_calling_artifact(
     tmp_path,
     monkeypatch,
 ):
@@ -102,8 +161,57 @@ def test_builtin_qwen_profile_enables_tool_calling_from_verification_artifact(
     save_provider_verification(verification, base_dir=tmp_path)
 
     monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path))
+    monkeypatch.setenv("POLISYOS_QWEN_GONKA_MODEL_ID", "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8")
+    monkeypatch.setenv("POLISYOS_QWEN_GONKA_BASE_URL", "https://api.gonkagate.com/v1")
     monkeypatch.delenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED", raising=False)
     monkeypatch.delenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE", raising=False)
+    monkeypatch.delenv("POLISYOS_LLM_SIMULATION_MODE", raising=False)
+
+    module = importlib.import_module(
+        "polisyos.scientist.orchestration.llm.profiles.builtin_profiles"
+    )
+    module = importlib.reload(module)
+    profile = next(
+        item for item in module.BUILTIN_MODEL_PROFILES if item.profile_id == "qwen3_235b_gonka"
+    )
+
+    assert "tool_calling" not in profile.capabilities
+
+
+def test_builtin_qwen_profile_enables_tool_calling_from_exact_scoped_artifact(
+    tmp_path,
+    monkeypatch,
+):
+    verification = ProviderCapabilityVerification(
+        provider="gonka",
+        model_id="Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+        base_url="https://api.gonkagate.com/v1/",
+        checked_at=datetime.now(UTC),
+        profile_id="qwen3_235b_gonka",
+        diagnostic_only=False,
+        model_available_verified=True,
+        verified_capabilities=["tool_calling"],
+        largest_successful_input_bytes=2048,
+        largest_successful_context_tokens=48,
+        successful_probe_observations=[
+            ProviderSyntheticProbeObservation(
+                capability="tool_calling",
+                input_bytes=2048,
+                context_tokens=48,
+                probe_payload_sha256="1" * 64,
+                physical_attempt_id="attempt-qwen-tool",
+                producer_event_id="event-qwen-tool",
+            )
+        ],
+    )
+    save_provider_verification(verification, base_dir=tmp_path)
+
+    monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path))
+    monkeypatch.setenv("POLISYOS_QWEN_GONKA_MODEL_ID", verification.model_id)
+    monkeypatch.setenv("POLISYOS_QWEN_GONKA_BASE_URL", verification.base_url)
+    monkeypatch.delenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED", raising=False)
+    monkeypatch.delenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE", raising=False)
+    monkeypatch.delenv("POLISYOS_LLM_SIMULATION_MODE", raising=False)
 
     module = importlib.import_module(
         "polisyos.scientist.orchestration.llm.profiles.builtin_profiles"
@@ -114,6 +222,520 @@ def test_builtin_qwen_profile_enables_tool_calling_from_verification_artifact(
     )
 
     assert "tool_calling" in profile.capabilities
+    assert profile.verification_fingerprint == verification.profile_fingerprint
+
+
+def test_builtin_qwen_legacy_override_is_simulation_only(monkeypatch) -> None:
+    monkeypatch.setenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED", "true")
+    monkeypatch.delenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE", raising=False)
+    monkeypatch.delenv("POLISYOS_PROVIDER_VERIFICATION_DIR", raising=False)
+    monkeypatch.delenv("POLISYOS_LLM_SIMULATION_MODE", raising=False)
+    module = importlib.import_module(
+        "polisyos.scientist.orchestration.llm.profiles.builtin_profiles"
+    )
+    module = importlib.reload(module)
+    profile = next(
+        item for item in module.BUILTIN_MODEL_PROFILES if item.profile_id == "qwen3_235b_gonka"
+    )
+    assert "tool_calling" not in profile.capabilities
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "true")
+    module = importlib.reload(module)
+    profile = next(
+        item for item in module.BUILTIN_MODEL_PROFILES if item.profile_id == "qwen3_235b_gonka"
+    )
+    assert "tool_calling" in profile.capabilities
+
+
+def test_endpoint_normalization_and_fingerprints_bind_local_api_roots() -> None:
+    assert normalize_provider_endpoint("HTTP://127.0.0.1:80/v1/") == "http://127.0.0.1/v1"
+    assert normalize_provider_endpoint("http://127.0.0.1:19191/v1/") == (
+        "http://127.0.0.1:19191/v1"
+    )
+    assert normalize_provider_endpoint("http://127.0.0.1:19192/v1") == ("http://127.0.0.1:19192/v1")
+    assert provider_endpoint_fingerprint("http://127.0.0.1:19191/v1/") == (
+        provider_endpoint_fingerprint("http://127.0.0.1:19191/v1")
+    )
+    assert provider_endpoint_fingerprint("http://127.0.0.1:19191/v1") != (
+        provider_endpoint_fingerprint("http://127.0.0.1:19192/v1")
+    )
+    assert provider_profile_fingerprint(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+    ) != provider_profile_fingerprint(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19192/v1",
+    )
+    with pytest.raises(ValueError, match="api_root"):
+        normalize_provider_endpoint("http://127.0.0.1:19191/v1/chat/completions")
+    with pytest.raises(ValueError, match="query_or_fragment"):
+        normalize_provider_endpoint("http://127.0.0.1:19191/v1?key=hidden")
+    with pytest.raises(ValueError, match="origin_invalid"):
+        normalize_provider_endpoint("http://@127.0.0.1:19191/v1")
+
+
+def test_scoped_capability_requires_exact_fresh_profile_endpoint_and_observed_bounds(
+    tmp_path,
+) -> None:
+    artifact = _scoped_verification()
+    save_provider_verification(artifact, base_dir=tmp_path)
+    request = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1/",
+        "requested_capabilities": ("tool_calling",),
+        "base_dir": tmp_path,
+    }
+
+    assert is_model_profile_capability_verified(
+        **request,
+        input_bytes=4096,
+        context_tokens=32,
+    )
+    assert not is_model_profile_capability_verified(
+        **(request | {"base_url": "http://127.0.0.1:19192/v1"})
+    )
+    assert not is_model_profile_capability_verified(**(request | {"profile_id": "other_profile"}))
+    assert not is_model_profile_capability_verified(
+        **(request | {"requested_capabilities": ("json", "response_healing")})
+    )
+    assert not is_model_profile_capability_verified(**request, input_bytes=4097)
+    assert not is_model_profile_capability_verified(**request, context_tokens=33)
+    assert not is_model_profile_capability_verified(
+        **(request | {"requested_capabilities": ("json_schema",)})
+    )
+
+
+def test_json_object_evidence_does_not_authorize_json_schema(tmp_path) -> None:
+    save_provider_verification(_scoped_verification(capabilities=["json"]), base_dir=tmp_path)
+
+    common = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1",
+        "base_dir": tmp_path,
+    }
+    assert is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("json",),
+    )
+    assert not is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("json_schema",),
+    )
+
+
+def test_context_and_size_bounds_must_come_from_same_probe(tmp_path) -> None:
+    artifact = ProviderCapabilityVerification(
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        checked_at=datetime.now(UTC),
+        profile_id="test_profile",
+        diagnostic_only=False,
+        model_available_verified=True,
+        verified_capabilities=["chat"],
+        largest_successful_input_bytes=200,
+        largest_successful_context_tokens=40,
+        successful_probe_observations=[
+            ProviderSyntheticProbeObservation(
+                capability="chat",
+                input_bytes=200,
+                context_tokens=10,
+                probe_payload_sha256="2" * 64,
+                physical_attempt_id="attempt-large-body",
+                producer_event_id="event-large-body",
+            ),
+            ProviderSyntheticProbeObservation(
+                capability="chat",
+                input_bytes=100,
+                context_tokens=40,
+                probe_payload_sha256="3" * 64,
+                physical_attempt_id="attempt-large-context",
+                producer_event_id="event-large-context",
+            ),
+        ],
+    )
+    save_provider_verification(artifact, base_dir=tmp_path)
+    request = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1",
+        "requested_capabilities": ("chat",),
+        "base_dir": tmp_path,
+    }
+
+    assert not is_model_profile_capability_verified(
+        **request,
+        input_bytes=200,
+        context_tokens=40,
+    )
+    assert is_model_profile_capability_verified(
+        **request,
+        input_bytes=200,
+        context_tokens=10,
+    )
+    assert is_model_profile_capability_verified(
+        **request,
+        input_bytes=100,
+        context_tokens=40,
+    )
+
+
+@pytest.mark.parametrize(
+    "checked_at",
+    [datetime(2000, 1, 1, tzinfo=UTC), datetime(2999, 1, 1, tzinfo=UTC)],
+)
+def test_scoped_capability_rejects_stale_or_future_verification(tmp_path, checked_at) -> None:
+    save_provider_verification(_scoped_verification(checked_at=checked_at), base_dir=tmp_path)
+
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+
+
+def test_provider_verification_save_rejects_timestamp_reordering(tmp_path) -> None:
+    first = _scoped_verification(checked_at=datetime.now(UTC))
+    save_provider_verification(first, base_dir=tmp_path)
+
+    older = _scoped_verification(checked_at=datetime(2000, 1, 1, tzinfo=UTC))
+    with pytest.raises(ValueError, match="provider_verification_time_reordered"):
+        save_provider_verification(older, base_dir=tmp_path)
+
+
+def test_provider_verification_save_recovers_from_future_dated_artifact(tmp_path) -> None:
+    future = _scoped_verification(checked_at=datetime(2999, 1, 1, tzinfo=UTC))
+    save_provider_verification(future, base_dir=tmp_path)
+    current = _scoped_verification(checked_at=datetime.now(UTC))
+
+    save_provider_verification(current, base_dir=tmp_path)
+
+    assert is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+
+
+def test_scoped_capability_rejects_partial_or_malformed_evidence(tmp_path) -> None:
+    artifact = _scoped_verification(capabilities=["chat"])
+    path = provider_verification_path(
+        provider="local",
+        model_id="model-a",
+        profile_id="test_profile",
+        base_dir=tmp_path,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = artifact.model_dump(mode="json")
+    payload["profile_fingerprint"] = "sha256:" + "0" * 64
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+    path.write_text("{malformed", encoding="utf-8")
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_provider_smoke_records_diagnostic_only_exact_local_probe_evidence(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json as json_module
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
+    from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+
+    request_bodies: list[bytes] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def _reply(self, payload: dict[str, Any]) -> None:
+            body = json_module.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            if self.path == "/v1/models":
+                self._reply({"data": [{"id": "local-model"}]})
+            else:
+                self.send_error(404)
+
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            request_bodies.append(body)
+            request = json_module.loads(body)
+            if request.get("tools"):
+                message = {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "tool-1",
+                            "type": "function",
+                            "function": {
+                                "name": "record_probe",
+                                "arguments": '{"value":7}',
+                            },
+                        }
+                    ],
+                }
+            elif any(
+                isinstance(plugin, dict) and plugin.get("id") == "response-healing"
+                for plugin in request.get("plugins", [])
+            ):
+                message = {"content": '{"status":"ok","probe":"verified","healed":true}'}
+            elif request.get("response_format"):
+                message = {"content": '{"status":"ok","sum":4,"provider":"gonka"}'}
+            else:
+                message = {"content": "OK"}
+            self._reply(
+                {
+                    "id": f"req-{len(request_bodies)}",
+                    "model": "local-model",
+                    "choices": [{"message": message}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+                }
+            )
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}/v1/"
+    profile = ModelProfile(
+        profile_id="controlled_local_profile",
+        display_name="Controlled local profile",
+        description="Test-only profile backed by a controlled HTTP server.",
+        provider="gonka",
+        model_id="local-model",
+        base_url=base_url,
+        capabilities=["json"],
+    )
+    registry = ModelProfileRegistry.get_instance()
+    monkeypatch.setattr(
+        registry,
+        "get",
+        lambda profile_id: profile if profile_id == profile.profile_id else None,
+    )
+
+    try:
+        report = await run_gonka_provider_smoke(
+            profile_id=profile.profile_id,
+            model_id=profile.model_id,
+            base_url=profile.base_url,
+            api_key="sk-controlled-test-key",
+            verification_dir=tmp_path,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert len(request_bodies) == 5
+    assert all(check.passed for check in report.checks)
+    assert report.verification.verified_capabilities == [
+        "chat",
+        "json",
+        "json_schema",
+        "tool_calling",
+        "response_healing",
+    ]
+    assert report.verification.model_available_verified is True
+    assert report.verification.diagnostic_only is True
+    assert report.verification.base_url == base_url.rstrip("/")
+    assert report.verification.largest_successful_input_bytes == max(
+        len(body) for body in request_bodies
+    )
+    assert report.verification.largest_successful_context_tokens == 15
+    assert not is_model_profile_capability_verified(
+        profile_id=profile.profile_id,
+        provider=profile.provider,
+        model_id=profile.model_id,
+        base_url=profile.base_url,
+        requested_capabilities=(
+            "chat",
+            "json",
+            "json_schema",
+            "tool_calling",
+            "response_healing",
+        ),
+        input_bytes=report.verification.largest_successful_input_bytes,
+        context_tokens=report.verification.largest_successful_context_tokens,
+        base_dir=tmp_path,
+    )
+
+
+def test_scoped_capability_rejects_legacy_artifact_without_diagnostic_marker(tmp_path) -> None:
+    artifact = _scoped_verification()
+    path = provider_verification_path(
+        provider="local",
+        model_id="model-a",
+        profile_id="test_profile",
+        base_dir=tmp_path,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = artifact.model_dump(mode="json")
+    payload.pop("diagnostic_only")
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_provider_verification(
+        provider="local",
+        model_id="model-a",
+        profile_id="test_profile",
+        base_dir=tmp_path,
+    )
+    assert loaded is not None and loaded.diagnostic_only is True
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_provider_smoke_refuses_profile_mismatch_before_client_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
+    from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+
+    profile = ModelProfile(
+        profile_id="controlled_local_profile",
+        display_name="Controlled local profile",
+        description="Test profile with a deliberately different model.",
+        provider="gonka",
+        model_id="registered-model",
+        base_url="http://127.0.0.1:19191/v1",
+    )
+    registry = ModelProfileRegistry.get_instance()
+    monkeypatch.setattr(
+        registry,
+        "get",
+        lambda profile_id: profile if profile_id == profile.profile_id else None,
+    )
+
+    def forbidden_client(**_kwargs: Any) -> object:
+        raise AssertionError("profile mismatch must fail before client creation")
+
+    module = importlib.import_module("polisyos.scientist.orchestration.llm.provider_verification")
+    monkeypatch.setattr(module, "GatewayLLMClient", forbidden_client)
+    with pytest.raises(ValueError, match="profile_identity_mismatch"):
+        await run_gonka_provider_smoke(
+            profile_id=profile.profile_id,
+            model_id="unregistered-model",
+            base_url=profile.base_url,
+            api_key="sk-controlled-test-key",
+            include_web_search_smoke=True,
+        )
+
+
+@pytest.mark.asyncio
+async def test_provider_smoke_does_not_substitute_catalog_model_or_post_to_it(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json as json_module
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
+    from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+
+    observed_paths: list[str] = []
+
+    class _Handler(BaseHTTPRequestHandler):
+        def _reply(self, payload: dict[str, Any]) -> None:
+            body = json_module.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            observed_paths.append(self.path)
+            self._reply({"data": [{"id": "LOCAL-MODEL"}]})
+
+        def do_POST(self) -> None:
+            observed_paths.append(self.path)
+            self.send_error(500)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return None
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    profile = ModelProfile(
+        profile_id="controlled_local_profile",
+        display_name="Controlled local profile",
+        description="Test profile whose catalog only contains a differently-cased model.",
+        provider="gonka",
+        model_id="local-model",
+        base_url=base_url,
+    )
+    registry = ModelProfileRegistry.get_instance()
+    monkeypatch.setattr(
+        registry,
+        "get",
+        lambda profile_id: profile if profile_id == profile.profile_id else None,
+    )
+
+    try:
+        report = await run_gonka_provider_smoke(
+            profile_id=profile.profile_id,
+            model_id=profile.model_id,
+            base_url=profile.base_url,
+            api_key="sk-controlled-test-key",
+            verification_dir=tmp_path,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    assert observed_paths == ["/v1/models"]
+    assert report.verification.model_available_verified is False
+    assert report.verification.verified_capabilities == []
+    assert all(not check.passed for check in report.checks)
 
 
 def test_gateway_response_request_id_is_preserved():
@@ -199,6 +821,7 @@ async def test_run_named_check_does_not_swallow_assertion_errors() -> None:
 async def test_provider_preflight_missing_canonical_key_fails_without_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
     monkeypatch.delenv("POLISYOS_LLM_GATEWAY_API_KEY", raising=False)
     constructed = False
 
@@ -226,7 +849,10 @@ async def test_provider_preflight_missing_canonical_key_fails_without_client(
 
 
 @pytest.mark.asyncio
-async def test_provider_preflight_model_absent_fails_before_completion() -> None:
+async def test_provider_preflight_model_absent_fails_before_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
     completion_called = False
 
     async def _fetch_json(url: str, **_kwargs: Any) -> dict[str, Any]:
@@ -267,7 +893,10 @@ async def test_provider_preflight_model_absent_fails_before_completion() -> None
 
 
 @pytest.mark.asyncio
-async def test_provider_preflight_success_is_cached_by_model_base_url_and_key() -> None:
+async def test_provider_preflight_success_is_cached_by_model_base_url_and_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
     calls: list[str] = []
 
     async def _fetch_json(url: str, **_kwargs: Any) -> dict[str, Any]:
@@ -317,9 +946,7 @@ async def test_provider_preflight_success_is_cached_by_model_base_url_and_key() 
 async def test_provider_preflight_report_cache_partitions_by_completion_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    module = importlib.import_module(
-        "polisyos.scientist.orchestration.llm.provider_verification"
-    )
+    module = importlib.import_module("polisyos.scientist.orchestration.llm.provider_verification")
     _isolate_loopback_preflight_environment(monkeypatch)
     monkeypatch.setattr(module, "_PREFLIGHT_CACHE", {})
     monkeypatch.setenv("POLISYOS_PROVIDER_PREFLIGHT_COMPLETION_TIMEOUT_S", "10")
@@ -431,7 +1058,11 @@ async def test_provider_preflight_without_override_preserves_legacy_timeout(
 
 
 @pytest.mark.asyncio
-async def test_provider_preflight_completion_timeout_is_retryable() -> None:
+async def test_provider_preflight_completion_timeout_is_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
+
     async def _fetch_json(url: str, **_kwargs: Any) -> dict[str, Any]:
         if url.endswith("/health"):
             return {"status": "ok"}
@@ -467,7 +1098,11 @@ async def test_provider_preflight_completion_timeout_is_retryable() -> None:
 
 
 @pytest.mark.asyncio
-async def test_provider_preflight_records_tiny_completion_degraded_events() -> None:
+async def test_provider_preflight_records_tiny_completion_degraded_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
+
     async def _fetch_json(url: str, **_kwargs: Any) -> dict[str, Any]:
         if url.endswith("/health"):
             return {"status": "ok"}
@@ -1793,8 +2428,10 @@ async def test_provider_preflight_completion_timeout_keeps_unknown_settlement(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("completion_timeout_s", [0.5, 60.1])
 async def test_provider_preflight_completion_timeout_is_bounded_before_provider_io(
+    monkeypatch: pytest.MonkeyPatch,
     completion_timeout_s: float,
 ) -> None:
+    _isolate_loopback_preflight_environment(monkeypatch)
     fetches: list[str] = []
 
     async def unexpected_fetch(url: str, **_options: Any) -> dict[str, Any]:

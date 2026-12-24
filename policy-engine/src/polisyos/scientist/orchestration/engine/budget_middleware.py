@@ -388,6 +388,8 @@ class BudgetMiddleware:
         key: str,
         model: str,
         provider: str,
+        operation_binding: dict[str, object] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord:
         """Durably retain provider intent before dispatching external work."""
         with self._lock:
@@ -417,6 +419,8 @@ class BudgetMiddleware:
                         run_binding=run_binding,
                         control_job_attempt=control_job_attempt,
                         pre_admission_attempt_id=pre_admission_attempt_id,
+                        operation_binding=operation_binding,
+                        binding_digest=binding_digest,
                     )
                     return record
 
@@ -441,6 +445,8 @@ class BudgetMiddleware:
                 run_binding=run_binding,
                 control_job_attempt=control_job_attempt,
                 pre_admission_attempt_id=pre_admission_attempt_id,
+                operation_binding=operation_binding,
+                binding_digest=binding_digest,
             )
 
     def settle_producer_event_safe(
@@ -457,6 +463,8 @@ class BudgetMiddleware:
         origin_event_id: str | None = None,
         cache_reuse_session: CacheSettlementSession | None = None,
         cache_reuse_response: object | None = None,
+        operation_binding: dict[str, object] | None = None,
+        binding_digest: str | None = None,
     ) -> BudgetLedgerProducerRecord:
         """Persist the final status and charge together; missing amount stays unknown."""
         with self._lock:
@@ -500,6 +508,8 @@ class BudgetMiddleware:
                 pre_admission_attempt_id=pre_admission_attempt_id,
                 cache_reuse_session=cache_reuse_session,
                 cache_reuse_response=cache_reuse_response,
+                operation_binding=operation_binding,
+                binding_digest=binding_digest,
             )
             try:
                 self._budget = self._ledger.load()
@@ -507,12 +517,20 @@ class BudgetMiddleware:
                 raise BudgetLedgerSettlementOutcomeUnknownError(event_id, payload_digest) from exc
             return record
 
-    def resolve_producer_event_safe(self, event_id: str) -> BudgetLedgerProducerRecord | None:
-        """Read pending, unknown or committed producer outcome without zero fallback."""
+    def resolve_producer_event_safe(
+        self, event_id: str, *, expected_binding_digest: str | None = None
+    ) -> BudgetLedgerProducerRecord | None:
+        """Read producer outcome and check its exact operation binding when requested."""
         with self._lock:
             if self._ledger is None:
                 raise RuntimeError("durable producer settlement requires a configured ledger")
             record = self._ledger.resolve_producer_event(event_id)
+            if (
+                record is not None
+                and expected_binding_digest is not None
+                and record.binding_digest != expected_binding_digest
+            ):
+                raise LLMSettlementOwnershipError("producer_event_operation_binding_conflict")
             try:
                 self._budget = self._ledger.load()
             except (OSError, BudgetLedgerSettlementOutcomeUnknownError) as exc:

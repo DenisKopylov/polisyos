@@ -39,8 +39,41 @@ Details: [Reference →](../../../../../docs/reference/scientist/index.md)
 
 ## Current state
 
-- Last updated: 2026-10-09
-- The README now covers the profiles/fallback/cache surface, not only the gateway client.
+### Selected physical calls
+
+For a governed completion, resolve the selected registry profile with
+`GatewayLLMConfig.profile_fingerprints` and preview the sanitized wire input with
+`completion_input_sha256`. The source owner supplies selected references for the
+operation, inputs, result schema, consumer and permission. Pass the same typed
+`LLMProducerOperationBinding` to the factory and `GatewayRouteBudget`. The
+factory requires an explicit config, simulation disabled, one recipient and
+a current source admission callback. The callback must check the actual grant
+before reservation and hold the current owner fence during the body write.
+The factory reopens the profile and capability evidence at both boundaries.
+No implicit alternate, cache hit, redirect, unpriced extension or automatic
+retry is eligible on this path. An alternative needs its own selected
+recipient, authorization, evidence and physical admission under the same cap.
+
+`verify_selected_chat` sends only the built-in synthetic body with a separate
+admission and charge reservation. It reconciles the physical attempt with the
+ledger and checks the answer independently before recording observed chat
+usage. Catalog visibility, advertised tags and historical diagnostic probes
+cannot grant this capability. The observed context size is a lower bound.
+The prompt estimate budgets one token per UTF-8 byte of messages, requested
+tools and format, plus framing and the requested completion. It can refuse
+a request that would fit. Serialized body bytes have their own limit.
+JSON, tool use and streaming require separate evidence.
+
+Read the event's selected operation, physical attempt and payload digest
+together. A completion is candidate material. Its producer acknowledgment and
+the provider's financial receipt are separate facts. Reopen admission via
+`read_admitted` and a settled independent receipt via `read_settled`.
+Unconfirmed spend continues to occupy the account even after a plausible
+response. A tariff without a receipt issuer cannot settle a charge locally.
+Legacy unbound calls do not establish any of these scoped guarantees.
+
+### Existing runtime and cache paths
+
 - LLM cost events retain reported/estimated/reuse/unknown origin, nullable amount, producer
   identity, and settlement acknowledgment. Scope-bound prompt reuse requires an authorizer;
   ordinary uncached provider calls remain supported.

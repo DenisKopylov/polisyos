@@ -10,7 +10,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -71,21 +71,121 @@ _PROVIDER_VERIFICATION_PARSE_ERRORS = (
     ValueError,
     json.JSONDecodeError,
 )
+ProviderCapabilityName = Literal["chat", "json", "json_schema", "tool_calling", "response_healing"]
+_PROVIDER_CAPABILITY_NAMES = frozenset(
+    {"chat", "json", "json_schema", "tool_calling", "response_healing"}
+)
+_SMOKE_CHECK_CAPABILITY = {
+    "chat": "chat",
+    "json_completion": "json",
+    "json_schema_completion": "json_schema",
+    "tool_calling": "tool_calling",
+    "response_healing": "response_healing",
+}
 
 __all__ = [
     "ProviderCapabilityVerification",
+    "ProviderSyntheticProbeObservation",
     "ProviderPreflightCheck",
     "ProviderPreflightReport",
     "ProviderSmokeCheck",
     "ProviderSmokeReport",
     "is_provider_capability_verified",
+    "is_model_profile_capability_verified",
     "load_provider_verification",
+    "normalize_provider_endpoint",
     "provider_verification_path",
+    "provider_endpoint_fingerprint",
+    "provider_profile_fingerprint",
     "resolve_gonka_api_key",
     "run_gonka_provider_smoke",
     "run_provider_preflight",
     "save_provider_verification",
 ]
+
+
+def normalize_provider_endpoint(base_url: str) -> str:
+    """Normalize an API root used by ``GatewayLLMClient``.
+
+    The returned value is the configured base URL. The gateway client appends
+    ``/chat/completions`` when it sends a completion, so callers must supply
+    the API root and must not include that operation path here.
+
+    User information, query strings, and fragments are rejected because they
+    can alter endpoint identity or carry credentials outside the fingerprint.
+    """
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("provider_endpoint_empty")
+    value = base_url.strip()
+    if any(character.isspace() for character in value):
+        raise ValueError("provider_endpoint_whitespace")
+    try:
+        parts = urlsplit(value)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("provider_endpoint_invalid") from exc
+    scheme = parts.scheme.lower()
+    if (
+        scheme not in {"http", "https"}
+        or not hostname
+        or parts.username
+        or parts.password
+        or "@" in parts.netloc
+    ):
+        raise ValueError("provider_endpoint_origin_invalid")
+    if parts.query or parts.fragment:
+        raise ValueError("provider_endpoint_query_or_fragment_refused")
+    if parts.path.rstrip("/").lower().endswith("/chat/completions"):
+        raise ValueError("provider_endpoint_must_be_api_root")
+    if any(segment in {".", ".."} for segment in parts.path.split("/")):
+        raise ValueError("provider_endpoint_dot_segment_refused")
+    default_port = (scheme == "https" and port == 443) or (scheme == "http" and port == 80)
+    normalized_port = "" if port is None or default_port else f":{port}"
+    normalized_host = hostname.encode("idna").decode("ascii").lower()
+    if ":" in normalized_host and not normalized_host.startswith("["):
+        normalized_host = f"[{normalized_host}]"
+    path = parts.path.rstrip("/")
+    return urlunsplit((scheme, normalized_host + normalized_port, path, "", ""))
+
+
+def provider_endpoint_fingerprint(base_url: str) -> str:
+    """Return a stable, credential-free digest of one normalized API root."""
+    normalized = normalize_provider_endpoint(base_url)
+    return "sha256:" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def provider_profile_fingerprint(
+    *,
+    profile_id: str,
+    provider: str,
+    model_id: str,
+    base_url: str,
+) -> str:
+    """Bind a profile ID, provider, model and normalized endpoint root."""
+    if not profile_id.strip() or not provider.strip() or not model_id.strip():
+        raise ValueError("provider_profile_identity_missing")
+    identity = {
+        "profile_id": profile_id.strip(),
+        "provider": provider.strip().lower(),
+        "model_id": model_id.strip(),
+        "endpoint_fingerprint": provider_endpoint_fingerprint(base_url),
+    }
+    payload = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+class ProviderSyntheticProbeObservation(BaseModel):
+    """One exact successful synthetic probe and its observed request/context bounds."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    capability: ProviderCapabilityName
+    input_bytes: int = Field(gt=0)
+    context_tokens: int | None = Field(default=None, gt=0)
+    probe_payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    physical_attempt_id: str | None = Field(default=None, min_length=1)
+    producer_event_id: str | None = Field(default=None, min_length=1)
 
 
 class ProviderCapabilityVerification(BaseModel):
@@ -103,6 +203,34 @@ class ProviderCapabilityVerification(BaseModel):
     available_model_ids: list[str] = Field(default_factory=list)
     source_api_key_env: str | None = None
     verification_notes: list[str] = Field(default_factory=list)
+    profile_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$")
+    diagnostic_only: bool = Field(default=True, strict=True)
+    endpoint_fingerprint: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    profile_fingerprint: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    model_available_verified: bool = False
+    verified_capabilities: list[ProviderCapabilityName] = Field(default_factory=list)
+    successful_probe_observations: list[ProviderSyntheticProbeObservation] = Field(
+        default_factory=list,
+        max_length=64,
+    )
+    largest_successful_input_bytes: int | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        description=(
+            "Largest serialized request body observed on a successful exact synthetic probe; "
+            "this is an observed lower bound, not a provider maximum."
+        ),
+    )
+    largest_successful_context_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        strict=True,
+        description=(
+            "Largest prompt-plus-completion token count reported for a successful exact "
+            "synthetic probe; this is an observed use, not a provider context ceiling."
+        ),
+    )
 
     @model_validator(mode="after")
     def _bound_retained_lists(self) -> ProviderCapabilityVerification:
@@ -112,6 +240,51 @@ class ProviderCapabilityVerification(BaseModel):
         ]
         self.request_ids = list(dict.fromkeys(request_ids))[-_MAX_VERIFICATION_REQUEST_IDS:]
         self.verification_notes = verification_notes[-_MAX_VERIFICATION_NOTES:]
+        self.verified_capabilities = list(dict.fromkeys(self.verified_capabilities))
+        if self.profile_id is None:
+            if not self.diagnostic_only:
+                raise ValueError("trusted_verification_requires_profile_id")
+            if self.endpoint_fingerprint is not None or self.profile_fingerprint is not None:
+                raise ValueError("profile_fingerprint_without_profile_id")
+            if self.model_available_verified or self.verified_capabilities:
+                raise ValueError("scoped_verification_without_profile_id")
+            if (
+                self.largest_successful_input_bytes is not None
+                or self.largest_successful_context_tokens is not None
+                or self.successful_probe_observations
+            ):
+                raise ValueError("scoped_probe_bounds_without_profile_id")
+            return self
+        normalized_endpoint = normalize_provider_endpoint(self.base_url)
+        expected_endpoint = provider_endpoint_fingerprint(normalized_endpoint)
+        if self.endpoint_fingerprint is not None and self.endpoint_fingerprint != expected_endpoint:
+            raise ValueError("provider_endpoint_fingerprint_mismatch")
+        self.base_url = normalized_endpoint
+        self.endpoint_fingerprint = expected_endpoint
+        expected_profile = provider_profile_fingerprint(
+            profile_id=self.profile_id,
+            provider=self.provider,
+            model_id=self.model_id,
+            base_url=normalized_endpoint,
+        )
+        if self.profile_fingerprint is not None and self.profile_fingerprint != expected_profile:
+            raise ValueError("provider_profile_fingerprint_mismatch")
+        self.profile_fingerprint = expected_profile
+        if not self.diagnostic_only:
+            observed_capabilities = {
+                observation.capability for observation in self.successful_probe_observations
+            }
+            if not self.verified_capabilities or not set(self.verified_capabilities).issubset(
+                observed_capabilities
+            ):
+                raise ValueError("trusted_verification_probe_evidence_missing")
+            if any(
+                not observation.physical_attempt_id or not observation.producer_event_id
+                for observation in self.successful_probe_observations
+            ):
+                raise ValueError("trusted_verification_attempt_link_missing")
+        if self.checked_at.tzinfo is None or self.checked_at.utcoffset() is None:
+            raise ValueError("provider_verification_time_must_be_timezone_aware")
         return self
 
 
@@ -400,8 +573,20 @@ def _preflight_event_reference_is_current(
         return False
     if required_event_kind is not None and event.kind != required_event_kind:
         return False
-    if not _preflight_record_matches_event(
-        producer_settlement_store.resolve_producer_event_safe(event.event_id),
+    list_for_run = getattr(producer_settlement_store, "list_producer_events_for_run_safe", None)
+    if not callable(list_for_run):
+        return False
+    try:
+        scoped_records = list_for_run(expected_run_binding)
+    except Exception:
+        return False
+    if not isinstance(scoped_records, (list, tuple)):
+        return False
+    matching_records = [
+        record for record in scoped_records if getattr(record, "event_id", None) == event.event_id
+    ]
+    if len(matching_records) != 1 or not _preflight_record_matches_event(
+        matching_records[0],
         event,
         settlement_status=reference.get("settlement_status"),
         run_binding=expected_run_binding,
@@ -737,6 +922,7 @@ def provider_verification_path(
     *,
     provider: str,
     model_id: str,
+    profile_id: str | None = None,
     base_dir: str | Path | None = None,
 ) -> Path:
     root = Path(
@@ -744,18 +930,22 @@ def provider_verification_path(
     )
     safe_provider = _safe_slug(provider)
     safe_model = _safe_slug(model_id)
-    return root / f"{safe_provider}__{safe_model}.json"
+    if profile_id is None:
+        return root / f"{safe_provider}__{safe_model}.json"
+    return root / f"{safe_provider}__{safe_model}__{_safe_slug(profile_id)}.json"
 
 
 def load_provider_verification(
     *,
     provider: str,
     model_id: str,
+    profile_id: str | None = None,
     base_dir: str | Path | None = None,
 ) -> ProviderCapabilityVerification | None:
     path = provider_verification_path(
         provider=provider,
         model_id=model_id,
+        profile_id=profile_id,
         base_dir=base_dir,
     )
     if not path.exists():
@@ -783,8 +973,22 @@ def save_provider_verification(
     path = provider_verification_path(
         provider=verification.provider,
         model_id=verification.model_id,
+        profile_id=verification.profile_id,
         base_dir=base_dir,
     )
+    existing = load_provider_verification(
+        provider=verification.provider,
+        model_id=verification.model_id,
+        profile_id=verification.profile_id,
+        base_dir=base_dir,
+    )
+    now = datetime.now(UTC)
+    if (
+        existing is not None
+        and existing.checked_at <= now
+        and verification.checked_at < existing.checked_at
+    ):
+        raise ValueError("provider_verification_time_reordered")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         verification.model_dump_json(indent=2, exclude_none=True),
@@ -801,6 +1005,12 @@ def is_provider_capability_verified(
     base_dir: str | Path | None = None,
     max_age_days: int = 14,
 ) -> bool:
+    """Read a legacy provider/model artifact for compatibility and diagnostics.
+
+    This check has no profile, endpoint, request-size, or request-context
+    binding. Request-admission code must use
+    :func:`is_model_profile_capability_verified` instead.
+    """
     verification = load_provider_verification(
         provider=provider,
         model_id=model_id,
@@ -809,10 +1019,120 @@ def is_provider_capability_verified(
     if verification is None:
         return False
     freshness_cutoff = datetime.now(UTC) - timedelta(days=max_age_days)
-    if verification.checked_at < freshness_cutoff:
+    if (
+        verification.checked_at.tzinfo is None
+        or verification.checked_at.utcoffset() is None
+        or verification.checked_at < freshness_cutoff
+        or verification.checked_at > datetime.now(UTC)
+    ):
         return False
     capability_key = f"{capability.strip().lower().replace('-', '_')}_verified"
     return bool(getattr(verification, capability_key, False))
+
+
+def is_model_profile_capability_verified(
+    *,
+    profile_id: str,
+    provider: str,
+    model_id: str,
+    base_url: str,
+    requested_capabilities: Collection[str],
+    context_tokens: int | None = None,
+    input_bytes: int | None = None,
+    base_dir: str | Path | None = None,
+    max_age_days: int = 14,
+) -> bool:
+    """Admit a scoped capability only from fresh evidence for the exact profile.
+
+    ``context_tokens`` and ``input_bytes`` are per-request requirements. The
+    artifact records only the largest successful synthetic probe it observed,
+    which is a lower bound on supported use rather than a provider maximum.
+    Missing evidence for a requested feature or bound fails closed. This
+    function performs local artifact reads only and never probes a provider.
+    """
+    if (
+        not isinstance(profile_id, str)
+        or not isinstance(provider, str)
+        or not isinstance(model_id, str)
+        or not profile_id.strip()
+        or not provider.strip()
+        or not model_id.strip()
+        or not isinstance(requested_capabilities, Collection)
+        or isinstance(requested_capabilities, (str, bytes))
+        or type(max_age_days) is not int
+        or max_age_days <= 0
+        or (context_tokens is not None and (type(context_tokens) is not int or context_tokens <= 0))
+        or (input_bytes is not None and (type(input_bytes) is not int or input_bytes <= 0))
+    ):
+        return False
+    try:
+        normalized_endpoint = normalize_provider_endpoint(base_url)
+        if any(not isinstance(value, str) for value in requested_capabilities):
+            return False
+        requested = {value.strip().lower().replace("-", "_") for value in requested_capabilities}
+        expected_fingerprint = provider_profile_fingerprint(
+            profile_id=profile_id,
+            provider=provider,
+            model_id=model_id,
+            base_url=normalized_endpoint,
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
+    if not requested or not requested.issubset(_PROVIDER_CAPABILITY_NAMES):
+        return False
+    verification = load_provider_verification(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile_id,
+        base_dir=base_dir,
+    )
+    if verification is None:
+        return False
+    now = datetime.now(UTC)
+    freshness_cutoff = now - timedelta(days=max_age_days)
+    if (
+        verification.checked_at.tzinfo is None
+        or verification.checked_at.utcoffset() is None
+        or not freshness_cutoff <= verification.checked_at <= now
+        or verification.profile_id != profile_id
+        or verification.provider.strip().lower() != provider.strip().lower()
+        or verification.model_id != model_id
+        or verification.base_url != normalized_endpoint
+        or verification.endpoint_fingerprint != provider_endpoint_fingerprint(normalized_endpoint)
+        or verification.profile_fingerprint != expected_fingerprint
+        or not verification.model_available_verified
+        or verification.diagnostic_only
+        or not requested.issubset(set(verification.verified_capabilities))
+    ):
+        return False
+    if context_tokens is not None and (
+        verification.largest_successful_context_tokens is None
+        or context_tokens > verification.largest_successful_context_tokens
+    ):
+        return False
+    if input_bytes is not None and (
+        verification.largest_successful_input_bytes is None
+        or input_bytes > verification.largest_successful_input_bytes
+    ):
+        return False
+    if input_bytes is not None or context_tokens is not None:
+        for capability in requested:
+            if not any(
+                observation.capability == capability
+                and (input_bytes is None or observation.input_bytes >= input_bytes)
+                and (
+                    context_tokens is None
+                    or (
+                        observation.context_tokens is not None
+                        and observation.context_tokens >= context_tokens
+                    )
+                )
+                and observation.physical_attempt_id
+                and observation.producer_event_id
+                for observation in verification.successful_probe_observations
+            ):
+                return False
+    return True
 
 
 def resolve_gonka_api_key() -> tuple[str | None, str | None]:
@@ -1140,6 +1460,7 @@ async def run_provider_preflight(
                     "begin_producer_event_safe",
                     "settle_producer_event_safe",
                     "resolve_producer_event_safe",
+                    "list_producer_events_for_run_safe",
                     "producer_run_binding_scope",
                 )
                 try:
@@ -1667,12 +1988,25 @@ async def run_gonka_provider_smoke(
     *,
     model_id: str,
     base_url: str = "https://api.gonkagate.com/v1",
+    profile_id: str | None = None,
     api_key: str | None = None,
     api_key_env: str | None = None,
     verification_dir: str | Path | None = None,
-    include_web_search_smoke: bool = True,
+    include_web_search_smoke: bool = False,
 ) -> ProviderSmokeReport:
-    """Run minimal serial smoke checks for Gonka/Qwen and persist a verification artifact."""
+    """Run selected-profile synthetic probes and persist their exact observations.
+
+    Omitting ``profile_id`` retains the historical provider/model artifact for
+    read-only diagnostics. Such an artifact cannot authorize a scoped profile.
+    """
+    normalized_base_url = normalize_provider_endpoint(base_url)
+    if profile_id is not None:
+        _require_exact_enabled_gonka_profile(
+            profile_id=profile_id,
+            model_id=model_id,
+            base_url=normalized_base_url,
+        )
+
     async with _GONKA_SMOKE_LOCK:
         resolved_api_key = api_key
         resolved_env = api_key_env
@@ -1683,7 +2017,7 @@ async def run_gonka_provider_smoke(
 
         requested_model_id = model_id
         client = GatewayLLMClient(
-            base_url=base_url,
+            base_url=normalized_base_url,
             api_key=resolved_api_key,
             model=requested_model_id,
             provider_hint="gonka",
@@ -1696,64 +2030,84 @@ async def run_gonka_provider_smoke(
         notes: list[str] = []
         tool_calling_verified = False
         response_healing_verified = False
+        model_available_verified = False
         try:
             live_model_ids = await client.list_model_ids(timeout=20.0)
             available_model_ids = sorted(dict.fromkeys(live_model_ids))
-            normalized_models = {item.lower(): item for item in available_model_ids}
-            resolved_live_model_id = normalized_models.get(
-                requested_model_id.lower(),
-                requested_model_id,
-            )
-            if resolved_live_model_id != requested_model_id:
-                notes.append(f"model_id_normalized_to_live_catalog:{resolved_live_model_id}")
-                await client.aclose()
-                client = GatewayLLMClient(
-                    base_url=base_url,
-                    api_key=resolved_api_key,
-                    model=resolved_live_model_id,
-                    provider_hint="gonka",
-                    max_retries=0,
-                    timeout_s=30.0,
-                )
+            resolved_live_model_id = requested_model_id
 
             model_check = ProviderSmokeCheck(
                 name="models_catalog",
-                passed=resolved_live_model_id in set(available_model_ids),
+                passed=requested_model_id in set(available_model_ids),
                 details={
                     "returned_models": available_model_ids[:64],
                     "requested_model_id": requested_model_id,
                     "resolved_model_id": resolved_live_model_id,
-                    "model_present": resolved_live_model_id in set(available_model_ids),
+                    "model_present": requested_model_id in set(available_model_ids),
                 },
             )
             if not model_check.passed:
                 model_check.error = f"model_id '{requested_model_id}' not returned by /v1/models"
                 notes.append("model_not_present_in_live_catalog")
+            else:
+                model_available_verified = True
             checks.append(model_check)
 
-            checks.append(
-                await _run_named_check(
-                    "json_completion",
-                    lambda: _probe_json_completion(client),
+            if model_available_verified:
+                checks.append(
+                    await _run_named_check(
+                        "chat",
+                        lambda: _probe_chat_completion(client),
+                        request_ids=request_ids,
+                    )
+                )
+
+                checks.append(
+                    await _run_named_check(
+                        "json_completion",
+                        lambda: _probe_json_completion(client),
+                        request_ids=request_ids,
+                    )
+                )
+
+                checks.append(
+                    await _run_named_check(
+                        "json_schema_completion",
+                        lambda: _probe_json_schema_completion(client),
+                        request_ids=request_ids,
+                    )
+                )
+
+                tool_check = await _run_named_check(
+                    "tool_calling",
+                    lambda: _probe_tool_calling(client),
                     request_ids=request_ids,
                 )
-            )
+                checks.append(tool_check)
+                tool_calling_verified = tool_check.passed
 
-            tool_check = await _run_named_check(
-                "tool_calling",
-                lambda: _probe_tool_calling(client),
-                request_ids=request_ids,
-            )
-            checks.append(tool_check)
-            tool_calling_verified = tool_check.passed
-
-            healing_check = await _run_named_check(
-                "response_healing",
-                lambda: _probe_response_healing(client),
-                request_ids=request_ids,
-            )
-            checks.append(healing_check)
-            response_healing_verified = healing_check.passed
+                healing_check = await _run_named_check(
+                    "response_healing",
+                    lambda: _probe_response_healing(client),
+                    request_ids=request_ids,
+                )
+                checks.append(healing_check)
+                response_healing_verified = healing_check.passed
+            else:
+                checks.extend(
+                    ProviderSmokeCheck(
+                        name=name,
+                        passed=False,
+                        error="exact configured model was not present in provider catalog",
+                    )
+                    for name in (
+                        "chat",
+                        "json_completion",
+                        "json_schema_completion",
+                        "tool_calling",
+                        "response_healing",
+                    )
+                )
 
             if include_web_search_smoke:
                 search_service = ScholarDeepSearchService()
@@ -1780,10 +2134,28 @@ async def run_gonka_provider_smoke(
                     )
                 )
 
+            observed_probes = [
+                ProviderSyntheticProbeObservation(
+                    capability=_SMOKE_CHECK_CAPABILITY[check.name],
+                    input_bytes=check.details["successful_input_bytes"],
+                    context_tokens=(
+                        check.details["successful_context_tokens"]
+                        if type(check.details.get("successful_context_tokens")) is int
+                        else None
+                    ),
+                    probe_payload_sha256=check.details["probe_payload_sha256"],
+                )
+                for check in checks
+                if check.name in _SMOKE_CHECK_CAPABILITY
+                and check.passed
+                and check.details.get("exact_request_verified") is True
+                and type(check.details.get("successful_input_bytes")) is int
+                and isinstance(check.details.get("probe_payload_sha256"), str)
+            ]
             verification = ProviderCapabilityVerification(
                 provider="gonka",
                 model_id=resolved_live_model_id,
-                base_url=base_url.rstrip("/"),
+                base_url=normalized_base_url,
                 tool_calling_verified=tool_calling_verified,
                 response_healing_verified=response_healing_verified,
                 checked_at=datetime.now(UTC),
@@ -1791,18 +2163,87 @@ async def run_gonka_provider_smoke(
                 available_model_ids=available_model_ids,
                 source_api_key_env=resolved_env,
                 verification_notes=notes,
+                profile_id=profile_id,
+                diagnostic_only=True,
+                model_available_verified=bool(profile_id and model_available_verified),
+                verified_capabilities=(
+                    [
+                        _SMOKE_CHECK_CAPABILITY[check.name]
+                        for check in checks
+                        if check.name in _SMOKE_CHECK_CAPABILITY
+                        and check.passed
+                        and check.details.get("exact_request_verified") is True
+                    ]
+                    if profile_id is not None
+                    else []
+                ),
+                successful_probe_observations=(observed_probes if profile_id is not None else []),
+                largest_successful_input_bytes=(
+                    max(
+                        (
+                            check.details["successful_input_bytes"]
+                            for check in checks
+                            if check.passed
+                            and check.details.get("exact_request_verified") is True
+                            and type(check.details.get("successful_input_bytes")) is int
+                        ),
+                        default=None,
+                    )
+                    if profile_id is not None
+                    else None
+                ),
+                largest_successful_context_tokens=(
+                    max(
+                        (
+                            check.details["successful_context_tokens"]
+                            for check in checks
+                            if check.passed
+                            and check.details.get("exact_request_verified") is True
+                            and type(check.details.get("successful_context_tokens")) is int
+                        ),
+                        default=None,
+                    )
+                    if profile_id is not None
+                    else None
+                ),
             )
             save_provider_verification(verification, base_dir=verification_dir)
             return ProviderSmokeReport(
                 provider="gonka",
                 model_id=model_id,
-                base_url=base_url.rstrip("/"),
+                base_url=normalized_base_url,
                 checked_at=verification.checked_at,
                 verification=verification,
                 checks=checks,
             )
         finally:
             await client.aclose()
+
+
+def _require_exact_enabled_gonka_profile(
+    *,
+    profile_id: str,
+    model_id: str,
+    base_url: str,
+) -> None:
+    """Refuse scoped smoke unless the exact enabled registry profile is selected."""
+    from .profiles.registry import ModelProfileRegistry
+
+    profile = ModelProfileRegistry.get_instance().get(profile_id)
+    if profile is None:
+        raise ValueError("provider_smoke_profile_not_registered")
+    try:
+        profile_base_url = normalize_provider_endpoint(profile.base_url)
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise ValueError("provider_smoke_profile_endpoint_invalid") from exc
+    if (
+        profile.profile_id != profile_id
+        or not profile.enabled
+        or profile.provider != "gonka"
+        or profile.model_id != model_id
+        or profile_base_url != base_url
+    ):
+        raise ValueError("provider_smoke_profile_identity_mismatch")
 
 
 def _safe_slug(value: str) -> str:
@@ -1838,7 +2279,8 @@ async def _run_named_check(
 
 
 async def _probe_json_completion(client: GatewayLLMClient) -> dict[str, Any]:
-    response = await client.generate(
+    response, details = await _execute_verification_probe(
+        client,
         system="Return a compact JSON object and nothing else.",
         user='Respond with {"status":"ok","sum":4,"provider":"gonka"}.',
         response_format={"type": "json_object"},
@@ -1848,9 +2290,13 @@ async def _probe_json_completion(client: GatewayLLMClient) -> dict[str, Any]:
     try:
         parsed = json.loads(response.content)
         passed = (
-            isinstance(parsed, dict)
+            details["exact_request_verified"]
+            and details["response_format_honored"]
+            and isinstance(parsed, dict)
             and parsed.get("status") == "ok"
-            and int(parsed.get("sum", 0)) == 4
+            and type(parsed.get("sum")) is int
+            and parsed.get("sum") == 4
+            and parsed.get("provider") == "gonka"
         )
         error = None if passed else "unexpected JSON payload"
     except _PROVIDER_VERIFICATION_PARSE_ERRORS as exc:
@@ -1861,7 +2307,7 @@ async def _probe_json_completion(client: GatewayLLMClient) -> dict[str, Any]:
         "request_id": response.request_id,
         "details": {
             "provider": response.provider,
-            "usage_total_tokens": response.usage.total_tokens,
+            **details,
             "content_preview": response.content[:200],
         },
         "error": error,
@@ -1869,7 +2315,8 @@ async def _probe_json_completion(client: GatewayLLMClient) -> dict[str, Any]:
 
 
 async def _probe_tool_calling(client: GatewayLLMClient) -> dict[str, Any]:
-    response = await client.generate(
+    response, details = await _execute_verification_probe(
+        client,
         system=(
             "Use the provided tool exactly once. "
             "Call `record_probe` with value 7 and do not answer in prose."
@@ -1897,9 +2344,14 @@ async def _probe_tool_calling(client: GatewayLLMClient) -> dict[str, Any]:
         temperature=0.0,
     )
     tool_calls = response.tool_calls or []
-    passed = any(
-        call.name == "record_probe" and int(call.arguments.get("value", 0)) == 7
-        for call in tool_calls
+    passed = (
+        len(tool_calls) == 1
+        and tool_calls[0].name == "record_probe"
+        and bool(tool_calls[0].id)
+        and type(tool_calls[0].arguments.get("value")) is int
+        and tool_calls[0].arguments.get("value") == 7
+        and tool_calls[0].error_envelope is None
+        and details["exact_request_verified"]
     )
     return {
         "passed": passed,
@@ -1908,14 +2360,66 @@ async def _probe_tool_calling(client: GatewayLLMClient) -> dict[str, Any]:
             "tool_calls": [
                 {"id": item.id, "name": item.name, "arguments": item.arguments}
                 for item in tool_calls
-            ]
+            ],
+            **details,
         },
         "error": None if passed else "expected tool call was not returned",
     }
 
 
+async def _probe_json_schema_completion(client: GatewayLLMClient) -> dict[str, Any]:
+    """Verify exact strict JSON Schema response-format support."""
+    response, details = await _execute_verification_probe(
+        client,
+        system="Return only the object required by the supplied strict schema.",
+        user="Return the verification result.",
+        response_format={
+            "type": "json_schema",
+            "json_schema": {
+                "name": "provider_verification",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "status": {"type": "string", "const": "ok"},
+                        "sum": {"type": "integer", "const": 4},
+                        "provider": {"type": "string", "const": "gonka"},
+                    },
+                    "required": ["status", "sum", "provider"],
+                },
+            },
+        },
+        max_tokens=64,
+        temperature=0.0,
+    )
+    try:
+        parsed = json.loads(response.content)
+        passed = (
+            details["exact_request_verified"]
+            and details["response_format_honored"]
+            and isinstance(parsed, dict)
+            and set(parsed) == {"status", "sum", "provider"}
+            and parsed.get("status") == "ok"
+            and type(parsed.get("sum")) is int
+            and parsed.get("sum") == 4
+            and parsed.get("provider") == "gonka"
+        )
+        error = None if passed else "strict JSON Schema response did not match the schema"
+    except _PROVIDER_VERIFICATION_PARSE_ERRORS as exc:
+        passed = False
+        error = str(exc)
+    return {
+        "passed": passed,
+        "request_id": response.request_id,
+        "details": {"provider": response.provider, **details},
+        "error": error,
+    }
+
+
 async def _probe_response_healing(client: GatewayLLMClient) -> dict[str, Any]:
-    response = await client.generate(
+    response, details = await _execute_verification_probe(
+        client,
         system="Return valid JSON only.",
         user=(
             "Return a JSON object with keys "
@@ -1929,7 +2433,7 @@ async def _probe_response_healing(client: GatewayLLMClient) -> dict[str, Any]:
     )
     try:
         parsed = json.loads(response.content)
-        passed = isinstance(parsed, dict)
+        passed = isinstance(parsed, dict) and details["exact_request_verified"]
         error = None if passed else "response was not a JSON object"
     except _PROVIDER_VERIFICATION_PARSE_ERRORS as exc:
         passed = False
@@ -1937,6 +2441,74 @@ async def _probe_response_healing(client: GatewayLLMClient) -> dict[str, Any]:
     return {
         "passed": passed,
         "request_id": response.request_id,
-        "details": {"content_preview": response.content[:200]},
+        "details": {"content_preview": response.content[:200], **details},
         "error": error,
     }
+
+
+async def _probe_chat_completion(client: GatewayLLMClient) -> dict[str, Any]:
+    """Verify the plain chat-completions route with a bounded synthetic request."""
+    response, details = await _execute_verification_probe(
+        client,
+        system="Reply with the single word OK.",
+        user="Confirm that the chat completion route is available.",
+        max_tokens=8,
+        temperature=0.0,
+    )
+    passed = response.content.strip().casefold() == "ok" and details["exact_request_verified"]
+    return {
+        "passed": passed,
+        "request_id": response.request_id,
+        "details": details,
+        "error": None if passed else "plain chat probe did not return the expected response",
+    }
+
+
+async def _execute_verification_probe(
+    client: GatewayLLMClient,
+    **request: Any,
+) -> tuple[Any, dict[str, Any]]:
+    """Execute a probe and record exact wire bytes and provider-reported usage."""
+    prepare = getattr(client, "prepare_cache_request", None)
+    if not callable(prepare):
+        response = await client.generate(**request)
+        return response, {
+            "exact_request_verified": False,
+            "response_format_honored": not getattr(client, "_response_format_unsupported", False),
+        }
+    prepared = prepare(**request)
+    wire_payload = getattr(prepared, "wire_payload", None)
+    result = await prepared.execute()
+    response = result.response
+    exact_request_verified = bool(
+        isinstance(wire_payload, bytes)
+        and wire_payload
+        and prepared.admits(result)
+        and not getattr(client, "_response_format_unsupported", False)
+    )
+    details: dict[str, Any] = {
+        "exact_request_verified": exact_request_verified,
+        "response_format_honored": not getattr(client, "_response_format_unsupported", False),
+        "successful_input_bytes": len(wire_payload) if exact_request_verified else None,
+        "probe_payload_sha256": (
+            hashlib.sha256(wire_payload).hexdigest() if exact_request_verified else None
+        ),
+    }
+    usage = getattr(response, "usage", None)
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    total_tokens = getattr(usage, "total_tokens", None)
+    if (
+        exact_request_verified
+        and getattr(usage, "usage_status", None) == "known"
+        and type(prompt_tokens) is int
+        and type(completion_tokens) is int
+        and type(total_tokens) is int
+        and prompt_tokens > 0
+        and completion_tokens > 0
+        and total_tokens == prompt_tokens + completion_tokens
+    ):
+        details["successful_context_tokens"] = total_tokens
+        details["prompt_tokens"] = prompt_tokens
+        details["completion_tokens"] = completion_tokens
+    return response, details

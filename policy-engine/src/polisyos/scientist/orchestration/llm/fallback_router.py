@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from contextlib import AbstractContextManager
 
+    from polisyos.core.llm import LLMProducerOperationBinding
+
 _FALLBACK_ROUTER_RUNTIME_ERRORS = (
     OSError,
     RuntimeError,
@@ -71,10 +73,62 @@ class GatewayDispatch:
     payload_sha256: str
     request_size_bytes: int
     max_completion_tokens: int | None
+    operation_binding: LLMProducerOperationBinding | None = None
+    estimated_prompt_tokens: int | None = None
+    requires_json_schema: bool = False
 
 
 class GatewayRouteUnavailable(LLMSettlementOwnershipError):
     """One route is ineligible before dispatch, so another needs its own admission."""
+
+
+def _require_selected_payload(wire: dict[str, Any], config: EndpointConfig, model: str) -> None:
+    # The compatibility client accepts arbitrary provider extensions. A scoped
+    # tariff and capability proof cover one completion at one named recipient.
+    allowed = {
+        "model",
+        "messages",
+        "response_format",
+        "tools",
+        "tool_choice",
+        "stream",
+        "temperature",
+        "max_tokens",
+        "seed",
+        "metadata",
+        "preset",
+        "plugins",
+    }
+    output_format = wire.get("response_format")
+    schema = output_format.get("json_schema") if isinstance(output_format, dict) else None
+    strict_schema = (
+        isinstance(schema, dict)
+        and set(output_format) == {"type", "json_schema"}
+        and output_format["type"] == "json_schema"
+        and schema.get("strict") is True
+        and isinstance(schema.get("schema"), dict)
+        and bool(schema["schema"])
+    )
+    if (
+        wire.keys() - allowed
+        or wire.get("model") != config.model
+        or model != config.model
+        or wire.get("stream", False) is not False
+        or wire.get("preset") != config.preset
+        or wire.get("plugins", []) != list(config.default_plugins)
+        or (wire.get("tool_choice") is not None and not wire.get("tools"))
+        or (
+            output_format is not None
+            and output_format != {"type": "json_object"}
+            and not strict_schema
+        )
+        or any(
+            not isinstance(message, dict)
+            or not isinstance(message.get("content", ""), (str, type(None)))
+            for message in wire["messages"]
+        )
+    ):
+        raise LLMSettlementOwnershipError("gateway_operation_payload_route_mismatch")
 
 
 @dataclass
@@ -127,9 +181,12 @@ class FallbackRouter:
         dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None] | None]
         | None = None,
         dispatch_unknown: Callable[[GatewayDispatch], None] | None = None,
+        operation_binding: LLMProducerOperationBinding | None = None,
     ) -> None:
         if not endpoints:
             raise ValueError("At least one endpoint must be provided")
+        if operation_binding is not None and (len(endpoints) != 1 or dispatch_admission is None):
+            raise LLMSettlementOwnershipError("gateway_exact_operation_route_required")
         sorted_eps = sorted(endpoints, key=lambda e: e.priority)
         self._states: list[_EndpointState] = [
             _EndpointState(
@@ -142,6 +199,7 @@ class FallbackRouter:
         self._extra_headers = dict(extra_headers or {})
         self._dispatch_admission = dispatch_admission
         self._dispatch_unknown = dispatch_unknown
+        self._operation_binding = operation_binding
         self._lock = threading.Lock()
 
     def prepare_cache_request(
@@ -236,6 +294,12 @@ class FallbackRouter:
             if request.wire_payload is None or request.dispatch_id is None:
                 raise LLMSettlementOwnershipError("gateway_managed_wire_identity_missing")
             wire = thaw_wire_object(request.wire_payload)
+            estimate = None
+            if self._operation_binding is not None:
+                from .token_estimator import estimate_scoped_prompt_tokens
+
+                _require_selected_payload(wire, cfg, client.model)
+                estimate = estimate_scoped_prompt_tokens(wire)
             timeout = caller.get("timeout")
             dispatch = GatewayDispatch(
                 url=cfg.url,
@@ -249,6 +313,12 @@ class FallbackRouter:
                 payload_sha256=sha256(request.wire_payload).hexdigest(),
                 request_size_bytes=len(request.wire_payload),
                 max_completion_tokens=wire.get("max_tokens"),
+                operation_binding=self._operation_binding,
+                estimated_prompt_tokens=estimate,
+                requires_json_schema=(
+                    isinstance(wire.get("response_format"), dict)
+                    and wire["response_format"].get("type") == "json_schema"
+                ),
             )
             fence = admit(dispatch)
             dispatched = dispatch
@@ -298,6 +368,8 @@ class FallbackRouter:
 
     async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
         """Fetch model IDs from the first available endpoint for preflight checks."""
+        if self._operation_binding is not None:
+            raise LLMSettlementOwnershipError("gateway_operation_discovery_not_admitted")
 
         last_error: Exception | None = None
         for state in self._available_endpoints():

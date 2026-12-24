@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from importlib import import_module
 from pathlib import Path
@@ -200,6 +201,12 @@ def test_port_map_is_derived_from_cluster_map_without_new_ports() -> None:
     assert len(port_map.ports) == 27
     assert port_map.summary["port_count"] == 27
     assert all("cluster_ownership_map.toml" in port.source_line_ref for port in port_map.ports)
+    assert all(
+        port.source_line_ref.startswith(
+            "repo://architecture/policy_design_case/cluster_ownership_map.toml#L"
+        )
+        for port in port_map.ports
+    )
 
     mutated_payload = port_map.model_dump(mode="json")
     mutated_payload["ports"].append(
@@ -219,6 +226,16 @@ def test_port_map_is_derived_from_cluster_map_without_new_ports() -> None:
 
     assert report.status == "fail"
     assert "layer3_g0_port_map_drift" in _issue_codes(report)
+
+
+def test_port_line_ref_normalizes_only_paths_inside_selected_checkout(tmp_path: Path) -> None:
+    g0 = _g0()
+    external_source = tmp_path / "external-cluster-map.toml"
+    external_source.write_text('"DESIGNER_ITSELF.cluster_evidence"\n', encoding="utf-8")
+
+    ref = g0._line_ref(external_source, '"DESIGNER_ITSELF.cluster_evidence"', REPO_ROOT)
+
+    assert ref == f"repo://{external_source.as_posix()}#L1"
 
 
 def test_portless_capability_requires_governed_waist_change_open_question() -> None:
@@ -606,6 +623,442 @@ def test_data_asset_port_requires_source_contract_readiness() -> None:
 
     assert report.status == "fail"
     assert set(fixture["expected_issue_codes"]) <= _issue_codes(report)
+
+
+def test_data_asset_port_reads_legacy_readiness_ref_as_unverified() -> None:
+    g0 = _g0()
+    manifest_ref = "repo://production_data/manifest.json"
+
+    port = g0.DataAssetPort.model_validate(
+        {
+            "asset_id": "production-data-curated",
+            "data_kind": "data_asset",
+            "path": "production_data/curated",
+            "owner_ref": None,
+            "lineage_ref": manifest_ref,
+            "rights_ref": manifest_ref,
+            "freshness_ref": manifest_ref,
+            "fitness_ref": manifest_ref,
+            "contamination_check_ref": manifest_ref,
+            "source_contract_ref": "source-contract://fabric/production-data-curated",
+            "source_contract_readiness": (
+                "source-contract-readiness://fabric/production-data-curated"
+            ),
+            "index_refs": ["production-data-manifest-index"],
+            "port_ids": ["DESIGNER_ITSELF.cluster_evidence"],
+        }
+    )
+
+    assert (
+        port.source_contract_readiness.schema_version
+        == "policyos.layer3.g0.source_contract_readiness.v2"
+    )
+    assert port.source_contract_readiness.status == "not_established"
+    assert (
+        port.source_contract_readiness.evidence_ref
+        == "source-contract-readiness://fabric/production-data-curated"
+    )
+    with pytest.raises(
+        ValidationError,
+        match="positive source readiness requires a content-bound physical asset receipt",
+    ):
+        g0.SourceContractReadinessRecord(status="recomputed")
+
+
+def test_data_asset_port_does_not_promote_a_v1_positive_readiness_record() -> None:
+    g0 = _g0()
+    port = g0.DataAssetPort.model_validate(
+        {
+            "asset_id": "production-data-legacy-positive",
+            "data_kind": "data_asset",
+            "path": "production_data/legacy.json",
+            "owner_ref": "repo://production_data/legacy-contract.json#/owner",
+            "lineage_ref": "repo://production_data/legacy.json",
+            "rights_ref": "repo://production_data/legacy-contract.json#/terms",
+            "freshness_ref": "repo://production_data/legacy.json",
+            "fitness_ref": "repo://production_data/legacy.json",
+            "contamination_check_ref": "repo://production_data/legacy.json",
+            "source_contract_ref": "source-contract://legacy",
+            "source_contract_readiness": {
+                "schema_version": "policyos.layer3.g0.source_contract_readiness.v1",
+                "status": "recomputed",
+                "evidence_ref": "sha256:" + "a" * 64,
+                "source_contract_binding_ref": "production_data:legacy-binding",
+            },
+            "index_refs": ["production-data-manifest-index"],
+            "port_ids": ["DESIGNER_ITSELF.cluster_evidence"],
+        }
+    )
+
+    assert port.source_contract_readiness.schema_version == (
+        "policyos.layer3.g0.source_contract_readiness.v2"
+    )
+    assert port.source_contract_readiness.status == "not_established"
+    assert port.source_contract_readiness.evidence_ref is None
+    assert port.source_contract_readiness.source_contract_binding_ref is None
+
+
+def test_g0_data_asset_ports_cover_every_asset_and_do_not_invent_source_authority() -> None:
+    g0 = _g0()
+    bundle = g0.build_layer3_g0_bundle(REPO_ROOT)
+
+    assets = {asset.asset_id: asset for asset in bundle.data_asset_inventory.data_assets}
+    ports = {port.asset_id: port for port in bundle.data_asset_ports}
+    production_asset_ids = {
+        asset.asset_id
+        for asset in bundle.data_asset_inventory.data_assets
+        if asset.owning_root == "production_data"
+    }
+
+    assert set(ports) == set(assets)
+    assert all(assets[asset_id].owner_evidence_ref is None for asset_id in assets)
+    assert all(assets[asset_id].rights_evidence_ref is None for asset_id in assets)
+    assert all(ports[asset_id].owner_ref is None for asset_id in assets)
+    assert all(ports[asset_id].rights_ref is None for asset_id in assets)
+    assert all(ports[asset_id].source_contract_ref is None for asset_id in production_asset_ids)
+    assert all(
+        ports[asset_id].source_contract_readiness.status == "not_established"
+        for asset_id in production_asset_ids
+    )
+    assert all(
+        ports[asset_id].source_contract_readiness.status == "not_required"
+        for asset_id in set(assets) - production_asset_ids
+    )
+    assert bundle.readiness_manifest.counts[
+        "data_asset_source_contract_readiness_required_count"
+    ] == len(production_asset_ids)
+    assert bundle.readiness_manifest.counts["data_asset_source_contract_readiness_coverage"] == 0.0
+    assert (
+        bundle.readiness_manifest.counts["data_asset_source_contract_readiness_status"]
+        == "not_established"
+    )
+
+
+def _positive_source_contract_index(tmp_path: Path, dataset_id: str) -> Any:
+    from polisyos.fabric import SourceContract
+    from polisyos.runtime.quality.production_data_contract_index import (
+        ProductionDataContractIndex,
+    )
+
+    root = tmp_path / "production_data"
+    curated = root / "canonical/test/policy_engine_data/curated"
+    curated.mkdir(parents=True)
+    (root / "datasets_v1").mkdir(parents=True)
+    asset_path = f"production_data/{dataset_id}.json"
+    asset_bytes = json.dumps(
+        {"dataset_id": dataset_id, "rows": [{"value": 1}]}, sort_keys=True
+    ).encode()
+    (tmp_path / asset_path).write_bytes(asset_bytes)
+    source_contract_ref = "source_contract.layer3_asset_test.v1"
+    connector_id = "layer3.test"
+    profile_id = "layer3_asset_test"
+    contract_payload = json.loads(
+        (REPO_ROOT / "schemas/snapshots/fabric/source_contracts_v2.json").read_text(
+            encoding="utf-8"
+        )
+    )["contracts"]["ckan.catalog.generic"]["contract"]
+    contract_payload["id"] = source_contract_ref
+    contract_payload["version"] = "1.0.0"
+    contract_payload["status"] = "active"
+    contract_payload["source"] = {
+        **contract_payload["source"],
+        "connector_id": connector_id,
+        "dataset_pattern": dataset_id,
+        "profile_id": profile_id,
+    }
+    contract_payload["terms"] = {
+        **contract_payload["terms"],
+        "allowed_uses": ["policy_analysis"],
+    }
+    source_contract_record = SourceContract.model_validate(contract_payload).to_snapshot_record()
+    files = {
+        "data_contracts.json": {
+            "schema_version": "1.0",
+            "contracts": [
+                {
+                    "contract_id": "contract.layer3_asset_test",
+                    "source_family": "layer3_asset_test",
+                    "source_contract_ref": source_contract_ref,
+                }
+            ],
+        },
+        "source_bindings.json": {
+            "schema_version": "1.0",
+            "bindings": [
+                {
+                    "binding_id": "binding.layer3_asset_test",
+                    "contract_id": "contract.layer3_asset_test",
+                    "scenario_source_family": "layer3_asset_test",
+                    "connector_id": connector_id,
+                    "dataset_id": dataset_id,
+                    "profile_id": profile_id,
+                    "asset_path": asset_path,
+                    "asset_size_bytes": len(asset_bytes),
+                    "asset_content_hash": "sha256:" + hashlib.sha256(asset_bytes).hexdigest(),
+                }
+            ],
+        },
+        "source_contracts_v2.json": {
+            "schema_version": "fabric.source_contract.v2",
+            "contracts": {source_contract_ref: source_contract_record},
+        },
+    }
+    for name, payload in files.items():
+        (curated / name).write_text(json.dumps(payload), encoding="utf-8")
+    required_files = list(files)
+    (root / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "generated_at": "2026-05-01T00:00:00Z",
+                "bundles": {
+                    "curated": {
+                        "role": "fabric_curated_catalog",
+                        "version_id": "test",
+                        "readiness": "ready",
+                        "path": "canonical/test/policy_engine_data/curated",
+                        "required_files": required_files,
+                        "artifact_checksums": {
+                            name: "sha256:"
+                            + hashlib.sha256((curated / name).read_bytes()).hexdigest()
+                            for name in required_files
+                        },
+                    },
+                    "datasets": {
+                        "role": "dataset_catalog_snapshot",
+                        "version_id": "datasets_v1",
+                        "readiness": "ready",
+                        "source_family": "datasets",
+                        "path": "datasets_v1",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return ProductionDataContractIndex.load(root)
+
+
+def test_g0_builds_source_readiness_from_native_content_verified_contract(tmp_path: Path) -> None:
+    g0 = _g0()
+    dataset_id = "layer3-asset-test"
+    index = _positive_source_contract_index(tmp_path, dataset_id)
+    candidates = [
+        candidate
+        for candidate in index.candidates
+        if candidate.raw_source_binding.get("dataset_id") == dataset_id
+    ]
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.source_contract_validation["status"] == "pass"
+
+    asset = g0.DataAssetInventoryEntry(
+        asset_id=dataset_id,
+        data_kind="data_asset",
+        path="production_data/layer3-asset-test.json",
+        owning_root="production_data",
+        lineage_evidence_ref="repo://production_data/layer3-asset-test.json",
+        freshness_evidence_ref="repo://production_data/layer3-asset-test.json",
+        fitness_evidence_ref="repo://production_data/layer3-asset-test.json",
+        contamination_check_ref="repo://production_data/layer3-asset-test.json",
+    )
+
+    port = g0.build_data_asset_port(asset, index, tmp_path)
+
+    assert port.source_contract_required is True
+    assert port.source_contract_ref == candidate.source_contract_ref
+    assert port.source_contract_readiness.status == "recomputed"
+    assert (
+        port.source_contract_readiness.evidence_ref
+        == candidate.source_contract_validation["computed_content_hash"]
+    )
+    assert port.source_contract_readiness.source_contract_binding_ref == candidate.candidate_ref
+    assert (
+        port.source_contract_readiness.asset_path_ref
+        == "repo://production_data/layer3-asset-test.json"
+    )
+    assert (
+        port.source_contract_readiness.asset_physical_path_ref
+        == "repo://production_data/layer3-asset-test.json"
+    )
+    asset_bytes = (tmp_path / asset.path).read_bytes()
+    assert port.source_contract_readiness.asset_size_bytes == len(asset_bytes)
+    assert port.source_contract_readiness.asset_content_hash == (
+        "sha256:" + hashlib.sha256(asset_bytes).hexdigest()
+    )
+    assert port.owner_ref and port.owner_ref.endswith("/owner")
+    assert port.rights_ref and port.rights_ref.endswith("/terms")
+    inventory = g0.DataAssetInventory(
+        data_assets=[
+            asset.model_copy(
+                update={
+                    "owner_evidence_ref": port.owner_ref,
+                    "rights_evidence_ref": port.rights_ref,
+                }
+            )
+        ]
+    )
+
+    report = g0.validate_data_asset_inventory_payload(inventory, data_asset_ports=[port])
+
+    assert report.status == "pass", report.issues
+    assert report.issues == []
+
+
+def test_g0_source_readiness_requires_unchanged_canonical_asset_bytes_and_path(
+    tmp_path: Path,
+) -> None:
+    g0 = _g0()
+    dataset_id = "layer3-source-identity-test"
+    index = _positive_source_contract_index(tmp_path, dataset_id)
+    asset = g0.DataAssetInventoryEntry(
+        asset_id=dataset_id,
+        data_kind="data_asset",
+        path=f"production_data/{dataset_id}.json",
+        owning_root="production_data",
+        lineage_evidence_ref=f"repo://production_data/{dataset_id}.json",
+        freshness_evidence_ref=f"repo://production_data/{dataset_id}.json",
+        fitness_evidence_ref=f"repo://production_data/{dataset_id}.json",
+        contamination_check_ref=f"repo://production_data/{dataset_id}.json",
+    )
+    asset_file = tmp_path / asset.path
+    original_bytes = asset_file.read_bytes()
+
+    assert g0.build_data_asset_port(asset, index, tmp_path).source_contract_readiness.status == (
+        "recomputed"
+    )
+
+    moved_asset = asset.model_copy(update={"path": "production_data/moved-source.json"})
+    assert (
+        g0.build_data_asset_port(moved_asset, index, tmp_path).source_contract_readiness.status
+        == "not_established"
+    )
+
+    asset_file.unlink()
+    assert g0.build_data_asset_port(asset, index, tmp_path).source_contract_readiness.status == (
+        "not_established"
+    )
+    asset_file.write_bytes(original_bytes)
+
+    modified_bytes = original_bytes.replace(b'"value": 1', b'"value": 2')
+    assert modified_bytes != original_bytes
+    assert len(modified_bytes) == len(original_bytes)
+    asset_file.write_bytes(modified_bytes)
+    assert g0.build_data_asset_port(asset, index, tmp_path).source_contract_readiness.status == (
+        "not_established"
+    )
+    asset_file.write_bytes(original_bytes)
+
+    moved_file = asset_file.with_name("moved-source.json")
+    asset_file.rename(moved_file)
+    assert g0.build_data_asset_port(asset, index, tmp_path).source_contract_readiness.status == (
+        "not_established"
+    )
+    moved_file.rename(asset_file)
+
+    foreign_file = tmp_path.parent / f"{tmp_path.name}-foreign-source.json"
+    foreign_file.write_bytes(original_bytes)
+    asset_file.unlink()
+    asset_file.symlink_to(foreign_file)
+    assert g0.build_data_asset_port(asset, index, tmp_path).source_contract_readiness.status == (
+        "not_established"
+    )
+    asset_file.unlink()
+    foreign_file.unlink()
+
+
+def test_g0_drops_owner_rights_refs_when_source_contract_changes_after_index_read(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    g0 = _g0()
+    dataset_id = "layer3-source-change-test"
+    index = _positive_source_contract_index(tmp_path, dataset_id)
+    candidate = next(
+        candidate
+        for candidate in index.candidates
+        if candidate.raw_source_binding.get("dataset_id") == dataset_id
+    )
+    source_contracts_path = index.source_contracts_path
+    assert source_contracts_path is not None
+    payload = json.loads(source_contracts_path.read_text(encoding="utf-8"))
+    payload["contracts"][candidate.source_contract_ref]["contract"]["owner"] = "@different-owner"
+    source_contracts_path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        g0,
+        "_source_asset_content_receipt",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("contract denial must happen before source bytes are streamed")
+        ),
+    )
+    asset = g0.DataAssetInventoryEntry(
+        asset_id=dataset_id,
+        data_kind="data_asset",
+        path="production_data/layer3-source-change-test.json",
+        owning_root="production_data",
+        lineage_evidence_ref="repo://production_data/layer3-source-change-test.json",
+        freshness_evidence_ref="repo://production_data/layer3-source-change-test.json",
+        fitness_evidence_ref="repo://production_data/layer3-source-change-test.json",
+        contamination_check_ref="repo://production_data/layer3-source-change-test.json",
+    )
+
+    port = g0.build_data_asset_port(asset, index, tmp_path)
+
+    assert port.source_contract_readiness.status == "not_established"
+    assert port.source_contract_ref is None
+    assert port.owner_ref is None
+    assert port.rights_ref is None
+
+
+def test_g0_data_asset_inventory_requires_one_port_for_every_discovered_asset() -> None:
+    g0 = _g0()
+    inventory = g0.DataAssetInventory(
+        data_assets=[
+            g0.DataAssetInventoryEntry(
+                asset_id="fixture-asset",
+                data_kind="data_asset",
+                path="tests/fixtures/asset.json",
+                owning_root="tests/fixtures",
+                lineage_evidence_ref="repo://tests/fixtures/asset.json",
+                freshness_evidence_ref="repo://tests/fixtures/asset.json",
+                fitness_evidence_ref="repo://tests/fixtures/asset.json",
+                contamination_check_ref="repo://tests/fixtures/asset.json",
+            )
+        ]
+    )
+
+    report = g0.validate_data_asset_inventory_payload(inventory, data_asset_ports=[])
+
+    assert report.status == "fail"
+    assert "layer3_g0_data_asset_port_asset_mismatch" in _issue_codes(report)
+
+
+def test_g0_bundle_rejects_declared_readiness_from_a_manifest_path() -> None:
+    g0 = _g0()
+    bundle = g0.build_layer3_g0_bundle(REPO_ROOT)
+    payload = bundle.model_dump(mode="json")
+    production_port = next(
+        port for port in payload["data_asset_ports"] if port["path"].startswith("production_data/")
+    )
+    manifest_ref = "repo://production_data/manifest.json"
+    production_port.update(
+        {
+            "owner_ref": manifest_ref,
+            "rights_ref": manifest_ref,
+            "source_contract_ref": "source-contract://fabric/declared-without-artifact",
+            "source_contract_readiness": {
+                "schema_version": "policyos.layer3.g0.source_contract_readiness.v1",
+                "status": "recomputed",
+                "evidence_ref": manifest_ref,
+            },
+        }
+    )
+
+    report = g0.validate_layer3_g0_bundle(REPO_ROOT, payload)
+
+    assert report.status == "fail"
+    assert "layer3_g0_manifest_runtime_drift" in _issue_codes(report)
+    assert "layer3_g0_data_asset_source_contract_readiness_not_established" in _issue_codes(report)
 
 
 def test_engineering_quality_check_blocks_eager_or_unbounded_scans() -> None:

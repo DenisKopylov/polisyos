@@ -61,13 +61,22 @@ def _assert_fixture_fails(name: str) -> Any:
     return report
 
 
-def test_layer3_g1_readiness_passes_with_persisted_runtime_bundle() -> None:
+def test_layer3_g1_readiness_reports_current_g0_source_readiness_blocker() -> None:
     validation = _validator().validate_layer3_g1_readiness(REPO_ROOT)
 
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
+    issue_codes = {issue["code"] for issue in validation["issues"]}
+    assert "layer3_g1_g0_dependency_not_ready" in issue_codes
+    assert "layer3_g1_search_recall_seed_miss_blocks_domain_ceiling" in issue_codes
+    assert "layer3_g1_surface_unsynced" in issue_codes
     assert validation["summary"]["schema_version"].endswith("layer3_g1_substrate_grounding.v1")
-    assert validation["summary"]["g0_v2_dependency_status"] == "pass"
+    assert validation["summary"]["g0_v2_dependency_status"] == "fail"
+    assert validation["summary"]["g0_source_contract_readiness_status"] == "not_established"
+    assert validation["summary"]["g0_source_contract_readiness_required_count"] == 65
+    assert validation["summary"]["g0_source_contract_readiness_verified_count"] == 0
     assert validation["summary"]["g1_substrate_search_ledger_count"] >= 1
+    assert validation["summary"]["g1_search_recall_status"] == "fail"
+    assert validation["summary"]["g1_free_growth_fixture_count"] == 0
     assert (
         validation["summary"]["source_contract_snapshot_count"]
         >= validation["summary"]["grounded_or_uncertain_construct_count"]
@@ -113,7 +122,7 @@ def test_layer3_g1_validator_detects_persisted_manifest_count_drift(
 def test_layer3_g1_surface_registered_for_expert_and_machine() -> None:
     validation = _validator().validate_layer3_g1_readiness(REPO_ROOT)
 
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
     assert validation["summary"]["surface_id"] == "layer3_g1_substrate_grounding_audit_surface"
     assert set(validation["summary"]["surface_audiences"]) == {"EXPERT", "MACHINE"}
     assert set(validation["summary"]["surface_out_of_scope_audiences"]) == {
@@ -206,8 +215,9 @@ def test_layer3_g1_validator_requires_free_growth_and_mechanism_generality() -> 
     free_growth_report = _g1().build_g1_free_growth_report(REPO_ROOT)
 
     assert "layer3_g1_mechanism_generality_single_request" in _issue_codes(single_shape_report)
-    assert _dump(free_growth_report)["status"] == "pass"
+    assert _dump(free_growth_report)["status"] == "fail"
     assert _dump(free_growth_report)["free_growth_fixture_count"] == 0
+    assert "layer3_g1_free_growth_request_missing" in _dump(free_growth_report)["issue_codes"]
 
 
 def test_layer3_g1_validator_requires_l1_l5_l6_index_coverage() -> None:

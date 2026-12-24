@@ -1,20 +1,18 @@
 {
   "causal_forecast_audit_surface": {
     "denied_use_visibility": true,
-    "forecast_support_refs": [
-      "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6"
-    ],
+    "forecast_support_refs": [],
     "forecast_tiers": [],
     "handoff_refs": [
-      "g2-grounded-forecast-handoff:5488820a59a03c358628673a"
+      "g2-grounded-forecast-handoff:548cba86b453657fcc8710ff"
     ],
     "issue_codes": [
       "layer3_g2_forecast_support_missing",
+      "layer3_g2_uncertainty_interval_missing",
+      "layer3_g2_transport_limit_missing",
       "layer3_g2_s10_consumer_bridge_missing"
     ],
-    "limitation_refs": [
-      "limitation://forecast/support-only"
-    ],
+    "limitation_refs": [],
     "may_not_use_for": [
       "claim_authority",
       "causal_effect_authority_without_adapter_validation",
@@ -35,14 +33,14 @@
       "s14_universality"
     ],
     "public_forecast_tier_visibility": false,
-    "public_limitation_visibility": true,
-    "public_uncertainty_visibility": true,
+    "public_limitation_visibility": false,
+    "public_uncertainty_visibility": false,
     "raw_query_ledger_audiences": [
       "EXPERT",
       "MACHINE"
     ],
     "raw_query_ledger_refs": [
-      "g2-skg-search-ledger:93a24f4d5b2389fabb974018"
+      "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
     ],
     "record_id": "layer3-g2-causal-forecast-audit-surface",
     "replay_field_refs": [
@@ -65,9 +63,7 @@
       "MACHINE"
     ],
     "surface_id": "layer3_g2_causal_forecast_audit_surface",
-    "uncertainty_interval_refs": [
-      "interval://ua-msme/credit-survival/95"
-    ]
+    "uncertainty_interval_refs": []
   },
   "rule_version": "policyos.layer3.g2.causal_forecast_search.v1",
   "schema_version": "policyos.policy_design_case.layer3_g2_causal_forecast.v1"

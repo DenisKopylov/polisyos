@@ -14,11 +14,11 @@
         "foundry-slot://effect-estimate"
       ],
       "g1_metric_refs": [
-        "metric://firm-survival",
-        "metric://credit-access"
+        "metric://firm_survival",
+        "metric://policy_credit_access"
       ],
       "g1_target_outcome_refs": [
-        "source-contract://ua-msme/credit-access-firm-survival#firm-survival"
+        "source-contract://ua-msme/credit-access-firm-survival"
       ],
       "issue_codes": [],
       "may_not_use_for": [
@@ -34,9 +34,9 @@
       "proxy_disclosed": false,
       "request_ref": "g2-request:default-causal-forecast-method-search",
       "s10_target_outcome_refs": [
-        "outcome://ua-msme/firm-survival"
+        "outcome://ua-msme-affordable-loans-2022/firm_survival"
       ],
-      "semantic_spine_binding_ref": "g2-semantic-spine-binding:8dd770b92f050f29480c5d1f",
+      "semantic_spine_binding_ref": "g2-semantic-spine-binding:b0adcb6da918d7d08954dfee",
       "skg_cause_variable_ref": "skg-variable://policy.credit_access",
       "skg_effect_variable_ref": "skg-variable://firm.survival",
       "skg_parameter_refs": [],

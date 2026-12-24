@@ -287,7 +287,7 @@
           },
           "candidate_ref": "alias-expansion://credit-access/credit-access",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -323,7 +323,7 @@
           },
           "candidate_ref": "alias-expansion://credit-access/affordable-loans",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -359,7 +359,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/02a97e2f54d48b8fa8ef/ed13d084fb78ebca61e1",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -395,7 +395,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/13c732166d0740011e5b/77a1d47fb0158fd91037",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -431,7 +431,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/26865c1c37205a601731/73e348fefedabee920d8",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -467,7 +467,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/3533f14b1079955e42c3/96ea3ee0b88cf6b21854",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -503,7 +503,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/48b27ecb5bd7cac3eeeb/7313d102c2011fec2d8d",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -539,7 +539,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/4d54f1bb9fce5ffc63fa/343dab677a464f6b45ba",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -575,7 +575,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/5492445a5b95df30a60a/10bba21a19ec643767fc",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -611,7 +611,7 @@
           },
           "candidate_ref": "dcat-metric-binding://credit_access/5afe5879f66d6f728628/10a76819adae405e4e81",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -1259,7 +1259,7 @@
           },
           "candidate_ref": "source-layer-join://duckdb-production-data-datasets-full-phase3full-20260327-183054-dataset-catalog.duckdb-ds-metric-bindings",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -1285,7 +1285,7 @@
       "corpus_kind": "canonical",
       "corpus_path": "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb",
       "corpus_ref": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
-      "corpus_snapshot_hash": "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573",
+      "corpus_snapshot_hash": "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9",
       "cutoff_budget_ref": "budget://layer3-g1/targeted-unit-search",
       "event_type": "selected_candidate",
       "g0_ledger_ref": "repo://architecture/policy_design_case/layer3_discovery_search_discipline.json#grounding_search_ledgers",
@@ -1294,16 +1294,23 @@
         "status": "complete"
       },
       "index_freshness": {
+        "generation_evidence_refs": [
+          "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_index.hnsw",
+          "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_embeddings.npz"
+        ],
         "index_freshness_refs": [
           "g1-index-freshness:l1-dcat"
         ],
+        "source_generation": "sha256:aff7f8fec2a82e6cc38523d5783a9c6fb7202c1ea0bce847c3be79b9c82a5b89",
         "status": "pass"
       },
       "index_freshness_refs": [
-        "g1-index-freshness:l1-dcat"
+        "g1-index-freshness:l1-dcat",
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_index.hnsw",
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_embeddings.npz"
       ],
       "index_version_refs": [
-        "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings?metric_id=credit_access&query_hash=fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3&row_count=56846"
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings?metric_id=credit_access&query_hash=fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3&row_count=56846&search_version=sha256:aff7f8fec2a82e6cc38523d5783a9c6fb7202c1ea0bce847c3be79b9c82a5b89"
       ],
       "indexes_used": [
         "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
@@ -1333,7 +1340,7 @@
       ],
       "query_expansion_traces": [
         {
-          "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+          "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
           "alias_graph_status": "ready",
           "alias_terms": [
             "credit access",
@@ -1355,17 +1362,17 @@
           "query_terms": [
             {
               "match_mode": "exact",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "credit_access"
             },
             {
               "match_mode": "alias",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "credit access"
             },
             {
               "match_mode": "alias",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "affordable loans"
             },
             {
@@ -1375,7 +1382,7 @@
             },
             {
               "match_mode": "relational",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
             }
           ],
@@ -1395,7 +1402,7 @@
       ],
       "query_hash": "fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3",
       "query_plan": {
-        "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+        "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
         "alias_graph_status": "ready",
         "allowed_modes": [
           "exact",
@@ -1413,7 +1420,7 @@
         "query_expansion_trace_refs": [
           "construct:credit_access",
           "query-hash:fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3",
-          "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json"
+          "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json"
         ],
         "query_hash": "fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3",
         "query_text": "credit_access credit access affordable loans",
@@ -1723,7 +1730,7 @@
         }
       ],
       "replay_command": "uv run python tools/quality/validation/check_policy_design_case_layer3_g1_readiness.py --repo-root . --write",
-      "replay_expected_output_hash": "sha256:1b1922955aa8aeba498f415538adf144b3333aa89bf3fb1f81a1866aeaaabc37",
+      "replay_expected_output_hash": "sha256:108795145708c1b6f624013dc08abe6a7a18a96226a0b43498f8cdf7deab4ba2",
       "replay_key": "layer3-g1:construct_to_metric_binding:credit_access:fd85dc37d824",
       "request_ref": "g1-request:construct-to-metric-binding:credit_access",
       "schema_version": "policyos.core.contracts.search.v1",
@@ -1766,7 +1773,7 @@
           },
           "candidate_ref": "alias-expansion://firm-survival/firm-survival",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -1802,7 +1809,7 @@
           },
           "candidate_ref": "alias-expansion://firm-survival/business-continuity",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -1906,7 +1913,7 @@
           },
           "candidate_ref": "source-layer-join://duckdb-production-data-datasets-full-phase3full-20260327-183054-dataset-catalog.duckdb-ds-metric-bindings",
           "evidence_refs": [
-            "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+            "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
             "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
           ],
           "limitation_refs": [
@@ -1932,7 +1939,7 @@
       "corpus_kind": "canonical",
       "corpus_path": "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb",
       "corpus_ref": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
-      "corpus_snapshot_hash": "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573",
+      "corpus_snapshot_hash": "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9",
       "cutoff_budget_ref": "budget://layer3-g1/targeted-unit-search",
       "event_type": "no_hit_frontier",
       "g0_ledger_ref": "repo://architecture/policy_design_case/layer3_discovery_search_discipline.json#grounding_search_ledgers",
@@ -1941,16 +1948,23 @@
         "status": "no_exact_hit"
       },
       "index_freshness": {
+        "generation_evidence_refs": [
+          "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_index.hnsw",
+          "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_embeddings.npz"
+        ],
         "index_freshness_refs": [
           "g1-index-freshness:l1-dcat"
         ],
+        "source_generation": "sha256:aff7f8fec2a82e6cc38523d5783a9c6fb7202c1ea0bce847c3be79b9c82a5b89",
         "status": "pass"
       },
       "index_freshness_refs": [
-        "g1-index-freshness:l1-dcat"
+        "g1-index-freshness:l1-dcat",
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_index.hnsw",
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/ds_dataset_embeddings.npz"
       ],
       "index_version_refs": [
-        "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings?metric_id=firm_survival&query_hash=8e7a49a536a621de93c4f0377b4dd56ecb58fb1b3120db54a589501b726e4d8a&row_count=56846"
+        "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings?metric_id=firm_survival&query_hash=8e7a49a536a621de93c4f0377b4dd56ecb58fb1b3120db54a589501b726e4d8a&row_count=56846&search_version=sha256:aff7f8fec2a82e6cc38523d5783a9c6fb7202c1ea0bce847c3be79b9c82a5b89"
       ],
       "indexes_used": [
         "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
@@ -1984,7 +1998,7 @@
       ],
       "query_expansion_traces": [
         {
-          "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+          "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
           "alias_graph_status": "ready",
           "alias_terms": [
             "firm survival",
@@ -2006,17 +2020,17 @@
           "query_terms": [
             {
               "match_mode": "exact",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "firm_survival"
             },
             {
               "match_mode": "alias",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "firm survival"
             },
             {
               "match_mode": "alias",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "business continuity"
             },
             {
@@ -2026,7 +2040,7 @@
             },
             {
               "match_mode": "relational",
-              "source_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+              "source_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
               "term": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings"
             }
           ],
@@ -2046,7 +2060,7 @@
       ],
       "query_hash": "8e7a49a536a621de93c4f0377b4dd56ecb58fb1b3120db54a589501b726e4d8a",
       "query_plan": {
-        "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json",
+        "alias_graph_ref": "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json",
         "alias_graph_status": "ready",
         "allowed_modes": [
           "exact",
@@ -2064,7 +2078,7 @@
         "query_expansion_trace_refs": [
           "construct:firm_survival",
           "query-hash:8e7a49a536a621de93c4f0377b4dd56ecb58fb1b3120db54a589501b726e4d8a",
-          "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json"
+          "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json"
         ],
         "query_hash": "8e7a49a536a621de93c4f0377b4dd56ecb58fb1b3120db54a589501b726e4d8a",
         "query_text": "firm_survival firm survival business continuity",
@@ -2121,7 +2135,7 @@
         }
       ],
       "replay_command": "uv run python tools/quality/validation/check_policy_design_case_layer3_g1_readiness.py --repo-root . --write",
-      "replay_expected_output_hash": "sha256:de0c31336ef96a795808ddeb2d34799a1fd7e87ffd000dc9134840e7e014149e",
+      "replay_expected_output_hash": "sha256:29c9af43912f8c08f87cd473d47a89bae87be52f505f5b0101560572e7ab592f",
       "replay_key": "layer3-g1:scenario_family_to_source_contract:firm_survival:8e7a49a536a6",
       "request_ref": "g1-request:scenario-family-to-source-contract:firm_survival",
       "schema_version": "policyos.core.contracts.search.v1",

@@ -5,7 +5,7 @@
       "binding_id": "g3-s11-prerequisite-binding:6e7d768fd3991b751f19f003",
       "case_id": "ua-msme-affordable-loans-2022",
       "claim_id": "claim_e4838289c699c353",
-      "g2_forecast_support_binding_ref": "g2-forecast-support-binding:eee7b28ed5e3ea5bd8cfabf6",
+      "g2_forecast_support_binding_ref": "g2-forecast-support-binding:92d0fa80fdf8def728e060d9",
       "issue_codes": [
         "layer3_g3_s11_prerequisite_missing"
       ],
@@ -22,7 +22,6 @@
       ],
       "method_validity_refs": [
         "method-validity://layer3/g3/default",
-        "method-validity://foundry/causal/local",
         "method-requirement://layer3/g3/default"
       ],
       "post_intervention_dgp_update_ref": "pdc://layer3/g3/ua-msme-affordable-loans-2022/post-intervention-dgp",

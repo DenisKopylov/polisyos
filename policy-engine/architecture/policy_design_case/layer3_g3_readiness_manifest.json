@@ -1,12 +1,12 @@
 {
-  "g0_dependency_status": "pass",
-  "g1_dependency_status": "pass",
-  "g2_dependency_status": "pass",
+  "g0_dependency_status": "fail",
+  "g1_dependency_status": "fail",
+  "g2_dependency_status": "fail",
   "g3_adapter_contract_path_count": 6,
   "g3_adapter_contract_registry_status": "pass",
   "g3_baseline_comparison_consumer_gate_status": "pass",
   "g3_certificate_resolution_status": "pass",
-  "g3_claim_registry_consumer_gate_status": "pass",
+  "g3_claim_registry_consumer_gate_status": "fail",
   "g3_conformance_status": "fail",
   "g3_health_metric_ids": [
     "envelope-expansion-rate",

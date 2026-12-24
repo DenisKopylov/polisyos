@@ -1,13 +1,17 @@
 {
   "free_growth_report": {
+    "authority_status": "candidate_only",
     "code_change_required": false,
     "discovered_metric_ids": [
       "credit_access"
     ],
     "free_growth_fixture_count": 0,
+    "issue_codes": [
+      "layer3_g1_free_growth_request_missing"
+    ],
     "report_id": "layer3-g1-free-growth-report",
     "search_route": "l1_dcat_ds_metric_bindings",
-    "status": "pass"
+    "status": "fail"
   },
   "rule_version": "policyos.layer3.g1.substrate_grounding_search.v1",
   "schema_version": "policyos.policy_design_case.layer3_g1_substrate_grounding.v1"

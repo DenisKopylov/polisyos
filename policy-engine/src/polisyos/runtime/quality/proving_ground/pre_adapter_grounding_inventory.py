@@ -14,16 +14,28 @@ import json
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import AliasChoices, Field, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 
 from polisyos.core.contracts import DiscoveryPosture  # noqa: TC001
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
+from polisyos.runtime.quality.production_data_paths import (
+    contained_path,
+    hash_regular_file,
+    normalized_sha256,
+    relative_input_path,
+)
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     read_layer3_gx_construct_bundle_id,
     read_layer3_gx_pinned_case_id,
 )
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.production_data_contract_index import (
+        ProductionDataContractCandidate,
+        ProductionDataContractIndex,
+    )
 
 LAYER3_G0_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g0_discovery_search.v2"
 LAYER3_G0_RULE_VERSION = "policyos.layer3.g0.discovery_search_free_growth.v2"
@@ -58,6 +70,14 @@ AdapterMaturity = Literal["fail_closed", "predictive", "calibrated"]
 PromotionState = Literal["shadow", "governed_promoted", "promotion_blocked"]
 AdapterAdmissionState = Literal["candidate_shadow_only", "blocked", "admitted"]
 ConformanceStatus = Literal["not_run_pre_adapter", "pass", "blocked"]
+SourceContractReadinessStatus = Literal[
+    "recomputed",
+    "independently_reconciled",
+    "consumer_asserted",
+    "institutionally_supplied",
+    "not_established",
+    "not_required",
+]
 GroundingDisposition = Literal[
     "grounded_binding",
     "grounded_limited",
@@ -213,9 +233,9 @@ class DataAssetInventoryEntry(Layer2ReadinessModel):
     path: str = Field(..., min_length=1, max_length=700)
     owning_root: str = Field(..., min_length=1, max_length=500)
     size_bytes: int | None = Field(default=None, ge=0)
-    owner_evidence_ref: str = Field(..., min_length=1, max_length=700)
+    owner_evidence_ref: str | None = Field(default=None, max_length=700)
     lineage_evidence_ref: str = Field(..., min_length=1, max_length=700)
-    rights_evidence_ref: str = Field(..., min_length=1, max_length=700)
+    rights_evidence_ref: str | None = Field(default=None, max_length=700)
     freshness_evidence_ref: str = Field(..., min_length=1, max_length=700)
     fitness_evidence_ref: str = Field(..., min_length=1, max_length=700)
     contamination_check_ref: str = Field(..., min_length=1, max_length=700)
@@ -465,21 +485,85 @@ class AdapterAdmissionRecord(Layer2ReadinessModel):
     source_touchpoint_refs: list[str] = Field(default_factory=list, max_length=200)
 
 
+class SourceContractReadinessRecord(Layer2ReadinessModel):
+    """Versioned source readiness value; legacy refs remain unverified."""
+
+    schema_version: Literal["policyos.layer3.g0.source_contract_readiness.v2"] = (
+        "policyos.layer3.g0.source_contract_readiness.v2"
+    )
+    status: SourceContractReadinessStatus = "not_established"
+    evidence_ref: str | None = Field(default=None, max_length=700)
+    source_contract_binding_ref: str | None = Field(default=None, max_length=700)
+    asset_path_ref: str | None = Field(default=None, max_length=700)
+    asset_physical_path_ref: str | None = Field(default=None, max_length=700)
+    asset_content_hash: str | None = Field(default=None, max_length=80)
+    asset_size_bytes: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _positive_readiness_requires_evidence(self) -> SourceContractReadinessRecord:
+        if self.status in {"recomputed", "independently_reconciled"} and not (
+            self.evidence_ref
+            and self.source_contract_binding_ref
+            and self.asset_path_ref
+            and self.asset_physical_path_ref
+            and self.asset_content_hash
+            and self.asset_size_bytes is not None
+            and normalized_sha256(self.asset_content_hash) == self.asset_content_hash
+        ):
+            raise ValueError(
+                "positive source readiness requires a content-bound physical asset receipt"
+            )
+        if self.status == "not_required" and any(
+            (
+                self.evidence_ref,
+                self.source_contract_binding_ref,
+                self.asset_path_ref,
+                self.asset_physical_path_ref,
+                self.asset_content_hash,
+                self.asset_size_bytes is not None,
+            )
+        ):
+            raise ValueError("not-required source readiness cannot carry evidence")
+        return self
+
+
 class DataAssetPort(Layer2ReadinessModel):
     """Data asset binding to one or more G0 ports with evidence refs."""
 
     asset_id: str = Field(..., min_length=1, max_length=240)
     data_kind: DataKind
     path: str = Field(..., min_length=1, max_length=700)
+    source_contract_required: bool = False
+    owner_ref: str | None = Field(default=None, max_length=700)
     lineage_ref: str = Field(..., min_length=1, max_length=700)
-    rights_ref: str = Field(..., min_length=1, max_length=700)
+    rights_ref: str | None = Field(default=None, max_length=700)
     freshness_ref: str = Field(..., min_length=1, max_length=700)
     fitness_ref: str = Field(..., min_length=1, max_length=700)
     contamination_check_ref: str = Field(..., min_length=1, max_length=700)
     source_contract_ref: str | None = Field(default=None, max_length=700)
-    source_contract_readiness: str = Field(..., min_length=1, max_length=700)
+    source_contract_readiness: SourceContractReadinessRecord = Field(
+        default_factory=SourceContractReadinessRecord
+    )
     index_refs: list[str] = Field(default_factory=list, max_length=80)
     port_ids: list[str] = Field(..., min_length=1, max_length=40)
+
+    @field_validator("source_contract_readiness", mode="before")
+    @classmethod
+    def _parse_legacy_readiness_ref(cls, value: object) -> object:
+        if isinstance(value, str):
+            return {
+                "status": "not_established",
+                "evidence_ref": value,
+            }
+        if isinstance(value, Mapping) and value.get("schema_version") == (
+            "policyos.layer3.g0.source_contract_readiness.v1"
+        ):
+            return {
+                "status": (
+                    "not_required" if value.get("status") == "not_required" else "not_established"
+                )
+            }
+        return value
 
 
 class ConformanceHarnessRecord(Layer2ReadinessModel):
@@ -1363,9 +1447,14 @@ def build_engineering_quality_check(repo_root: Path) -> EngineeringQualityCheck:
     )
 
 
-def build_port_map_from_cluster_map(cluster_map_path: Path) -> PortMap:
+def build_port_map_from_cluster_map(
+    cluster_map_path: Path,
+    *,
+    repo_root: Path | None = None,
+) -> PortMap:
     """Derive G0 ports and publishes/consumes edges from the cluster map."""
 
+    selected_repo_root = repo_root or _repo_root_from_artifact(cluster_map_path)
     payload = _load_toml(cluster_map_path)
     graph = _mapping(payload.get("handshake_graph"))
     port_ids = [str(port_id) for port_id in _sequence(graph.get("ports"))]
@@ -1396,7 +1485,11 @@ def build_port_map_from_cluster_map(cluster_map_path: Path) -> PortMap:
                 facet=facet,
                 publishes=sorted(publish_index[port_id]),
                 consumes=sorted(consume_index[port_id]),
-                source_line_ref=_line_ref(cluster_map_path, f'"{port_id}"'),
+                source_line_ref=_line_ref(
+                    cluster_map_path,
+                    f'"{port_id}"',
+                    selected_repo_root,
+                ),
             )
         )
 
@@ -1620,11 +1713,21 @@ def build_layer3_g0_bundle(repo_root: Path) -> Layer3G0Bundle:
 
     capability_inventory = build_capability_inventory(repo_root)
     data_asset_inventory = build_data_asset_inventory(repo_root)
+    from polisyos.runtime.quality.production_data_contract_index import (
+        ProductionDataContractIndex,
+    )
+
+    source_contract_index = ProductionDataContractIndex.load(repo_root / "production_data")
+    data_ports = _data_asset_ports(data_asset_inventory, source_contract_index, repo_root)
+    data_asset_inventory = _bind_source_contract_evidence_to_inventory(
+        data_asset_inventory,
+        data_ports,
+    )
     discovery_index_inventory = build_discovery_index_inventory(repo_root)
     resource_discovery_inventory = build_resource_discovery_records(repo_root)
     grounding_search_discipline = build_grounding_search_contracts(repo_root)
     cluster_map_path = repo_root / "architecture/policy_design_case/cluster_ownership_map.toml"
-    port_map = build_port_map_from_cluster_map(cluster_map_path)
+    port_map = build_port_map_from_cluster_map(cluster_map_path, repo_root=repo_root)
     touchpoints = build_runtime_quality_touchpoint_inventory(repo_root)
     adapter_paths = load_source_truth_adapter_paths(
         repo_root / "architecture/production_quality/source_truth_lattice.toml"
@@ -1632,7 +1735,6 @@ def build_layer3_g0_bundle(repo_root: Path) -> Layer3G0Bundle:
     triage = _complete_triage_records(capability_inventory, data_asset_inventory)
     quarantine = [_scenario_family_quarantine(), _lex_binary_status_quarantine()]
     adapter_registry = _adapter_admission_records(touchpoints.registrations)
-    data_ports = _data_asset_ports(data_asset_inventory)
     conformance = ConformanceHarnessRecord(
         harness_id="layer3-g0-pre-adapter-conformance",
         existing_source_truth_adapter_path_refs=list(adapter_paths),
@@ -1760,7 +1862,12 @@ def validate_layer3_g0_bundle(
             quarantine_registry=bundle.quarantine_registry,
         ).issues
     )
-    issues.extend(validate_data_asset_inventory_payload(bundle.data_asset_inventory).issues)
+    issues.extend(
+        validate_data_asset_inventory_payload(
+            bundle.data_asset_inventory,
+            data_asset_ports=bundle.data_asset_ports,
+        ).issues
+    )
     issues.extend(
         validate_runtime_quality_touchpoint_inventory(bundle.runtime_quality_touchpoints).issues
     )
@@ -1768,6 +1875,7 @@ def validate_layer3_g0_bundle(
         validate_port_map(
             bundle.port_map,
             repo_root / "architecture/policy_design_case/cluster_ownership_map.toml",
+            repo_root=repo_root,
         ).issues
     )
     if len(bundle.health_metric_ledgers) != 5:
@@ -2176,12 +2284,15 @@ def validate_adapter_admission_registry(
 
 
 def validate_port_map(
-    persisted: PortMap | Mapping[str, Any], cluster_map_path: Path
+    persisted: PortMap | Mapping[str, Any],
+    cluster_map_path: Path,
+    *,
+    repo_root: Path | None = None,
 ) -> ValidationReport:
     """Validate that a port map is derived from the current cluster map."""
 
     port_map = PortMap.model_validate(persisted)
-    expected = build_port_map_from_cluster_map(cluster_map_path)
+    expected = build_port_map_from_cluster_map(cluster_map_path, repo_root=repo_root)
     persisted_ids = [port.port_id for port in port_map.ports]
     expected_ids = [port.port_id for port in expected.ports]
     issues: list[ValidationIssue] = []
@@ -2236,8 +2347,10 @@ def validate_capability_inventory_payload(payload: Mapping[str, Any]) -> Validat
 
 def validate_data_asset_inventory_payload(
     payload: DataAssetInventory | Mapping[str, Any],
+    *,
+    data_asset_ports: Sequence[DataAssetPort | Mapping[str, Any]] | None = None,
 ) -> ValidationReport:
-    """Validate asset-level evidence refs and transform classification."""
+    """Validate asset evidence and source-contract readiness classifications."""
 
     raw = (
         payload.model_dump(mode="json")
@@ -2245,7 +2358,11 @@ def validate_data_asset_inventory_payload(
         else dict(payload)
     )
     inventory = _mapping(raw.get("data_asset_inventory", raw))
-    data_asset_ports = _sequence(raw.get("data_asset_ports"))
+    ports = (
+        list(data_asset_ports)
+        if data_asset_ports is not None
+        else _sequence(raw.get("data_asset_ports"))
+    )
     issues: list[ValidationIssue] = []
 
     if inventory.get("scan_mode", "manifest_backed_lightweight") != "manifest_backed_lightweight":
@@ -2257,17 +2374,20 @@ def validate_data_asset_inventory_payload(
             )
         )
     assets = [_mapping(asset) for asset in _sequence(inventory.get("data_assets"))]
+    assets_by_id = {str(asset.get("asset_id", "")): asset for asset in assets}
     transforms = [
         _mapping(transform) for transform in _sequence(inventory.get("processing_transforms"))
     ]
     for index, asset in enumerate(assets):
-        for field in (
+        required_asset_evidence_fields = [
             "lineage_evidence_ref",
-            "rights_evidence_ref",
             "freshness_evidence_ref",
             "fitness_evidence_ref",
             "contamination_check_ref",
-        ):
+        ]
+        if asset.get("owning_root") == "production_data":
+            required_asset_evidence_fields.extend(["owner_evidence_ref", "rights_evidence_ref"])
+        for field in required_asset_evidence_fields:
             if not asset.get(field):
                 issues.append(
                     _issue(
@@ -2287,15 +2407,22 @@ def validate_data_asset_inventory_payload(
                     "corpus fixtures are semantic expectations, not runtime authority evidence",
                 )
             )
-    for index, port in enumerate(data_asset_ports):
-        for field in (
+    for index, port_value in enumerate(ports):
+        port = (
+            port_value.model_dump(mode="json")
+            if isinstance(port_value, DataAssetPort)
+            else _mapping(port_value)
+        )
+        required_port_evidence_fields = [
             "lineage_ref",
-            "rights_ref",
             "freshness_ref",
             "fitness_ref",
             "contamination_check_ref",
-        ):
-            if not _mapping(port).get(field):
+        ]
+        if port.get("source_contract_required") is True:
+            required_port_evidence_fields.extend(["owner_ref", "rights_ref"])
+        for field in required_port_evidence_fields:
+            if not port.get(field):
                 issues.append(
                     _issue(
                         "layer3_g0_data_asset_evidence_missing",
@@ -2303,12 +2430,175 @@ def validate_data_asset_inventory_payload(
                         "data asset ports require all evidence refs",
                     )
                 )
-        if not _mapping(port).get("source_contract_readiness"):
+
+        asset_id = str(port.get("asset_id", ""))
+        asset = assets_by_id.get(asset_id)
+        if asset is None:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_port_asset_mismatch",
+                    f"$.data_asset_ports[{index}].asset_id",
+                    "each data asset port must bind to a discovered inventory asset",
+                )
+            )
+        else:
+            if port.get("source_contract_required") is not (
+                asset.get("owning_root") == "production_data"
+            ):
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_source_contract_readiness_scope_mismatch",
+                        f"$.data_asset_ports[{index}].source_contract_required",
+                        "source-contract requirement must match the discovered asset root",
+                    )
+                )
+            if port.get("path") != asset.get("path"):
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_port_asset_mismatch",
+                        f"$.data_asset_ports[{index}].path",
+                        "data asset port must retain the discovered canonical asset path",
+                    )
+                )
+            if port.get("lineage_ref") != asset.get("lineage_evidence_ref"):
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_port_asset_mismatch",
+                        f"$.data_asset_ports[{index}].lineage_ref",
+                        "data asset port lineage must match the discovered inventory record",
+                    )
+                )
+
+        readiness_value = port.get("source_contract_readiness")
+        if readiness_value is None:
             issues.append(
                 _issue(
                     "layer3_g0_data_asset_source_contract_readiness_missing",
                     f"$.data_asset_ports[{index}].source_contract_readiness",
-                    ("data asset ports require explicit SourceContract/readiness classification"),
+                    "data asset ports require an explicit SourceContract readiness classification",
+                )
+            )
+            readiness = None
+            readiness_evidence_ref = None
+            readiness_binding_ref = None
+            readiness_asset_path_ref = None
+            readiness_asset_physical_path_ref = None
+            readiness_asset_content_hash = None
+            readiness_asset_size_bytes = None
+        elif isinstance(readiness_value, str):
+            # Legacy address strings survive a read for compatibility, never as proof.
+            readiness = "not_established"
+            readiness_evidence_ref = None
+            readiness_binding_ref = None
+            readiness_asset_path_ref = None
+            readiness_asset_physical_path_ref = None
+            readiness_asset_content_hash = None
+            readiness_asset_size_bytes = None
+        elif isinstance(readiness_value, Mapping):
+            readiness = readiness_value.get("status")
+            readiness_evidence_ref = readiness_value.get("evidence_ref")
+            readiness_binding_ref = readiness_value.get("source_contract_binding_ref")
+            readiness_asset_path_ref = readiness_value.get("asset_path_ref")
+            readiness_asset_physical_path_ref = readiness_value.get("asset_physical_path_ref")
+            readiness_asset_content_hash = readiness_value.get("asset_content_hash")
+            readiness_asset_size_bytes = readiness_value.get("asset_size_bytes")
+            readiness_schema_version = readiness_value.get("schema_version")
+            if readiness_schema_version == "policyos.layer3.g0.source_contract_readiness.v1":
+                # Legacy positive records lack physical source receipts and stay unverified.
+                readiness = "not_required" if readiness == "not_required" else "not_established"
+                readiness_evidence_ref = None
+                readiness_binding_ref = None
+                readiness_asset_path_ref = None
+                readiness_asset_physical_path_ref = None
+                readiness_asset_content_hash = None
+                readiness_asset_size_bytes = None
+            elif readiness_schema_version != "policyos.layer3.g0.source_contract_readiness.v2":
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_source_contract_readiness_invalid",
+                        f"$.data_asset_ports[{index}].source_contract_readiness.schema_version",
+                        "source readiness must use the registered versioned record",
+                    )
+                )
+                readiness = "not_established"
+        else:
+            readiness = None
+            readiness_evidence_ref = None
+            readiness_binding_ref = None
+            readiness_asset_path_ref = None
+            readiness_asset_physical_path_ref = None
+            readiness_asset_content_hash = None
+            readiness_asset_size_bytes = None
+        if readiness is not None and readiness not in {
+            "recomputed",
+            "independently_reconciled",
+            "consumer_asserted",
+            "institutionally_supplied",
+            "not_established",
+            "not_required",
+        }:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_source_contract_readiness_invalid",
+                    f"$.data_asset_ports[{index}].source_contract_readiness",
+                    "SourceContract readiness must use a registered provenance classification",
+                )
+            )
+        elif readiness is None and readiness_value is not None:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_source_contract_readiness_invalid",
+                    f"$.data_asset_ports[{index}].source_contract_readiness.status",
+                    "source readiness record requires a registered status",
+                )
+            )
+        elif (
+            readiness is not None
+            and asset is not None
+            and asset.get("owning_root") == "production_data"
+        ):
+            if (
+                readiness not in {"recomputed", "independently_reconciled"}
+                or not port.get("source_contract_ref")
+                or not port.get("owner_ref")
+                or not port.get("rights_ref")
+                or not readiness_evidence_ref
+                or not readiness_binding_ref
+                or readiness_asset_path_ref != f"repo://{asset.get('path')}"
+                or not readiness_asset_physical_path_ref
+                or normalized_sha256(readiness_asset_content_hash) != readiness_asset_content_hash
+                or type(readiness_asset_size_bytes) is not int
+                or readiness_asset_size_bytes < 0
+            ):
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_source_contract_readiness_not_established",
+                        f"$.data_asset_ports[{index}].source_contract_readiness",
+                        (
+                            "production readiness needs a resolved SourceContract and owner/rights "
+                            "evidence, plus a recomputed or independently reconciled status"
+                        ),
+                    )
+                )
+        elif (
+            readiness is not None
+            and asset is not None
+            and (
+                readiness != "not_required"
+                or port.get("source_contract_ref")
+                or readiness_evidence_ref
+                or readiness_binding_ref
+                or readiness_asset_path_ref
+                or readiness_asset_physical_path_ref
+                or readiness_asset_content_hash
+                or readiness_asset_size_bytes is not None
+            )
+        ):
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_source_contract_readiness_scope_mismatch",
+                    f"$.data_asset_ports[{index}].source_contract_readiness",
+                    "non-production fixtures and documentation do not claim source readiness",
                 )
             )
         if not _sequence(_mapping(port).get("index_refs")):
@@ -2317,6 +2607,31 @@ def validate_data_asset_inventory_payload(
                     "layer3_g0_data_asset_source_contract_readiness_missing",
                     f"$.data_asset_ports[{index}].index_refs",
                     "data asset ports require discovery index participation refs",
+                )
+            )
+
+    port_asset_ids = [
+        port.asset_id
+        if isinstance(port, DataAssetPort)
+        else str(_mapping(port).get("asset_id", ""))
+        for port in ports
+    ]
+    for asset_id in sorted(set(port_asset_ids)):
+        if port_asset_ids.count(asset_id) > 1:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_port_asset_mismatch",
+                    "$.data_asset_ports",
+                    f"data asset {asset_id!r} must have exactly one port",
+                )
+            )
+    for index, asset in enumerate(assets):
+        if str(asset.get("asset_id", "")) not in port_asset_ids:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_port_asset_mismatch",
+                    f"$.data_asset_inventory.data_assets[{index}].asset_id",
+                    "each discovered data asset must have exactly one data asset port",
                 )
             )
 
@@ -2682,8 +2997,18 @@ def _complete_triage_records(
                     "Data asset is inventoried for lineage/rights/freshness but is "
                     "not a capability until a source-contract adapter consumes it."
                 ),
-                evidence_refs=[asset.owner_evidence_ref],
-                missing_capability_labels=["implemented_but_not_orchestrated"],
+                evidence_refs=list(
+                    dict.fromkeys(
+                        ref
+                        for ref in (
+                            asset.owner_evidence_ref,
+                            asset.lineage_evidence_ref,
+                            asset.rights_evidence_ref,
+                        )
+                        if ref
+                    )
+                ),
+                missing_capability_labels=["verification_missing"],
                 quarantine_ref=None,
                 adapter_admissibility="data_asset_port_required",
                 authority_boundary=authority,
@@ -2775,32 +3100,67 @@ def _adapter_admission_records(
     return records
 
 
-def _data_asset_ports(inventory: DataAssetInventory) -> list[DataAssetPort]:
-    ports: list[DataAssetPort] = []
-    for root in inventory.required_roots:
-        matching = next(
-            (asset for asset in inventory.data_assets if asset.owning_root == root.path),
-            None,
-        )
-        if matching is None:
-            continue
-        ports.append(
-            DataAssetPort(
-                asset_id=matching.asset_id,
-                data_kind=matching.data_kind,
-                path=matching.path,
-                lineage_ref=matching.lineage_evidence_ref,
-                rights_ref=matching.rights_evidence_ref,
-                freshness_ref=matching.freshness_evidence_ref,
-                fitness_ref=matching.fitness_evidence_ref,
-                contamination_check_ref=matching.contamination_check_ref,
-                source_contract_ref=_source_contract_ref_for_asset(matching),
-                source_contract_readiness=_source_contract_readiness_for_asset(matching),
-                index_refs=[_index_ref_for_asset(matching)],
-                port_ids=["DESIGNER_ITSELF.cluster_evidence"],
-            )
-        )
-    return ports
+def _data_asset_ports(
+    inventory: DataAssetInventory,
+    source_contract_index: ProductionDataContractIndex,
+    repo_root: Path,
+) -> list[DataAssetPort]:
+    return [
+        build_data_asset_port(asset, source_contract_index, repo_root)
+        for asset in inventory.data_assets
+    ]
+
+
+def build_data_asset_port(
+    asset: DataAssetInventoryEntry,
+    source_contract_index: ProductionDataContractIndex,
+    repo_root: Path,
+) -> DataAssetPort:
+    """Resolve one discovered asset through the canonical source-contract index."""
+
+    source_contract_ref, readiness, owner_ref, rights_ref = _source_contract_readiness_for_asset(
+        asset,
+        source_contract_index,
+        repo_root,
+    )
+    return DataAssetPort(
+        asset_id=asset.asset_id,
+        data_kind=asset.data_kind,
+        path=asset.path,
+        source_contract_required=asset.owning_root == "production_data",
+        owner_ref=owner_ref,
+        lineage_ref=asset.lineage_evidence_ref,
+        rights_ref=rights_ref,
+        freshness_ref=asset.freshness_evidence_ref,
+        fitness_ref=asset.fitness_evidence_ref,
+        contamination_check_ref=asset.contamination_check_ref,
+        source_contract_ref=source_contract_ref,
+        source_contract_readiness=readiness,
+        index_refs=[_index_ref_for_asset(asset)],
+        port_ids=["DESIGNER_ITSELF.cluster_evidence"],
+    )
+
+
+def _bind_source_contract_evidence_to_inventory(
+    inventory: DataAssetInventory,
+    data_ports: Sequence[DataAssetPort],
+) -> DataAssetInventory:
+    """Carry resolved owner and rights refs back to their inventory assets."""
+
+    ports_by_id = {port.asset_id: port for port in data_ports}
+    return inventory.model_copy(
+        update={
+            "data_assets": [
+                asset.model_copy(
+                    update={
+                        "owner_evidence_ref": ports_by_id[asset.asset_id].owner_ref,
+                        "rights_evidence_ref": ports_by_id[asset.asset_id].rights_ref,
+                    }
+                )
+                for asset in inventory.data_assets
+            ]
+        }
+    )
 
 
 def _health_metric_ledgers() -> list[HealthMetricLedger]:
@@ -2876,6 +3236,24 @@ def _bundle_counts(
     engineering_quality: EngineeringQualityCheck,
     status_matrix: StatusCompositionMatrix,
 ) -> dict[str, Any]:
+    required_source_contract_asset_ids = {
+        asset.asset_id
+        for asset in data_asset_inventory.data_assets
+        if asset.owning_root == "production_data"
+    }
+    source_contract_readiness_coverage = _data_asset_readiness_coverage(
+        data_ports,
+        required_source_contract_asset_ids,
+    )
+    source_contract_readiness_status = (
+        "not_applicable"
+        if not required_source_contract_asset_ids
+        else "pass"
+        if source_contract_readiness_coverage == 1.0
+        else "partial"
+        if source_contract_readiness_coverage > 0.0
+        else "not_established"
+    )
     counts = {
         **capability_inventory.summary,
         **data_asset_inventory.summary,
@@ -2886,10 +3264,14 @@ def _bundle_counts(
         **touchpoints.summary,
         **hardcode_backlog.summary,
         "data_asset_port_count": len(data_ports),
-        "data_asset_source_contract_readiness_coverage": _data_asset_readiness_coverage(data_ports),
-        "data_asset_source_contract_readiness_status": "pass"
-        if _data_asset_readiness_coverage(data_ports) == 1.0
-        else "fail",
+        "data_asset_source_contract_readiness_required_count": len(
+            required_source_contract_asset_ids
+        ),
+        "data_asset_source_contract_readiness_verified_count": round(
+            source_contract_readiness_coverage * len(required_source_contract_asset_ids)
+        ),
+        "data_asset_source_contract_readiness_coverage": source_contract_readiness_coverage,
+        "data_asset_source_contract_readiness_status": source_contract_readiness_status,
         "source_truth_adapter_path_count": len(adapter_paths),
         "source_truth_lattice_new_adapter_path_count": 0,
         "admitted_adapter_count": sum(1 for record in adapter_registry if record.admitted),
@@ -2960,25 +3342,172 @@ def _data_asset_entry(
         path=path,
         owning_root=owning_root,
         size_bytes=size_bytes,
-        owner_evidence_ref=evidence_ref,
+        owner_evidence_ref=None,
         lineage_evidence_ref=evidence_ref,
-        rights_evidence_ref=evidence_ref,
+        rights_evidence_ref=None,
         freshness_evidence_ref=evidence_ref,
         fitness_evidence_ref=evidence_ref,
         contamination_check_ref=evidence_ref,
     )
 
 
-def _source_contract_ref_for_asset(asset: DataAssetInventoryEntry) -> str | None:
+def _source_contract_readiness_for_asset(
+    asset: DataAssetInventoryEntry,
+    source_contract_index: ProductionDataContractIndex,
+    repo_root: Path,
+) -> tuple[str | None, SourceContractReadinessRecord, str | None, str | None]:
     if asset.owning_root == "production_data":
-        return f"source-contract://fabric/{asset.asset_id}"
-    return None
+        candidates = [
+            candidate
+            for candidate in source_contract_index.candidates
+            if candidate.raw_source_binding.get("dataset_id") == asset.asset_id
+        ]
+        if len(candidates) == 1:
+            candidate = candidates[0]
+            validation = candidate.source_contract_validation
+            contract_ref = candidate.source_contract_ref
+            evidence_ref = validation.get("content_hash")
+            computed_hash = validation.get("computed_content_hash")
+            evidence_rows = _sequence(validation.get("source_contract_evidence"))
+            evidence_terms = (
+                _mapping(_mapping(evidence_rows[0]).get("terms")) if evidence_rows else {}
+            )
+            if (
+                contract_ref
+                and candidate.source_binding_id
+                and candidate.source_contract_validation.get("status") == "pass"
+                and validation.get("content_hash_status") == "verified"
+                and evidence_ref
+                and evidence_ref == computed_hash
+                and evidence_terms.get("allowed_uses")
+            ):
+                field_refs = _source_contract_field_refs(
+                    source_contract_index,
+                    contract_ref,
+                    repo_root,
+                    str(evidence_ref),
+                )
+                if field_refs is not None:
+                    asset_receipt = _source_asset_content_receipt(asset, candidate, repo_root)
+                    if asset_receipt is not None:
+                        asset_path_ref, physical_path_ref, asset_content_hash, asset_size_bytes = (
+                            asset_receipt
+                        )
+                        return (
+                            contract_ref,
+                            SourceContractReadinessRecord(
+                                status="recomputed",
+                                evidence_ref=str(evidence_ref),
+                                source_contract_binding_ref=candidate.candidate_ref,
+                                asset_path_ref=asset_path_ref,
+                                asset_physical_path_ref=physical_path_ref,
+                                asset_content_hash=asset_content_hash,
+                                asset_size_bytes=asset_size_bytes,
+                            ),
+                            field_refs[0],
+                            field_refs[1],
+                        )
+        return (
+            None,
+            SourceContractReadinessRecord(status="not_established"),
+            None,
+            None,
+        )
+    return None, SourceContractReadinessRecord(status="not_required"), None, None
 
 
-def _source_contract_readiness_for_asset(asset: DataAssetInventoryEntry) -> str:
-    if asset.owning_root == "production_data":
-        return f"source-contract-readiness://fabric/{asset.asset_id}"
-    return f"fixture-or-docs-readiness://layer3-g0/{asset.asset_id}"
+def _source_asset_content_receipt(
+    asset: DataAssetInventoryEntry,
+    candidate: ProductionDataContractCandidate,
+    repo_root: Path,
+) -> tuple[str, str, str, int] | None:
+    """Verify the exact bounded source file declared for one inventory asset."""
+
+    asset_path = relative_input_path(asset.path)
+    declared_path = relative_input_path(candidate.raw_source_binding.get("asset_path"))
+    expected_digest = normalized_sha256(candidate.raw_source_binding.get("asset_content_hash"))
+    expected_size = candidate.raw_source_binding.get("asset_size_bytes")
+    if (
+        asset_path is None
+        or declared_path != asset_path
+        or asset_path.parts[0] != "production_data"
+        or type(expected_size) is not int
+        or expected_size < 0
+        or expected_digest is None
+    ):
+        return None
+
+    root = Path(repo_root)
+    production_root = root / "production_data"
+    lexical_path = root / asset_path
+    selected_path = contained_path(production_root, lexical_path)
+    if selected_path is None:
+        return None
+    try:
+        physical_root = production_root.resolve(strict=True)
+        physical_path = selected_path.resolve(strict=True)
+        if not physical_path.is_relative_to(physical_root) or not physical_path.is_file():
+            return None
+        if physical_path.stat().st_size != expected_size:
+            return None
+        observed_size, observed_digest = hash_regular_file(physical_path)
+        if selected_path.resolve(strict=True) != physical_path:
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if observed_size != expected_size or observed_digest != expected_digest:
+        return None
+
+    return (
+        f"repo://{asset_path.as_posix()}",
+        _repo_ref(physical_path, root),
+        observed_digest,
+        observed_size,
+    )
+
+
+def _source_contract_field_refs(
+    source_contract_index: ProductionDataContractIndex,
+    source_contract_ref: str | None,
+    repo_root: Path,
+    expected_content_hash: str | None,
+) -> tuple[str, str] | None:
+    source_contracts_path = source_contract_index.source_contracts_path
+    if (
+        source_contracts_path is None
+        or source_contract_ref is None
+        or expected_content_hash is None
+    ):
+        return None
+    payload = _load_json(source_contracts_path)
+    contracts = payload.get("contracts")
+    if not isinstance(contracts, Mapping):
+        return None
+    record = contracts.get(source_contract_ref)
+    if not isinstance(record, Mapping):
+        return None
+    contract_key = "contract" if isinstance(record.get("contract"), Mapping) else ""
+    contract = _mapping(record.get(contract_key)) if contract_key else record
+    if not contract.get("owner") or not isinstance(contract.get("terms"), Mapping):
+        return None
+    from polisyos.fabric import SourceContract
+
+    try:
+        verified_contract = SourceContract.model_validate(contract)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if (
+        verified_contract.id != source_contract_ref
+        or verified_contract.content_hash != expected_content_hash
+        or record.get("content_hash") != expected_content_hash
+    ):
+        return None
+    pointer_base = _repo_ref(source_contracts_path, repo_root) + "#/contracts/"
+    encoded_id = source_contract_ref.replace("~", "~0").replace("/", "~1")
+    contract_path = f"{pointer_base}{encoded_id}/"
+    if contract_key:
+        contract_path += f"{contract_key}/"
+    return f"{contract_path}owner", f"{contract_path}terms"
 
 
 def _index_ref_for_asset(asset: DataAssetInventoryEntry) -> str:
@@ -2987,11 +3516,28 @@ def _index_ref_for_asset(asset: DataAssetInventoryEntry) -> str:
     return "fixture-resource-index"
 
 
-def _data_asset_readiness_coverage(data_ports: Sequence[DataAssetPort]) -> float:
-    if not data_ports:
-        return 1.0
-    ready = sum(1 for port in data_ports if port.source_contract_readiness)
-    return ready / len(data_ports)
+def _data_asset_readiness_coverage(
+    data_ports: Sequence[DataAssetPort],
+    required_asset_ids: set[str],
+) -> float:
+    if not required_asset_ids:
+        return 0.0
+    verified_asset_ids = {
+        port.asset_id
+        for port in data_ports
+        if port.asset_id in required_asset_ids
+        and port.source_contract_readiness.status in {"recomputed", "independently_reconciled"}
+        and port.source_contract_ref
+        and port.owner_ref
+        and port.rights_ref
+        and port.source_contract_readiness.evidence_ref
+        and port.source_contract_readiness.source_contract_binding_ref
+        and port.source_contract_readiness.asset_path_ref
+        and port.source_contract_readiness.asset_physical_path_ref
+        and port.source_contract_readiness.asset_content_hash
+        and port.source_contract_readiness.asset_size_bytes is not None
+    }
+    return len(verified_asset_ids) / len(required_asset_ids)
 
 
 def _issue(code: str, path: str, message: str) -> ValidationIssue:
@@ -3029,15 +3575,19 @@ def _repo_root_from_artifact(path: Path) -> Path:
     return path.parent
 
 
-def _line_ref(path: Path, needle: str) -> str:
+def _line_ref(path: Path, needle: str, repo_root: Path) -> str:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return f"repo://{path.as_posix()}#L1"
+    try:
+        path_ref = path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        path_ref = path.as_posix()
     for index, line in enumerate(lines, start=1):
         if needle in line:
-            return f"repo://{path.as_posix()}#L{index}"
-    return f"repo://{path.as_posix()}#L1"
+            return f"repo://{path_ref}#L{index}"
+    return f"repo://{path_ref}#L1"
 
 
 def _line_count(path: Path) -> int:

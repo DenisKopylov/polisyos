@@ -8,20 +8,17 @@
     "counterfactual_credibility_refs": [],
     "credible_evaluation_evidence_refs": [],
     "forecast_support_binding_refs": [
-      "g2-forecast-support-binding:eee7b28ed5e3ea5bd8cfabf6"
+      "g2-forecast-support-binding:92d0fa80fdf8def728e060d9"
     ],
-    "forecast_support_refs": [
-      "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6"
-    ],
+    "forecast_support_refs": [],
     "issue_codes": [
       "layer3_g2_method_validity_missing",
       "layer3_g2_s10_prerequisite_binding_missing",
-      "layer3_g2_observable_calibration_required",
-      "layer3_g2_forecast_support_invalid",
-      "layer3_g2_adapter_maturity_overclaim",
+      "layer3_g2_l2_skg_not_queried",
       "layer3_g2_synthetic_calibration_overclaim",
       "layer3_g2_observable_calibration_denominator_missing",
-      "layer3_g2_credible_evaluation_evidence_missing"
+      "layer3_g2_credible_evaluation_evidence_missing",
+      "layer3_g2_adapter_maturity_overclaim"
     ],
     "observable_subset_calibration_denominator": 0,
     "observable_subset_calibration_numerator": 0,

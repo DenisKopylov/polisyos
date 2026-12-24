@@ -5,10 +5,10 @@
       "canonical_l2_route": "scholar_knowledge.duckdb",
       "cutoff_limit": 8,
       "duckdb_validated_candidate_refs": [],
-      "event_type": "no_hit",
+      "event_type": "blocked",
       "forecast_support_refs": [],
       "hnsw_candidate_refs": [],
-      "ledger_id": "g2-skg-search-ledger:93a24f4d5b2389fabb974018",
+      "ledger_id": "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
       "may_not_use_for": [
         "claim_authority",
         "causal_effect_authority_without_adapter_validation",
@@ -19,23 +19,86 @@
         "production_authority",
         "search_hit_as_authority"
       ],
+      "owner_frontier": {
+        "actual_cutoff": null,
+        "candidates": [],
+        "completeness_status": "producer_unavailable",
+        "configured_store_path": null,
+        "corpus_kind": "canonical",
+        "corpus_path": "scholar_knowledge.duckdb",
+        "corpus_ref": "sha256:583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967",
+        "corpus_snapshot_hash": "sha256:583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967",
+        "evaluated_count": 0,
+        "incompleteness": {},
+        "incompleteness_reasons": [
+          "historical_l2_confidence_withheld"
+        ],
+        "index_freshness": {},
+        "index_version_refs": [],
+        "indexes_used": [
+          "confidence_layer_vintage"
+        ],
+        "no_hit_frontier": [],
+        "query_expansion_traces": [],
+        "query_plan": {
+          "cause": "policy.credit_access",
+          "data_modality": "panel",
+          "effect": "firm.survival",
+          "limit": 8,
+          "may_not_use_for": [
+            "claim_authority",
+            "causal_effect_authority_without_adapter_validation",
+            "policy_recommendation",
+            "closeout_authority",
+            "publication_authority",
+            "useful_design_credit",
+            "production_authority",
+            "search_hit_as_authority"
+          ],
+          "method_task_tags": [
+            "causal_effect_estimation",
+            "forecasting",
+            "uncertainty",
+            "validation"
+          ],
+          "min_confidence": 0.25,
+          "outcome_type": "firm_survival",
+          "query_vector_producer_ref": null,
+          "query_vector_ref": null,
+          "required_diagnostics": [
+            "identification",
+            "transportability",
+            "uncertainty"
+          ],
+          "semantic_retrieval_required": false,
+          "source_contract_refs": [
+            "source-contract://ua-msme/credit-access-firm-survival"
+          ],
+          "support_mode": "hybrid",
+          "target_context_id": "UA",
+          "treatment_structure": "binary_or_intensity_credit_access"
+        },
+        "rejected_candidates": [],
+        "replay_command": "layer3-g2-owner-search",
+        "replay_expected_output_hash": "sha256:57b365e8976dc800d97c96b7ea2d62dd5bb5b61d4bce860814024a3b63f069f2",
+        "replay_key": "g2-compute:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
+        "request_ref": "g2-request:default-causal-forecast-method-search",
+        "requested_count": 8,
+        "returned_count": 0,
+        "schema_version": "policyos.core.contracts.search.v1"
+      },
       "query_trace_refs": [
-        "g2-skg-query-trace:e7a846b8d35e1d29de6fd4d5",
-        "g2-skg-query-trace:ff1ee66cbc7204f652067f7e"
+        "g2-skg-vintage:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
       ],
       "query_vector_producer_ref": null,
       "rejected_candidate_refs": [],
-      "replay_key": "d65fee8d7b40f794176088b5",
+      "replay_key": "g2-compute:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
       "request_ref": "g2-request:default-causal-forecast-method-search",
       "result_count": 0,
-      "searched_table_refs": [
-        "ac_skg_edges",
-        "ac_skg_edge_evidence",
-        "ac_causal_claims",
-        "ac_skg_transport_scores"
-      ],
+      "searched_table_refs": [],
       "selected_candidate_refs": [],
-      "semantic_retrieval_required": false
+      "semantic_retrieval_required": false,
+      "skg_snapshot_digest": "sha256:583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967"
     }
   ],
   "rule_version": "policyos.layer3.g2.causal_forecast_search.v1",

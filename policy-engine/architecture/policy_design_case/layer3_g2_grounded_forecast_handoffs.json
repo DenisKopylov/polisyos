@@ -6,18 +6,17 @@
         "grounded_forecast_handoff"
       ],
       "calibration_record_refs": [],
-      "concept_alignment_ref": "g2-concept-alignment:d3576d28d2836d2e0054e13e",
+      "concept_alignment_ref": null,
       "conversion_authority_claimed": false,
       "design_record_ledger_refs": [],
-      "forecast_support_binding_ref": "g2-forecast-support-binding:eee7b28ed5e3ea5bd8cfabf6",
-      "g4_g5_readable_handoff_ref": "g2-grounded-forecast-handoff:5488820a59a03c358628673a",
-      "handoff_id": "g2-grounded-forecast-handoff:5488820a59a03c358628673a",
+      "forecast_support_binding_ref": "g2-forecast-support-binding:92d0fa80fdf8def728e060d9",
+      "g4_g5_readable_handoff_ref": "g2-grounded-forecast-handoff:548cba86b453657fcc8710ff",
+      "handoff_id": "g2-grounded-forecast-handoff:548cba86b453657fcc8710ff",
       "issue_codes": [
-        "layer3_g2_grounded_forecast_handoff_missing"
+        "layer3_g2_grounded_forecast_handoff_missing",
+        "layer3_g2_s2_design_record_replay_overclaim"
       ],
-      "limitation_refs": [
-        "limitation://forecast/support-only"
-      ],
+      "limitation_refs": [],
       "may_not_use_for": [
         "claim_authority",
         "causal_effect_authority_without_adapter_validation",
@@ -27,6 +26,8 @@
         "useful_design_credit",
         "production_authority",
         "search_hit_as_authority",
+        "promotion_authority",
+        "conversion_authority",
         "production_recommendation",
         "production_claim_authority",
         "rollout_authority",
@@ -35,40 +36,30 @@
         "s11_calibration",
         "s12_envelope_growth",
         "s13_accountability_closure",
-        "s14_universality",
-        "promotion_authority",
-        "conversion_authority"
+        "s14_universality"
       ],
-      "method_requirement_refs": [
-        "method-requirement:g2-s10-prerequisite-binding:ac75cc8a10826b5b5a4a9867"
-      ],
-      "method_validity_refs": [
-        "method-validity://foundry/causal/local"
-      ],
+      "method_requirement_refs": [],
+      "method_validity_refs": [],
       "promotion_authority_claimed": false,
-      "s10_forecast_support_ref": "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6",
+      "s10_forecast_support_ref": null,
       "s10_forecast_tier": null,
       "s2_deterministic_replay_key_refs": [],
       "search_ledger_refs": [
-        "g2-skg-search-ledger:93a24f4d5b2389fabb974018"
+        "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
       ],
       "skg_claim_refs": [],
       "skg_edge_refs": [],
       "skg_parameter_refs": [],
       "skg_query_trace_refs": [
-        "g2-trace:91df1b7a6e7d034b88202d6f"
+        "g2-trace:14b3af00d314756ff0ff3926"
       ],
-      "source_contract_ref": "source-contract://ua-msme/credit-access-firm-survival",
-      "source_contract_replay_refs": [
-        "source-contract://ua-msme/credit-access-firm-survival"
-      ],
+      "source_contract_ref": null,
+      "source_contract_replay_refs": [],
       "status": "fail",
       "transport_limit_declaration_refs": [
         "g2-transport-limit-declaration:804dcfcd88d4912983813c0b"
       ],
-      "uncertainty_interval_refs": [
-        "interval://ua-msme/credit-survival/95"
-      ],
+      "uncertainty_interval_refs": [],
       "useful_design_credit_claimed": false
     }
   ],

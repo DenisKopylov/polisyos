@@ -10,9 +10,7 @@
     "consumed_forecast_posture_refs": [],
     "domain_ceiling_status": null,
     "forecast_calibration_record_refs": [],
-    "forecast_support_refs": [
-      "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6"
-    ],
+    "forecast_support_refs": [],
     "forecast_tiers": [],
     "full_s2_consumer_case_count": 1,
     "full_s2_consumer_case_refs": [
@@ -21,7 +19,8 @@
     "gate_id": "layer3.g2.w12d.forecast_gate",
     "issue_codes": [
       "layer3_g2_w12d_not_routed_closeout",
-      "layer3_g2_s10_posture_not_consumed"
+      "layer3_g2_s10_posture_not_consumed",
+      "layer3_g2_g1_dependency_not_ready"
     ],
     "layer3_g1_grounding_gate_ref": "layer3.g1.grounding_gate",
     "layer3_g2_gate_injection_order": "after_g1_before_summary",

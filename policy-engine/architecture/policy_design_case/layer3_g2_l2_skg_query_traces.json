@@ -8,11 +8,46 @@
       "normalization_diagnostics": [],
       "predicates": {
         "cause": "policy.credit_access",
-        "effect": "firm.survival",
-        "min_confidence": 0.25,
-        "support_mode": "hybrid"
+        "confidence_layer_vintage": {
+          "adjudication_contradicting_evidence_rows": 342,
+          "binding_status": "recomputed",
+          "claim_evidence_axis": "absent",
+          "claim_subtrees": 137714,
+          "confidence_reproducibility": "not_reproducible_under_current_rule",
+          "consumer_action": "withhold_confidence_forwarding",
+          "contradiction_basis": "HC-F06/HC-F07; stored observational contradicts retained adjudication",
+          "declared_on": "2026-09-07",
+          "evidence_ref": "docs/superpowers/journals/2026-09-05-historical-cohorts.md",
+          "extraction_documents": 310829,
+          "layers": [
+            {
+              "current_rule_outcome": "zero_confidence",
+              "row_count": 7607,
+              "table": "ac_skg_edges"
+            },
+            {
+              "current_rule_outcome": "zero_confidence",
+              "row_count": 15945,
+              "table": "ac_skg_family_edges"
+            },
+            {
+              "current_rule_outcome": "not_emitted",
+              "row_count": 723,
+              "table": "ac_skg_contested_edges"
+            }
+          ],
+          "limitation": "Stored values remain historical audit bytes. Outcomes describe retained memberships, not a full data-pass replay, paper truth, or the generating rule. Unregistered or rewritten databases require their own declaration; absence of this restriction is not evidence of current-rule reproducibility.",
+          "measurement_basis": "independently_reconciled",
+          "published_evidence_rows": 7868,
+          "rule_ref": "claim-explicit-evidence-axis/B1-B2; historical-cohorts/HC-F11-HC-F14",
+          "schema_version": "academic.confidence_layer_vintage.v1",
+          "snapshot_sha256": "583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967"
+        },
+        "effect": "firm.survival"
       },
-      "quality_flags": [],
+      "quality_flags": [
+        "historical_l2_confidence_withheld"
+      ],
       "query_api_route": "polisyos.data_forge.read_api.academic.SKGQuery",
       "query_vector_producer_ref": null,
       "rejected_candidate_refs": [],
@@ -20,47 +55,15 @@
       "row_refs": [],
       "selected_candidate_refs": [],
       "semantic_retrieval_required": false,
-      "skg_snapshot_ref": "duckdb:///Users/deniskopylov/.config/superpowers/worktrees/polisyos/layer3-binding-waist-repair/policy-engine/production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/graph/scholar_knowledge.duckdb#v1",
-      "skg_version_id": 1,
+      "skg_snapshot_digest": "sha256:583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967",
+      "skg_snapshot_ref": "sha256:583233169ab729bbcf4c7189c60ff97ba98e3b5146aded44402c87eaccf3a967",
+      "skg_version_id": null,
       "sql_description": null,
-      "table_refs": [
-        "ac_skg_edges",
-        "ac_skg_edge_evidence",
-        "ac_causal_claims"
-      ],
-      "trace_id": "g2-skg-query-trace:e7a846b8d35e1d29de6fd4d5",
+      "table_refs": [],
+      "trace_id": "g2-skg-vintage:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
       "transport_notes": [],
       "uncertainty_sources": [],
-      "used_skg_query": true
-    },
-    {
-      "canonical_l2_route": "scholar_knowledge.duckdb",
-      "direct_sql_read_only": true,
-      "limit": 8,
-      "matched_moderators": [],
-      "normalization_diagnostics": [],
-      "predicates": {
-        "edge_ids": [],
-        "target_context_id": "UA"
-      },
-      "quality_flags": [],
-      "query_api_route": "polisyos.data_forge.read_api.academic.SKGQuery",
-      "query_vector_producer_ref": null,
-      "rejected_candidate_refs": [],
-      "result_count": 0,
-      "row_refs": [],
-      "selected_candidate_refs": [],
-      "semantic_retrieval_required": false,
-      "skg_snapshot_ref": "duckdb:///Users/deniskopylov/.config/superpowers/worktrees/polisyos/layer3-binding-waist-repair/policy-engine/production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/graph/scholar_knowledge.duckdb#v1",
-      "skg_version_id": 1,
-      "sql_description": null,
-      "table_refs": [
-        "ac_skg_transport_scores"
-      ],
-      "trace_id": "g2-skg-query-trace:ff1ee66cbc7204f652067f7e",
-      "transport_notes": [],
-      "uncertainty_sources": [],
-      "used_skg_query": true
+      "used_skg_query": false
     }
   ],
   "rule_version": "policyos.layer3.g2.causal_forecast_search.v1",

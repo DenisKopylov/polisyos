@@ -34,7 +34,7 @@
       "authority_boundary"
     ],
     "ir_analytics_bridge_refs": [
-      "sha256:c0bac918d049131c1c73e4bf60b0025258d19215593d0372977fd8edf9c6c76e"
+      "sha256:a84423592ea4079490c0582601cf4d06467bd4f20c5c49b470263ce731ae7aa3"
     ],
     "issue_codes": [],
     "limitation_refs": [],
@@ -63,7 +63,7 @@
       "method-requirement://layer3/g3/default"
     ],
     "proof_carrying_analytics_refs": [
-      "pdc://layer3/g3/ua-msme-affordable-loans-2022/proof/7b90e79ae57710f75add190e"
+      "pdc://layer3/g3/ua-msme-affordable-loans-2022/proof/3939257c85239fed0721a603"
     ],
     "proof_posture": "projection_only_resolved_proof_refs",
     "public_fields": [

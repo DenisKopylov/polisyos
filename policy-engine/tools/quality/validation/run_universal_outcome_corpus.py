@@ -186,9 +186,12 @@ from polisyos.runtime.quality.producer_pipeline import (  # noqa: E402
     run_requirement_spec_producer_pipeline,
 )
 from polisyos.runtime.quality.proving_ground.causal_forecast_search import (  # noqa: E402
-    ADAPTER_MATURITY_CALIBRATED,
-    LAYER3_G2_W12D_GATE_SCHEMA_VERSION,
+    build_g2_s10_forecast_posture,
     build_g2_w12d_consumer_gate,
+    build_layer3_g2_bundle,
+)
+from polisyos.runtime.quality.proving_ground.dependency_readiness import (  # noqa: E402
+    check_g1_grounding_dependency,
 )
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (  # noqa: E402
     load_layer3_gx_data_home,
@@ -4313,6 +4316,7 @@ def _layer3_g3_first_case_proof_context(
     artifact_index = g3.build_g3_ir_artifact_store_index(
         store=store,
         selected_candidates=candidates,
+        repo_root=repo_root,
     )
     certificate_report = g3.build_g3_certificate_resolution_report(
         candidates=candidates,
@@ -9272,7 +9276,7 @@ def _layer3_g1_grounding_context(repo_root: Path) -> dict[str, Any]:
         "case_id": G1_PINNED_CASE_ID,
         "construct_bundle_id": G1_CONSTRUCT_BUNDLE_ID,
         "grounding_closure_outcome": str(
-            counts.get("grounding_closure_outcome") or "grounded_or_uncertain"
+            counts.get("grounding_closure_outcome") or "ungrounded_blocked"
         ),
         "grounded_construct_refs": binding_refs,
         "grounded_or_uncertain_construct_count": int(
@@ -9374,7 +9378,7 @@ def _layer3_g1_grounding_gate(
         else (
             "fixture_validation_failed_closed"
             if fixture_failed_closed
-            else str(g1_context.get("grounding_closure_outcome") or "grounded_or_uncertain")
+            else str(g1_context.get("grounding_closure_outcome") or "ungrounded_blocked")
         )
     )
     grounded_construct_refs = (
@@ -9452,64 +9456,22 @@ def _layer3_g1_gate_issue_codes(issue_codes: Sequence[str]) -> list[str]:
 
 
 def _layer3_g2_causal_forecast_context(repo_root: Path) -> dict[str, Any]:
-    """Build the deterministic W12D G2 forecast-support consumer context."""
+    """Read the G2 runtime posture only after its G1 grounding is established."""
 
-    _ = repo_root
-    forecast_support_ref = f"pdc://layer3/g2/{S3_FIRST_PROVING_CASE_ID}/forecast-support/w12d"
-    posture = Layer2S10ForecastPostureInput(
-        forecast_support_ref=forecast_support_ref,
-        forecast_tier=f"observable_{ADAPTER_MATURITY_CALIBRATED}",
-        forecast_authority_disposition_reason=(
-            "G2 W12D route consumes bounded causal forecast support only."
-        ),
-        forecast_support_label="g2_bounded_causal_forecast_support",
-        forecast_calibration_record_ref=(
-            f"pdc://layer3/g2/{S3_FIRST_PROVING_CASE_ID}/calibration/w12d"
-        ),
-        design_graph_ref="pdc://layer2/s5/ua-msme/recursive-design-graph",
-        prediction_context_ref="pdc://layer2/s10/ua-msme/prediction-context",
-        policy_context_ref="policy-context://ua-msme/2022",
-        candidate_design_ref="candidate://ua-msme/targeted-credit",
-        baseline_design_ref="baseline://ua-msme/no-new-credit",
-        alternative_design_refs=["alternative://ua-msme/cash-transfer"],
-        prediction_horizon_ref="horizon://12-months",
-        observable_subset_ref="observable-subset://ua-msme/local-panel",
-        uncertainty_interval_refs=["interval://ua-msme/credit-access/95"],
-        welfare_comparison_ref="welfare://ua-msme/value-grounded",
-        s5_forecast_support_ref="pdc://layer2/s5/ua-msme/system-effect-support",
-        s6_firewall_status_refs=["pdc://layer2/s6/ua-msme/measurability-adequacy"],
-        s8_value_choice_provenance_ref=("pdc://layer2/s8/ua-msme/value-choice-provenance"),
-        s8_value_tradeoff_disclosure_ref=("pdc://layer2/s8/ua-msme/value-tradeoff-disclosure"),
-        source_contract_ref="source-contract://ua-msme/server-support",
-        method_validity_ref="method-validity://foundry/causal/local",
-        credible_evaluation_evidence_ref="evidence://ua-msme/credible-evaluation",
-        dynamic_equilibrium_check_ref="equilibrium-check://ua-msme/system-effect",
-        sensitivity_analysis_ref="sensitivity://ua-msme/credit-access",
-        authority_boundary={
-            "authoritative_for": ["forecast_support_tiering"],
-            "may_not_use_for": list(S10_MAY_NOT_USE_FOR),
-            "source_authority": "deterministic_producer",
-            "posture": "shadow",
-            "rule_version_refs": [LAYER2_S10_OUTCOME_PREDICTION_RULE_VERSION],
-        },
-        may_not_use_for=list(
-            dict.fromkeys(
-                [
-                    *S10_MAY_NOT_USE_FOR,
-                    "policy_recommendation",
-                    "closeout_authority",
-                    "useful_design_credit",
-                    "search_hit_as_authority",
-                ]
-            )
-        ),
-        rule_version_ref=LAYER2_S10_OUTCOME_PREDICTION_RULE_VERSION,
+    g1_status, _ = check_g1_grounding_dependency(repo_root)
+    if g1_status != "pass":
+        return {"dependency_issue_code": "layer3_g2_g1_dependency_not_ready"}
+    bundle = build_layer3_g2_bundle(repo_root)
+    if bundle.conformance_report.status != "pass" or not bundle.w12d_consumer_gate.posture_consumed:
+        return {"dependency_issue_code": "layer3_g2_forecast_support_missing"}
+    postures = tuple(
+        build_g2_s10_forecast_posture(row).model_dump(mode="json")
+        for row in bundle.forecast_support_bindings
+        if row.status == "pass" and row.s10_forecast_support
     )
-    return {
-        "schema_version": LAYER3_G2_W12D_GATE_SCHEMA_VERSION,
-        "forecast_posture": posture.model_dump(mode="json"),
-        "forecast_posture_ref": forecast_support_ref,
-    }
+    if not postures:
+        return {"dependency_issue_code": "layer3_g2_forecast_support_missing"}
+    return {"forecast_postures": postures}
 
 
 def _with_layer3_g2_forecast_gate(
@@ -9519,17 +9481,13 @@ def _with_layer3_g2_forecast_gate(
     case_index: int,
     case_ids: Sequence[str],
 ) -> dict[str, Any]:
-    gate = _mapping(case.get("layer3_g2_forecast_gate"))
-    if not gate:
-        gate = _layer3_g2_forecast_gate(
-            case,
-            g2_context=g2_context,
-            case_index=case_index,
-            case_ids=case_ids,
-        )
-    else:
-        gate = dict(gate)
-    case["layer3_g2_forecast_gate"] = gate
+    case.pop("layer3_g2_forecast_gate", None)
+    case["layer3_g2_forecast_gate"] = _layer3_g2_forecast_gate(
+        case,
+        g2_context=g2_context,
+        case_index=case_index,
+        case_ids=case_ids,
+    )
     return case
 
 
@@ -9544,28 +9502,34 @@ def _layer3_g2_forecast_gate(
     g1_gate = _mapping(case.get("layer3_g1_grounding_gate"))
     g1_gate_ref = str(g1_gate.get("gate_id") or "layer3.g1.grounding_gate")
     domain_ceiling_status = _to_trimmed_text(case.get("layer3_g2_domain_ceiling_status")) or None
-    if domain_ceiling_status in {
+    dependency_issue = _to_trimmed_text(g2_context.get("dependency_issue_code"))
+    ceiling_route = domain_ceiling_status in {
         "causal_forecast_domain_ceiling",
         "search_ceiling_repair_required",
-    }:
+    }
+    if ceiling_route:
         gate = build_g2_w12d_consumer_gate(
             layer3_g1_grounding_gate_ref=g1_gate_ref,
-            domain_ceiling_status=domain_ceiling_status,
+            domain_ceiling_status=(
+                "search_ceiling_repair_required" if dependency_issue else domain_ceiling_status
+            ),
         ).model_dump(mode="json")
-    elif case_index == 0:
-        lightweight_refs = tuple(ref for ref in case_ids[1:] if ref)
+    elif case_index == 0 and case_id == S3_FIRST_PROVING_CASE_ID:
         gate = build_g2_w12d_consumer_gate(
-            forecast_postures=(_mapping(g2_context.get("forecast_posture")),),
+            forecast_postures=tuple(_sequence_of_mappings(g2_context.get("forecast_postures"))),
             layer3_g1_grounding_gate_ref=g1_gate_ref,
             full_s2_consumer_case_refs=(case_id,),
-            lightweight_case_refs=lightweight_refs,
+            lightweight_case_refs=tuple(ref for ref in case_ids[1:] if ref),
         ).model_dump(mode="json")
+        if dependency_issue:
+            gate["status"] = "fail"
     else:
         gate = build_g2_w12d_consumer_gate(
             layer3_g1_grounding_gate_ref=g1_gate_ref,
             lightweight_case_refs=(case_id,),
-            lightweight_posture_ref=str(g2_context.get("forecast_posture_ref") or ""),
         ).model_dump(mode="json")
+    if dependency_issue and (ceiling_route or case_id == S3_FIRST_PROVING_CASE_ID):
+        gate["issue_codes"] = _unique_texts([*_sequence(gate.get("issue_codes")), dependency_issue])
     gate["case_id"] = case_id
     return gate
 
@@ -9633,24 +9597,25 @@ def _layer3_g5_w12d_bridge(
         return {}
     g2_gate = _mapping(case.get("layer3_g2_forecast_gate"))
     g3_gate = _mapping(case.get("layer3_g3_analytics_search_gate"))
-    source_contract_ref = _first_text_from(
-        g2_gate.get("source_contract_refs"),
-        "source-contract://ua-msme/server-support",
-    )
+    source_contract_ref = _first_text_from(g2_gate.get("source_contract_refs"))
     forecast_support_ref = _first_text_from(g2_gate.get("forecast_support_refs"))
     calibration_ref = _first_text_from(g2_gate.get("forecast_calibration_record_refs"))
     uncertainty_ref = _first_text_from(g2_gate.get("uncertainty_interval_refs"))
     proof_ref = _to_trimmed_text(g3_gate.get("g3_proof_carrying_analytics_ref"))
     proof_hash = _to_trimmed_text(g3_gate.get("g3_ir_analytics_bridge_ref"))
-    if not (
+    handoff_ready = bool(
         g2_gate.get("status") == "pass"
         and g3_gate.get("status") == "pass"
         and forecast_support_ref
         and calibration_ref
         and uncertainty_ref
+        and source_contract_ref
         and proof_ref
         and proof_hash.startswith("sha256:")
-    ):
+    )
+    # A case-specific graded terminal with a partial handoff still needs
+    # an observable refusal, including when its source contract was lost.
+    if not handoff_ready and case_id != S3_FIRST_PROVING_CASE_ID and not terminal:
         return {}
     committed_grounding = resolve_g5_committed_grounding_refs(
         repo_root,
@@ -9661,6 +9626,23 @@ def _layer3_g5_w12d_bridge(
         case_id=case_id,
         proof_content_hash=proof_hash,
     )
+    if not handoff_ready:
+        dependency_issues = (
+            ["layer3_g5_g1_dependency_not_ready"]
+            if "layer3_g2_g1_dependency_not_ready" in _sequence(g2_gate.get("issue_codes"))
+            else []
+        )
+        return {
+            "committed_grounding_resolution": committed_grounding,
+            "grounding_issue_codes": _unique_texts(
+                [
+                    "layer3_g5_grounded_contract_ref_missing",
+                    *_sequence(committed_grounding.get("issue_codes")),
+                    *dependency_issues,
+                    "layer3_g5_useful_design_rate_blocked_on_real_grounding",
+                ]
+            ),
+        }
     # A full G2/G3 handoff needs an observable refusal even when the routing
     # report contains only a search ceiling. Never synthesize a graded outcome.
     if not terminal or committed_grounding.get("status") != "pass":
@@ -9745,43 +9727,7 @@ def _layer3_g5_w12d_bridge(
         w12d_payload_ref="w12d://live-run/pinned-case",
         source_context="w12d_g5_graded_bridge",
     )
-    snapshot = build_g5_dependency_readiness_snapshot(
-        repo_root,
-        manifest_overrides={
-            "g0": {"status": "pass"},
-            "g1": {
-                "status": "pass",
-                "counts": {
-                    "g0_v2_dependency_status": "pass",
-                    "g1_search_recall_status": _to_trimmed_text(
-                        _nested(case, ("layer3_g1_grounding_gate", "search_recall_status"))
-                    )
-                    or "missing",
-                    "g1_index_freshness_status": _to_trimmed_text(
-                        _nested(case, ("layer3_g1_grounding_gate", "index_freshness_status"))
-                    )
-                    or "missing",
-                },
-            },
-            "g2": {
-                "status": "pass",
-                "g1_dependency_status": "pass",
-                "g2_w12d_consumer_gate_status": "pass",
-            },
-            "g3": {
-                "status": "pass",
-                "g2_dependency_status": "pass",
-                "g3_w12d_consumer_gate_status": "pass",
-            },
-            "gl": {
-                "status": "pass",
-                "g0_dependency_status": "pass",
-                "gl_conformance_status": "pass",
-                "gl_reference_resolution_status": "pass",
-                "gl_amendment_lineage_status": "pass",
-            },
-        },
-    )
+    snapshot = build_g5_dependency_readiness_snapshot(repo_root)
     handoff = resolve_g5_g4_handoff(repo_root, requested_scope=requested_scope)
     # An inline cap can exercise a blocked handoff but cannot supply a terminal
     # for promotion. Reconcile any potential conversion with the producer.
@@ -9921,6 +9867,7 @@ def _layer3_g5_w12d_bridge(
     )
     return {
         "conversion_records": (record,),
+        "dependency_readiness_snapshot": snapshot,
         "status_composition_ledger": composition,
         "useful_design_metric_eligibility_join": useful_join,
         "conversion_eligibility_ledger": eligibility,
@@ -10014,6 +9961,7 @@ def _with_layer3_g5_conversion_gate(
     gate = build_g5_w12d_consumer_gate(
         case,
         conversion_records=bridge.get("conversion_records", ()),
+        dependency_snapshot=bridge.get("dependency_readiness_snapshot"),
         status_composition_ledger=bridge.get("status_composition_ledger"),
         useful_design_metric_eligibility_join=bridge.get("useful_design_metric_eligibility_join"),
         grounding_issue_codes=bridge.get("grounding_issue_codes", ()),

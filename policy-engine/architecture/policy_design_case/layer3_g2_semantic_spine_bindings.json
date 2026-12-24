@@ -4,7 +4,7 @@
   "semantic_spine_bindings": [
     {
       "authoritative_for": [],
-      "binding_id": "g2-semantic-spine-binding:8dd770b92f050f29480c5d1f",
+      "binding_id": "g2-semantic-spine-binding:b0adcb6da918d7d08954dfee",
       "candidate_spine_binding_refs": [
         "spine-binding:scholar:concept://policy.credit_access:jurisdiction://UA:1b03cef1edfeedfa",
         "spine-binding:scholar:concept://firm.survival:jurisdiction://UA:1b03cef1edfeedfa",
@@ -22,7 +22,7 @@
         "concept://firm.survival"
       ],
       "capability_reality_label": "implemented",
-      "consumed_concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+      "consumed_concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
       "consumed_jurisdiction_spine_ref": "jurisdiction-spine://UA",
       "direct_semantic_grounding_allowed": true,
       "geography_refs": [
@@ -53,7 +53,7 @@
         "period://2022-2024"
       ],
       "producer_handshake_refs": [
-        "producer-handshake://g1-skg-foundry-s10/credit-access-firm-survival"
+        "producer-handshake://g1-skg-foundry-s10/policy_credit_access-firm_survival"
       ],
       "producer_spine_binding_fields": {
         "candidate_spine_binding_refs": [
@@ -72,7 +72,7 @@
           "concept://policy.credit_access",
           "concept://firm.survival"
         ],
-        "consumed_concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+        "consumed_concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
         "consumed_jurisdiction_spine_ref": "jurisdiction-spine://UA",
         "geography_refs": [
           "geo://UA"
@@ -94,7 +94,7 @@
           "concept://policy.credit_access",
           "concept://firm.survival"
         ],
-        "concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+        "concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
         "consumer_components": [
           "lex",
           "fabric",
@@ -126,7 +126,7 @@
             "concept://policy.credit_access",
             "concept://firm.survival"
           ],
-          "concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+          "concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
           "consumer_component": "scholar",
           "context_id": "g2-spine-context:db5513b75f266e53fa5d1541",
           "geography_refs": [
@@ -149,7 +149,7 @@
             "concept://policy.credit_access",
             "concept://firm.survival"
           ],
-          "concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+          "concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
           "consumer_component": "foundry",
           "context_id": "g2-spine-context:db5513b75f266e53fa5d1541",
           "geography_refs": [
@@ -172,7 +172,7 @@
             "concept://policy.credit_access",
             "concept://firm.survival"
           ],
-          "concept_spine_ref": "concept-spine://g2/policy-credit-access-firm-survival",
+          "concept_spine_ref": "concept-spine://g2/policy_credit_access-firm_survival",
           "consumer_component": "scientist",
           "context_id": "g2-spine-context:db5513b75f266e53fa5d1541",
           "geography_refs": [

@@ -43,6 +43,9 @@
       "layer3_g3_adapter_registry_summary_only",
       "layer3_g3_adapter_unknown_path",
       "layer3_g3_adapter_semantic_loss",
+      "layer3_g3_adapter_capability_admission_missing",
+      "layer3_g3_adapter_capability_admission_invalid",
+      "layer3_g3_adapter_currentness_invalid",
       "layer3_g3_adapter_touchpoint_unregistered",
       "layer3_g3_persisted_artifact_missing",
       "layer3_g3_manifest_runtime_drift",
@@ -95,6 +98,9 @@
       "layer3_g3_adapter_registry_summary_only",
       "layer3_g3_adapter_unknown_path",
       "layer3_g3_adapter_semantic_loss",
+      "layer3_g3_adapter_capability_admission_missing",
+      "layer3_g3_adapter_capability_admission_invalid",
+      "layer3_g3_adapter_currentness_invalid",
       "layer3_g3_adapter_touchpoint_unregistered",
       "layer3_g3_persisted_artifact_missing",
       "layer3_g3_manifest_runtime_drift",
@@ -108,6 +114,12 @@
       "layer3_g3_import_laziness_violation"
     ],
     "issue_codes": [
+      "layer3_g3_g0_dependency_not_ready",
+      "layer3_g3_g1_dependency_not_ready",
+      "layer3_g3_g2_dependency_not_ready",
+      "legal_source_relation_verification_not_established",
+      "runtime_claim_registry_selected_norm_refs_missing",
+      "layer3_g3_claim_registry_consumer_gate_missing",
       "layer3_g3_w12d_consumer_gate_missing"
     ],
     "missing_replay_refs": [],

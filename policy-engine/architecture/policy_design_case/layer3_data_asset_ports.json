@@ -11,13 +11,1880 @@
           "production-data-manifest-index"
         ],
         "lineage_ref": "repo://production_data/manifest.json",
+        "owner_ref": null,
         "path": "production_data/canonical/local_data_20260501/policy_engine_data/curated",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://production_data/manifest.json",
-        "source_contract_readiness": "source-contract-readiness://fabric/production-data-curated",
-        "source_contract_ref": "source-contract://fabric/production-data-curated"
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "production-data-datasets",
+        "contamination_check_ref": "repo://production_data/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/manifest.json",
+        "freshness_ref": "repo://production_data/manifest.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/manifest.json",
+        "owner_ref": null,
+        "path": "production_data/datasets_full_phase3full_20260327_183054",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "production-data-lex",
+        "contamination_check_ref": "repo://production_data/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/manifest.json",
+        "freshness_ref": "repo://production_data/manifest.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/manifest.json",
+        "owner_ref": null,
+        "path": "production_data/lex/lex-amendment-only-optimized-20260501-v3",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "production-data-academic",
+        "contamination_check_ref": "repo://production_data/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/manifest.json",
+        "freshness_ref": "repo://production_data/manifest.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/manifest.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "production-data-ukraine-simulation",
+        "contamination_check_ref": "repo://production_data/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/manifest.json",
+        "freshness_ref": "repo://production_data/manifest.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/manifest.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-readme-txt",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/README.txt",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-heavy-graph-addon-budget-graph-sparse-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/budget_graph_sparse.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-heavy-graph-addon-distress-graph-sparse-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/distress_graph_sparse.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-heavy-graph-addon-procurement-graph-sparse-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/procurement_graph_sparse.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-heavy-graph-addon-public-service-graph-sparse-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/public_service_graph_sparse.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-heavy-graph-addon-trade-graph-sparse-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/trade_graph_sparse.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-inventory-txt",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/INVENTORY.txt",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-calibration-bundle-v1-calibration-bundle-manifest-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/calibration_bundle_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-calibration-bundle-v1-calibration-run-manifest-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/calibration_run_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-calibration-bundle-v1-holdout-scores-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/holdout_scores.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-calibration-bundle-v1-observation-panel-annual-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/observation_panel_annual.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-calibration-bundle-v1-observation-panel-monthly-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/observation_panel_monthly.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-embedding-bundle-v1-agent-embedding-32d-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/agent_embedding_32d.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-embedding-bundle-v1-cell-prototype-embeddings-npz",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/cell_prototype_embeddings.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-embedding-bundle-v1-graph-compression-bundle-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/graph_compression_bundle.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-governance-report-v1-calibration-leaderboard-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/calibration_leaderboard.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-governance-report-v1-governance-report-v1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/governance_report_v1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-governance-report-v1-shock-scenario-scores-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/shock_scenario_scores.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-intervention-bundle-v1-intervention-knob-dictionary-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/intervention_knob_dictionary.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-intervention-bundle-v1-lex-intervention-map-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/lex_intervention_map.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-intervention-bundle-v1-policy-scenario-templates-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/policy_scenario_templates.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-intervention-bundle-v1-provision-to-program-crosswalk-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/provision_to_program_crosswalk.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-intervention-bundle-v1-temporal-intervention-sequences-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/temporal_intervention_sequences.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-method-contract-bundle-v1-backtest-plan-bundle-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/backtest_plan_bundle.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-method-contract-bundle-v1-bounds-estimation-bundle-v1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/bounds_estimation_bundle_v1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-method-contract-bundle-v1-network-causal-contract-bundle-v1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/network_causal_contract_bundle_v1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-method-contract-bundle-v1-network-contract-bundle-v1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/network_contract_bundle_v1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-method-contract-bundle-v1-observation-to-contract-manifest-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/observation_to_contract_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-runtime-bundle-v1-agent-registry-runtime-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/agent_registry_runtime.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-runtime-bundle-v1-cell-registry-region-sector-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/cell_registry_region_sector.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-runtime-bundle-v1-geo-index-runtime-parquet",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/geo_index_runtime.parquet",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-runtime-bundle-v1-runtime-bundle-manifest-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/runtime_bundle_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-bundles-runtime-bundle-v1-slot-family-manifest-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/slot_family_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d0-p0-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d0_p0.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d2-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d2.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d3-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d3.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d4-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d4.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-build-run-d5-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d5.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "ukraine-simulation-production-bundle-manifests-release-manifest-v1-json",
+        "contamination_check_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "freshness_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/release_manifest_v1.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-ac-work-embeddings-npz",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/ac_work_embeddings.npz",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-ac-work-index-hnsw",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/ac_work_index.hnsw",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-benchmark-report-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/benchmark_report.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-benchmark-suite-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/benchmark_suite.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-graph-scholar-knowledge-duckdb",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/graph/scholar_knowledge.duckdb",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-benchmark-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/benchmark.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-embed-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/embed.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-graph-index-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/graph_index.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-publish-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/publish.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-qc-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/qc.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-manifests-transport-score-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/transport_score.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-publish-academic-pipeline-readiness-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/publish/academic_pipeline_readiness.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-publish-manifest-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/publish/manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-qc-report-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/qc_report.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-runtime-demand-backlog-jsonl",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/runtime_demand_backlog.jsonl",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-academic-transport-scores-jsonl",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/transport_scores.jsonl",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-meta-assembly-manifest-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/assembly_manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-meta-promotion-report-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/promotion_report.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-meta-runtime-evidence-sources-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/runtime_evidence_sources.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
+      },
+      {
+        "asset_id": "academic-runtime-meta-source-lineage-json",
+        "contamination_check_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "freshness_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "index_refs": [
+          "production-data-manifest-index"
+        ],
+        "lineage_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_ref": null,
+        "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/source_lineage.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_established"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": true
       },
       {
         "asset_id": "ukraine-ops-runner-root",
@@ -29,13 +1896,24 @@
           "fixture-resource-index"
         ],
         "lineage_ref": "repo://tools/ops_runners/ukraine_data/README.md",
+        "owner_ref": null,
         "path": "tools/ops_runners/ukraine_data",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://tools/ops_runners/ukraine_data/README.md",
-        "source_contract_readiness": "fixture-or-docs-readiness://layer3-g0/ukraine-ops-runner-root",
-        "source_contract_ref": null
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
       },
       {
         "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-ua-msme-affordable-loans-2022-json",
@@ -47,13 +1925,372 @@
           "fixture-resource-index"
         ],
         "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
         "path": "tests/fixtures/universal-corpus/cases/ua-msme-affordable-loans-2022.json",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "source_contract_readiness": "fixture-or-docs-readiness://layer3-g0/tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-ua-msme-affordable-loans-2022-json",
-        "source_contract_ref": null
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-berlin-rent-cap-2020-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_berlin_rent_cap_2020.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-boston-operation-ceasefire-1996-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_boston_operation_ceasefire_1996.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-eu-temporary-protection-ukraine-2022-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_eu_temporary_protection_ukraine_2022.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-ghana-free-shs-2017-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_ghana_free_shs_2017.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-india-aadhaar-dbt-2016-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_india_aadhaar_dbt_2016.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-mexico-ssb-tax-2014-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_mexico_ssb_tax_2014.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-netherlands-room-for-river-2007-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_netherlands_room_for_river_2007.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-pakistan-ehsaas-cash-2020-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_pakistan_ehsaas_cash_2020.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-uk-levelling-up-fund-2021-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_uk_levelling_up_fund_2021.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-uk-mtd-vat-2019-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_uk_mtd_vat_2019.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-uk-work-programme-2011-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_uk_work_programme_2011.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-cases-tests-fixtures-universal-corpus-cases-w11a-us-ppp-2020-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/cases/w11a_us_ppp_2020.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
       },
       {
         "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-ua-msme-affordable-loans-2022-producer-stubs-json",
@@ -65,13 +2302,372 @@
           "fixture-resource-index"
         ],
         "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
         "path": "tests/fixtures/universal-corpus/producer_stubs/ua-msme-affordable-loans-2022.producer_stubs.json",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "source_contract_readiness": "fixture-or-docs-readiness://layer3-g0/tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-ua-msme-affordable-loans-2022-producer-stubs-json",
-        "source_contract_ref": null
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-berlin-rent-cap-2020-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_berlin_rent_cap_2020.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-boston-operation-ceasefire-1996-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_boston_operation_ceasefire_1996.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-eu-temporary-protection-ukraine-2022-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_eu_temporary_protection_ukraine_2022.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-ghana-free-shs-2017-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_ghana_free_shs_2017.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-india-aadhaar-dbt-2016-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_india_aadhaar_dbt_2016.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-mexico-ssb-tax-2014-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_mexico_ssb_tax_2014.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-netherlands-room-for-river-2007-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_netherlands_room_for_river_2007.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-pakistan-ehsaas-cash-2020-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_pakistan_ehsaas_cash_2020.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-uk-levelling-up-fund-2021-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_levelling_up_fund_2021.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-uk-mtd-vat-2019-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_mtd_vat_2019.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-uk-work-programme-2011-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_work_programme_2011.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-universal-corpus-producer-stubs-tests-fixtures-universal-corpus-producer-stubs-w11a-us-ppp-2020-producer-stubs-json",
+        "contamination_check_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "freshness_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_ref": null,
+        "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_us_ppp_2020.producer_stubs.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
       },
       {
         "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-a21c33420f04e61b",
@@ -83,13 +2679,198 @@
           "fixture-resource-index"
         ],
         "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_capacity_constrained_refugee_services.json",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "source_contract_readiness": "fixture-or-docs-readiness://layer3-g0/tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-a21c33420f04e61b",
-        "source_contract_ref": null
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-356224ea09b0d29d",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_entangled_river_basin_adaptation.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-ad6c5fdfa3dd7c6e",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_high_stakes_irreversible_climate.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-ef37d8481854cd6e",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_low_observability_health_equity.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-7a7cd91eeab39372",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_multi_principal_social_protection.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-398c805ed131728d",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_strategic_tax_enforcement_response.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-tests-fixtures-policy-design-case-semantic-evaluation-packs-hidden-layer2-sealed-universality-battery-manifest-json",
+        "contamination_check_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "freshness_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_ref": null,
+        "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
       },
       {
         "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-readme-md",
@@ -101,13 +2882,865 @@
           "fixture-resource-index"
         ],
         "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
         "path": "docs/research/universal-policy-design/outcome-corpus/README.md",
         "port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
         ],
-        "rights_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "source_contract_readiness": "fixture-or-docs-readiness://layer3-g0/docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-readme-md",
-        "source_contract_ref": null
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-readme-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/README.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-housing-rent-stabilization-001-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/housing-rent-stabilization-001.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-public-health-outreach-001-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/public-health-outreach-001.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-ua-msme-affordable-loans-2022-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/ua-msme-affordable-loans-2022.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-berlin-rent-cap-2020-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_berlin_rent_cap_2020.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-boston-operation-ceasefire-1996-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_boston_operation_ceasefire_1996.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-eu-temporary-protection-ukraine-2022-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_eu_temporary_protection_ukraine_2022.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-ghana-free-shs-2017-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_ghana_free_shs_2017.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-india-aadhaar-dbt-2016-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_india_aadhaar_dbt_2016.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-mexico-ssb-tax-2014-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_mexico_ssb_tax_2014.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-netherlands-room-for-river-2007-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_netherlands_room_for_river_2007.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-pakistan-ehsaas-cash-2020-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_pakistan_ehsaas_cash_2020.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-uk-levelling-up-fund-2021-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_levelling_up_fund_2021.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-uk-mtd-vat-2019-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_mtd_vat_2019.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-uk-work-programme-2011-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_work_programme_2011.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-adjudications-w11a-us-ppp-2020-adjudication-json",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_us_ppp_2020.adjudication.json",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-berlin-rent-cap-2020-housing-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/berlin-rent-cap-2020-housing.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-boston-operation-ceasefire-1996-public-safety-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/boston-operation-ceasefire-1996-public-safety.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-eu-temporary-protection-ukraine-2022-migration-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/eu-temporary-protection-ukraine-2022-migration.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-ghana-free-shs-2017-education-access-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/ghana-free-shs-2017-education-access.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-india-aadhaar-dbt-2016-digital-public-service-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/india-aadhaar-dbt-2016-digital-public-service.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-mexico-ssb-tax-2014-public-health-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/mexico-ssb-tax-2014-public-health.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-netherlands-room-for-the-river-2007-climate-adaptation-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/netherlands-room-for-the-river-2007-climate-adaptation.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-pakistan-ehsaas-emergency-cash-2020-social-protection-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/pakistan-ehsaas-emergency-cash-2020-social-protection.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-ua-msme-affordable-loans-2022-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/ua-msme-affordable-loans-2022.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-uk-levelling-up-fund-2021-infrastructure-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/uk-levelling-up-fund-2021-infrastructure.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-uk-making-tax-digital-vat-2019-tax-enforcement-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/uk-making-tax-digital-vat-2019-tax-enforcement.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-uk-work-programme-2011-labour-activation-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/uk-work-programme-2011-labour-activation.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
+      },
+      {
+        "asset_id": "docs-research-universal-policy-design-outcome-corpus-docs-research-universal-policy-design-outcome-corpus-us-ppp-2020-msme-emergency-credit-md",
+        "contamination_check_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "data_kind": "data_asset",
+        "fitness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "freshness_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "index_refs": [
+          "fixture-resource-index"
+        ],
+        "lineage_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_ref": null,
+        "path": "docs/research/universal-policy-design/outcome-corpus/us-ppp-2020-msme-emergency-credit.md",
+        "port_ids": [
+          "DESIGNER_ITSELF.cluster_evidence"
+        ],
+        "rights_ref": null,
+        "source_contract_readiness": {
+          "asset_content_hash": null,
+          "asset_path_ref": null,
+          "asset_physical_path_ref": null,
+          "asset_size_bytes": null,
+          "evidence_ref": null,
+          "schema_version": "policyos.layer3.g0.source_contract_readiness.v2",
+          "source_contract_binding_ref": null,
+          "status": "not_required"
+        },
+        "source_contract_ref": null,
+        "source_contract_required": false
       }
     ]
   },

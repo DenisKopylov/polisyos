@@ -657,17 +657,23 @@ def test_w12d_layer3_g1_gate_is_inserted_before_summary_without_overwriting_g0_c
     assert report["summary"]["layer3_g1_w12d_gate_injection_order"] == ("after_g0_before_summary")
 
 
-def test_w12d_layer3_g2_forecast_gate_consumes_posture_after_g1_without_authority() -> None:
+def test_w12d_layer3_g2_forecast_gate_refuses_posture_without_g1_grounding() -> None:
+    pinned = _case_result(
+        case_id="ua-msme-affordable-loans-2022",
+        domain="fiscal_support",
+        authority_level="production",
+        outcome="typed_blocker",
+        expert_label="limitation_required",
+        runtime_pdc_graph_status="blocked",
+    )
+    pinned["layer3_g2_forecast_gate"] = {
+        "status": "pass",
+        "posture_consumed": True,
+        "forecast_support_refs": ["forecast://unverified-recency"],
+    }
     report = w12d.build_w12d_universal_outcome_corpus_report(
         case_results=[
-            _case_result(
-                case_id="ua-msme-affordable-loans-2022",
-                domain="fiscal_support",
-                authority_level="production",
-                outcome="typed_blocker",
-                expert_label="limitation_required",
-                runtime_pdc_graph_status="blocked",
-            ),
+            pinned,
             _case_result(
                 case_id="housing-affordability-2024",
                 domain="housing",
@@ -689,14 +695,15 @@ def test_w12d_layer3_g2_forecast_gate_consumes_posture_after_g1_without_authorit
         "layer3_g1_grounding_gate"
     )
     assert gate["schema_version"] == "policyos.policy_design_case.layer3_g2_forecast_gate.v1"
-    assert gate["status"] == "pass"
-    assert gate["posture_consumed"] is True
-    assert gate["forecast_tiers"] == ["observable_calibrated"]
-    assert gate["forecast_support_refs"]
-    assert gate["forecast_calibration_record_refs"]
-    assert gate["source_contract_refs"]
-    assert gate["method_validity_refs"]
-    assert gate["uncertainty_interval_refs"]
+    assert gate["status"] == "fail"
+    assert gate["posture_consumed"] is False
+    assert "layer3_g2_g1_dependency_not_ready" in gate["issue_codes"]
+    assert gate["forecast_tiers"] == []
+    assert gate["forecast_support_refs"] == []
+    assert gate["forecast_calibration_record_refs"] == []
+    assert gate["source_contract_refs"] == []
+    assert gate["method_validity_refs"] == []
+    assert gate["uncertainty_interval_refs"] == []
     assert gate["full_s2_consumer_case_count"] == 1
     assert gate["lightweight_forecast_posture_ref_count"] == 1
     assert gate["useful_design_delta_count"] == 0
@@ -710,7 +717,7 @@ def test_w12d_layer3_g2_forecast_gate_consumes_posture_after_g1_without_authorit
     )
     assert lightweight_case["layer3_g2_forecast_gate"]["status"] == "pass"
     assert lightweight_case["layer3_g2_forecast_gate"]["posture_consumed"] is False
-    assert lightweight_case["layer3_g2_forecast_gate"]["lightweight_posture_ref"]
+    assert lightweight_case["layer3_g2_forecast_gate"]["lightweight_posture_ref"] is None
     assert report["summary"]["layer3_g2_w12d_gate_injection_order"] == ("after_g1_before_summary")
     assert report["summary"]["layer3_g2_full_s2_consumer_case_count"] == 1
     assert report["summary"]["layer3_g2_useful_design_delta_count"] == 0
@@ -738,7 +745,8 @@ def test_w12d_layer3_g2_domain_ceiling_still_routes_after_g1_without_consumption
     assert "layer3_g1_grounding_gate" in report["cases"][0]
     assert gate["status"] == "pass"
     assert gate["posture_consumed"] is False
-    assert gate["domain_ceiling_status"] == "causal_forecast_domain_ceiling"
+    assert gate["domain_ceiling_status"] == "search_ceiling_repair_required"
+    assert "layer3_g2_g1_dependency_not_ready" in gate["issue_codes"]
     assert gate["layer3_g2_gate_injection_order"] == "after_g1_before_summary"
     assert report["summary"]["layer3_g2_domain_ceiling_gate_count"] == 1
     assert report["summary"]["layer3_g2_w12d_not_routed_count"] == 0
@@ -2291,6 +2299,7 @@ def test_w12d_layer3_g5_emits_pinned_case_conversion_classification(
     assert gate["may_not_use_for"] == []
     assert not gate["genuine_partial_evidence_refs"]
     assert "layer3_g5_grounded_contract_ref_missing" in gate["issue_codes"]
+    assert "layer3_g5_g1_dependency_not_ready" in gate["issue_codes"]
     assert "layer3_g5_missing_g2_forecast_support" in gate["issue_codes"]
     assert "layer3_g5_missing_g3_proof_record" in gate["issue_codes"]
     assert "layer3_g5_useful_design_rate_blocked_on_real_grounding" in gate["issue_codes"]
@@ -2557,6 +2566,19 @@ def test_w12d_layer3_g5_grounding_cannot_replace_case_scoped_g4_promotion(
 
     monkeypatch.setattr(g5, "_read_optional_json", fake_read_optional_json)
 
+    incomplete = w12d._with_layer3_g5_conversion_gate(
+        copy.deepcopy(case),
+        case_index=99,
+        case_ids=[case["case_id"]],
+        repo_root=REPO_ROOT,
+    )["layer3_g5_conversion_gate"]
+    assert incomplete["status"] == "fail"
+    assert incomplete["counts_toward_useful_design"] is False
+    assert "layer3_g5_grounded_contract_ref_missing" in incomplete["issue_codes"]
+
+    case["layer3_g2_forecast_gate"]["source_contract_refs"] = [
+        "source-contract://second-grounded-partial-probe/observations"
+    ]
     grounded = w12d._with_layer3_g5_conversion_gate(
         case,
         case_index=99,

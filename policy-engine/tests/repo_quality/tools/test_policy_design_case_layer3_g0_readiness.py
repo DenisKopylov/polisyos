@@ -35,6 +35,19 @@ def _issue_codes(report: Any) -> set[str]:
     return {str(issue["code"]) for issue in payload["issues"]}
 
 
+def _assert_only_unresolved_source_contracts(validation: dict[str, Any]) -> None:
+    """Local artifacts must agree while the named source proofs are missing."""
+    from collections import Counter
+
+    assert validation["status"] == "fail"
+    assert Counter(issue["code"] for issue in validation["issues"]) == {
+        "layer3_g0_data_asset_evidence_missing": 260,
+        "layer3_g0_data_asset_source_contract_readiness_not_established": 65,
+    }
+    assert validation["summary"]["data_asset_source_contract_readiness_required_count"] == 65
+    assert validation["summary"]["data_asset_source_contract_readiness_verified_count"] == 0
+
+
 def _issues_with(validation: dict[str, Any], code: str) -> list[dict[str, Any]]:
     return [issue for issue in validation["issues"] if issue["code"] == code]
 
@@ -355,14 +368,18 @@ def test_layer3_g0_readiness_fails_until_inventory_triage_ports_and_ledgers_are_
     assert summary["engineering_quality_check_status"] == "pass"
     assert summary["admitted_adapter_count"] == 0
     assert summary["grounded_conversion_count"] == 0
-    assert validation["status"] == "pass", validation["issues"]
+    _assert_only_unresolved_source_contracts(validation)
 
 
 def test_layer3_g0_inventory_covers_current_source_packages_and_data_assets() -> None:
     validation = _runtime_validation()
     summary = validation["summary"]
 
-    assert validation["status"] == "pass", validation["issues"]
+    assert validation["status"] == "fail", validation["issues"]
+    assert _issue_codes(validation) == {
+        "layer3_g0_data_asset_evidence_missing",
+        "layer3_g0_data_asset_source_contract_readiness_not_established",
+    }
     assert summary["source_package_count"] == 25
     assert summary["required_data_asset_root_count"] == 6
     assert summary["data_asset_inventory_unclassified_discovered_count"] == 0
@@ -371,7 +388,17 @@ def test_layer3_g0_inventory_covers_current_source_packages_and_data_assets() ->
     assert summary["ukraine_simulation_manifest_file_count"] == 40
     assert summary["academic_runtime_slim_split_file_count"] == 20
     assert summary["universal_corpus_fixture_count"] == 13
-    assert summary["ukraine_ops_runner_script_count"] == 10
+    runners = {
+        path.name
+        for path in (REPO_ROOT / "tools/ops_runners/ukraine_data").glob("*.py")
+        if path.name != "__init__.py" and path.is_file()
+    }
+    assert {"build_p1_source_bindings.py", "build_edr_identity_seed_candidates.py"} <= runners
+    assert summary["ukraine_ops_runner_script_count"] == len(runners) == 12
+    assert summary["data_asset_source_contract_readiness_status"] == "not_established"
+    assert summary["data_asset_source_contract_readiness_required_count"] == 65
+    assert summary["data_asset_source_contract_readiness_verified_count"] == 0
+    assert summary["data_asset_source_contract_readiness_coverage"] == 0.0
 
 
 def test_layer3_g0_portless_capabilities_are_recorded_as_governed_open_questions() -> None:
@@ -433,7 +460,11 @@ def test_layer3_g0_validator_loads_v2_persisted_artifacts_and_search_gate_status
     summary = report["summary"]
     manifest = json.loads(READINESS_MANIFEST_PATH.read_text(encoding="utf-8"))
 
-    assert report["status"] == "pass", report["issues"]
+    assert report["status"] == "fail", report["issues"]
+    assert _issue_codes(report) == {
+        "layer3_g0_data_asset_evidence_missing",
+        "layer3_g0_data_asset_source_contract_readiness_not_established",
+    }
     assert summary["schema_version"] == "policyos.policy_design_case.layer3_g0_discovery_search.v2"
     assert summary["rule_version"] == "policyos.layer3.g0.discovery_search_free_growth.v2"
     assert summary["persisted_closure_artifact_count"] == 16
@@ -442,7 +473,10 @@ def test_layer3_g0_validator_loads_v2_persisted_artifacts_and_search_gate_status
     assert summary["index_freshness_status"] == "pass"
     assert summary["free_growth_fixture_status"] == "pass"
     assert summary["mechanism_generality_fixture_status"] == "pass"
-    assert summary["data_asset_source_contract_readiness_status"] == "pass"
+    assert summary["data_asset_source_contract_readiness_status"] == "not_established"
+    assert summary["data_asset_source_contract_readiness_required_count"] == 65
+    assert summary["data_asset_source_contract_readiness_verified_count"] == 0
+    assert summary["data_asset_source_contract_readiness_coverage"] == 0.0
     assert summary["engineering_quality_check_status"] == "pass"
     assert (
         "architecture/policy_design_case/layer3_discovery_search_discipline.json"
@@ -465,7 +499,7 @@ def test_layer3_g0_import_firewall_artifact_is_persisted_and_blocks_all_non_allo
     summary = validation["summary"]
     firewall = _bundle().import_firewall_lint.model_dump(mode="json")
 
-    assert validation["status"] == "pass", validation["issues"]
+    _assert_only_unresolved_source_contracts(validation)
     assert summary["import_firewall_artifact_count"] == 1
     assert summary["pdc_non_waist_import_count"] == 0
     assert firewall["allowlist_roots"] == ["core"]
@@ -550,7 +584,11 @@ def test_layer3_g0_task5_audit_surface_exposes_v2_reviewable_artifacts() -> None
     entry = _inventory_entry()
     doc_text = REFERENCE_DOC.read_text(encoding="utf-8")
 
-    assert validation["status"] == "pass", validation["issues"]
+    assert validation["status"] == "fail", validation["issues"]
+    assert {issue["code"] for issue in validation["issues"]} == {
+        "layer3_g0_data_asset_evidence_missing",
+        "layer3_g0_data_asset_source_contract_readiness_not_established",
+    }
     assert entry is not None
     assert entry["schema_version"] == "policyos.policy_design_case.layer3_g0_discovery_search.v2"
     assert entry["rule_version"] == "policyos.layer3.g0.discovery_search_free_growth.v2"
@@ -589,7 +627,7 @@ def test_layer3_g0_adr_records_v2_amendment_rule12_t7_and_impact_note() -> None:
     validation = _surface_validation()
     adr = _adr_payload()["adr"]
 
-    assert validation["status"] == "pass", validation["issues"]
+    _assert_only_unresolved_source_contracts(validation)
     assert adr["status"] == "Accepted"
     assert adr["v2_amendment_recorded"] is True
     assert adr["organizing_rules_recorded"] is True

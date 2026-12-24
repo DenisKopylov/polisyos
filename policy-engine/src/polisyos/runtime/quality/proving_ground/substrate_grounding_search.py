@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache
@@ -51,6 +52,7 @@ from polisyos.runtime.quality.capability_index import (
     RightsEnvelope,
 )
 from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+from polisyos.runtime.quality.proving_ground import pre_adapter_grounding_inventory as g0_inventory
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     Layer3GXDataHomeBlockedError,
     build_case_grounding_search_requests,
@@ -67,6 +69,9 @@ from polisyos.runtime.quality.proving_ground.pre_adapter_grounding_inventory imp
     IndexFreshnessRecord,
     ResourceDiscoveryRecord,
     SearchRecallSeed,
+    SourceContractReadinessRecord,
+    build_data_asset_inventory,
+    build_data_asset_port,
     build_hardcode_enumeration_backlog,
 )
 from polisyos.runtime.quality.proving_ground.status_decision_reducers import (
@@ -86,6 +91,7 @@ LAYER3_G1_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g1_substrate_grou
 LAYER3_G1_RULE_VERSION = "policyos.layer3.g1.substrate_grounding_search.v1"
 LAYER3_G1_GATE_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g1_grounding_gate.v1"
 POLICY_DESIGN_CASE_DIR = Path("architecture/policy_design_case")
+G0_DATA_ASSET_PORTS_PATH = POLICY_DESIGN_CASE_DIR / "layer3_data_asset_ports.json"
 G1_STATUS_VOCABULARY_DELTA_PATH = POLICY_DESIGN_CASE_DIR / "layer3_gx_status_vocabulary_delta.json"
 G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID = "layer3-substrate-data-binding-to-source-contract"
 G1_ACQUISITION_ADAPTER_ID = "layer3-fabric-acquisition-to-source-contract"
@@ -156,6 +162,7 @@ _G0_CONTRACT_MODEL_REFS: tuple[type[BaseModel], ...] = (
     IndexFreshnessRecord,
     ResourceDiscoveryRecord,
     SearchRecallSeed,
+    SourceContractReadinessRecord,
 )
 
 
@@ -430,6 +437,12 @@ class Layer3G1FreeGrowthReport(_G1Model):
         default=None,
         exclude_if=lambda value: value is None,
     )
+    baseline_snapshot_digest: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    expected_source_snapshot_digest: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     response_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     search_ledger: Layer3G1GroundingSearchLedger | None = Field(
         default=None,
@@ -640,7 +653,13 @@ class Layer3G1Bundle(_G1Model):
     readiness_manifest: Layer3G1ReadinessManifest
 
 
-def build_layer3_g1_bundle(repo_root: Path) -> Layer3G1Bundle:
+def build_layer3_g1_bundle(
+    repo_root: Path,
+    *,
+    growth_request: Layer3G1SubstrateSearchRequest | None = None,
+    growth_trial_root: Path | None = None,
+    growth_snapshot_digest: str | None = None,
+) -> Layer3G1Bundle:
     """Build the deterministic G1 runtime bundle from existing repository assets."""
 
     root = Path(repo_root)
@@ -649,7 +668,14 @@ def build_layer3_g1_bundle(repo_root: Path) -> Layer3G1Bundle:
     ledgers = tuple(ledger for result in results for ledger in result.search_ledgers)
     coverage = build_g1_l1_l5_l6_index_coverage_report(root, results)
     recall = validate_g1_search_recall_freshness(root, ledgers)
-    free_growth = build_g1_free_growth_report(root)
+    # Only the growth probe may consult a trial. All source grounding, eligibility
+    # and canonical coverage above and below must still come from the owner root.
+    free_growth = build_g1_free_growth_report(
+        growth_trial_root if growth_trial_root is not None else root,
+        request=growth_request,
+        baseline_repo_root=root if growth_trial_root is not None else None,
+        expected_source_snapshot_digest=growth_snapshot_digest,
+    )
     hardcode_delta = build_g1_hardcode_strangle_delta(root)
     search_quality = build_g1_search_engineering_quality_report(root, ledgers)
     acquisition = tuple(build_acquisition_grounding_adapter(root))
@@ -658,7 +684,7 @@ def build_layer3_g1_bundle(repo_root: Path) -> Layer3G1Bundle:
     lineage = _lineage_records(results)
     surface = render_g1_expert_machine_surface(None)
     health_metric_delta = _health_metric_delta()
-    g0_gate = _g0_dependency_gate(root)
+    g0_gate = build_g0_dependency_gate(root)
     selected_groundability = probe_source_contract_v2_groundability(root)
     grounding_closure_outcome = _reduce_g1_grounding_closure_outcome(
         root,
@@ -726,7 +752,7 @@ def validate_layer3_g1_bundle(
     payload = _payload(persisted)
     issues: list[Layer3G1ValidationIssue] = []
     _validate_raw_payload(payload, issues)
-    _validate_g0_dependency(payload, issues)
+    _validate_g0_dependency(root, payload, issues)
     _validate_search_ledgers(payload, issues)
     _validate_construct_bundle(payload, issues)
     _validate_rights_and_source_contracts(payload, issues)
@@ -1155,8 +1181,14 @@ def build_g1_free_growth_report(
     repo_root: Path,
     *,
     request: Layer3G1SubstrateSearchRequest | None = None,
+    baseline_repo_root: Path | None = None,
+    expected_source_snapshot_digest: str | None = None,
 ) -> Layer3G1FreeGrowthReport:
-    """Require an explicit request and a live L1 discovery for free-growth pass."""
+    """Compare a pinned trial catalog with a measured no-hit for the same request.
+
+    The caller supplies the catalog identity recorded when staging the trial.
+    A hit alone, even in a temporary store, does not establish new coverage.
+    """
 
     root = Path(repo_root)
     construct_ref = (
@@ -1173,23 +1205,37 @@ def build_g1_free_growth_report(
     source_snapshot_digest: str | None = None
     response_digest: str | None = None
 
+    baseline_snapshot_digest: str | None = None
     if request is None:
         issues.append("layer3_g1_free_growth_request_missing")
     else:
-        mutation = build_g1_dcat_free_growth_mutation_report(
-            root,
-            construct_ref=request.construct_ref,
-        )
-        ledger = mutation.search_ledger
-        candidate_refs = mutation.candidate_refs
+        if request.request_shape != "construct_to_metric_binding":
+            issues.append("layer3_g1_free_growth_request_shape_unsupported")
+        if baseline_repo_root is None:
+            issues.append("layer3_g1_free_growth_baseline_missing")
+        else:
+            comparison = build_g1_canonical_overlay_injection_report(
+                baseline_repo_root,
+                overlay_repo_root=root,
+                construct_ref=construct_ref,
+            )
+            baseline_snapshot_digest = comparison.canonical_corpus_snapshot_hash
+            ledger = comparison.overlay_search_ledger
+            candidate_refs = comparison.overlay_candidate_refs
+            issues.extend(comparison.issue_codes)
+            source_snapshot_digest = ledger.corpus_snapshot_hash
+            response_digest = _stable_hash(ledger.model_dump(mode="json"))
+            if source_snapshot_digest != measurement.corpus_snapshot_hash:
+                issues.append("layer3_g1_free_growth_source_changed_during_search")
         request_digest = _stable_hash(request.model_dump(mode="json"))
-        source_snapshot_digest = ledger.corpus_snapshot_hash
-        response_digest = _stable_hash(ledger.model_dump(mode="json"))
-        issues.extend(mutation.issue_codes)
+        if not expected_source_snapshot_digest:
+            issues.append("layer3_g1_free_growth_source_pin_missing")
+        elif source_snapshot_digest != expected_source_snapshot_digest:
+            issues.append("layer3_g1_free_growth_source_pin_mismatch")
+        if _dcat_metric_key(construct_ref) not in metric_ids:
+            issues.append("layer3_g1_free_growth_exact_metric_missing")
 
-    passed = request is not None and bool(candidate_refs) and ledger is not None
-    if not passed and request is not None and not issues:
-        issues.append("layer3_g1_free_growth_candidate_missing")
+    passed = not issues and bool(candidate_refs) and ledger is not None
     return Layer3G1FreeGrowthReport(
         status="pass" if passed else "fail",
         free_growth_fixture_count=1 if passed else 0,
@@ -1200,6 +1246,8 @@ def build_g1_free_growth_report(
         request_digest=request_digest,
         candidate_refs=candidate_refs if passed else (),
         source_snapshot_digest=source_snapshot_digest,
+        baseline_snapshot_digest=baseline_snapshot_digest,
+        expected_source_snapshot_digest=expected_source_snapshot_digest,
         response_digest=response_digest,
         search_ledger=ledger,
         issue_codes=tuple(dict.fromkeys(issues)),
@@ -1339,8 +1387,13 @@ def build_g1_canonical_overlay_injection_report(
         construct_ref=construct_ref,
     )
     issue_codes: list[str] = []
+    if canonical.measurement_provenance != "l1_dcat_query":
+        issue_codes.append("layer3_g1_overlay_baseline_not_measured")
     if canonical_refs:
         issue_codes.append("layer3_g1_overlay_construct_not_canonical_no_hit")
+    if canonical.corpus_snapshot_hash == overlay.search_ledger.corpus_snapshot_hash:
+        issue_codes.append("layer3_g1_overlay_corpus_unchanged")
+    issue_codes.extend(overlay.issue_codes)
     if not overlay.candidate_refs:
         issue_codes.append("layer3_g1_overlay_seed_not_recalled")
     return Layer3G1CanonicalOverlayInjectionReport(
@@ -1695,21 +1748,268 @@ def _resolver_query(construct: str, repo_root: Path | None = None) -> dict[str, 
     }
 
 
-def _g0_dependency_gate(repo_root: Path) -> dict[str, Any]:
-    manifest_path = repo_root / "architecture/policy_design_case/layer3_g0_readiness_manifest.json"
+def _g0_supporting_artifact_invalid_refs(repo_root: Path) -> list[str]:
+    """Return G0 support artifacts that do not match their live canonical producers."""
+
+    root = Path(repo_root)
+    pdc = root / POLICY_DESIGN_CASE_DIR
+    discovery_ref = "repo://architecture/policy_design_case/layer3_discovery_search_discipline.json"
+    backlog_ref = "repo://architecture/policy_design_case/layer3_hardcode_enumeration_backlog.json"
+    engineering_ref = "repo://architecture/policy_design_case/layer3_engineering_quality_check.json"
+    health_ref = "repo://architecture/policy_design_case/layer3_health_metric_ledgers.toml"
+    invalid: list[str] = []
+
+    try:
+        discovery_payload = _read_json(pdc / "layer3_discovery_search_discipline.json")
+        expected_resources = g0_inventory.build_resource_discovery_records(root)
+        expected_grounding = g0_inventory.build_grounding_search_contracts(root)
+        expected_no_hardcode = g0_inventory.build_no_hardcode_lint_report(root)
+        discovery_expected = {
+            "discovery_index_inventory": g0_inventory.build_discovery_index_inventory(
+                root
+            ).model_dump(mode="json"),
+            "resource_discovery_inventory": expected_resources.model_dump(mode="json"),
+            "grounding_search_discipline": expected_grounding.model_dump(mode="json"),
+            "no_hardcode_enumeration_lint": expected_no_hardcode.model_dump(mode="json"),
+        }
+        if (
+            not isinstance(discovery_payload, Mapping)
+            or discovery_payload.get("schema_version") != G0_SCHEMA_VERSION
+            or discovery_payload.get("rule_version") != G0_RULE_VERSION
+            or any(
+                discovery_payload.get(key) != expected
+                for key, expected in discovery_expected.items()
+            )
+            or expected_no_hardcode.status != "pass"
+            or g0_inventory.validate_grounding_search_discipline_payload(expected_grounding).issues
+            or g0_inventory.validate_resource_discovery_inventory_payload(expected_resources).issues
+            or g0_inventory.validate_no_hardcode_enumeration_lint_payload(
+                expected_no_hardcode
+            ).issues
+        ):
+            invalid.append(discovery_ref)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RecursionError,
+        ValidationError,
+        json.JSONDecodeError,
+    ):
+        invalid.append(discovery_ref)
+
+    try:
+        backlog_payload = _read_json(pdc / "layer3_hardcode_enumeration_backlog.json")
+        expected_backlog = g0_inventory.build_hardcode_enumeration_backlog(root)
+        if (
+            not isinstance(backlog_payload, Mapping)
+            or backlog_payload.get("schema_version") != G0_SCHEMA_VERSION
+            or backlog_payload.get("rule_version") != G0_RULE_VERSION
+            or backlog_payload.get("hardcode_enumeration_backlog")
+            != expected_backlog.model_dump(mode="json")
+        ):
+            invalid.append(backlog_ref)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RecursionError,
+        ValidationError,
+        json.JSONDecodeError,
+    ):
+        invalid.append(backlog_ref)
+
+    try:
+        engineering_payload = _read_json(pdc / "layer3_engineering_quality_check.json")
+        expected_engineering = g0_inventory.build_engineering_quality_check(root).model_dump(
+            mode="json"
+        )
+        if (
+            not isinstance(engineering_payload, Mapping)
+            or engineering_payload.get("schema_version") != G0_SCHEMA_VERSION
+            or engineering_payload.get("rule_version") != G0_RULE_VERSION
+            or engineering_payload.get("engineering_quality_check") != expected_engineering
+            or g0_inventory.validate_engineering_quality_check_payload(
+                engineering_payload.get("engineering_quality_check", {})
+            ).issues
+        ):
+            invalid.append(engineering_ref)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RecursionError,
+        ValidationError,
+        json.JSONDecodeError,
+    ):
+        invalid.append(engineering_ref)
+
+    try:
+        health_payload = tomllib.loads(
+            (pdc / "layer3_health_metric_ledgers.toml").read_text(encoding="utf-8")
+        )
+        expected_health_ledgers = [
+            row.model_dump(mode="json") for row in g0_inventory._health_metric_ledgers()
+        ]
+        if (
+            health_payload.get("schema_version") != G0_SCHEMA_VERSION
+            or health_payload.get("rule_version") != G0_RULE_VERSION
+            or health_payload.get("health_metric_ledgers") != expected_health_ledgers
+        ):
+            invalid.append(health_ref)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        RecursionError,
+        ValidationError,
+    ):
+        invalid.append(health_ref)
+
+    return invalid
+
+
+def build_g0_dependency_gate(repo_root: Path) -> dict[str, Any]:
+    """Reconcile persisted G0 source readiness with current production contracts."""
+
+    root = Path(repo_root)
+    manifest_path = root / POLICY_DESIGN_CASE_DIR / "layer3_g0_readiness_manifest.json"
     required = (
         manifest_path,
-        repo_root / "architecture/policy_design_case/layer3_discovery_search_discipline.json",
-        repo_root / "architecture/policy_design_case/layer3_hardcode_enumeration_backlog.json",
-        repo_root / "architecture/policy_design_case/layer3_engineering_quality_check.json",
-        repo_root / "architecture/policy_design_case/layer3_health_metric_ledgers.toml",
+        root / POLICY_DESIGN_CASE_DIR / "layer3_discovery_search_discipline.json",
+        root / POLICY_DESIGN_CASE_DIR / "layer3_hardcode_enumeration_backlog.json",
+        root / POLICY_DESIGN_CASE_DIR / "layer3_engineering_quality_check.json",
+        root / POLICY_DESIGN_CASE_DIR / "layer3_health_metric_ledgers.toml",
+        root / G0_DATA_ASSET_PORTS_PATH,
     )
-    missing = [f"repo://{path.relative_to(repo_root)}" for path in required if not path.exists()]
-    manifest = _read_json(manifest_path) if manifest_path.exists() else {}
+    missing = [f"repo://{path.relative_to(root)}" for path in required if not path.exists()]
+    supporting_artifact_invalid_refs = _g0_supporting_artifact_invalid_refs(root)
+    try:
+        manifest = _read_json(manifest_path) if manifest_path.exists() else {}
+    except (OSError, ValueError, json.JSONDecodeError):
+        manifest = {}
     counts = _mapping(manifest.get("counts"))
+
+    required_asset_count = 0
+    verified_asset_count = 0
+    readiness_status = "not_established"
+    record_validation_status = "fail"
+    manifest_validation_status = "fail"
+    readiness_gate_status = "fail"
+    try:
+        from polisyos.runtime.quality.production_data_contract_index import (
+            ProductionDataContractIndex,
+        )
+
+        inventory = build_data_asset_inventory(root)
+        source_contract_index = ProductionDataContractIndex.load(root / "production_data")
+        ports_payload = _read_json(root / G0_DATA_ASSET_PORTS_PATH)
+        raw_records = _sequence(_mapping(ports_payload.get("data_asset_ports")).get("records"))
+        persisted_ports = [DataAssetPort.model_validate(record) for record in raw_records]
+        persisted_by_id = {port.asset_id: port for port in persisted_ports}
+        expected_ids = {asset.asset_id for asset in inventory.data_assets}
+        required_assets = [
+            asset for asset in inventory.data_assets if asset.owning_root == "production_data"
+        ]
+        required_asset_count = len(required_assets)
+        expected_ports = {
+            asset.asset_id: build_data_asset_port(asset, source_contract_index, root)
+            for asset in inventory.data_assets
+        }
+        records_match_source = (
+            ports_payload.get("schema_version") == G0_SCHEMA_VERSION
+            and ports_payload.get("rule_version") == G0_RULE_VERSION
+            and len(persisted_ports) == len(expected_ids)
+            and set(persisted_by_id) == expected_ids
+        )
+        for asset in inventory.data_assets:
+            persisted = persisted_by_id.get(asset.asset_id)
+            expected = expected_ports[asset.asset_id]
+            if persisted is None or any(
+                actual != canonical
+                for actual, canonical in (
+                    (persisted.path, expected.path),
+                    (persisted.lineage_ref, expected.lineage_ref),
+                    (persisted.source_contract_required, expected.source_contract_required),
+                    (persisted.source_contract_ref, expected.source_contract_ref),
+                    (persisted.owner_ref, expected.owner_ref),
+                    (persisted.rights_ref, expected.rights_ref),
+                    (persisted.source_contract_readiness, expected.source_contract_readiness),
+                )
+            ):
+                records_match_source = False
+            if (
+                asset.owning_root == "production_data"
+                and persisted is not None
+                and expected.source_contract_readiness.status
+                in {"recomputed", "independently_reconciled"}
+                and persisted.source_contract_required
+                and persisted.path == expected.path
+                and persisted.lineage_ref == expected.lineage_ref
+                and persisted.source_contract_ref
+                and persisted.owner_ref
+                and persisted.rights_ref
+                and persisted.source_contract_readiness.evidence_ref
+                and persisted.source_contract_readiness.source_contract_binding_ref
+                and persisted.source_contract_readiness == expected.source_contract_readiness
+                and persisted.source_contract_ref == expected.source_contract_ref
+                and persisted.owner_ref == expected.owner_ref
+                and persisted.rights_ref == expected.rights_ref
+            ):
+                verified_asset_count += 1
+        readiness_status = (
+            "not_applicable"
+            if required_asset_count == 0
+            else "pass"
+            if verified_asset_count == required_asset_count
+            else "partial"
+            if verified_asset_count > 0
+            else "not_established"
+        )
+        record_validation_status = "pass" if records_match_source else "fail"
+        coverage = verified_asset_count / required_asset_count if required_asset_count else 0.0
+        manifest_validation_status = (
+            "pass"
+            if counts.get("data_asset_source_contract_readiness_status") == readiness_status
+            and counts.get("data_asset_source_contract_readiness_required_count")
+            == required_asset_count
+            and counts.get("data_asset_source_contract_readiness_verified_count")
+            == verified_asset_count
+            and counts.get("data_asset_source_contract_readiness_coverage") == coverage
+            and counts.get("data_asset_port_count") == len(expected_ids)
+            else "fail"
+        )
+        readiness_gate_status = (
+            "pass"
+            if required_asset_count > 0
+            and readiness_status == "pass"
+            and record_validation_status == "pass"
+            and manifest_validation_status == "pass"
+            else "fail"
+        )
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RecursionError,
+        ValidationError,
+        json.JSONDecodeError,
+    ):
+        readiness_status = "not_established"
+
     status = "pass"
     if (
         missing
+        or supporting_artifact_invalid_refs
         or manifest.get("schema_version") != G0_SCHEMA_VERSION
         or manifest.get("rule_version") != G0_RULE_VERSION
         or counts.get("g1_dependency_requirements_status") != "pass"
@@ -1717,6 +2017,7 @@ def _g0_dependency_gate(repo_root: Path) -> dict[str, Any]:
         or counts.get("index_freshness_status") != "pass"
         or counts.get("no_hardcode_enumeration_lint_status") != "pass"
         or counts.get("engineering_quality_check_status") != "pass"
+        or readiness_gate_status != "pass"
     ):
         status = "fail"
     return {
@@ -1724,8 +2025,21 @@ def _g0_dependency_gate(repo_root: Path) -> dict[str, Any]:
         "schema_version": manifest.get("schema_version"),
         "rule_version": manifest.get("rule_version"),
         "missing_artifact_refs": missing,
+        "supporting_artifact_readback_status": (
+            "fail" if supporting_artifact_invalid_refs else "pass"
+        ),
+        "supporting_artifact_invalid_refs": supporting_artifact_invalid_refs,
         "g1_dependency_requirements_status": counts.get("g1_dependency_requirements_status"),
-        "source_truth_adapter_path_count": counts.get("source_truth_adapter_path_count", 9),
+        "source_truth_adapter_path_count": counts.get("source_truth_adapter_path_count", 0),
+        "source_contract_readiness_status": readiness_status,
+        "source_contract_readiness_required_count": required_asset_count,
+        "source_contract_readiness_verified_count": verified_asset_count,
+        "source_contract_readiness_coverage": (
+            verified_asset_count / required_asset_count if required_asset_count else 0.0
+        ),
+        "source_contract_readiness_record_validation_status": record_validation_status,
+        "source_contract_readiness_manifest_validation_status": manifest_validation_status,
+        "source_contract_readiness_gate_status": readiness_gate_status,
         "imported_g0_contract_refs": tuple(model.__name__ for model in _G0_CONTRACT_MODEL_REFS),
     }
 
@@ -2657,6 +2971,27 @@ def _bundle_counts(
     )
     return {
         "g0_v2_dependency_status": g0_gate.get("status", "fail"),
+        "g0_source_contract_readiness_status": g0_gate.get(
+            "source_contract_readiness_status", "not_established"
+        ),
+        "g0_source_contract_readiness_required_count": g0_gate.get(
+            "source_contract_readiness_required_count", 0
+        ),
+        "g0_source_contract_readiness_verified_count": g0_gate.get(
+            "source_contract_readiness_verified_count", 0
+        ),
+        "g0_source_contract_readiness_coverage": g0_gate.get(
+            "source_contract_readiness_coverage", 0.0
+        ),
+        "g0_source_contract_readiness_record_validation_status": g0_gate.get(
+            "source_contract_readiness_record_validation_status", "fail"
+        ),
+        "g0_source_contract_readiness_manifest_validation_status": g0_gate.get(
+            "source_contract_readiness_manifest_validation_status", "fail"
+        ),
+        "g0_source_contract_readiness_gate_status": g0_gate.get(
+            "source_contract_readiness_gate_status", "fail"
+        ),
         "g1_l1_l5_l6_index_coverage_status": coverage.status,
         "g1_substrate_search_ledger_count": len(ledgers),
         "g1_search_ledger_authority_boundary_leak_count": sum(
@@ -2682,7 +3017,7 @@ def _bundle_counts(
         "g1_admitted_for_gap_routing_adapter_count": 1,
         "g1_adapter_contract_path_count": conformance.adapter_contract_path_count,
         "g0_source_truth_adapter_path_count": int(
-            g0_gate.get("source_truth_adapter_path_count") or 9
+            g0_gate.get("source_truth_adapter_path_count") or 0
         ),
         "g1_promoted_adapter_count": 0,
         "pinned_case_id": G1_PINNED_CASE_ID,
@@ -2875,18 +3210,37 @@ def _empty_adapter_envelope(value: object) -> bool:
 
 
 def _validate_g0_dependency(
+    repo_root: Path,
     payload: Mapping[str, Any],
     issues: list[Layer3G1ValidationIssue],
 ) -> None:
     gate = _mapping(payload.get("g0_dependency_gate"))
     if not gate:
+        issues.append(
+            _issue(
+                "layer3_g1_g0_dependency_not_ready",
+                "$.g0_dependency_gate",
+                "G1 readiness requires an explicit current G0 dependency result.",
+            )
+        )
         return
+    current_gate = build_g0_dependency_gate(repo_root)
+    required_count = gate.get("source_contract_readiness_required_count")
+    verified_count = gate.get("source_contract_readiness_verified_count")
     if (
-        gate.get("status") != "pass"
+        gate != current_gate
+        or current_gate.get("status") != "pass"
+        or gate.get("status") != "pass"
         or gate.get("schema_version") != G0_SCHEMA_VERSION
         or gate.get("rule_version") != G0_RULE_VERSION
         or gate.get("missing_artifact_refs")
         or gate.get("g1_dependency_requirements_status") != "pass"
+        or gate.get("source_contract_readiness_gate_status") != "pass"
+        or gate.get("source_contract_readiness_record_validation_status") != "pass"
+        or type(required_count) is not int
+        or required_count <= 0
+        or type(verified_count) is not int
+        or verified_count != required_count
     ):
         issues.append(
             _issue(
@@ -3526,6 +3880,7 @@ __all__ = [
     "LineageContaminationCheck",
     "build_acquisition_grounding_adapter",
     "build_fabric_source_contract_snapshot_from_capability",
+    "build_g0_dependency_gate",
     "build_g1_canonical_overlay_injection_report",
     "build_g1_dcat_free_growth_mutation_report",
     "build_g1_free_growth_report",

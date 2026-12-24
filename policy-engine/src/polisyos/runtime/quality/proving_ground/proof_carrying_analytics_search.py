@@ -20,6 +20,15 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.contracts import SearchCandidate, SearchFrontier
+from polisyos.runtime.quality.proving_ground.dependency_readiness import (
+    G2_PASS_FIELDS,
+    DependencyStatus,
+    check_g0_dependency,
+    check_g1_grounding_dependency,
+    declared_dependency_status,
+    limit_dependency_status,
+    read_dependency_manifest,
+)
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     read_layer3_gx_pinned_case_id,
 )
@@ -1347,6 +1356,7 @@ def build_layer3_g3_bundle(repo_root: Path) -> Layer3G3Bundle:
     artifact_index = build_g3_ir_artifact_store_index(
         store=store,
         selected_candidates=candidates,
+        repo_root=root,
     )
     certificate_resolution = build_g3_certificate_resolution_report(
         candidates=candidates,
@@ -1485,8 +1495,8 @@ def build_layer3_g3_bundle(repo_root: Path) -> Layer3G3Bundle:
         records=adapter_registry.adapter_admission_records,
         issue_codes=adapter_registry.issue_codes,
     )
-    conformance = build_g3_conformance_report(
-        root,
+    dependency_statuses = _g3_dependency_statuses(root)
+    conformance = _build_g3_conformance_report(
         {
             "l2_skg_proof_candidate_bindings": bindings,
             "ir_analytics_search_ledgers": (search_result.ledger,),
@@ -1510,11 +1520,10 @@ def build_layer3_g3_bundle(repo_root: Path) -> Layer3G3Bundle:
             "adapter_contract_registry": adapter_registry,
             "adapter_admission_registry": adapter_admission,
         },
+        dependency_statuses,
     )
     readiness = Layer3G3ReadinessManifest(
-        g0_dependency_status=_dependency_file_status(root, "layer3_g0_readiness_manifest.json"),
-        g1_dependency_status=_dependency_file_status(root, "layer3_g1_readiness_manifest.json"),
-        g2_dependency_status=_dependency_file_status(root, "layer3_g2_readiness_manifest.json"),
+        **dependency_statuses,
         g3_l2_skg_dependency_status=dependencies.status,
         g3_l2_skg_proof_candidate_binding_count=len(bindings),
         g3_ir_catalog_coverage_status=coverage.status,
@@ -1579,14 +1588,26 @@ def validate_layer3_g3_bundle(
 ) -> Layer3G3ValidationReport:
     """Validate a G3 bundle or fixture payload with fail-closed issue codes."""
 
-    _ = repo_root
     payload = _dump_model(persisted)
     issues: list[Layer3G3ValidationIssue] = []
+    dependency_statuses = _g3_dependency_statuses(repo_root)
+    manifest = _mapping(payload.get("readiness_manifest"))
+    for key, observed in dependency_statuses.items():
+        if observed != "pass" or manifest.get(key) != observed:
+            issues.append(
+                _issue(
+                    f"layer3_g3_{key.removesuffix('_status')}_not_ready",
+                    f"$.readiness_manifest.{key}",
+                    "G3 requires an independently checked upstream dependency.",
+                )
+            )
     _validate_task1_search(payload, issues)
     _validate_later_task_placeholders(payload, issues)
     _validate_task7_conformance(payload, issues)
     issues = _dedupe_issues(issues)
-    summary = dict(_mapping(payload.get("readiness_manifest")))
+    summary = {**manifest, **dependency_statuses}
+    if any(status != "pass" for status in dependency_statuses.values()):
+        summary["g3_conformance_status"] = "fail"
     summary.update(
         {
             "schema_version": payload.get("schema_version", LAYER3_G3_SCHEMA_VERSION),
@@ -1679,6 +1700,7 @@ def build_g3_ir_artifact_store_index(
     *,
     store: ArtifactStore | None = None,
     selected_candidates: Sequence[Layer3G3CertificateCandidate | Mapping[str, Any]] = (),
+    repo_root: Path | None = None,
     stale: bool = False,
     allow_full_listing: bool = False,
     listing_budget: int = 0,
@@ -1694,6 +1716,13 @@ def build_g3_ir_artifact_store_index(
     payload_fingerprints: list[str] = []
     tenant_status = "allowed" if candidates else "unknown"
     store_backend, store_root = _store_identity(store)
+    if store_backend == "filesystem" and store_root and repo_root is not None:
+        selected = Path(store_root)
+        if selected.is_absolute():
+            resolved = selected.resolve()
+            owner = repo_root.resolve()
+            if resolved.is_relative_to(owner):
+                store_root = f"repo://{resolved.relative_to(owner).as_posix()}"
     full_listing_used = False
     listing_cutoff_reached = False
 
@@ -3712,9 +3741,19 @@ def build_g3_conformance_report(
 ) -> Layer3G3ConformanceReport:
     """Build the final G3 conformance report across replay, performance, and adapters."""
 
-    _ = repo_root
+    return _build_g3_conformance_report(bundle, _g3_dependency_statuses(repo_root))
+
+
+def _build_g3_conformance_report(
+    bundle: Layer3G3Bundle | Mapping[str, Any],
+    dependency_statuses: Mapping[str, DependencyStatus],
+) -> Layer3G3ConformanceReport:
     payload = _dump_model(bundle)
-    issues: list[str] = []
+    issues = [
+        f"layer3_g3_{key.removesuffix('_status')}_not_ready"
+        for key, status in dependency_statuses.items()
+        if status != "pass"
+    ]
     missing_replay_refs: list[str] = []
 
     issues.extend(_g3_conformance_search_and_performance_issues(payload))
@@ -4094,7 +4133,13 @@ def _candidate_artifact_id(candidate: Layer3G3CertificateCandidate) -> str | Non
 
 
 def _manifest_ref(artifact_id: str, manifest: object) -> str:
-    manifest_hash = _json_hash_ref(_jsonable_payload(manifest))
+    from polisyos.core.artifacts import ArtifactManifest, artifact_manifest_profile_sha256
+
+    manifest_hash = (
+        artifact_manifest_profile_sha256(manifest)
+        if isinstance(manifest, ArtifactManifest)
+        else _json_hash_ref(_jsonable_payload(manifest))
+    )
     return f"cas-manifest://{artifact_id}#{manifest_hash}"
 
 
@@ -5125,9 +5170,18 @@ def _default_g3_health_metric_delta() -> dict[str, Any]:
     }
 
 
-def _dependency_file_status(repo_root: Path, filename: str) -> str:
-    path = _resolve_repo_path(repo_root, POLICY_DESIGN_CASE_DIR / filename)
-    return "pass" if path.exists() else "fail"
+def _g3_dependency_statuses(repo_root: Path) -> dict[str, DependencyStatus]:
+    g0_status = check_g0_dependency(repo_root)
+    g1_status, _ = check_g1_grounding_dependency(repo_root)
+    g2_manifest = read_dependency_manifest(
+        repo_root / POLICY_DESIGN_CASE_DIR / "layer3_g2_readiness_manifest.json"
+    )
+    g2_status = declared_dependency_status(g2_manifest, required_pass_fields=G2_PASS_FIELDS)
+    return {
+        "g0_dependency_status": g0_status,
+        "g1_dependency_status": g1_status,
+        "g2_dependency_status": limit_dependency_status(g2_status, g1_status),
+    }
 
 
 def _catalog_snapshot_hash(rows: Sequence[Layer3G3IRCatalogEntry]) -> str:

@@ -67,11 +67,6 @@ DOCUMENTATION_INVENTORY_PATH = DOCS_REFERENCE_DIR / "documentation-inventory.md"
 REFERENCE_INDEX_PATH = DOCS_REFERENCE_DIR / "index.md"
 PUBLIC_SURFACE_PATH = DOCS_REFERENCE_DIR / "policy-design-case-layer3-causal-forecast.md"
 
-G1_DEPENDENCY_PATHS: tuple[Path, ...] = (
-    POLICY_DESIGN_CASE_DIR / "layer3_g1_readiness_manifest.json",
-    POLICY_DESIGN_CASE_DIR / "layer3_g1_adapter_contract_registry.toml",
-    POLICY_DESIGN_CASE_DIR / "layer3_g1_coverage_lineage_abstention_surface.json",
-)
 JSON_ARTIFACT_PATHS: tuple[Path, ...] = (
     ADAPTER_ADMISSION_REGISTRY_PATH,
     L2_SKG_SEARCH_LEDGERS_PATH,
@@ -140,7 +135,6 @@ def validate_layer3_g2_readiness(repo_root: Path, *, write: bool = False) -> dic
     issues.extend(_normalize_issues(runtime_report.get("issues", [])))
     issues.extend(_validate_persisted_artifacts(root))
     issues.extend(_validate_written_artifact_set(written_artifact_paths) if write else [])
-    issues.extend(_validate_g1_dependency(root))
     issues.extend(_manifest_runtime_drift_issues(drift_keys))
     issues.extend(_validate_registration_and_docs(root))
     issues.extend(_validate_authority_posture(runtime_bundle))
@@ -316,53 +310,6 @@ def _validate_written_artifact_set(written_paths: Sequence[str]) -> list[dict[st
         )
         for path in sorted(expected - written)
     ]
-
-
-def _validate_g1_dependency(repo_root: Path) -> list[dict[str, str]]:
-    issues = [
-        _issue(
-            "layer3_g2_g1_dependency_not_ready",
-            path.as_posix(),
-            "Layer 3 G2 requires ready G1 substrate grounding artifacts.",
-        )
-        for path in G1_DEPENDENCY_PATHS
-        if not _resolve_repo_path(repo_root, path).exists()
-    ]
-    manifest_path = _resolve_repo_path(
-        repo_root, POLICY_DESIGN_CASE_DIR / "layer3_g1_readiness_manifest.json"
-    )
-    if not manifest_path.exists():
-        return issues
-    try:
-        manifest = _read_json(manifest_path)
-    except (OSError, json.JSONDecodeError) as error:
-        return [
-            *issues,
-            _issue(
-                "layer3_g2_g1_dependency_not_ready",
-                str(manifest_path),
-                f"G1 readiness manifest could not be loaded: {error}",
-            ),
-        ]
-    counts = _mapping(manifest.get("counts"))
-    degraded = (
-        manifest.get("schema_version")
-        != "policyos.policy_design_case.layer3_g1_substrate_grounding.v1"
-        or counts.get("g0_v2_dependency_status") != "pass"
-        or counts.get("g1_l1_l5_l6_index_coverage_status") != "pass"
-        or counts.get("g1_search_recall_status") != "pass"
-        or counts.get("g1_index_freshness_status") != "pass"
-        or counts.get("g1_search_engineering_quality_status") != "pass"
-    )
-    if degraded:
-        issues.append(
-            _issue(
-                "layer3_g2_g1_dependency_not_ready",
-                "architecture/policy_design_case/layer3_g1_readiness_manifest.json",
-                "G1 readiness manifest is not pass-ready for G2 causal forecast use.",
-            )
-        )
-    return issues
 
 
 def _manifest_runtime_drift_keys(

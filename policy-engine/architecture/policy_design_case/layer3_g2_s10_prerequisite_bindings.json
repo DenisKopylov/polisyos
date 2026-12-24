@@ -69,7 +69,7 @@
       ],
       "s8_value_choice_provenance_ref": "pdc://layer2/s8/ua-msme/value-choice-provenance",
       "s8_value_tradeoff_disclosure_ref": "pdc://layer2/s8/ua-msme/value-tradeoff-disclosure",
-      "semantic_spine_binding_ref": "g2-semantic-spine-binding:8dd770b92f050f29480c5d1f",
+      "semantic_spine_binding_ref": "g2-semantic-spine-binding:b0adcb6da918d7d08954dfee",
       "sensitivity_analysis_ref": "sensitivity://ua-msme/affordable-loans",
       "source_contract_ref": "source-contract://ua-msme/credit-access-firm-survival",
       "source_design_record_ref": "pdc://layer2/s2/ua-msme/design-record-v0",

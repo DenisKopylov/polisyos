@@ -2,6 +2,7 @@
   "foundry_method_registry_search": {
     "candidate_methods": [
       {
+        "abi_digest": "2008e5a3eeac96615e1972f07b74c5aed2c7dc7c3f71909397ce9b12a77a42c4",
         "data_modalities": [
           "spatial",
           "time-series"
@@ -95,6 +96,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "8abc7353aa5ef7a0ef5d18759e148edb30f8daa99967f16e107cf58e8b487c8c",
         "data_modalities": [
           "cross-section",
           "panel"
@@ -127,6 +129,8 @@
         },
         "match_score": 18,
         "method_contract_targets": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -144,6 +148,8 @@
         "name": "staggered",
         "namespace": "causal.inference.did",
         "output_slot_refs": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -164,6 +170,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "40b46fb48af19e448177b9df70ba584b566c33c0a849b5270afc1871bc67fe90",
         "data_modalities": [
           "cross-section",
           "panel"
@@ -195,6 +202,8 @@
         },
         "match_score": 18,
         "method_contract_targets": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -212,6 +221,8 @@
         "name": "standard",
         "namespace": "causal.inference.did",
         "output_slot_refs": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -232,6 +243,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "0ce0e09ce160752b703ee0afe8d20656b0661bea024abf577a6a58ca91846206",
         "data_modalities": [
           "cross-section"
         ],
@@ -295,6 +307,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "68dc52a3a8505b1b70ff55e4072fb652f33f6c02177180ec3b3e030ceef06580",
         "data_modalities": [
           "panel"
         ],
@@ -356,6 +369,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "3c55a8ce14fcf201f340d1f028cad44deb4bddd75a9786ef8586b9cdacf977f3",
         "data_modalities": [
           "panel",
           "tabular"
@@ -423,6 +437,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "a6568796e7f261edd04ad9dd2d75416ab5a08619f20634187d4ff6953a132809",
         "data_modalities": [
           "cross-section",
           "panel"
@@ -483,6 +498,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "d58694b8c32aeae402463e5c916bc6b05ec710d71a713009f87e7207a6a9a7e1",
         "data_modalities": [
           "cross-section"
         ],
@@ -569,7 +585,7 @@
       "foundry-method-discovery:entry-points",
       "foundry-method-discovery:dev-scan"
     ],
-    "registry_snapshot_ref": "foundry-method-registry-snapshot:1144296d7071946b04764891",
+    "registry_snapshot_ref": "foundry-method-registry-snapshot:b4ebbc1de7293cbb8a5d5378",
     "rejected_methods": [
       {
         "method_ref": "foundry-method://econometrics.selection.tobit@1.0.0",
@@ -607,11 +623,12 @@
     "report_id": "layer3-g2-foundry-method-registry-search",
     "request_ref": "g2-request:default-causal-forecast-method-search",
     "search_ledger_refs": [
-      "g2-foundry-method-search-ledger:8f9a86b8cc4f1e04a0d53aab"
+      "g2-foundry-method-search-ledger:f8a142dd5f2f5385ae41c3ac"
     ],
     "search_strategy": "registry_metadata_predicate_search",
     "selected_methods": [
       {
+        "abi_digest": "2008e5a3eeac96615e1972f07b74c5aed2c7dc7c3f71909397ce9b12a77a42c4",
         "data_modalities": [
           "spatial",
           "time-series"
@@ -705,6 +722,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "8abc7353aa5ef7a0ef5d18759e148edb30f8daa99967f16e107cf58e8b487c8c",
         "data_modalities": [
           "cross-section",
           "panel"
@@ -737,6 +755,8 @@
         },
         "match_score": 18,
         "method_contract_targets": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -754,6 +774,8 @@
         "name": "staggered",
         "namespace": "causal.inference.did",
         "output_slot_refs": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -774,6 +796,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "40b46fb48af19e448177b9df70ba584b566c33c0a849b5270afc1871bc67fe90",
         "data_modalities": [
           "cross-section",
           "panel"
@@ -805,6 +828,8 @@
         },
         "match_score": 18,
         "method_contract_targets": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -822,6 +847,8 @@
         "name": "standard",
         "namespace": "causal.inference.did",
         "output_slot_refs": [
+          "envelope",
+          "report",
           "result",
           "uncertainty_envelope",
           "warnings"
@@ -842,6 +869,7 @@
         "version": "1.0.0"
       },
       {
+        "abi_digest": "0ce0e09ce160752b703ee0afe8d20656b0661bea024abf577a6a58ca91846206",
         "data_modalities": [
           "cross-section"
         ],

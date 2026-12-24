@@ -267,7 +267,9 @@
     ],
     "scan_profile": "targeted_search_adapter_paths",
     "scanned_paths": [
+      "src/polisyos/runtime/quality/candidate_mechanism_registry.py",
       "src/polisyos/runtime/quality/capability_authority.py",
+      "src/polisyos/runtime/quality/capability_discovery.py",
       "src/polisyos/runtime/quality/capability_index.py",
       "src/polisyos/runtime/quality/capability_index_compiler.py",
       "src/polisyos/runtime/quality/capability_ratchet.py",
@@ -275,8 +277,11 @@
       "src/polisyos/runtime/quality/capability_white_space.py",
       "src/polisyos/runtime/quality/claim_registry.py",
       "src/polisyos/runtime/quality/construct_registry.py",
+      "src/polisyos/runtime/quality/n7_native_derivation_resolver.py",
       "src/polisyos/runtime/quality/proving_ground/pre_adapter_grounding_inventory.py",
+      "src/polisyos/runtime/quality/report_registry.py",
       "src/polisyos/runtime/quality/required_reference_resolver.py",
+      "src/polisyos/runtime/quality/substrate_registry.py",
       "tools/quality/validation/check_policy_design_case_layer3_g0_readiness.py"
     ],
     "status": "pass",

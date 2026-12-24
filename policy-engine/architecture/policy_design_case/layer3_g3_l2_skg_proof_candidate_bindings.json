@@ -2,7 +2,7 @@
   "l2_skg_proof_candidate_bindings": [
     {
       "authoritative_for": [],
-      "binding_id": "g3-l2-skg-proof-candidate-binding:e64f741251871087c0ad1938",
+      "binding_id": "g3-l2-skg-proof-candidate-binding:726d2f051fb874df31e91e6e",
       "candidate_role": "control_plane_provenance",
       "canonical_l2_route": "scholar_knowledge.duckdb",
       "case_id": "ua-msme-affordable-loans-2022",
@@ -12,8 +12,7 @@
         "concept://layer3/g3/default-analytics-search"
       ],
       "g2_query_trace_refs": [
-        "g2-skg-query-trace:e7a846b8d35e1d29de6fd4d5",
-        "g2-skg-query-trace:ff1ee66cbc7204f652067f7e"
+        "g2-skg-vintage:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
       ],
       "issue_codes": [
         "layer3_g3_l2_skg_proof_candidate_binding_missing"
@@ -34,14 +33,13 @@
       ],
       "request_ref": "g3-request:default-analytics-search",
       "search_frontier_refs": [
-        "g2-skg-search-ledger:93a24f4d5b2389fabb974018",
-        "g2-skg-query-trace:e7a846b8d35e1d29de6fd4d5",
-        "g2-skg-query-trace:ff1ee66cbc7204f652067f7e"
+        "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
+        "g2-skg-vintage:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
       ],
       "semantic_spine_refs": [
         "semantic-spine://layer3/g2/default"
       ],
-      "skg_ledger_ref": "g2-skg-search-ledger:93a24f4d5b2389fabb974018",
+      "skg_ledger_ref": "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a",
       "skg_row_refs": [],
       "status": "fail",
       "transport_parameter_refs": []

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from importlib import import_module
 from pathlib import Path
@@ -88,6 +89,104 @@ def _issue_codes(report: Any) -> set[str]:
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _write_source_contract_index(root: Path, dataset_id: str) -> None:
+    from polisyos.fabric import SourceContract
+
+    production_data = root / "production_data"
+    curated = production_data / "canonical/test/policy_engine_data/curated"
+    curated.mkdir(parents=True)
+    (production_data / "datasets_v1").mkdir(parents=True)
+    asset_path = f"production_data/{dataset_id}.json"
+    asset_bytes = json.dumps(
+        {"dataset_id": dataset_id, "rows": [{"value": 1}]}, sort_keys=True
+    ).encode()
+    (root / asset_path).write_bytes(asset_bytes)
+    source_contract_ref = "source_contract.layer3_gate_test.v1"
+    connector_id = "layer3.test"
+    profile_id = "layer3_gate_test"
+    contract_payload = json.loads(
+        (REPO_ROOT / "schemas/snapshots/fabric/source_contracts_v2.json").read_text(
+            encoding="utf-8"
+        )
+    )["contracts"]["ckan.catalog.generic"]["contract"]
+    contract_payload["id"] = source_contract_ref
+    contract_payload["version"] = "1.0.0"
+    contract_payload["status"] = "active"
+    contract_payload["source"] = {
+        **contract_payload["source"],
+        "connector_id": connector_id,
+        "dataset_pattern": dataset_id,
+        "profile_id": profile_id,
+    }
+    contract_payload["terms"] = {
+        **contract_payload["terms"],
+        "allowed_uses": ["policy_analysis"],
+    }
+    source_contract_record = SourceContract.model_validate(contract_payload).to_snapshot_record()
+    files = {
+        "data_contracts.json": {
+            "schema_version": "1.0",
+            "contracts": [
+                {
+                    "contract_id": "contract.layer3_gate_test",
+                    "source_family": "layer3_gate_test",
+                    "source_contract_ref": source_contract_ref,
+                }
+            ],
+        },
+        "source_bindings.json": {
+            "schema_version": "1.0",
+            "bindings": [
+                {
+                    "binding_id": "binding.layer3_gate_test",
+                    "contract_id": "contract.layer3_gate_test",
+                    "scenario_source_family": "layer3_gate_test",
+                    "connector_id": connector_id,
+                    "dataset_id": dataset_id,
+                    "profile_id": profile_id,
+                    "asset_path": asset_path,
+                    "asset_size_bytes": len(asset_bytes),
+                    "asset_content_hash": "sha256:" + hashlib.sha256(asset_bytes).hexdigest(),
+                }
+            ],
+        },
+        "source_contracts_v2.json": {
+            "schema_version": "fabric.source_contract.v2",
+            "contracts": {source_contract_ref: source_contract_record},
+        },
+    }
+    for name, payload in files.items():
+        (curated / name).write_text(json.dumps(payload), encoding="utf-8")
+    required_files = list(files)
+    _write_json(
+        production_data / "manifest.json",
+        {
+            "schema_version": "1.0",
+            "generated_at": "2026-05-01T00:00:00Z",
+            "bundles": {
+                "curated": {
+                    "role": "fabric_curated_catalog",
+                    "version_id": "test",
+                    "readiness": "ready",
+                    "path": "canonical/test/policy_engine_data/curated",
+                    "required_files": required_files,
+                    "artifact_checksums": {
+                        name: "sha256:" + hashlib.sha256((curated / name).read_bytes()).hexdigest()
+                        for name in required_files
+                    },
+                },
+                "datasets": {
+                    "role": "dataset_catalog_snapshot",
+                    "version_id": "datasets_v1",
+                    "readiness": "ready",
+                    "source_family": "datasets",
+                    "path": "datasets_v1",
+                },
+            },
+        },
+    )
 
 
 def _write_gx_scope_data_home(repo_root: Path) -> None:
@@ -221,8 +320,9 @@ def _write_minimal_dcat_metric_binding(
     metric_id: str = "solar_credit_gap",
     alias: str = "solar credit liquidity",
     insert_binding: bool = True,
+    relative_catalog: Path = Path("production_data/test_dcat/dataset_catalog.duckdb"),
 ) -> None:
-    catalog_path = repo_root / "production_data/test_dcat/dataset_catalog.duckdb"
+    catalog_path = repo_root / relative_catalog
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(catalog_path))
     try:
@@ -739,6 +839,268 @@ def test_g1_validator_marks_noncanonical_search_store_as_bounded_surrogate() -> 
     assert "layer3_g1_search_bounded_surrogate_cannot_full_pass" in _issue_codes(report)
 
 
+def test_g1_g0_gate_recomputes_positive_source_contract_readiness_and_rejects_drift(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from polisyos.runtime.quality.production_data_contract_index import (
+        ProductionDataContractIndex,
+    )
+    from polisyos.runtime.quality.proving_ground import pre_adapter_grounding_inventory as g0
+
+    g1 = _g1()
+    dataset_id = "layer3-gate-asset"
+    _write_source_contract_index(tmp_path, dataset_id)
+    asset = g0.DataAssetInventoryEntry(
+        asset_id=dataset_id,
+        data_kind="data_asset",
+        path="production_data/layer3-gate-asset.json",
+        owning_root="production_data",
+        lineage_evidence_ref="repo://production_data/layer3-gate-asset.json",
+        freshness_evidence_ref="repo://production_data/layer3-gate-asset.json",
+        fitness_evidence_ref="repo://production_data/layer3-gate-asset.json",
+        contamination_check_ref="repo://production_data/layer3-gate-asset.json",
+    )
+    inventory = g0.DataAssetInventory(data_assets=[asset])
+    source_index = ProductionDataContractIndex.load(tmp_path / "production_data")
+    expected_port = g0.build_data_asset_port(asset, source_index, tmp_path)
+    assert expected_port.source_contract_readiness.status == "recomputed"
+    assert expected_port.source_contract_readiness.asset_path_ref == asset.lineage_evidence_ref
+    assert (
+        expected_port.source_contract_readiness.asset_physical_path_ref
+        == asset.lineage_evidence_ref
+    )
+    monkeypatch.setattr(g1, "build_data_asset_inventory", lambda _root: inventory)
+
+    pdc = tmp_path / g1.POLICY_DESIGN_CASE_DIR
+    pdc.mkdir(parents=True, exist_ok=True)
+    g0_schema_version = g1.G0_SCHEMA_VERSION
+    g0_rule_version = g1.G0_RULE_VERSION
+    backlog = g0.build_hardcode_enumeration_backlog(REPO_ROOT)
+    _write_json(
+        pdc / "layer3_hardcode_enumeration_backlog.json",
+        {
+            "schema_version": g0_schema_version,
+            "rule_version": g0_rule_version,
+            "hardcode_enumeration_backlog": backlog.model_dump(mode="json"),
+        },
+    )
+    _write_json(
+        pdc / "layer3_discovery_search_discipline.json",
+        {
+            "schema_version": g0_schema_version,
+            "rule_version": g0_rule_version,
+            "discovery_index_inventory": g0.build_discovery_index_inventory(tmp_path).model_dump(
+                mode="json"
+            ),
+            "resource_discovery_inventory": g0.build_resource_discovery_records(
+                tmp_path
+            ).model_dump(mode="json"),
+            "grounding_search_discipline": g0.build_grounding_search_contracts(tmp_path).model_dump(
+                mode="json"
+            ),
+            "no_hardcode_enumeration_lint": g0.build_no_hardcode_lint_report(tmp_path).model_dump(
+                mode="json"
+            ),
+        },
+    )
+    _write_json(
+        pdc / "layer3_engineering_quality_check.json",
+        {
+            "schema_version": g0_schema_version,
+            "rule_version": g0_rule_version,
+            "engineering_quality_check": g0.build_engineering_quality_check(tmp_path).model_dump(
+                mode="json"
+            ),
+        },
+    )
+    (pdc / "layer3_health_metric_ledgers.toml").write_text(
+        (REPO_ROOT / g1.POLICY_DESIGN_CASE_DIR / "layer3_health_metric_ledgers.toml").read_text(
+            encoding="utf-8"
+        ),
+        encoding="utf-8",
+    )
+    _write_json(
+        pdc / "layer3_g0_readiness_manifest.json",
+        {
+            "schema_version": g1.G0_SCHEMA_VERSION,
+            "rule_version": g1.G0_RULE_VERSION,
+            "counts": {
+                "g1_dependency_requirements_status": "pass",
+                "search_recall_seed_status": "pass",
+                "index_freshness_status": "pass",
+                "no_hardcode_enumeration_lint_status": "pass",
+                "engineering_quality_check_status": "pass",
+                "source_truth_adapter_path_count": 0,
+                "data_asset_port_count": 1,
+                "data_asset_source_contract_readiness_required_count": 1,
+                "data_asset_source_contract_readiness_verified_count": 1,
+                "data_asset_source_contract_readiness_coverage": 1.0,
+                "data_asset_source_contract_readiness_status": "pass",
+            },
+        },
+    )
+    ports_path = pdc / "layer3_data_asset_ports.json"
+    _write_json(
+        ports_path,
+        {
+            "schema_version": g1.G0_SCHEMA_VERSION,
+            "rule_version": g1.G0_RULE_VERSION,
+            "data_asset_ports": {"records": [expected_port.model_dump(mode="json")]},
+        },
+    )
+
+    positive = g1.build_g0_dependency_gate(tmp_path)
+
+    assert positive["status"] == "pass"
+    assert positive["source_contract_readiness_status"] == "pass"
+    assert positive["source_contract_readiness_required_count"] == 1
+    assert positive["source_contract_readiness_verified_count"] == 1
+    assert positive["source_contract_readiness_record_validation_status"] == "pass"
+    assert positive["source_contract_readiness_manifest_validation_status"] == "pass"
+    assert "SourceContractReadinessRecord" in positive["imported_g0_contract_refs"]
+    assert positive["supporting_artifact_readback_status"] == "pass"
+    assert positive["supporting_artifact_invalid_refs"] == []
+    validator = import_module(
+        "tools.quality.validation.check_policy_design_case_layer3_g1_readiness"
+    )
+    assert validator._validate_g0_dependencies(tmp_path) == []
+    positive_consumer_report = g1.validate_layer3_g1_bundle(
+        tmp_path,
+        {"g0_dependency_gate": positive},
+    )
+    assert "layer3_g1_g0_dependency_not_ready" not in _issue_codes(positive_consumer_report)
+
+    supporting_artifacts = (
+        "layer3_discovery_search_discipline.json",
+        "layer3_hardcode_enumeration_backlog.json",
+        "layer3_engineering_quality_check.json",
+        "layer3_health_metric_ledgers.toml",
+    )
+    for filename in supporting_artifacts:
+        supporting_path = pdc / filename
+        original_support_bytes = supporting_path.read_bytes()
+        supporting_path.write_text("{}", encoding="utf-8")
+        empty_support = g1.build_g0_dependency_gate(tmp_path)
+        assert empty_support["status"] == "fail"
+        assert empty_support["supporting_artifact_readback_status"] == "fail"
+        assert (
+            f"repo://architecture/policy_design_case/{filename}"
+            in (empty_support["supporting_artifact_invalid_refs"])
+        )
+        supporting_path.write_bytes(original_support_bytes)
+
+    asset_file = tmp_path / asset.path
+    original_asset_bytes = asset_file.read_bytes()
+    asset_file.unlink()
+    deleted_asset = g1.build_g0_dependency_gate(tmp_path)
+    assert deleted_asset["status"] == "fail"
+    assert deleted_asset["source_contract_readiness_verified_count"] == 0
+    asset_file.write_bytes(original_asset_bytes)
+
+    modified_asset_bytes = original_asset_bytes.replace(b'"value": 1', b'"value": 2')
+    assert len(modified_asset_bytes) == len(original_asset_bytes)
+    asset_file.write_bytes(modified_asset_bytes)
+    modified_asset = g1.build_g0_dependency_gate(tmp_path)
+    assert modified_asset["status"] == "fail"
+    assert modified_asset["source_contract_readiness_verified_count"] == 0
+    asset_file.write_bytes(original_asset_bytes)
+
+    moved_asset_file = asset_file.with_name("moved-gate-asset.json")
+    asset_file.rename(moved_asset_file)
+    moved_asset = g1.build_g0_dependency_gate(tmp_path)
+    assert moved_asset["status"] == "fail"
+    assert moved_asset["source_contract_readiness_verified_count"] == 0
+    moved_asset_file.rename(asset_file)
+
+    foreign_asset_file = tmp_path.parent / f"{tmp_path.name}-foreign-gate-asset.json"
+    foreign_asset_file.write_bytes(original_asset_bytes)
+    asset_file.unlink()
+    asset_file.symlink_to(foreign_asset_file)
+    foreign_asset = g1.build_g0_dependency_gate(tmp_path)
+    assert foreign_asset["status"] == "fail"
+    assert foreign_asset["source_contract_readiness_verified_count"] == 0
+    asset_file.unlink()
+    foreign_asset_file.unlink()
+    asset_file.write_bytes(original_asset_bytes)
+
+    for field, invalid_value in (
+        ("path", "production_data/moved-gate-asset.json"),
+        ("lineage_ref", "repo://production_data/foreign-gate-asset.json"),
+    ):
+        persisted = json.loads(ports_path.read_text(encoding="utf-8"))
+        persisted["data_asset_ports"]["records"][0][field] = invalid_value
+        _write_json(ports_path, persisted)
+        drifted_identity = g1.build_g0_dependency_gate(tmp_path)
+        assert drifted_identity["status"] == "fail"
+        assert drifted_identity["source_contract_readiness_record_validation_status"] == "fail"
+        _write_json(
+            ports_path,
+            {
+                "schema_version": g1.G0_SCHEMA_VERSION,
+                "rule_version": g1.G0_RULE_VERSION,
+                "data_asset_ports": {"records": [expected_port.model_dump(mode="json")]},
+            },
+        )
+
+    persisted = json.loads(ports_path.read_text(encoding="utf-8"))
+    persisted["data_asset_ports"]["records"][0]["source_contract_readiness"]["evidence_ref"] = (
+        "sha256:" + "0" * 64
+    )
+    _write_json(ports_path, persisted)
+
+    drifted = g1.build_g0_dependency_gate(tmp_path)
+
+    assert drifted["status"] == "fail"
+    assert drifted["source_contract_readiness_status"] == "not_established"
+    assert drifted["source_contract_readiness_verified_count"] == 0
+    assert drifted["source_contract_readiness_record_validation_status"] == "fail"
+    assert drifted["source_contract_readiness_manifest_validation_status"] == "fail"
+    consumer_report = g1.validate_layer3_g1_bundle(
+        tmp_path,
+        {"g0_dependency_gate": drifted},
+    )
+    assert "layer3_g1_g0_dependency_not_ready" in _issue_codes(consumer_report)
+    assert {issue["code"] for issue in validator._validate_g0_dependencies(tmp_path)} == {
+        "layer3_g1_g0_dependency_not_ready"
+    }
+
+
+def test_g1_validator_requires_an_explicit_g0_dependency_result() -> None:
+    report = _g1().validate_layer3_g1_bundle(REPO_ROOT, {"readiness_manifest": {}})
+
+    assert "layer3_g1_g0_dependency_not_ready" in _issue_codes(report)
+
+
+def test_g1_validator_recomputes_a_declared_positive_g0_gate(tmp_path: Path) -> None:
+    g1 = _g1()
+    forged_gate = {
+        "status": "pass",
+        "schema_version": g1.G0_SCHEMA_VERSION,
+        "rule_version": g1.G0_RULE_VERSION,
+        "missing_artifact_refs": [],
+        "g1_dependency_requirements_status": "pass",
+        "source_contract_readiness_required_count": 1,
+        "source_contract_readiness_verified_count": 1,
+        "source_contract_readiness_gate_status": "pass",
+        "source_contract_readiness_record_validation_status": "pass",
+        "source_contract_readiness_manifest_validation_status": "fail",
+    }
+
+    report = g1.validate_layer3_g1_bundle(
+        tmp_path,
+        {"g0_dependency_gate": forged_gate},
+    )
+
+    assert "layer3_g1_g0_dependency_not_ready" in _issue_codes(report)
+    validator = import_module(
+        "tools.quality.validation.check_policy_design_case_layer3_g1_readiness"
+    )
+    assert {issue["code"] for issue in validator._validate_g0_dependencies(tmp_path)} == {
+        "layer3_g1_g0_dependency_not_ready"
+    }
+
+
 def test_substrate_search_no_hit_abstention_requires_replayable_frontier() -> None:
     _validate_fixture("search_no_ledger_abstention.json")
 
@@ -820,9 +1182,13 @@ def test_g1_manifest_counts_match_runtime_builder() -> None:
     report = g1.validate_layer3_g1_bundle(REPO_ROOT, bundle)
 
     payload = _dump(report)
-    assert payload["status"] == "pass"
+    assert payload["status"] == "fail"
+    assert "layer3_g1_g0_dependency_not_ready" in _issue_codes(report)
     assert payload["summary"]["manifest_runtime_drift_count"] == 0
     assert payload["summary"]["g1_substrate_search_ledger_count"] >= 1
+    assert payload["summary"]["g0_v2_dependency_status"] == "fail"
+    assert payload["summary"]["g0_source_contract_readiness_required_count"] > 0
+    assert payload["summary"]["g0_source_contract_readiness_verified_count"] == 0
     assert (
         payload["summary"]["source_contract_snapshot_count"]
         == payload["summary"]["grounded_source_contract_binding_count"]
@@ -1091,11 +1457,49 @@ def test_g1_free_growth_metric_binding_requires_no_code_change_but_not_known_see
     assert "layer3_g1_free_growth_request_missing" in payload["issue_codes"]
 
 
+def test_g1_trial_uses_new_metric_only_for_its_own_search(tmp_path: Path) -> None:
+    g1 = _g1()
+    # A single previously unseen identifier avoids incidental lexical hits on
+    # generic words such as "school" in the canonical catalog.
+    metric = "qzryschoolarrivalinterval"
+    trial_root = tmp_path / "trial"
+    _write_minimal_dcat_metric_binding(
+        trial_root, metric_id=metric, alias=metric, relative_catalog=g1.L1_DCAT_PATH
+    )
+    request = g1.Layer3G1SubstrateSearchRequest(
+        request_id="g1-request:arrival-interval",
+        case_id="case:school-arrivals",
+        construct_bundle_id="bundle:school-arrivals",
+        request_shape="construct_to_metric_binding",
+        construct_ref=metric,
+    )
+    pin = g1.build_g1_dcat_free_growth_mutation_report(
+        trial_root, construct_ref=metric
+    ).search_ledger.corpus_snapshot_hash
+    baseline = g1.build_layer3_g1_bundle(REPO_ROOT)
+    trial = g1.build_layer3_g1_bundle(
+        REPO_ROOT,
+        growth_request=request,
+        growth_trial_root=trial_root,
+        growth_snapshot_digest=pin,
+    )
+    assert trial.free_growth_report.status == "pass", trial.free_growth_report.issue_codes
+    assert trial.free_growth_report.discovered_metric_ids == (metric,)
+    assert trial.free_growth_report.authority_status == "candidate_only"
+    assert baseline.readiness_manifest.counts["g1_free_growth_fixture_count"] == 0
+    assert trial.readiness_manifest.counts["g1_free_growth_fixture_count"] == 1
+    assert trial.grounded_source_contracts == baseline.grounded_source_contracts
+    assert trial.search_results == baseline.search_results
+    assert trial.g0_dependency_gate == baseline.g0_dependency_gate
+
+
 def test_g1_free_growth_uses_explicit_request_and_live_mutation_path(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
     g1 = _g1()
+    baseline = tmp_path / "baseline"
+    _write_minimal_dcat_metric_binding(baseline, insert_binding=False)
     _write_minimal_dcat_metric_binding(tmp_path)
     relative_catalog = Path("production_data/test_dcat/dataset_catalog.duckdb")
     monkeypatch.setattr(g1, "L1_DCAT_PATH", relative_catalog)
@@ -1109,7 +1513,19 @@ def test_g1_free_growth_uses_explicit_request_and_live_mutation_path(
         construct_ref="solar_credit_gap",
     )
 
-    discovered = g1.build_g1_free_growth_report(tmp_path, request=request)
+    pin = g1.build_g1_dcat_free_growth_mutation_report(
+        tmp_path, construct_ref=request.construct_ref
+    ).search_ledger.corpus_snapshot_hash
+
+    def compare(base: Path, selected: Any = request, digest: str | None = pin) -> Any:
+        return g1.build_g1_free_growth_report(
+            tmp_path,
+            request=selected,
+            baseline_repo_root=base,
+            expected_source_snapshot_digest=digest,
+        )
+
+    discovered = compare(baseline)
 
     assert discovered.status == "pass"
     assert discovered.free_growth_fixture_count == 1
@@ -1120,11 +1536,37 @@ def test_g1_free_growth_uses_explicit_request_and_live_mutation_path(
     assert discovered.response_digest.startswith("sha256:")
     assert discovered.authority_status == "candidate_only"
 
+    assert discovered.source_snapshot_digest == discovered.expected_source_snapshot_digest == pin
+    assert discovered.baseline_snapshot_digest != pin
+    known = compare(tmp_path)
+    assert known.status == "fail" and not known.candidate_refs
+    assert "layer3_g1_overlay_construct_not_canonical_no_hit" in known.issue_codes
+    unavailable = compare(tmp_path / "absent")
+    assert unavailable.status == "fail" and not unavailable.candidate_refs
+    assert "layer3_g1_overlay_baseline_not_measured" in unavailable.issue_codes
+    unpinned = compare(baseline, digest=None)
+    assert unpinned.status == "fail" and not unpinned.candidate_refs
+    assert "layer3_g1_free_growth_source_pin_missing" in unpinned.issue_codes
+    wrong = compare(
+        baseline, request.model_copy(update={"request_shape": "scenario_family_to_source_contract"})
+    )
+    assert wrong.status == "fail" and not wrong.candidate_refs
+    assert "layer3_g1_free_growth_request_shape_unsupported" in wrong.issue_codes
+
     catalog = tmp_path / relative_catalog
+    with duckdb.connect(str(catalog)) as connection:
+        connection.execute("UPDATE ds_metric_bindings SET connector_id = 'other.connector'")
+        connection.execute("CHECKPOINT")
+    changed = compare(baseline)
+    assert changed.discovered_metric_ids == discovered.discovered_metric_ids
+    assert changed.search_ledger.selected_candidate_refs == discovered.candidate_refs
+    assert changed.status == "fail" and not changed.candidate_refs
+    assert "layer3_g1_free_growth_source_pin_mismatch" in changed.issue_codes
+
     with duckdb.connect(str(catalog)) as connection:
         connection.execute("DELETE FROM ds_metric_bindings")
         connection.execute("CHECKPOINT")
-    removed = g1.build_g1_free_growth_report(tmp_path, request=request)
+    removed = compare(baseline)
 
     assert removed.status == "fail"
     assert removed.free_growth_fixture_count == 0

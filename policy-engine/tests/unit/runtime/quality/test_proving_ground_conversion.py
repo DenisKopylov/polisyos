@@ -319,30 +319,18 @@ def _resolved_pinned_bundle(g5: Any, *, universal_status: str = "pass") -> Any:
 
 
 def _pass_dependency_snapshot(g5: Any) -> Any:
-    return g5.build_g5_dependency_readiness_snapshot(
-        REPO_ROOT,
-        manifest_overrides={
-            "g0": {"status": "pass"},
-            "g1": {"status": "pass", "counts": {"g0_v2_dependency_status": "pass"}},
-            "g2": {
-                "status": "pass",
-                "g1_dependency_status": "pass",
-                "g2_w12d_consumer_gate_status": "pass",
-            },
-            "g3": {
-                "status": "pass",
-                "g2_dependency_status": "pass",
-                "g3_w12d_consumer_gate_status": "pass",
-            },
-            "gl": {
-                "status": "pass",
-                "g0_dependency_status": "pass",
-                "gl_conformance_status": "pass",
-                "gl_reference_resolution_status": "pass",
-                "gl_amendment_lineage_status": "pass",
-            },
-            "g4": {"status": "pass", "g4_g5_promotion_handoff_status": "pass"},
-        },
+    """Supply isolated reducer inputs without treating declarations as local evidence."""
+    return g5.Layer3G5DependencyReadinessSnapshot(
+        status="pass",
+        g0_dependency_status="pass",
+        g1_dependency_status="pass",
+        g2_dependency_status="pass",
+        g3_dependency_status="pass",
+        gl_dependency_status="pass",
+        g4_dependency_status="pass",
+        gl_conformance_status="pass",
+        gl_reference_resolution_status="pass",
+        gl_amendment_lineage_status="pass",
     )
 
 
@@ -781,6 +769,7 @@ def test_layer3_g5_validator_rejects_green_unchanged_blocker() -> None:
 
     assert _dump(report)["status"] == "fail"
     assert "layer3_g5_unchanged_blocker_green_status" in _issue_codes(report)
+    assert "layer3_g5_g1_dependency_not_ready" in _issue_codes(report)
 
 
 def test_layer3_g5_dependency_snapshot_requires_g0_g1_g4() -> None:
@@ -797,10 +786,11 @@ def test_layer3_g5_dependency_snapshot_requires_g0_g1_g4() -> None:
 
     assert snapshot.status == "fail"
     assert snapshot.g0_dependency_status == "fail"
-    assert snapshot.g1_dependency_status == "pass"
+    assert snapshot.g1_dependency_status == "fail"
     assert snapshot.g4_dependency_status == "missing"
     assert {
         "layer3_g5_g0_dependency_not_ready",
+        "layer3_g5_g1_dependency_not_ready",
         "layer3_g5_g4_dependency_not_ready",
     } <= set(snapshot.issue_codes)
 
@@ -828,19 +818,56 @@ def test_layer3_g5_dependency_resolver_reads_slice_specific_readiness_keys() -> 
     assert snapshot.g3_w12d_consumer_gate_status == "fail"
     assert snapshot.g3_conformance_status == "fail"
     assert "layer3_g5_g4_dependency_not_ready" in snapshot.issue_codes
+    assert snapshot.g1_dependency_status == "fail"
     assert snapshot.gl_conformance_status == "pass"
     assert snapshot.gl_reissue_status == "reissue_required"
     assert snapshot.g4_g5_promotion_handoff_status == "pass"
     assert "layer3_g5_dependency_manifest_status_key_missing" not in snapshot.issue_codes
 
-    # A successful handoff alone cannot repair a failing G4 dependency.
-    ready = g5.build_g5_dependency_readiness_snapshot(
+    # A caller declaration cannot repair an unresolved G1 source or G4 handoff.
+    claimed_ready = g5.build_g5_dependency_readiness_snapshot(
         REPO_ROOT,
-        manifest_overrides={"g4": {"status": "pass", "g4_g5_promotion_handoff_status": "pass"}},
+        manifest_overrides={
+            "g1": {"status": "pass"},
+            "g4": {"status": "pass", "g4_g5_promotion_handoff_status": "pass"},
+        },
     )
-    assert ready.status == "pass"
-    assert ready.g4_dependency_status == "pass"
-    assert "layer3_g5_g4_dependency_not_ready" not in ready.issue_codes
+    assert claimed_ready.status == "fail"
+    assert claimed_ready.g1_dependency_status == "fail"
+    assert claimed_ready.g4_dependency_status == "fail"
+    assert "layer3_g5_g4_dependency_not_ready" in claimed_ready.issue_codes
+
+
+def test_g5_w12d_needs_checked_dependencies_to_consume_converted_record() -> None:
+    g5 = _g5()
+    record = g5.Layer3G5ConversionRecord(
+        conversion_outcome="typed_blocker -> grounded_limited",
+        grounding_disposition="grounded_limited",
+        decision_grade="descriptive_only",
+        limitation_refs=("limit://candidate",),
+    )
+    case = {"case_id": record.case_id}
+    blocked_snapshot = g5.build_g5_dependency_readiness_snapshot(REPO_ROOT)
+
+    missing = g5.build_g5_w12d_consumer_gate(case, conversion_records=(record,))
+    blocked = g5.build_g5_w12d_consumer_gate(
+        case, conversion_records=(record,), dependency_snapshot=blocked_snapshot
+    )
+    assert missing.status == "fail"
+    assert "layer3_g5_dependency_readiness_snapshot_missing" in missing.issue_codes
+    assert blocked.status == "fail"
+    assert "layer3_g5_g1_dependency_not_ready" in blocked.issue_codes
+    assert blocked.conversion_classification == "unchanged_blocker"
+    assert blocked.useful_design_credit_count == 0
+
+    diagnostic = g5.build_g5_w12d_consumer_gate(
+        case,
+        conversion_records=(g5.Layer3G5ConversionRecord(case_id=record.case_id),),
+        dependency_snapshot=blocked_snapshot,
+    )
+    assert diagnostic.status == "pass"
+    assert diagnostic.conversion_classification == "unchanged_blocker"
+    assert diagnostic.useful_design_credit_count == 0
 
 
 def test_layer3_g5_dependency_resolver_ignores_stale_build_cache_reports() -> None:

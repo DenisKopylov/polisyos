@@ -980,6 +980,11 @@ def test_g2_conformance_reports_blocked_runtime_search_and_summarizes_final_gate
     assert "layer3_g2_synthetic_calibration_overclaim" in report["issue_codes"]
     assert report["capability_reality_label"] == "semantic_test_missing"
     assert report["check_statuses"]["g2_conformance_status"] == "fail"
+    assert bundle.readiness_manifest.g1_dependency_status == "fail"
+    assert "layer3_g2_g1_dependency_not_ready" in bundle.readiness_manifest.issue_codes
+    assert report["check_statuses"]["g1_dependency_status"] == "fail"
+    assert "layer3_g2_g1_dependency_not_ready" in report["issue_codes"]
+    assert not bundle.w12d_consumer_gate.posture_consumed
     assert report["check_statuses"]["g2_l2_skg_coverage_status"] == "fail"
     assert "layer3_g2_l2_skg_not_queried" in report["issue_codes"]
     assert bundle.l2_skg_index_coverage.status == "pass"
@@ -1418,6 +1423,74 @@ def test_g2_conformance_fails_closed_for_small_fixture_mutations(
     assert expected_codes <= _conformance_issue_codes(report)
 
 
+@pytest.mark.parametrize(
+    ("manifest_bytes", "expected"),
+    [(None, "missing"), (b"{", "fail"), (b'{"status":"pass"}', "fail")],
+    ids=["absent", "malformed", "unverified-pass"],
+)
+def test_g2_declared_pass_cannot_mask_unavailable_g1_owner(
+    tmp_path: Path, manifest_bytes: bytes | None, expected: str
+) -> None:
+    path = tmp_path / "architecture/policy_design_case/layer3_g1_readiness_manifest.json"
+    if manifest_bytes is not None:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(manifest_bytes)
+    g2 = _g2()
+    payload = {"readiness_manifest": {"g1_dependency_status": "pass"}}
+    report = g2.validate_g2_adapter_conformance(tmp_path, payload)
+    validation = g2.validate_layer3_g2_bundle(tmp_path, payload)
+
+    assert report.status == "fail"
+    assert report.check_statuses["g1_dependency_status"] == expected
+    assert validation.summary["g1_dependency_status"] == expected
+    assert any(issue.code == "layer3_g2_g1_dependency_not_ready" for issue in validation.issues)
+
+
+def test_g2_green_g1_manifest_cannot_replace_materialized_source_binding(tmp_path: Path) -> None:
+    from polisyos.runtime.quality.proving_ground.dependency_readiness import (
+        G1_DEPENDENCY_PATHS,
+        G1_READINESS_PATH,
+        G1_SOURCE_CONTRACTS_PATH,
+    )
+
+    for path in G1_DEPENDENCY_PATHS:
+        output = tmp_path / path
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes((REPO_ROOT / path).read_bytes())
+    manifest_path = tmp_path / G1_READINESS_PATH
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["grounding_closure_outcome"] = "grounded_or_uncertain"
+    manifest["counts"].update(
+        {
+            "grounding_closure_outcome": "grounded_or_uncertain",
+            "grounded_source_contract_binding_count": 1,
+            "selected_source_contract_v2_spike_status": "valid_source_contract",
+            "g0_v2_dependency_status": "pass",
+            "g1_l1_l5_l6_index_coverage_status": "pass",
+            "g1_search_recall_status": "pass",
+            "g1_index_freshness_status": "pass",
+            "g1_search_engineering_quality_status": "pass",
+        }
+    )
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    source_path = tmp_path / G1_SOURCE_CONTRACTS_PATH
+    contracts = json.loads(source_path.read_bytes())
+    contracts["grounded_source_contracts"]["bindings"] = []
+    source_path.write_text(json.dumps(contracts), encoding="utf-8")
+
+    report = _g2().validate_layer3_g2_bundle(
+        tmp_path, {"readiness_manifest": {"g1_dependency_status": "pass"}}
+    )
+
+    assert report.status == "fail"
+    assert report.summary["g1_dependency_status"] == "fail"
+    assert any(
+        issue.code == "layer3_g2_g1_dependency_not_ready"
+        and "no materialized binding" in issue.message
+        for issue in report.issues
+    )
+
+
 def test_g2_validator_fails_closed_when_binding_and_consumer_records_are_missing() -> None:
     payload = {
         "schema_version": G2_SCHEMA_VERSION,
@@ -1554,7 +1627,10 @@ def test_g2_l2_skg_index_coverage_reads_real_snapshot_with_canonical_skgquery_pa
     assert coverage["required_tables_present"] is True
     assert coverage["required_table_counts"]["ac_skg_edges"] >= 7607
     assert coverage["required_table_counts"]["ac_skg_transport_scores"] >= 7607
-    assert coverage["skg_snapshot_ref"]
+    assert coverage["skg_snapshot_ref"] == (
+        f"duckdb://{coverage['db_path']}#v{coverage['skg_version_id']}"
+    )
+    assert not Path(coverage["db_path"]).is_absolute()
     assert coverage["snapshot_hash_ref"].startswith("sha256:")
     assert {
         "production_data/policyos_academic_runtime_slim_20260411T112032Z/"
@@ -1562,6 +1638,25 @@ def test_g2_l2_skg_index_coverage_reads_real_snapshot_with_canonical_skgquery_pa
         "production_data/policyos_academic_runtime_slim_20260411T112032Z/"
         "academic/manifests/qc.json",
     } <= set(coverage["manifest_refs"])
+
+
+def test_g2_l2_skg_coverage_preserves_external_selected_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    g2 = _g2()
+    outside, academic_root = _create_minimal_skg_fixture(tmp_path / "external")
+    repo_root = tmp_path / "checkout"
+    repo_root.mkdir()
+    linked = repo_root / "linked.duckdb"
+    linked.symlink_to(outside)
+    monkeypatch.setattr(g2, "ACADEMIC_SKG_DB_PATH", linked)
+    monkeypatch.setattr(g2, "ACADEMIC_INDEX_DIR", academic_root)
+    coverage = g2.build_g2_l2_skg_index_coverage(repo_root)
+
+    assert coverage.skg_snapshot_ref is not None
+    assert coverage.skg_snapshot_ref.startswith("duckdb:///")
+    selected_path = coverage.skg_snapshot_ref.removeprefix("duckdb://").rsplit("#v", 1)[0]
+    assert Path(selected_path).resolve() == outside.resolve()
 
 
 def test_g2_l2_skg_coverage_fails_when_required_transport_scores_table_is_missing(
@@ -1706,7 +1801,10 @@ def test_g2_l2_skg_search_emits_replayable_trace_and_control_plane_ledger(
     )
     assert any("ac_skg_edges" in trace["table_refs"] for trace in traces)
     assert any(trace["result_count"] >= 1 for trace in traces)
-    assert all(trace["skg_snapshot_ref"] for trace in traces)
+    assert all(
+        trace["skg_snapshot_ref"] == f"duckdb://{db_path.relative_to(tmp_path).as_posix()}#v1"
+        for trace in traces
+    )
 
 
 def test_g2_replay_key_binds_request_threshold_and_exact_duckdb_bytes(

@@ -5,10 +5,12 @@
         "capability_id": "berl",
         "current_capability_label": "implemented",
         "current_imports": [
-          "berl"
+          "berl",
+          "core",
+          "ir"
         ],
-        "file_count": 31,
-        "loc": 3231,
+        "file_count": 36,
+        "loc": 4350,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/berl/README.md",
         "package_kind": "support_package",
@@ -22,10 +24,11 @@
         "current_capability_label": "implemented",
         "current_imports": [
           "calibration",
+          "core",
           "ir"
         ],
-        "file_count": 8,
-        "loc": 2482,
+        "file_count": 10,
+        "loc": 5436,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/calibration/README.md",
         "package_kind": "support_package",
@@ -40,8 +43,8 @@
         "current_imports": [
           "common"
         ],
-        "file_count": 11,
-        "loc": 1360,
+        "file_count": 26,
+        "loc": 5352,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/common/README.md",
         "package_kind": "support_package",
@@ -53,9 +56,13 @@
       {
         "capability_id": "core",
         "current_capability_label": "implemented",
-        "current_imports": [],
-        "file_count": 199,
-        "loc": 47395,
+        "current_imports": [
+          "common",
+          "core",
+          "ir"
+        ],
+        "file_count": 237,
+        "loc": 119644,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/core/README.md",
         "package_kind": "support_package",
@@ -69,7 +76,7 @@
         "current_capability_label": "implemented",
         "current_imports": [],
         "file_count": 5,
-        "loc": 2068,
+        "loc": 2044,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/corpus/README.md",
         "package_kind": "support_package",
@@ -81,9 +88,11 @@
       {
         "capability_id": "data_forge",
         "current_capability_label": "implemented_but_not_orchestrated",
-        "current_imports": [],
-        "file_count": 260,
-        "loc": 111011,
+        "current_imports": [
+          "data_forge"
+        ],
+        "file_count": 296,
+        "loc": 157804,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/data_forge/README.md",
         "package_kind": "source_package",
@@ -102,8 +111,8 @@
           "obligation_rules",
           "policy_grammar"
         ],
-        "file_count": 4,
-        "loc": 1538,
+        "file_count": 5,
+        "loc": 4903,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/data_requirement/README.md",
         "package_kind": "source_package",
@@ -116,10 +125,11 @@
         "capability_id": "ddm",
         "current_capability_label": "implemented",
         "current_imports": [
-          "ddm"
+          "ddm",
+          "ir"
         ],
-        "file_count": 17,
-        "loc": 2452,
+        "file_count": 20,
+        "loc": 4906,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/ddm/README.md",
         "package_kind": "support_package",
@@ -135,7 +145,7 @@
           "evidence"
         ],
         "file_count": 6,
-        "loc": 2578,
+        "loc": 2925,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/evidence/README.md",
         "package_kind": "support_package",
@@ -152,8 +162,8 @@
           "fabric",
           "ir"
         ],
-        "file_count": 296,
-        "loc": 81432,
+        "file_count": 328,
+        "loc": 118451,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/fabric/README.md",
         "package_kind": "source_package",
@@ -170,8 +180,8 @@
           "foundry",
           "ir"
         ],
-        "file_count": 596,
-        "loc": 308872,
+        "file_count": 641,
+        "loc": 401193,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/foundry/README.md",
         "package_kind": "source_package",
@@ -186,8 +196,8 @@
         "current_imports": [
           "ir"
         ],
-        "file_count": 191,
-        "loc": 79165,
+        "file_count": 200,
+        "loc": 108307,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/ir/README.md",
         "package_kind": "support_package",
@@ -203,7 +213,7 @@
           "legal_requirement"
         ],
         "file_count": 4,
-        "loc": 974,
+        "loc": 967,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/legal_requirement/README.md",
         "package_kind": "support_package",
@@ -216,17 +226,13 @@
         "capability_id": "lex",
         "current_capability_label": "implemented_but_not_orchestrated",
         "current_imports": [
-          "common",
           "core",
           "data_forge",
           "fabric",
-          "foundry",
-          "ir",
-          "lex",
-          "scientist"
+          "lex"
         ],
-        "file_count": 41,
-        "loc": 15826,
+        "file_count": 53,
+        "loc": 24340,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/lex/README.md",
         "package_kind": "source_package",
@@ -240,7 +246,7 @@
         "current_capability_label": "implemented_but_not_orchestrated",
         "current_imports": [],
         "file_count": 4,
-        "loc": 775,
+        "loc": 1042,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/method_requirement/README.md",
         "package_kind": "source_package",
@@ -254,7 +260,7 @@
         "current_capability_label": "implemented",
         "current_imports": [],
         "file_count": 4,
-        "loc": 1579,
+        "loc": 2400,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/obligation_graph/README.md",
         "package_kind": "support_package",
@@ -270,7 +276,7 @@
           "core"
         ],
         "file_count": 2,
-        "loc": 1775,
+        "loc": 1790,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/obligation_rules/README.md",
         "package_kind": "support_package",
@@ -284,7 +290,7 @@
         "current_capability_label": "implemented_but_not_orchestrated",
         "current_imports": [],
         "file_count": 1,
-        "loc": 1326,
+        "loc": 1705,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/participation_requirement/README.md",
         "package_kind": "source_package",
@@ -297,8 +303,8 @@
         "capability_id": "pdc",
         "current_capability_label": "implemented",
         "current_imports": [],
-        "file_count": 6,
-        "loc": 7322,
+        "file_count": 8,
+        "loc": 10656,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/pdc/README.md",
         "package_kind": "narrow_waist",
@@ -314,7 +320,7 @@
           "core"
         ],
         "file_count": 9,
-        "loc": 1018,
+        "loc": 1721,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/policy_grammar/README.md",
         "package_kind": "support_package",
@@ -329,12 +335,11 @@
         "current_imports": [
           "common",
           "core",
-          "foundry",
           "runtime",
           "scientist"
         ],
-        "file_count": 201,
-        "loc": 216550,
+        "file_count": 485,
+        "loc": 750116,
         "mapped_port_ids": [
           "DESIGNER_ITSELF.closeout"
         ],
@@ -349,8 +354,8 @@
         "capability_id": "schemas",
         "current_capability_label": "surface_out_of_scope",
         "current_imports": [],
-        "file_count": 2,
-        "loc": 804,
+        "file_count": 3,
+        "loc": 970,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/schemas",
         "package_kind": "support_package",
@@ -366,12 +371,11 @@
           "common",
           "core",
           "fabric",
-          "ir",
           "scholar",
           "scholar_requirement"
         ],
-        "file_count": 28,
-        "loc": 8174,
+        "file_count": 35,
+        "loc": 13590,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scholar/README.md",
         "package_kind": "source_package",
@@ -387,7 +391,7 @@
           "scholar_requirement"
         ],
         "file_count": 3,
-        "loc": 768,
+        "loc": 1113,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scholar_requirement/README.md",
         "package_kind": "source_package",
@@ -401,10 +405,11 @@
         "current_capability_label": "implemented_but_not_orchestrated",
         "current_imports": [
           "core",
+          "pdc",
           "scientist"
         ],
-        "file_count": 580,
-        "loc": 203050,
+        "file_count": 681,
+        "loc": 393133,
         "mapped_port_ids": [],
         "owner_evidence_ref": "repo://src/polisyos/scientist/README.md",
         "package_kind": "source_package",
@@ -433,7 +438,7 @@
         "capability_id": "tools-ops-runners-ukraine-data",
         "current_capability_label": "artifact_missing",
         "current_imports": [],
-        "file_count": 14,
+        "file_count": 16,
         "loc": 0,
         "mapped_port_ids": [
           "DESIGNER_ITSELF.cluster_evidence"
@@ -524,10 +529,10 @@
         "fitness_evidence_ref": "repo://production_data/manifest.json",
         "freshness_evidence_ref": "repo://production_data/manifest.json",
         "lineage_evidence_ref": "repo://production_data/manifest.json",
-        "owner_evidence_ref": "repo://production_data/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/canonical/local_data_20260501/policy_engine_data/curated",
-        "rights_evidence_ref": "repo://production_data/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -537,10 +542,10 @@
         "fitness_evidence_ref": "repo://production_data/manifest.json",
         "freshness_evidence_ref": "repo://production_data/manifest.json",
         "lineage_evidence_ref": "repo://production_data/manifest.json",
-        "owner_evidence_ref": "repo://production_data/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/datasets_full_phase3full_20260327_183054",
-        "rights_evidence_ref": "repo://production_data/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -550,10 +555,10 @@
         "fitness_evidence_ref": "repo://production_data/manifest.json",
         "freshness_evidence_ref": "repo://production_data/manifest.json",
         "lineage_evidence_ref": "repo://production_data/manifest.json",
-        "owner_evidence_ref": "repo://production_data/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/lex/lex-amendment-only-optimized-20260501-v3",
-        "rights_evidence_ref": "repo://production_data/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -563,10 +568,10 @@
         "fitness_evidence_ref": "repo://production_data/manifest.json",
         "freshness_evidence_ref": "repo://production_data/manifest.json",
         "lineage_evidence_ref": "repo://production_data/manifest.json",
-        "owner_evidence_ref": "repo://production_data/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z",
-        "rights_evidence_ref": "repo://production_data/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -576,10 +581,10 @@
         "fitness_evidence_ref": "repo://production_data/manifest.json",
         "freshness_evidence_ref": "repo://production_data/manifest.json",
         "lineage_evidence_ref": "repo://production_data/manifest.json",
-        "owner_evidence_ref": "repo://production_data/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410",
-        "rights_evidence_ref": "repo://production_data/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -589,10 +594,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/README.txt",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 504
       },
       {
@@ -602,10 +607,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/budget_graph_sparse.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 633853657
       },
       {
@@ -615,10 +620,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/distress_graph_sparse.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 5797114
       },
       {
@@ -628,10 +633,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/procurement_graph_sparse.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 11907282
       },
       {
@@ -641,10 +646,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/public_service_graph_sparse.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 3499926
       },
       {
@@ -654,10 +659,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/heavy_graph_addon/trade_graph_sparse.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 4631254
       },
       {
@@ -667,10 +672,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/INVENTORY.txt",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 260
       },
       {
@@ -680,10 +685,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/calibration_bundle_manifest.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 11579
       },
       {
@@ -693,10 +698,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/calibration_run_manifest.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 971
       },
       {
@@ -706,10 +711,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/holdout_scores.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 102
       },
       {
@@ -719,10 +724,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/observation_panel_annual.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 12209
       },
       {
@@ -732,10 +737,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/calibration_bundle_v1/observation_panel_monthly.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 674602018
       },
       {
@@ -745,10 +750,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/agent_embedding_32d.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 5068544
       },
       {
@@ -758,10 +763,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/cell_prototype_embeddings.npz",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 19550
       },
       {
@@ -771,10 +776,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/embedding_bundle_v1/graph_compression_bundle.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 196
       },
       {
@@ -784,10 +789,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/calibration_leaderboard.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 180
       },
       {
@@ -797,10 +802,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/governance_report_v1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 2175
       },
       {
@@ -810,10 +815,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/governance_report_v1/shock_scenario_scores.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 140
       },
       {
@@ -823,10 +828,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/intervention_knob_dictionary.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 268
       },
       {
@@ -836,10 +841,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/lex_intervention_map.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 178
       },
       {
@@ -849,10 +854,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/policy_scenario_templates.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 125
       },
       {
@@ -862,10 +867,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/provision_to_program_crosswalk.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 1827
       },
       {
@@ -875,10 +880,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/intervention_bundle_v1/temporal_intervention_sequences.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 251
       },
       {
@@ -888,10 +893,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/backtest_plan_bundle.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 131
       },
       {
@@ -901,10 +906,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/bounds_estimation_bundle_v1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 184
       },
       {
@@ -914,10 +919,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/network_causal_contract_bundle_v1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 162
       },
       {
@@ -927,10 +932,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/network_contract_bundle_v1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 148
       },
       {
@@ -940,10 +945,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/method_contract_bundle_v1/observation_to_contract_manifest.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 3021
       },
       {
@@ -953,10 +958,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/agent_registry_runtime.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 11301616
       },
       {
@@ -966,10 +971,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/cell_registry_region_sector.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 17531
       },
       {
@@ -979,10 +984,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/geo_index_runtime.parquet",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 7521057
       },
       {
@@ -992,10 +997,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/runtime_bundle_manifest.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 3857
       },
       {
@@ -1005,10 +1010,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/bundles/runtime_bundle_v1/slot_family_manifest.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 1817
       },
       {
@@ -1018,10 +1023,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d0_p0.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 7316
       },
       {
@@ -1031,10 +1036,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 7679
       },
       {
@@ -1044,10 +1049,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d2.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 11224
       },
       {
@@ -1057,10 +1062,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d3.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 4988
       },
       {
@@ -1070,10 +1075,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d4.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 1196
       },
       {
@@ -1083,10 +1088,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/build_run_d5.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 4335
       },
       {
@@ -1096,10 +1101,10 @@
         "fitness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/ukraine_agent_simulation_baseline_20260410/production_bundle/manifests/release_manifest_v1.json",
-        "rights_evidence_ref": "repo://production_data/ukraine_agent_simulation_baseline_20260410/FINAL_ARTIFACTS_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": 2136
       },
       {
@@ -1109,10 +1114,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/ac_work_embeddings.npz",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1122,10 +1127,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/ac_work_index.hnsw",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1135,10 +1140,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/benchmark_report.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1148,10 +1153,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/benchmark_suite.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1161,10 +1166,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/graph/scholar_knowledge.duckdb",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1174,10 +1179,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/benchmark.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1187,10 +1192,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/embed.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1200,10 +1205,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/graph_index.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1213,10 +1218,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/publish.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1226,10 +1231,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/qc.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1239,10 +1244,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/manifests/transport_score.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1252,10 +1257,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/publish/academic_pipeline_readiness.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1265,10 +1270,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/publish/manifest.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1278,10 +1283,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/qc_report.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1291,10 +1296,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/runtime_demand_backlog.jsonl",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1304,10 +1309,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/academic/transport_scores.jsonl",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1317,10 +1322,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/assembly_manifest.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1330,10 +1335,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/promotion_report.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1343,10 +1348,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/runtime_evidence_sources.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1356,10 +1361,10 @@
         "fitness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "freshness_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
         "lineage_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
-        "owner_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "owner_evidence_ref": null,
         "owning_root": "production_data",
         "path": "production_data/policyos_academic_runtime_slim_20260411T112032Z/meta/source_lineage.json",
-        "rights_evidence_ref": "repo://production_data/policyos_academic_runtime_slim_20260411T112032Z/SPLIT_MANIFEST.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1369,10 +1374,10 @@
         "fitness_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
         "freshness_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
         "lineage_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
-        "owner_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "tools/ops_runners/ukraine_data",
         "path": "tools/ops_runners/ukraine_data",
-        "rights_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1382,10 +1387,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/ua-msme-affordable-loans-2022.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1395,10 +1400,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_berlin_rent_cap_2020.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1408,10 +1413,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_boston_operation_ceasefire_1996.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1421,10 +1426,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_eu_temporary_protection_ukraine_2022.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1434,10 +1439,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_ghana_free_shs_2017.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1447,10 +1452,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_india_aadhaar_dbt_2016.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1460,10 +1465,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_mexico_ssb_tax_2014.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1473,10 +1478,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_netherlands_room_for_river_2007.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1486,10 +1491,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_pakistan_ehsaas_cash_2020.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1499,10 +1504,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_uk_levelling_up_fund_2021.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1512,10 +1517,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_uk_mtd_vat_2019.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1525,10 +1530,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_uk_work_programme_2011.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1538,10 +1543,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/cases",
         "path": "tests/fixtures/universal-corpus/cases/w11a_us_ppp_2020.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/cases",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1551,10 +1556,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/ua-msme-affordable-loans-2022.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1564,10 +1569,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_berlin_rent_cap_2020.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1577,10 +1582,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_boston_operation_ceasefire_1996.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1590,10 +1595,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_eu_temporary_protection_ukraine_2022.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1603,10 +1608,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_ghana_free_shs_2017.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1616,10 +1621,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_india_aadhaar_dbt_2016.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1629,10 +1634,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_mexico_ssb_tax_2014.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1642,10 +1647,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_netherlands_room_for_river_2007.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1655,10 +1660,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_pakistan_ehsaas_cash_2020.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1668,10 +1673,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_levelling_up_fund_2021.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1681,10 +1686,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_mtd_vat_2019.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1694,10 +1699,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_uk_work_programme_2011.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1707,10 +1712,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "freshness_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
         "lineage_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
-        "owner_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/universal-corpus/producer_stubs",
         "path": "tests/fixtures/universal-corpus/producer_stubs/w11a_us_ppp_2020.producer_stubs.json",
-        "rights_evidence_ref": "repo://tests/fixtures/universal-corpus/producer_stubs",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1720,10 +1725,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_capacity_constrained_refugee_services.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1733,10 +1738,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_entangled_river_basin_adaptation.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1746,10 +1751,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_high_stakes_irreversible_climate.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1759,10 +1764,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_low_observability_health_equity.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1772,10 +1777,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_multi_principal_social_protection.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1785,10 +1790,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/cases/s14_strategic_tax_enforcement_response.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1798,10 +1803,10 @@
         "fitness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "freshness_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
         "lineage_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "owner_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "owner_evidence_ref": null,
         "owning_root": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery",
         "path": "tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
-        "rights_evidence_ref": "repo://tests/fixtures/policy_design_case/semantic_evaluation_packs/hidden/layer2-sealed-universality-battery/manifest.json",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1811,10 +1816,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/README.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1824,10 +1829,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/README.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1837,10 +1842,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/housing-rent-stabilization-001.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1850,10 +1855,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/public-health-outreach-001.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1863,10 +1868,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/ua-msme-affordable-loans-2022.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1876,10 +1881,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_berlin_rent_cap_2020.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1889,10 +1894,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_boston_operation_ceasefire_1996.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1902,10 +1907,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_eu_temporary_protection_ukraine_2022.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1915,10 +1920,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_ghana_free_shs_2017.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1928,10 +1933,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_india_aadhaar_dbt_2016.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1941,10 +1946,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_mexico_ssb_tax_2014.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1954,10 +1959,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_netherlands_room_for_river_2007.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1967,10 +1972,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_pakistan_ehsaas_cash_2020.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1980,10 +1985,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_levelling_up_fund_2021.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -1993,10 +1998,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_mtd_vat_2019.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2006,10 +2011,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_uk_work_programme_2011.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2019,10 +2024,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/adjudications/w11a_us_ppp_2020.adjudication.json",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2032,10 +2037,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/berlin-rent-cap-2020-housing.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2045,10 +2050,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/boston-operation-ceasefire-1996-public-safety.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2058,10 +2063,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/eu-temporary-protection-ukraine-2022-migration.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2071,10 +2076,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/ghana-free-shs-2017-education-access.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2084,10 +2089,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/india-aadhaar-dbt-2016-digital-public-service.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2097,10 +2102,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/mexico-ssb-tax-2014-public-health.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2110,10 +2115,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/netherlands-room-for-the-river-2007-climate-adaptation.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2123,10 +2128,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/pakistan-ehsaas-emergency-cash-2020-social-protection.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2136,10 +2141,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/ua-msme-affordable-loans-2022.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2149,10 +2154,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/uk-levelling-up-fund-2021-infrastructure.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2162,10 +2167,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/uk-making-tax-digital-vat-2019-tax-enforcement.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2175,10 +2180,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/uk-work-programme-2011-labour-activation.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       },
       {
@@ -2188,10 +2193,10 @@
         "fitness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "freshness_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
         "lineage_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
-        "owner_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "owner_evidence_ref": null,
         "owning_root": "docs/research/universal-policy-design/outcome-corpus",
         "path": "docs/research/universal-policy-design/outcome-corpus/us-ppp-2020-msme-emergency-credit.md",
-        "rights_evidence_ref": "repo://docs/research/universal-policy-design/outcome-corpus/README.md",
+        "rights_evidence_ref": null,
         "size_bytes": null
       }
     ],
@@ -2345,6 +2350,36 @@
         "transform_script_refs": [
           "tools/ops_runners/ukraine_data/pre_shard_lex_corpus.py"
         ]
+      },
+      {
+        "contamination_risk_refs": [
+          "repo://tools/ops_runners/ukraine_data/README.md"
+        ],
+        "output_asset_refs": [
+          "tools/ops_runners/ukraine_data"
+        ],
+        "owner_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
+        "replay_command_ref": "uv run python tools/ops_runners/ukraine_data/server_bootstrap.py",
+        "source_root": "tools/ops_runners/ukraine_data",
+        "transform_id": "ukraine-ops-server-bootstrap",
+        "transform_script_refs": [
+          "tools/ops_runners/ukraine_data/server_bootstrap.py"
+        ]
+      },
+      {
+        "contamination_risk_refs": [
+          "repo://tools/ops_runners/ukraine_data/README.md"
+        ],
+        "output_asset_refs": [
+          "tools/ops_runners/ukraine_data"
+        ],
+        "owner_evidence_ref": "repo://tools/ops_runners/ukraine_data/README.md",
+        "replay_command_ref": "uv run python tools/ops_runners/ukraine_data/validate_part_a.py",
+        "source_root": "tools/ops_runners/ukraine_data",
+        "transform_id": "ukraine-ops-validate-part-a",
+        "transform_script_refs": [
+          "tools/ops_runners/ukraine_data/validate_part_a.py"
+        ]
       }
     ],
     "required_roots": [
@@ -2434,7 +2469,9 @@
           "tools/ops_runners/ukraine_data/harvest_prozorro_contract_feed.py",
           "tools/ops_runners/ukraine_data/harvest_spending_contracts_by_disposer.py",
           "tools/ops_runners/ukraine_data/harvest_spending_daily.py",
-          "tools/ops_runners/ukraine_data/pre_shard_lex_corpus.py"
+          "tools/ops_runners/ukraine_data/pre_shard_lex_corpus.py",
+          "tools/ops_runners/ukraine_data/server_bootstrap.py",
+          "tools/ops_runners/ukraine_data/validate_part_a.py"
         ],
         "path": "tools/ops_runners/ukraine_data",
         "root_id": "ukraine_ops_runners"
@@ -2536,11 +2573,11 @@
       "academic_runtime_slim_split_file_count": 20,
       "data_asset_count": 129,
       "data_asset_inventory_unclassified_discovered_count": 0,
-      "processing_transform_count": 10,
+      "processing_transform_count": 12,
       "processing_transform_inventory_unclassified_discovered_count": 0,
       "production_data_manifest_bundle_count": 5,
       "required_data_asset_root_count": 6,
-      "ukraine_ops_runner_script_count": 10,
+      "ukraine_ops_runner_script_count": 12,
       "ukraine_simulation_manifest_file_count": 40,
       "universal_corpus_fixture_count": 13
     }

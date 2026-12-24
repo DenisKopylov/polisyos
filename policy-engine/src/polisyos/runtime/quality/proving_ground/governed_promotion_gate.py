@@ -1,8 +1,8 @@
 """Layer 3 G4 shadow-to-governed promotion gate contracts.
 
-G4 is a bounded resolver over persisted Layer 3 artifacts. It does not rerun
-G1/G2/G3/GL builders, does not promote data-source bindings, and does not mint
-production, publication, approval, scorecard, closeout, or useful-design credit.
+G4 resolves persisted Layer 3 artifacts and rechecks the pinned source dependency.
+Its bounded dependency proof avoids regenerating upstream bundles. Promotion
+carries only the authority of its admitted governed design scope.
 """
 
 from __future__ import annotations
@@ -20,6 +20,16 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.runtime.quality.design_axes.coupling_composition import resolve_bind_verify
+from polisyos.runtime.quality.proving_ground.dependency_readiness import (
+    G2_PASS_FIELDS,
+    G3_PASS_FIELDS,
+    GL_PASS_FIELDS,
+    check_g0_dependency,
+    check_g1_grounding_dependency,
+    declared_dependency_status,
+    limit_dependency_status,
+    read_dependency_manifest,
+)
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     build_case_candidate_admission_requests,
     load_layer3_gx_data_home,
@@ -982,23 +992,6 @@ def _read_optional_text(repo_root: Path, relative_path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _readiness_status(repo_root: Path, relative_path: Path) -> Literal["pass", "fail", "missing"]:
-    payload = _read_optional_json(repo_root, relative_path)
-    if payload is None:
-        return "missing"
-    explicit = str(payload.get("status", "")).lower()
-    if explicit == "fail":
-        return "fail"
-    if explicit in {"pass", "green"}:
-        return "pass"
-    failing_values = {
-        value
-        for key, value in payload.items()
-        if key.endswith("_status") and isinstance(value, str) and value.lower() == "fail"
-    }
-    return "fail" if failing_values else "pass"
-
-
 def _dig(payload: Mapping[str, object], key_path: Sequence[str]) -> object | None:
     current: object = payload
     for key in key_path:
@@ -1172,19 +1165,23 @@ def _snapshot_from_payload(
     base = build_g4_dependency_readiness_snapshot(repo_root)
     if snapshot_payload is None:
         return base
-    merged = base.model_dump(mode="json")
-    allowed = set(Layer3G4DependencyReadinessSnapshot.model_fields)
-    for key, value in snapshot_payload.items():
-        if key in allowed:
-            merged[key] = value
-    if "status" not in snapshot_payload:
-        merged["status"] = (
-            "pass"
-            if merged.get("g0_dependency_status") == "pass"
-            and merged.get("g1_dependency_status") == "pass"
-            else "fail"
-        )
-    return Layer3G4DependencyReadinessSnapshot.model_validate(merged)
+    checked = base.model_dump(mode="json")
+    for key in (
+        "g0_dependency_status",
+        "g1_dependency_status",
+        "g2_context_status",
+        "g3_context_status",
+        "gl_context_status",
+    ):
+        if checked[key] == "pass" and snapshot_payload.get(key, "pass") != "pass":
+            checked[key] = "fail"
+    checked["status"] = (
+        "pass"
+        if checked["g0_dependency_status"] == checked["g1_dependency_status"] == "pass"
+        and snapshot_payload.get("status", "pass") == "pass"
+        else "fail"
+    )
+    return Layer3G4DependencyReadinessSnapshot.model_validate(checked)
 
 
 def build_g4_dependency_readiness_snapshot(
@@ -1225,11 +1222,31 @@ def build_g4_dependency_readiness_snapshot(
     if (repo_root / GENERATED_ARTIFACTS_REF).exists():
         tomllib.loads((repo_root / GENERATED_ARTIFACTS_REF).read_text(encoding="utf-8"))
 
-    g0_status = _readiness_status(repo_root, G0_READINESS_PATH)
-    g1_status = _readiness_status(repo_root, G1_READINESS_PATH)
-    g2_status = _readiness_status(repo_root, G2_READINESS_PATH)
-    g3_status = _readiness_status(repo_root, G3_READINESS_PATH)
-    gl_status = _readiness_status(repo_root, GL_READINESS_PATH)
+    g0_status = check_g0_dependency(repo_root)
+    g1_status, _ = check_g1_grounding_dependency(repo_root)
+    g2_status = limit_dependency_status(
+        declared_dependency_status(
+            read_dependency_manifest(repo_root / G2_READINESS_PATH),
+            required_pass_fields=G2_PASS_FIELDS,
+        ),
+        g1_status,
+    )
+    g3_status = limit_dependency_status(
+        declared_dependency_status(
+            read_dependency_manifest(repo_root / G3_READINESS_PATH),
+            required_pass_fields=G3_PASS_FIELDS,
+        ),
+        g0_status,
+        g1_status,
+        g2_status,
+    )
+    gl_status = limit_dependency_status(
+        declared_dependency_status(
+            read_dependency_manifest(repo_root / GL_READINESS_PATH),
+            required_pass_fields=GL_PASS_FIELDS,
+        ),
+        g0_status,
+    )
 
     if g0_status != "pass":
         issue_codes.append("layer3_g4_g0_dependency_not_ready")

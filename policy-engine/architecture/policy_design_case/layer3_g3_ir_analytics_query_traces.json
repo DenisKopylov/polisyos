@@ -4,7 +4,7 @@
       "bounded_result_limit": 16,
       "canonical_route": "ir_schema_catalog_duckdb_materialized",
       "catalog_backend": "duckdb",
-      "catalog_snapshot_hash_ref": "sha256:5eacd5932f356566f3b8dd15c60a9a88fe60efe6a692dbc5af1586fa81b86d89",
+      "catalog_snapshot_hash_ref": "sha256:eca9f2939e3f52e119050a48d9221c8e2ade26c2b2da0395ee39f041a3f52dba",
       "no_hit_reasons": [],
       "per_request_json_scan_count": 0,
       "per_request_module_walk_count": 0,
@@ -22,27 +22,29 @@
         "limit": 16,
         "query_text": ""
       },
-      "rejected_candidate_refs": [],
-      "result_count": 16,
+      "rejected_candidate_refs": [
+        "ir-analytics-catalog-entry:377dd253513427218faa015c"
+      ],
+      "result_count": 17,
       "selected_candidate_refs": [
         "ir-analytics-catalog-entry:e306e4461710d6a73298ad49",
+        "ir-analytics-catalog-entry:67926d48f44eaee9cdbbc6b6",
         "ir-analytics-catalog-entry:862dacf5f5007663930b0eda",
         "ir-analytics-catalog-entry:077bb5d443aeddd2a279dc3a",
+        "ir-analytics-catalog-entry:5bf812e968b0573cd16d773e",
+        "ir-analytics-catalog-entry:c35f21cc21baf16fa339f44c",
         "ir-analytics-catalog-entry:d345a826e5ce81c7d8ab4746",
+        "ir-analytics-catalog-entry:54d807a9bfb6a85e55b3b803",
+        "ir-analytics-catalog-entry:aa822e5a0c49143e4afc2cf4",
+        "ir-analytics-catalog-entry:da9070be577408b31dffd69d",
+        "ir-analytics-catalog-entry:04e105f469597d63057be96c",
         "ir-analytics-catalog-entry:09a9c0ec10fdbe34338ec778",
         "ir-analytics-catalog-entry:1c79b411116ab2b1dacc6a52",
+        "ir-analytics-catalog-entry:2eef235132deb6ef455690a3",
         "ir-analytics-catalog-entry:2f922ef6cb40e8bcba9ab14e",
-        "ir-analytics-catalog-entry:339d6443ec9de9e78c594c8c",
-        "ir-analytics-catalog-entry:377dd253513427218faa015c",
-        "ir-analytics-catalog-entry:6234a4327f56ee3e88944000",
-        "ir-analytics-catalog-entry:837c6369f3a5f3e46a7ebc42",
-        "ir-analytics-catalog-entry:8499cf59e85f210376872a1d",
-        "ir-analytics-catalog-entry:940cc08fed97a9c7e89b46a1",
-        "ir-analytics-catalog-entry:9934788659bdc496cfdabcb0",
-        "ir-analytics-catalog-entry:b06ccb24bd6544818d667dcb",
-        "ir-analytics-catalog-entry:b9a7aa22919c7d24bc29d128"
+        "ir-analytics-catalog-entry:339d6443ec9de9e78c594c8c"
       ],
-      "trace_id": "g3-ir-catalog-query-trace:2bfa1083b678dff1748e773a",
+      "trace_id": "g3-ir-catalog-query-trace:335cd8de7886f0658e91ee11",
       "used_duckdb_materialized_table": true
     }
   ],

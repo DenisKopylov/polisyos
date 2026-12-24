@@ -31,6 +31,10 @@ from polisyos.data_forge.read_api.catalog import (
     resolve_embedding_generation,
 )
 from polisyos.method_requirement import MethodValidityRequirementSpec
+from polisyos.runtime.quality.proving_ground.dependency_readiness import (
+    DependencyStatus,
+    check_g1_grounding_dependency,
+)
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     build_case_causal_forecast_request,
     read_layer3_gx_pinned_case_id,
@@ -1252,15 +1256,15 @@ def build_g2_l2_skg_index_coverage(repo_root: Path) -> Layer3G2L2SkgIndexCoverag
         from polisyos.data_forge.read_api.academic import SKGQuery
 
         query = SKGQuery(db_path=db_path, index_dir=index_dir)
-        skg_snapshot_ref = query.skg_snapshot_ref(version_id=skg_version_id)
+        skg_snapshot_ref = _repo_owned_skg_snapshot_ref(
+            query.skg_snapshot_ref(version_id=skg_version_id), db_path=db_path, repo_root=root
+        )
         skg_query_construction_status = "pass" if index_dir_status == "pass" else "fail"
     except Exception:
         skg_query_construction_status = "fail"
         issue_codes.append("layer3_g2_l2_skg_not_queried")
 
-    manifest_refs = tuple(
-        path.relative_to(root).as_posix() for path in manifest_paths if path.exists()
-    )
+    manifest_refs = tuple(_relative_or_str(path, root) for path in manifest_paths if path.exists())
     snapshot_hash_ref = _snapshot_hash_ref(manifest_paths, db_path)
     required_tables_present = not missing_tables and len(counts) == len(REQUIRED_SKG_TABLES)
     status: Literal["pass", "fail"] = (
@@ -1458,11 +1462,15 @@ def search_l2_skg_for_forecast_candidates(
             version_id = prepared.query.latest_skg_version_id()
             if version_id is None:
                 raise ValueError("skg_search_version_missing")
+            owner_ref = prepared.source_snapshot_ref
+            snapshot_ref = _repo_owned_skg_snapshot_ref(
+                owner_ref, db_path=prepared.db_path, repo_root=root
+            )
             result = _search_l2_skg_prepared(
                 request,
                 query=prepared.query,
                 version_id=version_id,
-                snapshot_ref=prepared.source_snapshot_ref,
+                snapshot_ref=snapshot_ref or owner_ref,
                 snapshot_sha256=prepared.source_snapshot_sha256,
             )
         if not prepared.source_generation_matches():
@@ -2671,6 +2679,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
     """Build the current G2 runtime bundle across SKG, Foundry, S10, and W12D."""
 
     root = Path(repo_root).resolve()
+    g1_dependency = check_g1_grounding_dependency(root)
     method_request = _default_g2_method_request(root)
     search_result = search_l2_skg_for_forecast_candidates(method_request, root)
     coverage = build_g2_l2_skg_index_coverage(root)
@@ -2751,6 +2760,18 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
         full_s2_consumer_case_refs=(method_request.case_id,),
         lightweight_case_refs=("w12d-lightweight-ref:g2-forecast-posture",),
     )
+    if g1_dependency[0] != "pass":
+        w12d_gate = w12d_gate.model_copy(
+            update={
+                "status": "fail",
+                "posture_consumed": False,
+                "consumed_forecast_posture_refs": (),
+                "issue_codes": (
+                    *w12d_gate.issue_codes,
+                    "layer3_g2_g1_dependency_not_ready",
+                ),
+            }
+        )
     authority_envelopes = tuple(
         Layer3G2AuthorityEnvelopeBinding(
             record_id=(
@@ -2776,6 +2797,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
     readiness_issue_codes = tuple(
         dict.fromkeys(
             (
+                *(("layer3_g2_g1_dependency_not_ready",) if g1_dependency[0] != "pass" else ()),
                 *free_growth.issue_codes,
                 *search_quality.issue_codes,
                 *(code for binding in forecast_support_bindings for code in binding.issue_codes),
@@ -2796,7 +2818,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
         status=readiness_status,
         adapter_maturity=calibration.adapter_maturity,
         issue_codes=readiness_issue_codes,
-        g1_dependency_status="pass",
+        g1_dependency_status=g1_dependency[0],
         g2_l2_skg_coverage_status=(
             "fail" if "layer3_g2_l2_skg_not_queried" in readiness_issue_codes else coverage.status
         ),
@@ -2853,7 +2875,7 @@ def build_layer3_g2_bundle(repo_root: Path) -> Layer3G2Bundle:
     bundle = bundle.model_copy(
         update={"causal_forecast_audit_surface": build_g2_causal_forecast_audit_surface(bundle)}
     )
-    conformance = validate_g2_adapter_conformance(root, bundle)
+    conformance = _validate_g2_conformance(root, _dump_model(bundle), g1_dependency)
     return bundle.model_copy(
         update={
             "conformance_report": conformance,
@@ -2870,9 +2892,10 @@ def validate_layer3_g2_bundle(
 ) -> Layer3G2ValidationReport:
     """Validate G2 bundle or fixture payload with fail-closed issue codes."""
 
-    _ = repo_root
     payload = _dump_model(persisted)
+    g1_dependency = check_g1_grounding_dependency(repo_root)
     issues: list[Layer3G2ValidationIssue] = []
+    _validate_g2_g1_dependency(payload, issues, g1_dependency)
     _validate_l2_route_and_traces(payload, issues)
     _validate_search_authority(payload, issues)
     _validate_semantic_retrieval(payload, issues)
@@ -2884,7 +2907,7 @@ def validate_layer3_g2_bundle(
     _validate_task5_calibration_transport_downgrades(payload, issues)
     _validate_task6_consumer_bridge_and_handoffs(payload, issues)
     _validate_missing_later_task_bindings(payload, issues)
-    conformance = validate_g2_adapter_conformance(repo_root, payload)
+    conformance = _validate_g2_conformance(repo_root, payload, g1_dependency)
     seen_issue_codes = {issue.code for issue in issues}
     issues.extend(
         _issue(code, "$.conformance_report", code)
@@ -2896,6 +2919,7 @@ def validate_layer3_g2_bundle(
         "schema_version": payload.get("schema_version", LAYER3_G2_SCHEMA_VERSION),
         "rule_version": payload.get("rule_version", LAYER3_G2_RULE_VERSION),
         "issue_count": len(issues),
+        "g1_dependency_status": conformance.check_statuses["g1_dependency_status"],
         "g2_conformance_status": conformance.status,
     }
     return Layer3G2ValidationReport(
@@ -2913,8 +2937,23 @@ def validate_g2_adapter_conformance(
 ) -> Layer3G2ConformanceReport:
     """Run the final G2 conformance battery over a runtime bundle."""
 
-    payload = _dump_model(bundle)
+    return _validate_g2_conformance(
+        repo_root,
+        _dump_model(bundle),
+        check_g1_grounding_dependency(repo_root),
+        artifact_store=artifact_store,
+    )
+
+
+def _validate_g2_conformance(
+    repo_root: Path,
+    payload: Mapping[str, Any],
+    g1_dependency: tuple[DependencyStatus, str],
+    *,
+    artifact_store: ArtifactStore | None = None,
+) -> Layer3G2ConformanceReport:
     issues: list[Layer3G2ValidationIssue] = []
+    _validate_g2_g1_dependency(payload, issues, g1_dependency)
     _validate_l2_route_and_traces(payload, issues)
     _validate_search_authority(payload, issues)
     _validate_semantic_retrieval(payload, issues)
@@ -2935,7 +2974,7 @@ def validate_g2_adapter_conformance(
     issues = _deduplicate_g2_validation_issues(issues)
     issue_codes = tuple(dict.fromkeys(issue.code for issue in issues))
     status: Literal["pass", "fail"] = "fail" if issue_codes else "pass"
-    check_statuses = _g2_conformance_check_statuses(payload, issue_codes)
+    check_statuses = _g2_conformance_check_statuses(payload, issue_codes, g1_dependency[0])
     check_statuses["g2_conformance_status"] = status
     return Layer3G2ConformanceReport(
         status=status,
@@ -2948,6 +2987,22 @@ def validate_g2_adapter_conformance(
     )
 
 
+def _validate_g2_g1_dependency(
+    payload: Mapping[str, Any],
+    issues: list[Layer3G2ValidationIssue],
+    dependency: tuple[DependencyStatus, str],
+) -> None:
+    status, detail = dependency
+    declared = _mapping(payload.get("readiness_manifest")).get("g1_dependency_status")
+    _g2_fail_unless(
+        issues,
+        status == "pass" and declared == status,
+        "layer3_g2_g1_dependency_not_ready",
+        "$.readiness_manifest.g1_dependency_status",
+        detail if status != "pass" else "G2 readiness does not record the verified G1 dependency.",
+    )
+
+
 def _validate_g2_conformance_acceptance_gates(
     repo_root: Path,
     payload: Mapping[str, Any],
@@ -2955,7 +3010,6 @@ def _validate_g2_conformance_acceptance_gates(
     *,
     artifact_store: ArtifactStore | None = None,
 ) -> None:
-    manifest = _mapping(payload.get("readiness_manifest"))
     coverage = _mapping(payload.get("l2_skg_index_coverage"))
     ledgers = [_mapping(item) for item in _sequence(payload.get("l2_skg_search_ledgers"))]
     traces = [_mapping(item) for item in _sequence(payload.get("l2_skg_query_traces"))]
@@ -2988,13 +3042,6 @@ def _validate_g2_conformance_acceptance_gates(
     surface = _mapping(payload.get("causal_forecast_audit_surface"))
     registry = _mapping(payload.get("adapter_contract_registry"))
 
-    _g2_fail_unless(
-        issues,
-        manifest.get("g1_dependency_status") == "pass",
-        "layer3_g2_g1_dependency_not_ready",
-        "$.readiness_manifest.g1_dependency_status",
-        "G2 requires a ready G1 substrate grounding dependency.",
-    )
     _g2_fail_unless(
         issues,
         bool(ledgers),
@@ -3668,16 +3715,20 @@ def _g2_validate_surface_and_consumer_acceptance(
 def _g2_conformance_check_statuses(
     payload: Mapping[str, Any],
     issue_codes: Sequence[str],
+    g1_dependency_status: DependencyStatus,
 ) -> dict[str, str]:
     codes = set(issue_codes)
 
     def status(relevant_codes: set[str]) -> str:
         return "fail" if relevant_codes & codes else "pass"
 
-    manifest = _mapping(payload.get("readiness_manifest"))
     quality = _mapping(payload.get("search_engineering_quality"))
     return {
-        "g1_dependency_status": str(manifest.get("g1_dependency_status") or "fail"),
+        "g1_dependency_status": (
+            "missing"
+            if g1_dependency_status == "missing"
+            else status({"layer3_g2_g1_dependency_not_ready"})
+        ),
         "g2_l2_skg_coverage_status": status(
             {
                 "layer3_g2_l2_skg_not_queried",
@@ -7230,6 +7281,26 @@ def _resolve_path(repo_root: Path, maybe_relative: Path) -> Path:
     return path if path.is_absolute() else repo_root / path
 
 
+def _repo_owned_skg_snapshot_ref(
+    source_ref: str | None, *, db_path: Path, repo_root: Path
+) -> str | None:
+    """Project the selected repository-owned DuckDB route with its original version."""
+    if source_ref is None:
+        return None
+    source_path, marker, version = source_ref.removeprefix("duckdb://").rpartition("#v")
+    selected = db_path.resolve()
+    if (
+        source_ref.startswith("duckdb://")
+        and marker
+        and version.isdecimal()
+        and Path(source_path).is_absolute()
+        and Path(source_path).resolve() == selected
+        and selected.is_relative_to(repo_root)
+    ):
+        return f"duckdb://{selected.relative_to(repo_root).as_posix()}#v{version}"
+    return source_ref
+
+
 def _snapshot_hash_ref(manifest_paths: Sequence[Path], db_path: Path) -> str:
     digest = hashlib.sha256()
     used = False
@@ -7237,9 +7308,9 @@ def _snapshot_hash_ref(manifest_paths: Sequence[Path], db_path: Path) -> str:
         if path.exists() and path.is_file():
             digest.update(path.read_bytes())
             used = True
-    if not used and db_path.exists():
-        stat = db_path.stat()
-        digest.update(f"{db_path}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+    if not used and db_path.is_file():
+        with db_path.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256")
     return f"sha256:{digest.hexdigest()}"
 
 

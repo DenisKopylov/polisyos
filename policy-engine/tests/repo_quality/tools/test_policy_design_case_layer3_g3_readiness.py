@@ -108,14 +108,14 @@ def _validator() -> Any:
     return import_module("tools.quality.validation.check_policy_design_case_layer3_g3_readiness")
 
 
-def test_layer3_g3_readiness_records_blocked_w12d_consumer_without_drift() -> None:
+def test_layer3_g3_readiness_records_blocked_dependencies_and_w12d_without_drift() -> None:
     validation = _validator().validate_layer3_g3_readiness(REPO_ROOT)
 
     assert validation["status"] == "fail"
     assert validation["summary"]["schema_version"] == G3_SCHEMA_VERSION
-    assert validation["summary"]["g0_dependency_status"] == "pass"
-    assert validation["summary"]["g1_dependency_status"] == "pass"
-    assert validation["summary"]["g2_dependency_status"] == "pass"
+    assert validation["summary"]["g0_dependency_status"] == "fail"
+    assert validation["summary"]["g1_dependency_status"] == "fail"
+    assert validation["summary"]["g2_dependency_status"] == "fail"
     assert validation["summary"]["g3_l2_skg_dependency_status"] == "pass"
     assert validation["summary"]["g3_l2_skg_proof_candidate_binding_count"] >= 1
     assert validation["summary"]["g3_ir_catalog_coverage_status"] == "pass"
@@ -133,16 +133,22 @@ def test_layer3_g3_readiness_records_blocked_w12d_consumer_without_drift() -> No
     assert validation["summary"]["g3_ir_analytics_bridge_status"] == "pass"
     assert validation["summary"]["g3_s11_prerequisite_binding_status"] == "blocked"
     assert validation["summary"]["g3_s11_predictive_posture_binding_count"] == 0
-    assert validation["summary"]["g3_claim_registry_consumer_gate_status"] == "pass"
+    assert validation["summary"]["g3_claim_registry_consumer_gate_status"] == "fail"
     assert validation["summary"]["g3_baseline_comparison_consumer_gate_status"] == "pass"
     assert validation["summary"]["g3_w12d_consumer_gate_status"] == "fail"
     assert validation["summary"]["g3_public_export_projection_status"] == "pass"
     assert validation["summary"]["g3_conformance_status"] == "fail"
     assert validation["summary"]["g3_adapter_contract_registry_status"] == "pass"
     assert validation["summary"]["g3_manifest_runtime_drift_key_count"] == 0
-    assert [issue["code"] for issue in validation["issues"]] == [
-        "layer3_g3_w12d_consumer_gate_missing"
-    ]
+    assert {issue["code"] for issue in validation["issues"]} == {
+        "layer3_g3_g0_dependency_not_ready",
+        "layer3_g3_g1_dependency_not_ready",
+        "layer3_g3_g2_dependency_not_ready",
+        "legal_source_relation_verification_not_established",
+        "runtime_claim_registry_selected_norm_refs_missing",
+        "layer3_g3_claim_registry_consumer_gate_missing",
+        "layer3_g3_w12d_consumer_gate_missing",
+    }
 
 
 def test_layer3_g3_readiness_declares_complete_expected_artifact_set() -> None:

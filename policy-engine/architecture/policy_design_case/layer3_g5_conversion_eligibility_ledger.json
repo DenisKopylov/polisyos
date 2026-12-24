@@ -2,9 +2,13 @@
   "blocker_refs": [
     "canonical_n9_promotion_sequence_required",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
-    "layer3_g4_upstream_may_not_use_for_ignored",
+    "layer3_g4_grounded_contract_ref_missing",
+    "layer3_g4_missing_g1_grounded_source_contract",
+    "layer3_g4_required_ref_unresolved",
+    "required_ref_rule_mismatch",
+    "layer3_g5_g0_dependency_not_ready",
+    "layer3_g5_g1_dependency_not_ready",
     "layer3_g5_g4_dependency_not_ready",
-    "layer3_g5_gl_pass_with_reissue_required",
     "layer3_g5_g1_source_contract_hash_missing",
     "layer3_g5_g1_observed_time_missing",
     "layer3_g5_g1_may_not_use_for_dropped",
@@ -56,13 +60,13 @@
   "produced_by": {
     "input_hashes": {
       "repo://architecture/policy_design_case/layer3_g5_demand_pull_attempt_record.json": "sha256:e379912bbbe6c9853771b95a8cda4654af9f87191b456b6a8a38fa85a5cd843a",
-      "repo://architecture/policy_design_case/layer3_g5_dependency_readiness_snapshot.json": "sha256:159ead805fa5436b65b0e3aef22f5b93d2066bfebc3e814f36347924c49015b5",
-      "repo://architecture/policy_design_case/layer3_g5_g4_handoff_resolution.json": "sha256:134f5aa5e9b028910e24183f48e3902400c5c8c7108053daa8898e60b4abd4c6",
+      "repo://architecture/policy_design_case/layer3_g5_dependency_readiness_snapshot.json": "sha256:ced7688295cc8de998e438fa8a260e6303ae9a08e08f0fdc406603c5aa5fa852",
+      "repo://architecture/policy_design_case/layer3_g5_g4_handoff_resolution.json": "sha256:bf74a567a11d7a62e676edb1f22754e40ff76a5d21e6f7f338ee02ec57db32be",
       "repo://architecture/policy_design_case/layer3_g5_grounded_result_evidence_set.json": "sha256:40ac6b2258b4735f291185f2bcd9f794306e011a44544351a948e788a0bbe123",
       "repo://architecture/policy_design_case/layer3_g5_pinned_case_input_bundle.json": "sha256:1054d3fa5386e6f93e9d1a4f7ee68e6ebf74a0bea6923165df1cd01cb0277094",
-      "repo://architecture/policy_design_case/layer3_g5_upstream_scope_join_matrix.json": "sha256:ffb22d1b6543d52a831c1a6ce428da590cd476fb4f3adb76b88319bc6f254ba7"
+      "repo://architecture/policy_design_case/layer3_g5_upstream_scope_join_matrix.json": "sha256:c176ed925e048f1a74de97a03374a6954971e8d2c503422fa99d37bfcb9c3468"
     },
-    "output_hash": "sha256:048666aeec6e599e1e30d6555acf3d177935e64f490e894f39345f8af10f59bb",
+    "output_hash": "sha256:0208c4442f35e8fd4259919650dd357c68d1899102b0bf7c3ee9a83e8afca108",
     "reducer_id": "reduce_g5_conversion_outcome",
     "reducer_version": "v1",
     "rule_version": "policyos.layer3.gx.reducer_only_status.v1",

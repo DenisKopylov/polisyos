@@ -937,11 +937,12 @@ def test_g4_dependency_readiness_snapshot_reads_hard_and_context_artifacts() -> 
 
     assert payload["schema_version"] == G4_SCHEMA_VERSION
     assert payload["rule_version"] == G4_RULE_VERSION
-    assert payload["g0_dependency_status"] == "pass"
-    assert payload["g1_dependency_status"] == "pass"
+    assert payload["status"] == "fail"
+    assert payload["g1_dependency_status"] == "fail"
+    assert "layer3_g4_g1_dependency_not_ready" in payload["issue_codes"]
     assert payload["g2_context_status"] == "fail"
-    assert payload["g3_context_status"] in {"fail", "pass", "missing"}
-    assert payload["gl_context_status"] in {"pass", "missing"}
+    assert payload["g3_context_status"] in {"fail", "missing"}
+    assert payload["gl_context_status"] in {"fail", "pass", "missing"}
     assert payload["generated_artifacts_ref"] == "architecture/generated_artifacts.toml"
     assert payload["inventory_ref"] == "architecture/policy_design_case/inventory.json"
     assert "layer3_g1_grounded_source_contracts.json" in " ".join(payload["loaded_artifact_paths"])
@@ -997,6 +998,16 @@ def test_missing_g1_readiness_blocks_all_promotion(tmp_path: Path) -> None:
     assert _dump(snapshot)["g1_dependency_status"] == "missing"
     assert _dump(report)["status"] == "fail"
     assert "layer3_g4_g1_dependency_not_ready" in _issue_codes(report)
+
+    supplied = {
+        **_dump(snapshot),
+        "status": "pass",
+        "g0_dependency_status": "pass",
+        "g1_dependency_status": "pass",
+    }
+    forged = g4.validate_layer3_g4_bundle(repo_root, {"dependency_readiness": supplied})
+    assert forged.status == "fail"
+    assert "layer3_g4_g1_dependency_not_ready" in _issue_codes(forged)
 
 
 def test_optional_context_artifacts_block_only_when_requested() -> None:
@@ -1056,7 +1067,7 @@ def test_g4_runtime_bundle_does_not_promote_placeholder_design_record_digest() -
         for record in promoted
     )
     assert payload["readiness_manifest"]["status"] == "fail"
-    assert payload["readiness_manifest"]["issue_codes"] == []
+    assert "layer3_g4_g1_dependency_not_ready" in payload["readiness_manifest"]["issue_codes"]
     assert payload["readiness_manifest"]["summary"]["g4_grounded_contract_binding_scope"] == (
         "fixture_scoped"
     )

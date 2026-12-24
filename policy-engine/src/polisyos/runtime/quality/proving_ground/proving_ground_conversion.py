@@ -34,6 +34,18 @@ from polisyos.runtime.quality.projection_semantics import (
     verify_s12_resource_projection_consumer_contract,
     verify_s14_universality_projection_consumer_contract,
 )
+from polisyos.runtime.quality.proving_ground.dependency_readiness import (
+    G2_PASS_FIELDS,
+    G3_PASS_FIELDS,
+    G4_PASS_FIELDS,
+    GL_PASS_FIELDS,
+    DependencyStatus,
+    check_g0_dependency,
+    check_g1_grounding_dependency,
+    declared_dependency_status,
+    limit_dependency_status,
+    read_dependency_manifest,
+)
 from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
     build_case_data_acquisition_request,
     read_layer3_gx_pinned_case_id,
@@ -1115,14 +1127,14 @@ def build_layer3_g5_bundle(repo_root: Path) -> Layer3G5Bundle:
             *status_composition.issue_codes,
         )
     )
+    scoped_blockers: set[str] = set()
     if _g5_no_governed_terminal_active(eligibility, handoff):
-        scoped_blockers = {"layer3_g5_gl_pass_with_reissue_required"}
-        if snapshot.g4_dependency_status == "fail":
-            scoped_blockers.add("layer3_g5_g4_dependency_not_ready")
-        readiness_issue_codes = tuple(
-            code for code in readiness_issue_codes if code not in scoped_blockers
-        )
-    engineering_status: Literal["pass", "fail"] = "fail" if readiness_issue_codes else "pass"
+        scoped_blockers = {
+            "layer3_g5_gl_pass_with_reissue_required",
+            *_G5_HARD_DEPENDENCY_ISSUE_CODES,
+        }
+    hard_blockers = set(readiness_issue_codes) - scoped_blockers
+    engineering_status: Literal["pass", "fail"] = "fail" if hard_blockers else "pass"
     readiness_status: Literal["pass", "fail"] = (
         "pass" if eligibility.status == "pass" and engineering_status == "pass" else "fail"
     )
@@ -2183,13 +2195,21 @@ def _g5_readiness_summary(
     }
 
 
+_G5_HARD_DEPENDENCY_ISSUE_CODES = frozenset(
+    {
+        "layer3_g5_g0_dependency_not_ready",
+        "layer3_g5_g1_dependency_not_ready",
+        "layer3_g5_g4_dependency_not_ready",
+    }
+)
+
+
 def validate_layer3_g5_bundle(
     repo_root: Path,
     persisted: Mapping[str, Any] | Layer3G5Bundle,
 ) -> Layer3G5ValidationReport:
     """Validate a G5 bundle or bundle-shaped mapping."""
 
-    del repo_root
     preflight_issues = _g5_green_unchanged_blocker_issues(persisted)
     try:
         bundle = (
@@ -2209,6 +2229,13 @@ def validate_layer3_g5_bundle(
                 ),
             ),
         )
+    reported_refusal = (
+        bundle.readiness_manifest.status == "fail"
+        and bundle.dependency_readiness_snapshot.status == "fail"
+        and _g5_no_governed_terminal_active(
+            bundle.conversion_eligibility_ledger, bundle.g4_handoff_resolution
+        )
+    )
     issues = [
         Layer3G5ValidationIssue(
             code=code,
@@ -2216,8 +2243,31 @@ def validate_layer3_g5_bundle(
             message=f"G5 bundle reported {code}.",
         )
         for code in bundle.readiness_manifest.issue_codes
+        if not (
+            reported_refusal
+            and code
+            in {
+                *_G5_HARD_DEPENDENCY_ISSUE_CODES,
+                "layer3_g5_gl_pass_with_reissue_required",
+            }
+        )
     ]
     issues.extend(preflight_issues)
+    if (
+        bundle.readiness_manifest.status == "pass"
+        or bundle.dependency_readiness_snapshot.status == "pass"
+        or bundle.conversion_eligibility_ledger.status == "pass"
+    ):
+        current = build_g5_dependency_readiness_snapshot(repo_root)
+        issues.extend(
+            Layer3G5ValidationIssue(
+                code=code,
+                path="$.dependency_readiness_snapshot",
+                message="G5 claims a ready conversion while a live hard dependency is unresolved.",
+            )
+            for code in current.issue_codes
+            if code in _G5_HARD_DEPENDENCY_ISSUE_CODES
+        )
     return Layer3G5ValidationReport(
         status="fail" if issues else "pass",
         issues=tuple(issues),
@@ -2261,7 +2311,6 @@ def build_g5_w12d_consumer_gate(
 ) -> Layer3G5W12DConsumerGate:
     """Build the W12.D G5 consumer gate for one case."""
 
-    del dependency_snapshot
     case_id = str(case.get("case_id") or "")
     records = tuple(
         record
@@ -2284,6 +2333,26 @@ def build_g5_w12d_consumer_gate(
             issue_codes=("layer3_g5_w12d_consumer_gate_missing",),
         )
     record = matching[0]
+    if record.conversion_outcome != "unchanged_blocker":
+        snapshot = (
+            None
+            if dependency_snapshot is None
+            else _coerce_g5_model(dependency_snapshot, Layer3G5DependencyReadinessSnapshot)
+        )
+        if snapshot is None or snapshot.status != "pass":
+            dependency_issues = (
+                tuple(
+                    code for code in snapshot.issue_codes if code in _G5_HARD_DEPENDENCY_ISSUE_CODES
+                )
+                if snapshot is not None
+                else ()
+            )
+            return Layer3G5W12DConsumerGate(
+                status="fail",
+                case_id=case_id,
+                issue_codes=dependency_issues
+                or ("layer3_g5_dependency_readiness_snapshot_missing",),
+            )
     composition = (
         None
         if status_composition_ledger is None
@@ -3296,55 +3365,60 @@ def build_g5_dependency_readiness_snapshot(
     manifest_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     explicit_w12d_payload_ref: str | None = None,
 ) -> Layer3G5DependencyReadinessSnapshot:
-    """Build a bounded dependency snapshot without rerunning upstream builders."""
+    """Read bounded upstream evidence. Overrides can only lower a measured status."""
 
     root = Path(repo_root)
     overrides = manifest_overrides or {}
     loaded, missing = _bounded_path_status(root, BOUNDED_DEPENDENCY_PATHS)
-    g0 = dict(overrides.get("g0") or _read_optional_json(root, G0_READINESS_PATH) or {})
-    g1 = dict(overrides.get("g1") or _read_optional_json(root, G1_READINESS_PATH) or {})
-    g2 = dict(overrides.get("g2") or _read_optional_json(root, G2_READINESS_PATH) or {})
-    g3 = dict(overrides.get("g3") or _read_optional_json(root, G3_READINESS_PATH) or {})
-    gl = dict(overrides.get("gl") or _read_optional_json(root, GL_READINESS_PATH) or {})
-    g4 = dict(overrides.get("g4") or _read_optional_json(root, G4_READINESS_PATH) or {})
+    g1 = read_dependency_manifest(root / G1_READINESS_PATH)
+    g2 = read_dependency_manifest(root / G2_READINESS_PATH)
+    g3 = read_dependency_manifest(root / G3_READINESS_PATH)
+    gl = read_dependency_manifest(root / GL_READINESS_PATH)
+    g4 = read_dependency_manifest(root / G4_READINESS_PATH)
 
     issue_codes: list[str] = []
-    missing_key = False
-    g0_status, missing_key = _dependency_status(
-        g0,
-        key_paths=(
-            ("status",),
-            ("counts", "search_recall_seed_status"),
-            ("counts", "index_freshness_status"),
-            ("counts", "engineering_quality_check_status"),
-        ),
-        missing_key=missing_key,
+    missing_key = any(
+        any(field not in manifest for field in fields)
+        for manifest, fields in (
+            (g2, G2_PASS_FIELDS),
+            (g3, G3_PASS_FIELDS),
+            (gl, GL_PASS_FIELDS),
+            (g4, G4_PASS_FIELDS),
+        )
+        if manifest is not None
     )
-    g1_status, missing_key = _dependency_status(
-        g1,
-        key_paths=(("status",), ("counts", "g0_v2_dependency_status")),
-        missing_key=missing_key,
+
+    def limit_override(stage: str, status: DependencyStatus) -> DependencyStatus:
+        override = overrides.get(stage)
+        if override is None:
+            return status
+        declared = override.get("status", "pass")
+        if declared == "missing":
+            return "missing"
+        return status if declared == "pass" else limit_dependency_status(status, "fail")
+
+    g0_status = limit_override("g0", check_g0_dependency(root))
+    g1_status = limit_override("g1", check_g1_grounding_dependency(root)[0])
+    g2_status = limit_dependency_status(
+        limit_override("g2", declared_dependency_status(g2, required_pass_fields=G2_PASS_FIELDS)),
+        g1_status,
     )
-    g2_status, missing_key = _dependency_status(
-        g2,
-        key_paths=(("status",), ("g1_dependency_status",), ("g2_w12d_consumer_gate_status",)),
-        missing_key=missing_key,
+    g3_status = limit_dependency_status(
+        limit_override("g3", declared_dependency_status(g3, required_pass_fields=G3_PASS_FIELDS)),
+        g0_status,
+        g1_status,
+        g2_status,
     )
-    g3_status, missing_key = _dependency_status(
-        g3,
-        key_paths=(("status",), ("g2_dependency_status",), ("g3_w12d_consumer_gate_status",)),
-        missing_key=missing_key,
+    gl_base_status = limit_dependency_status(
+        limit_override("gl", declared_dependency_status(gl, required_pass_fields=GL_PASS_FIELDS)),
+        g0_status,
     )
-    gl_base_status, missing_key = _dependency_status(
-        gl,
-        key_paths=(("status",), ("g0_dependency_status",), ("gl_conformance_status",)),
-        missing_key=missing_key,
+    g4_status = limit_dependency_status(
+        limit_override("g4", declared_dependency_status(g4, required_pass_fields=G4_PASS_FIELDS)),
+        g0_status,
+        g1_status,
     )
-    g4_status, missing_key = _dependency_status(
-        g4,
-        key_paths=(("status",), ("g4_g5_promotion_handoff_status",)),
-        missing_key=missing_key,
-    )
+    g1, g2, g3, gl, g4 = (report or {} for report in (g1, g2, g3, gl, g4))
     if g0_status != "pass":
         issue_codes.append("layer3_g5_g0_dependency_not_ready")
     if g1_status != "pass":
@@ -4860,27 +4934,6 @@ def _is_required_cross_slice_ref(ref: str) -> bool:
 
 def _is_digest_ref(ref: str) -> bool:
     return ref.startswith(("sha256:", "cas://sha256/", "cas://sha256:"))
-
-
-def _dependency_status(
-    payload: Mapping[str, Any],
-    *,
-    key_paths: Sequence[Sequence[str]],
-    missing_key: bool,
-) -> tuple[Literal["pass", "fail", "missing"], bool]:
-    if not payload:
-        return "missing", missing_key
-    values = [_dig(payload, path) for path in key_paths]
-    text_values = [_status_text(value) for value in values if value is not None]
-    if not text_values:
-        return "pass", True
-    if text_values[0] == "missing":
-        return "missing", missing_key
-    if any(value in {"fail", "failed", "red", "blocked", "missing"} for value in text_values):
-        return "fail", missing_key
-    if any(value in {"pass", "passed", "green", "ready"} for value in text_values):
-        return "pass", missing_key
-    return "pass", missing_key
 
 
 def _bounded_path_status(

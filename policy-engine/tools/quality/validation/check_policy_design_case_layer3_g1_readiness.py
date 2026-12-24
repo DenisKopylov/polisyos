@@ -52,6 +52,7 @@ G0_DEPENDENCY_PATHS: tuple[Path, ...] = (
     POLICY_DESIGN_CASE_DIR / "layer3_hardcode_enumeration_backlog.json",
     POLICY_DESIGN_CASE_DIR / "layer3_engineering_quality_check.json",
     POLICY_DESIGN_CASE_DIR / "layer3_health_metric_ledgers.toml",
+    POLICY_DESIGN_CASE_DIR / "layer3_data_asset_ports.json",
 )
 JSON_ARTIFACT_PATHS: tuple[Path, ...] = (
     ADAPTER_ADMISSION_REGISTRY_PATH,
@@ -111,11 +112,29 @@ ALL_ISSUE_CODES: tuple[str, ...] = (
 )
 
 
-def validate_layer3_g1_readiness(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
+def validate_layer3_g1_readiness(
+    repo_root: Path,
+    *,
+    write: bool = False,
+    growth_request: g1.Layer3G1SubstrateSearchRequest | None = None,
+    growth_trial_root: Path | None = None,
+    growth_snapshot_digest: str | None = None,
+) -> dict[str, Any]:
     """Build a Layer 3 G1 readiness report from runtime and registered surfaces."""
 
     root = Path(repo_root).resolve()
-    runtime_bundle = g1.build_layer3_g1_bundle(root)
+    trial = (growth_request, growth_trial_root, growth_snapshot_digest)
+    if any(value is not None for value in trial):
+        if write or any(value is None for value in trial):
+            raise ValueError("G1 trials require all three growth inputs and a read-only check.")
+        runtime_bundle = g1.build_layer3_g1_bundle(
+            root,
+            growth_request=growth_request,
+            growth_trial_root=growth_trial_root,
+            growth_snapshot_digest=growth_snapshot_digest,
+        )
+    else:
+        runtime_bundle = g1.build_layer3_g1_bundle(root)
     if write:
         written_artifact_paths = _write_artifacts(root, runtime_bundle)
     else:
@@ -133,6 +152,8 @@ def validate_layer3_g1_readiness(repo_root: Path, *, write: bool = False) -> dic
 
     normalized_issues = _deduplicate_issues(issues)
     summary = _summary(root, runtime_bundle, runtime_report)
+    if growth_request is not None:
+        summary["growth_trial"] = _dump(runtime_bundle.free_growth_report)
     return {
         "status": "fail" if normalized_issues else "pass",
         "issues": normalized_issues,
@@ -169,9 +190,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--output-format", choices=("text", "json"), default="text")
+    parser.add_argument("--growth-request", type=Path, help="Typed metric search request JSON.")
+    parser.add_argument("--growth-trial-root", type=Path, help="Isolated trial catalog root.")
+    parser.add_argument("--growth-snapshot-digest", help="Pinned trial catalog snapshot digest.")
     args = parser.parse_args(argv)
 
-    report = validate_layer3_g1_readiness(args.repo_root, write=args.write)
+    trial = (args.growth_request, args.growth_trial_root, args.growth_snapshot_digest)
+    request = None
+    if any(value is not None for value in trial):
+        if args.write or not all(trial):
+            parser.error("Supply all three growth inputs together, without --write.")
+        try:
+            request = g1.Layer3G1SubstrateSearchRequest.model_validate_json(
+                args.growth_request.read_bytes()
+            )
+        except (OSError, ValidationError) as exc:
+            parser.error(f"Invalid G1 growth request: {exc}")
+    report = validate_layer3_g1_readiness(
+        args.repo_root,
+        write=args.write,
+        growth_request=request,
+        growth_trial_root=args.growth_trial_root,
+        growth_snapshot_digest=args.growth_snapshot_digest,
+    )
     rendered = _json_dumps(report) if args.output_format == "json" else _render_text_report(report)
     if args.output is not None:
         output_path = _resolve_path(Path(args.repo_root), args.output)
@@ -253,36 +294,19 @@ def _validate_g0_dependencies(repo_root: Path) -> list[dict[str, str]]:
         )
         for path in missing
     ]
-    manifest_path = repo_root / POLICY_DESIGN_CASE_DIR / "layer3_g0_readiness_manifest.json"
-    if not manifest_path.exists():
-        return issues
-    try:
-        manifest = _read_json(manifest_path)
-    except (OSError, json.JSONDecodeError) as error:
+    gate = g1.build_g0_dependency_gate(repo_root)
+    if gate.get("status") != "pass" and not missing:
         issues.append(
             _issue(
                 "layer3_g1_g0_dependency_not_ready",
-                str(manifest_path.relative_to(repo_root)),
-                f"G0 readiness manifest could not be loaded: {error}",
-            )
-        )
-        return issues
-    counts = _mapping(manifest.get("counts"))
-    degraded = (
-        manifest.get("schema_version") != g1.G0_SCHEMA_VERSION
-        or manifest.get("rule_version") != g1.G0_RULE_VERSION
-        or counts.get("g1_dependency_requirements_status") != "pass"
-        or counts.get("search_recall_seed_status") != "pass"
-        or counts.get("index_freshness_status") != "pass"
-        or counts.get("no_hardcode_enumeration_lint_status") != "pass"
-        or counts.get("engineering_quality_check_status") != "pass"
-    )
-    if degraded:
-        issues.append(
-            _issue(
-                "layer3_g1_g0_dependency_not_ready",
-                str(manifest_path.relative_to(repo_root)),
-                "G0 readiness manifest is not v2/pass for G1 dependency use.",
+                (POLICY_DESIGN_CASE_DIR / "layer3_g0_readiness_manifest.json").as_posix(),
+                (
+                    "G0 source readiness is not reconciled for G1: "
+                    f"{gate.get('source_contract_readiness_verified_count', 0)}/"
+                    f"{gate.get('source_contract_readiness_required_count', 0)} production assets; "
+                    f"records={gate.get('source_contract_readiness_record_validation_status')}, "
+                    f"manifest={gate.get('source_contract_readiness_manifest_validation_status')}."
+                ),
             )
         )
     return issues

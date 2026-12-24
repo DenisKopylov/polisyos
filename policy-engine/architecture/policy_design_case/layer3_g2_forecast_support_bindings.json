@@ -2,44 +2,34 @@
   "forecast_support_bindings": [
     {
       "adapter_maturity": "fail_closed",
-      "adapter_validation_ref": "adapter-validation://g2/s10/eee7b28ed5e3ea5bd8cfabf6",
+      "adapter_validation_ref": null,
       "authoritative_for": [
         "g2_forecast_support_binding_audit"
       ],
       "authority_envelope": {},
-      "authority_envelope_builder_ref": "polisyos.runtime.quality.layer2_outcome_prediction.verify_prediction_authority_envelope",
+      "authority_envelope_builder_ref": "polisyos.runtime.quality.design_axes.outcome_prediction.verify_prediction_authority_envelope",
       "authority_envelope_ref": null,
-      "binding_id": "g2-forecast-support-binding:eee7b28ed5e3ea5bd8cfabf6",
+      "binding_id": "g2-forecast-support-binding:92d0fa80fdf8def728e060d9",
       "calibrated_dynamics_producer_ref": null,
       "calibration_attempt": {},
-      "calibration_builder_ref": "polisyos.runtime.quality.layer2_outcome_prediction.build_forecast_calibration_record",
+      "calibration_builder_ref": "polisyos.runtime.quality.design_axes.outcome_prediction.build_forecast_calibration_record",
       "calibration_record": {},
       "calibration_record_ref": null,
-      "concept_alignment_ref": "g2-concept-alignment:d3576d28d2836d2e0054e13e",
+      "concept_alignment_ref": null,
       "contested_edge_refs": [],
       "equilibrium_blocker_refs": [],
-      "g1_binding_refs": [
-        "source-contract://ua-msme/credit-access-firm-survival"
-      ],
+      "g1_binding_refs": [],
       "integrity_summary": {},
-      "integrity_summary_builder_ref": "polisyos.runtime.quality.layer2_outcome_prediction.summarize_forecast_support_integrity",
+      "integrity_summary_builder_ref": "polisyos.runtime.quality.design_axes.outcome_prediction.summarize_forecast_support_integrity",
       "integrity_summary_ref": null,
       "issue_codes": [
         "layer3_g2_method_validity_missing",
         "layer3_g2_s10_prerequisite_binding_missing",
-        "layer3_g2_observable_calibration_required",
-        "layer3_g2_forecast_support_invalid",
-        "layer3_g2_adapter_maturity_overclaim",
+        "layer3_g2_l2_skg_not_queried",
         "layer3_g2_synthetic_calibration_overclaim"
       ],
-      "limitation_refs": [
-        "limitation://forecast/support-only"
-      ],
+      "limitation_refs": [],
       "maturity_blocker_refs": [
-        "maturity-blocker://layer3/g2/observable-calibration-not-passed",
-        "maturity-blocker://layer3/g2/authority-envelope-not-bounded",
-        "maturity-blocker://layer3/g2/fail-closed-issues-present",
-        "maturity-blocker://layer3/g2/calibrated-maturity-overclaim",
         "maturity-blocker://layer3/g2/no-real-credit-survival-calibration"
       ],
       "may_not_use_for": [
@@ -50,42 +40,29 @@
         "publication_authority",
         "useful_design_credit",
         "production_authority",
-        "search_hit_as_authority",
-        "production_recommendation",
-        "production_claim_authority",
-        "rollout_authority",
-        "approval_authority",
-        "scorecard_authority",
-        "s11_calibration",
-        "s12_envelope_growth",
-        "s13_accountability_closure",
-        "s14_universality"
+        "search_hit_as_authority"
       ],
-      "method_validity_refs": [
-        "method-validity://foundry/causal/local"
-      ],
+      "method_validity_refs": [],
       "publish_blocker_refs": [],
       "request_ref": "g2-request:default-causal-forecast-method-search",
       "requested_adapter_maturity": "calibrated",
       "requested_forecast_tier": "observable_calibrated",
-      "s10_builder_ref": "polisyos.runtime.quality.layer2_outcome_prediction.build_forecast_support",
+      "s10_builder_ref": "polisyos.runtime.quality.design_axes.outcome_prediction.build_forecast_support",
       "s10_forecast_support": {},
-      "s10_forecast_support_ref": "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6",
+      "s10_forecast_support_ref": null,
       "s10_forecast_tier": null,
-      "s10_prerequisite_binding_ref": "g2-s10-prerequisite-binding:ac75cc8a10826b5b5a4a9867",
+      "s10_prerequisite_binding_ref": null,
       "search_ledger_refs": [
-        "g2-skg-search-ledger:93a24f4d5b2389fabb974018"
+        "g2-skg-search-ledger:0cb882cd3dfebc7dc83eb1086ac948d26dc974726cdae933240c1aa30591f80a"
       ],
-      "semantic_spine_binding_ref": "g2-semantic-spine-binding:8dd770b92f050f29480c5d1f",
+      "semantic_spine_binding_ref": null,
       "skg_claim_refs": [],
       "skg_edge_refs": [],
       "skg_parameter_refs": [],
       "skg_transport_confidence_by_ref": {},
       "skg_transport_refs": [],
       "status": "fail",
-      "uncertainty_interval_refs": [
-        "interval://ua-msme/credit-survival/95"
-      ]
+      "uncertainty_interval_refs": []
     }
   ],
   "rule_version": "policyos.layer3.g2.causal_forecast_search.v1",

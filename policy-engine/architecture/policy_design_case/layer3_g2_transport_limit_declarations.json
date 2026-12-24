@@ -6,27 +6,21 @@
       "aggregation_scope_ref": "aggregation://firm",
       "declaration_id": "g2-transport-limit-declaration:804dcfcd88d4912983813c0b",
       "forecast_support_binding_refs": [
-        "g2-forecast-support-binding:eee7b28ed5e3ea5bd8cfabf6"
+        "g2-forecast-support-binding:92d0fa80fdf8def728e060d9"
       ],
-      "forecast_support_refs": [
-        "pdc://layer3/g2/ua-msme-affordable-loans-2022/forecast-support/eee7b28ed5e3ea5bd8cfabf6"
-      ],
+      "forecast_support_refs": [],
       "issue_codes": [
         "layer3_g2_transportability_limit_missing"
       ],
       "jurisdiction_scope_ref": "jurisdiction://UA",
-      "limitation_refs": [
-        "limitation://forecast/support-only"
-      ],
+      "limitation_refs": [],
       "method_transportability_limit_refs": [],
       "request_ref": "g2-request:default-causal-forecast-method-search",
       "skg_transport_score_refs": [],
       "status": "fail",
       "transport_confidence_by_ref": {},
       "transport_status": "blocked",
-      "uncertainty_interval_refs": [
-        "interval://ua-msme/credit-survival/95"
-      ]
+      "uncertainty_interval_refs": []
     }
   ]
 }

@@ -22,8 +22,8 @@
       "ua-msme-affordable-loans-2022"
     ],
     "g3_closure_count": 1,
-    "g3_ir_analytics_bridge_ref": "sha256:c0bac918d049131c1c73e4bf60b0025258d19215593d0372977fd8edf9c6c76e",
-    "g3_proof_carrying_analytics_ref": "pdc://layer3/g3/ua-msme-affordable-loans-2022/proof/7b90e79ae57710f75add190e",
+    "g3_ir_analytics_bridge_ref": "sha256:a84423592ea4079490c0582601cf4d06467bd4f20c5c49b470263ce731ae7aa3",
+    "g3_proof_carrying_analytics_ref": "pdc://layer3/g3/ua-msme-affordable-loans-2022/proof/3939257c85239fed0721a603",
     "gate_id": "layer3.g3.w12d.analytics_search_gate",
     "issue_codes": [
       "layer3_g3_w12d_consumer_gate_missing"

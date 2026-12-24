@@ -239,15 +239,25 @@ def test_layer3_g4_readiness_fails_for_missing_persisted_artifacts(
     }
 
 
-def test_layer3_g4_readiness_passes_for_persisted_runtime_bundle() -> None:
+def test_layer3_g4_persisted_runtime_bundle_reports_blocked_promotion() -> None:
     validation = _validator().validate_layer3_g4_readiness(REPO_ROOT)
+    summary = validation["summary"]
+    issue_codes = {issue["code"] for issue in validation["issues"]}
 
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
     assert validation["artifacts"]["missing_persisted_artifact_paths"] == []
-    assert set(validation["summary"]) >= EXPECTED_MANIFEST_DRIFT_KEYS
-    assert validation["summary"]["g4_governed_promoted_count"] == 0
-    assert validation["summary"]["g4_grounded_contract_binding_scope"] == "fixture_scoped"
-    assert validation["summary"]["g4_promotion_blocked_count"] >= 1
+    assert set(summary) >= EXPECTED_MANIFEST_DRIFT_KEYS
+    assert summary["g0_dependency_status"] == "fail"
+    assert summary["g1_dependency_status"] == "fail"
+    assert summary["g4_dependency_readiness_status"] == "fail"
+    assert summary["g4_governed_promoted_count"] == 0
+    assert summary["g4_grounded_contract_binding_scope"] == "fixture_scoped"
+    assert summary["g4_promotion_blocked_count"] >= 1
+    assert summary["g4_manifest_runtime_drift_key_count"] == 0
+    assert {
+        "layer3_g4_g0_dependency_not_ready",
+        "layer3_g4_g1_dependency_not_ready",
+    } <= issue_codes
 
 
 def test_layer3_g4_manifest_drift_checks_summary_and_top_level(tmp_path: Path) -> None:
@@ -297,7 +307,8 @@ def test_layer3_g4_readiness_persisted_conformance_covers_task7_negatives() -> N
     )
     results = {item["negative_id"]: item for item in conformance["negative_results"]}
 
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
+    assert conformance["status"] == "pass"
     assert set(conformance["negative_ids"]) >= TASK7_CONFORMANCE_NEGATIVE_IDS
     assert set(results) >= TASK7_CONFORMANCE_NEGATIVE_IDS
     assert all(
@@ -327,7 +338,9 @@ def test_layer3_g4_persisted_adapter_registry_and_throughput_are_semantic() -> N
     )
 
     bridge_records = adapter_registry["bridge_records"]
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
+    assert validation["summary"]["g4_dependency_readiness_status"] == "fail"
+    assert adapter_registry["status"] == "pass"
     assert len(bridge_records) == adapter_registry["adapter_path_count"]
     assert all(record["producer_artifact_family"] for record in bridge_records)
     assert all(record["consumer"] for record in bridge_records)

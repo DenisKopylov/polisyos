@@ -68,24 +68,21 @@ def _validator() -> Any:
     return import_module("tools.quality.validation.check_policy_design_case_layer3_g2_readiness")
 
 
-def test_layer3_g2_readiness_passes_only_for_persisted_runtime_bundle() -> None:
+def test_layer3_g2_readiness_blocks_unresolved_g1_despite_persisted_artifacts() -> None:
     validation = _validator().validate_layer3_g2_readiness(REPO_ROOT)
 
-    assert validation["status"] == "pass"
+    assert validation["status"] == "fail"
     assert validation["summary"]["schema_version"] == G2_SCHEMA_VERSION
-    assert validation["summary"]["g1_dependency_status"] == "pass"
-    assert validation["summary"]["g2_l2_skg_coverage_status"] == "pass"
+    assert validation["summary"]["g1_dependency_status"] == "fail"
+    assert validation["summary"]["g2_w12d_consumer_gate_status"] == "fail"
+    assert validation["summary"]["g2_conformance_status"] == "fail"
     assert validation["summary"]["g2_foundry_method_registry_coverage_status"] == "pass"
     assert validation["summary"]["g2_method_requirement_binding_count"] >= 1
     assert validation["summary"]["g2_semantic_spine_binding_count"] >= 1
-    assert validation["summary"]["g2_s10_prerequisite_binding_status"] in {
-        "pass",
-        "domain_ceiling_not_required",
-    }
-    assert validation["summary"]["g2_w12d_consumer_gate_status"] == "pass"
-    assert validation["summary"]["g2_conformance_status"] == "pass"
-    assert validation["summary"]["g2_manifest_runtime_drift_key_count"] == 0
-    assert validation["issues"] == []
+    dependency_issue = next(
+        row for row in validation["issues"] if row["code"] == "layer3_g2_g1_dependency_not_ready"
+    )
+    assert dependency_issue["path"] == "$.readiness_manifest.g1_dependency_status"
 
 
 def test_layer3_g2_readiness_declares_complete_expected_artifact_set() -> None:

@@ -250,6 +250,29 @@ def test_layer3_g3_validator_fails_closed_on_unresolved_search_and_authority_lau
     assert set(payload.get("issue_code_dictionary", g3.ALL_ISSUE_CODES)) >= REQUIRED_ISSUE_CODES
 
 
+def test_g3_validator_recomputes_dependency_after_supplied_green_summary() -> None:
+    g3 = _g3()
+    payload = {
+        "readiness_manifest": {
+            "g0_dependency_status": "pass",
+            "g1_dependency_status": "pass",
+            "g2_dependency_status": "pass",
+            "g3_conformance_status": "pass",
+        },
+        "conformance_report": {"status": "pass"},
+    }
+    report = g3.validate_layer3_g3_bundle(REPO_ROOT, payload)
+
+    assert report.status == "fail"
+    assert report.summary["g1_dependency_status"] == "fail"
+    assert report.summary["g2_dependency_status"] == "fail"
+    assert report.summary["g3_conformance_status"] == "fail"
+    assert {
+        "layer3_g3_g1_dependency_not_ready",
+        "layer3_g3_g2_dependency_not_ready",
+    } <= {issue.code for issue in report.issues}
+
+
 def test_layer3_g3_validator_fails_closed_when_search_recall_freshness_fails() -> None:
     g3 = _g3()
     bundle = g3.build_layer3_g3_bundle(REPO_ROOT)
@@ -616,6 +639,43 @@ def test_layer3_g3_task1_engineering_quality_detects_unindexed_or_unbounded_sear
     assert passing.status == "pass"
     assert failing.status == "fail"
     assert "layer3_g3_ir_catalog_search_not_indexed" in failing.issue_codes
+
+
+def test_layer3_g3_indexes_preserve_portable_owned_root_and_manifest_profile(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    g3 = _g3()
+    request = _task2_request(g3, "portable-index")
+    first_root = tmp_path / "checkout"
+    second_root = tmp_path / "checkout-relocated"
+    owned_path = Path("_build/.tmp/production-quality/g3-cas")
+    first_store = FileSystemCAS(first_root / owned_path)
+    second_store = FileSystemCAS(second_root / owned_path)
+    first_candidates = g3.produce_g3_deterministic_first_case_certificate(
+        request, store=first_store
+    )
+    second_candidates = g3.produce_g3_deterministic_first_case_certificate(
+        request, store=second_store
+    )
+
+    first = g3.build_g3_ir_artifact_store_index(
+        store=first_store, selected_candidates=first_candidates, repo_root=first_root
+    )
+    second = g3.build_g3_ir_artifact_store_index(
+        store=second_store, selected_candidates=second_candidates, repo_root=second_root
+    )
+    external = g3.build_g3_ir_artifact_store_index(
+        store=second_store, selected_candidates=second_candidates, repo_root=first_root
+    )
+
+    assert first.status == second.status == external.status == "pass"
+    assert first.store_root_ref == second.store_root_ref == f"repo://{owned_path.as_posix()}"
+    assert first.manifest_refs == second.manifest_refs
+    assert first.snapshot_hash_ref == second.snapshot_hash_ref
+    assert external.store_root_ref == str(second_root / owned_path)
+    assert external.snapshot_hash_ref != first.snapshot_hash_ref
 
 
 def test_layer3_g3_task2_indexes_selected_artifact_refs_without_full_store_listing(
@@ -1599,7 +1659,13 @@ def test_layer3_g3_task7_conformance_report_covers_replay_performance_and_adapte
     bundle = g3.build_layer3_g3_bundle(REPO_ROOT)
     conformance = bundle.conformance_report
 
-    assert conformance.status == "pass"
+    assert conformance.status == "fail"
+    assert bundle.readiness_manifest.g1_dependency_status == "fail"
+    assert bundle.readiness_manifest.g2_dependency_status == "fail"
+    assert {
+        "layer3_g3_g1_dependency_not_ready",
+        "layer3_g3_g2_dependency_not_ready",
+    } <= set(conformance.issue_codes)
     assert conformance.replay_check_status == "pass"
     assert conformance.performance_check_status == "pass"
     assert conformance.module_load_check_status == "pass"

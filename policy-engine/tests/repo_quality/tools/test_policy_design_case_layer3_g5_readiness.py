@@ -185,29 +185,46 @@ def test_layer3_g5_readiness_fails_for_missing_persisted_artifacts(
     }
 
 
-def test_layer3_g5_readiness_passes_for_persisted_runtime_bundle() -> None:
+def test_layer3_g5_persisted_runtime_bundle_reports_unchanged_blocker() -> None:
     validator = _validator()
-
-    write_report = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
     validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
+    manifest = json.loads((REPO_ROOT / validator.READINESS_MANIFEST_PATH).read_bytes())
+    summary = validation["summary"]
 
-    assert write_report["status"] == "pass"
     assert validation["status"] == "pass"
     assert validation["artifacts"]["missing_persisted_artifact_paths"] == []
-    assert set(validation["summary"]) >= EXPECTED_MANIFEST_DRIFT_KEYS
-    assert validation["summary"]["g5_conversion_record_count"] >= 1
-    assert validation["summary"]["g5_w12d_consumer_gate_status"] == "pass"
+    assert set(summary) >= EXPECTED_MANIFEST_DRIFT_KEYS
+    assert summary["status"] == manifest["status"] == "fail"
+    assert summary["g5_dependency_readiness_status"] == "fail"
+    assert summary["g5_g0_dependency_status"] == "fail"
+    assert summary["g5_g1_dependency_status"] == "fail"
+    assert summary["g5_g4_dependency_status"] == "fail"
+    assert summary["g5_conversion_outcome"] == "unchanged_blocker"
+    assert summary["g5_grounded_conversion_count"] == 0
+    assert summary["g5_conversion_record_count"] >= 1
+    assert summary["g5_w12d_consumer_gate_status"] == "pass"
+    assert summary["g5_manifest_runtime_drift_key_count"] == 0
+    assert {
+        "layer3_g5_g0_dependency_not_ready",
+        "layer3_g5_g1_dependency_not_ready",
+        "layer3_g5_g4_dependency_not_ready",
+    } <= set(manifest["issue_codes"])
 
 
-def test_layer3_g5_readiness_mirrors_g4_exact_artifact_and_drift_scaffold() -> None:
+def test_layer3_g5_readiness_mirrors_g4_exact_artifact_and_drift_scaffold(tmp_path: Path) -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    bundle = validator.g5.build_layer3_g5_bundle(REPO_ROOT)
     expected_paths = {path.as_posix() for path in validator.EXPECTED_ARTIFACT_PATHS}
+    written_paths = set(validator._write_artifacts(tmp_path, bundle))
 
     assert expected_paths == EXPECTED_ARTIFACT_PATHS
-    assert set(validation["artifacts"]["written_artifact_paths"]) == expected_paths
+    assert written_paths == expected_paths
+    assert {
+        path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*") if path.is_file()
+    } == (expected_paths)
     assert set(validator.EXPECTED_MANIFEST_DRIFT_KEYS) >= EXPECTED_MANIFEST_DRIFT_KEYS
-    assert validation["summary"]["g5_manifest_runtime_drift_key_count"] == 0
+    assert validator._manifest_runtime_drift_keys(tmp_path, bundle) == []
+    assert validator._validate_persisted_artifacts(tmp_path, bundle) == []
 
 
 def test_layer3_g5_readback_refuses_changed_authority_projection(tmp_path: Path) -> None:
@@ -259,7 +276,7 @@ def test_layer3_g5_write_path_must_include_every_expected_artifact(monkeypatch: 
 
 def test_layer3_g5_generated_artifacts_and_inventory_are_registered() -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
 
     generated_text = (REPO_ROOT / "architecture/generated_artifacts.toml").read_text(
         encoding="utf-8"
@@ -277,7 +294,7 @@ def test_layer3_g5_generated_artifacts_and_inventory_are_registered() -> None:
 
 def test_layer3_g5_public_surface_denies_raw_payload_and_downstream_authority() -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
     projection = json.loads(
         (
             REPO_ROOT
@@ -295,9 +312,6 @@ def test_layer3_g5_public_surface_denies_raw_payload_and_downstream_authority() 
 
 
 def test_layer3_g5_uses_conversion_route_registry_not_adapter_registry() -> None:
-    validator = _validator()
-    validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
-
     route_registry = tomllib.loads(
         (
             REPO_ROOT
@@ -319,7 +333,7 @@ def test_layer3_g5_uses_conversion_route_registry_not_adapter_registry() -> None
 
 def test_layer3_g5_public_projection_reuses_runtime_projection_authority_checks() -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
     projection = json.loads(
         (
             REPO_ROOT
@@ -337,7 +351,7 @@ def test_layer3_g5_public_projection_reuses_runtime_projection_authority_checks(
 
 def test_layer3_g5_s12_s14_projection_contracts_preserve_limits() -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
     projection = json.loads(
         (
             REPO_ROOT
@@ -355,7 +369,7 @@ def test_layer3_g5_s12_s14_projection_contracts_preserve_limits() -> None:
 
 def test_layer3_g5_task7_conformance_performance_and_closeout_are_persisted() -> None:
     validator = _validator()
-    validation = validator.validate_layer3_g5_readiness(REPO_ROOT, write=True)
+    validation = validator.validate_layer3_g5_readiness(REPO_ROOT)
     conformance = json.loads(
         (REPO_ROOT / "architecture/policy_design_case/layer3_g5_conformance_report.json").read_text(
             encoding="utf-8"
@@ -370,6 +384,8 @@ def test_layer3_g5_task7_conformance_performance_and_closeout_are_persisted() ->
     performance = conformance["performance_contract"]
 
     assert validation["status"] == "pass"
+    assert validation["summary"]["status"] == "fail"
+    assert conformance["status"] == "pass"
     assert set(negative_results) >= TASK7_CONFORMANCE_NEGATIVE_IDS
     assert all(result["status"] == "pass" for result in negative_results.values())
     assert observed_issue_codes >= TASK7_EXPECTED_ISSUE_CODES

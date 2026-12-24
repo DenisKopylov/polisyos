@@ -711,8 +711,8 @@ def test_two_atom_ncm_result_matches_independent_exact_do_enumeration() -> None:
     assert result.interaction_terms[0].by_step[0] == pytest.approx(exact_interaction)
 
 
-def test_three_atom_ncm_oracle_detects_hidden_triple_after_unchanged_pairs() -> None:
-    """A joint-only third-order effect remains visible after all pair results match."""
+def test_three_atom_ncm_oracle_distinguishes_zero_from_unsupported_coupling() -> None:
+    """Keep an observed zero third-order residual distinct from an unsupported scope."""
 
     def request_with_triple_effect(coefficient: float) -> JointSimulationRequest:
         ncm_payload = _ncm_with_cross_term().model_dump(mode="python")
@@ -815,6 +815,25 @@ def test_three_atom_ncm_oracle_detects_hidden_triple_after_unchanged_pairs() -> 
     ] == pytest.approx(13.0)
     assert with_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(13.0)
     assert without_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(0.0)
+    assert without_triple.feedback_classification.higher_order_residuals[
+        "firm_survival"
+    ][0] == pytest.approx(0.0)
+
+    # The same finite candidate under a shared-resource coupling is not evidence
+    # of a zero interaction: the available engine refuses to calculate it.
+    unsupported_resource = controller.run(
+        without_triple_request.model_copy(
+            update={"coupling_graph": _coupling_graph("shared_resource")}
+        )
+    )
+    assert unsupported_resource.engine_decisions[0].decision == "unsupported"
+    assert unsupported_resource.feedback_classification.numeric_interaction == "unsupported"
+    assert unsupported_resource.feedback_classification.numeric_interaction_basis == (
+        "not_established"
+    )
+    assert unsupported_resource.feedback_classification.higher_order_residuals == {}
+    assert unsupported_resource.higher_order_residuals == {}
+    assert not unsupported_resource.trajectories
 
 
 def test_operation_receipt_memo_requires_fresh_cas_and_exact_signed_payload(

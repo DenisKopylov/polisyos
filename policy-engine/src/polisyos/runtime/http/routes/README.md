@@ -28,8 +28,10 @@ translate requests to service calls, set authz context, and return contract-back
   the container-owned Decision Validity service rather than accepted from HTTP callers.
 - **Institutional validity intake** - binds one exact profiled intake result to a tenant-owned
   decision packet. The Decision Validity owner replays it through a server-configured institutional
-  trust reader and applies only verified, policy-bound facts. Without that reader, the route fails
-  closed; request authentication alone does not establish institutional evidence.
+  trust reader and currently applies only verified, policy-bound harm signals. Other active event
+  kinds, including numeric outcomes, receive an explicit unsupported-kind refusal before lifecycle
+  changes. Without the reader, the route fails closed; request authentication alone does not establish
+  institutional evidence.
 - **Acquisition routes** - expose run-bound costed-route GETs under
   `RUNS_REVIEW`/tenant-collection binding and decision/execute POSTs under the
   existing `EVIDENCE_ACQUIRE` request-composite binding plus acquisition

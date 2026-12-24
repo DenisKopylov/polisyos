@@ -3809,6 +3809,8 @@ class DecisionValidityService:
         dependency = self._state.load_dependency(dependency_key)
         if dependency is None or packet_ref not in dependency.packet_refs:
             raise ValueError("decision_institutional_policy_dependency_not_registered")
+        if any(getattr(row.fact, "kind", None) != "harm_signal" for row in intake.active_events):
+            raise ValueError("decision_institutional_event_kind_not_supported")
 
         evaluations: dict[str, DecisionValidityEvaluation] = {}
 

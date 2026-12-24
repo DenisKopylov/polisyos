@@ -5,6 +5,7 @@ import json
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -51,7 +52,9 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
 from polisyos.runtime.quality.institutional_event_intake import (
     InstitutionalEventScope,
     InstitutionalEvidenceEvent,
+    InstitutionalExecution,
     InstitutionalHarmSignal,
+    InstitutionalOutcome,
     persist_institutional_evidence_event,
     read_institutional_event_intake,
 )
@@ -136,6 +139,7 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
     from starlette.requests import Request
 
     from polisyos.core.security.access_scope import AccessScope
+    from polisyos.runtime.http.errors import RuntimeHTTPError
     from polisyos.runtime.http.routes.decision_validity_institutional_intake import (
         InstitutionalIntakeApplyRequest,
         InstitutionalIntakeSelection,
@@ -183,6 +187,41 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
             purpose="institutional-evidence",
             recipient="district-reviewer",
         )
+
+    def publish_outcome(selected_scope: InstitutionalEventScope):
+        fixture = InstitutionalIntakeFixture(tenant_store, selected_scope)
+        source = fixture.add_source(
+            "independent-metric-authority",
+            permissions=("act", "execution", "outcome"),
+        )
+        act_ref = source.record(
+            source.act(EVENT_FIXTURE_START + timedelta(hours=1)),
+            received_at=EVENT_FIXTURE_START + timedelta(hours=1),
+        )
+        execution_ref = source.record(
+            InstitutionalExecution(
+                operation_code="serve-residents",
+                units=12,
+                act_ref=act_ref,
+            ),
+            received_at=EVENT_FIXTURE_START + timedelta(hours=2),
+        )
+        source.record(
+            InstitutionalOutcome(
+                metric_id="served-residents",
+                definition_version="served-residents-v1",
+                value=Decimal("9"),
+                unit="people",
+                denominator=12,
+                measured_at=EVENT_FIXTURE_START + timedelta(hours=3),
+                execution_ref=execution_ref,
+            ),
+            received_at=EVENT_FIXTURE_START + timedelta(hours=4),
+        )
+        known_at = EVENT_FIXTURE_START + timedelta(hours=8)
+        source.seal(known_at)
+        result_ref, trust = fixture.publish(known_at)
+        return result_ref, trust
 
     def publish_harm(
         selected_scope: InstitutionalEventScope,
@@ -246,10 +285,12 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
     wrong_ref, wrong_trust, _wrong_event_ref, _wrong_unverified_ref = publish_harm(
         wrong_scope, source_id="health-authority-b", signal_id="signal-b"
     )
+    outcome_ref, outcome_trust = publish_outcome(first_scope)
 
     trusted_results = {
         str(first_ref.artifact_id): (first_ref, first_trust),
         str(wrong_ref.artifact_id): (wrong_ref, wrong_trust),
+        str(outcome_ref.artifact_id): (outcome_ref, outcome_trust),
     }
 
     class _TrustedReader:
@@ -372,6 +413,9 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
             expected_cell_id="cell-b",
         )
     assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
+    with pytest.raises(ValueError, match="decision_institutional_event_kind_not_supported"):
+        service.apply_institutional_event_intake(str(packet_ref.artifact_id), outcome_ref)
+    assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
 
     class _RunIndex:
         def get_artifact_tenants(self, artifact_id: str) -> frozenset[str]:
@@ -406,6 +450,21 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
         ),
     )
     route_context = SimpleNamespace(run_index=_RunIndex())
+    with pytest.raises(RuntimeHTTPError) as unsupported:
+        apply_institutional_event_intake(
+            packet_ref=str(packet_ref.artifact_id),
+            body=InstitutionalIntakeApplyRequest(
+                packet_ref=packet_ref.artifact_id,
+                intake_result_ref=InstitutionalIntakeSelection.model_validate(
+                    outcome_ref.model_dump(mode="json")
+                ),
+            ),
+            request=request,
+            ctx=route_context,
+        )
+    assert unsupported.value.status_code == 409
+    assert unsupported.value.code == "decision_institutional_event_kind_not_supported"
+    assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
     first_route_result = apply_institutional_event_intake(
         packet_ref=str(packet_ref.artifact_id),
         body=route_body,

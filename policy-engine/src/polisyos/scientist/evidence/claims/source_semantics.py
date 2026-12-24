@@ -772,9 +772,8 @@ def persist_source_claim_conflict_projection(
     resolution_route: ConflictResolutionRoute | None = None
     uses_counterevidence = False
     opposing_assertion: CausalEstimate | None = None
-    if (
-        opposing_record.support_status is ClaimSupportStatus.SUPPORTED
-        and isinstance(opposing_result, CausalEstimate)
+    if opposing_record.support_status is ClaimSupportStatus.SUPPORTED and isinstance(
+        opposing_result, CausalEstimate
     ):
         opposing_assertion = opposing_result
     elif opposing_record.support_status is ClaimSupportStatus.SUPPORTED:
@@ -795,8 +794,7 @@ def persist_source_claim_conflict_projection(
         comparison_details = {
             "key_algorithm": "conflict_key_v1",
             "compare_algorithm": "compare_v1",
-            "same_conflict_key": conflict_key_v1(primary_world)
-            == conflict_key_v1(opposing_world),
+            "same_conflict_key": conflict_key_v1(primary_world) == conflict_key_v1(opposing_world),
             "primary": _source_details(
                 primary_candidate, primary_candidate_ref, primary_review_ref, primary_result
             ),
@@ -827,14 +825,18 @@ def persist_source_claim_conflict_projection(
             )
             if kind is ConflictKind.DUPLICATE:
                 comparison = (
-                    "same_source_repetition" if same_source else "matching_result_without_independence"
+                    "same_source_repetition"
+                    if same_source
+                    else "matching_result_without_independence"
                 )
             elif kind is ConflictKind.UNIT_MISMATCH:
                 comparison = "unit_mismatch"
                 conflict_type = PortfolioConflictType.METHODOLOGICAL
                 resolution_route = ConflictResolutionRoute.METHOD_ARBITRATION
             elif kind is ConflictKind.VALUE_MISMATCH:
-                comparison = "methodological_divergence" if method_differs else "empirical_result_divergence"
+                comparison = (
+                    "methodological_divergence" if method_differs else "empirical_result_divergence"
+                )
                 conflict_type = (
                     PortfolioConflictType.METHODOLOGICAL
                     if method_differs
@@ -869,7 +871,10 @@ def persist_source_claim_conflict_projection(
                     if ref is not None:
                         historical_conflict_refs.append(ref)
                 historical_conflict_refs = list(
-                    {json.dumps(ref, sort_keys=True, separators=(",", ":")): ref for ref in historical_conflict_refs}.values()
+                    {
+                        json.dumps(ref, sort_keys=True, separators=(",", ":")): ref
+                        for ref in historical_conflict_refs
+                    }.values()
                 )
 
     if conflict_type is not None and opposing_assertion is not None:
@@ -947,11 +952,7 @@ def persist_source_claim_conflict_projection(
                 kind="evidence.portfolio.conflict_index",
                 media_type="application/json",
                 schema=SchemaInfo(name="polisyos.evidence.portfolio.conflict_index", version="1"),
-                inputs=[
-                    input_ref_from_artifact_ref(
-                        conflict_record_ref, role="conflict_record"
-                    )
-                ],
+                inputs=[input_ref_from_artifact_ref(conflict_record_ref, role="conflict_record")],
             ),
             canon_spec=_SOURCE_CLAIM_CANON,
             return_selected_profile=True,
@@ -1038,9 +1039,7 @@ def persist_source_claim_conflict_projection(
     ledger_ref = artifact_ref_for_manifest(store.get_manifest(persisted_ledger_ref))
 
     bound_refs = tuple(
-        ref
-        for ref in (ledger_ref, conflict_record_ref, conflict_index_ref)
-        if ref is not None
+        ref for ref in (ledger_ref, conflict_record_ref, conflict_index_ref) if ref is not None
     )
     rights.bind_artifacts(scope, primary_candidate.source_request, bound_refs)
     return ledger_ref

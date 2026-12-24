@@ -668,9 +668,7 @@ def test_native_source_claims_and_current_withdrawal(
     assert conflict_record["metadata"]["primary"]["unit"] == effect.unit
     assert conflict_record["metadata"]["primary"]["study_design"] == effect.study_design
     assert conflict_record["metadata"]["effective_independence"] == "not_reconciled"
-    assert conflict_index["conflict_refs_by_claim"]["trial"] == [
-        conflict_record["conflict_id"]
-    ]
+    assert conflict_index["conflict_refs_by_claim"]["trial"] == [conflict_record["conflict_id"]]
     assert conflict_index["conflict_refs_by_claim"]["independent-trial"] == [
         conflict_record["conflict_id"]
     ]
@@ -959,12 +957,18 @@ def test_native_source_claims_and_current_withdrawal(
         json.dumps(ref, sort_keys=True, separators=(",", ":"))
         for ref in recomputed_assessment["historical_conflict_refs"]
     }
-    assert json.dumps(
-        conflict_record_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-    ) in historical_refs
-    assert json.dumps(
-        conflict_index_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
-    ) in historical_refs
+    assert (
+        json.dumps(
+            conflict_record_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        )
+        in historical_refs
+    )
+    assert (
+        json.dumps(
+            conflict_index_ref.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+        )
+        in historical_refs
+    )
     assert opposing[0] not in recomputed_ledger.source_artifact_refs
     assert opposing[1] not in recomputed_ledger.source_artifact_refs
     assert reopened.get_bytes(contested_ref) == contested_bytes

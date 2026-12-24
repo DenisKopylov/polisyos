@@ -21,6 +21,7 @@ from polisyos.scholar.search.models import (
     ResearchBrief,
     SearchQueryTrace,
     SourceMetadata,
+    SourceRelationship,
     SourceSnippet,
     WebEvidenceBundle,
 )
@@ -41,6 +42,7 @@ def _scholar_academic_evidence() -> dict[str, object]:
     return {
         "schema_version": "policyos.scholar.academic_evidence.v1",
         "status": "pass",
+        "source_binding_status": "recomputed",
         "scholar_evidence_ref": sha("8"),
         "cas_ref": sha("8"),
         "runtime_event_ref": sha("e"),
@@ -544,6 +546,81 @@ def test_scholar_evidence_blocks_participation_like_support_without_downgrade() 
     }
 
 
+def test_public_statement_and_social_source_cannot_claim_population_support() -> None:
+    scholar = _scholar_academic_evidence()
+    scholar["selected_sources"] = [
+        {
+            "source_id": "social:campaign-copy",
+            "source_type": "social_media",
+            "publication_tier": "grey_literature",
+        }
+    ]
+    scholar["support_links"] = [
+        {
+            "link_id": "support:campaign-copy:rec_1",
+            "claim_id": "rec_1",
+            "claim_family": "public_statement",
+            "claim_use_requested": "population_support",
+            "claim_use_allowed": "academic_support",
+            "authority_level": "production",
+            "population_scope": "affected_population",
+            "source_ids": ["social:campaign-copy"] * 1000,
+        }
+    ]
+    scholar["participation_downgrade_records"] = [
+        {
+            "record_id": "participation-downgrade:rec_1:population-support",
+            "claim_id": "rec_1",
+            "claim_use_requested": "population_support",
+            "claim_use_allowed": "academic_support",
+            "authority_boundary": "academic_publication_not_participation_provenance",
+        }
+    ]
+
+    report = normalize_scholar_academic_evidence_report(scholar)
+
+    assert "policy_design_scholar_participation_authority_leak" in {
+        issue["code"] for issue in report["issues"]
+    }
+    assert report["participation_downgrade_records"][0]["claim_use_allowed"] == "academic_support"
+
+
+def test_social_media_source_type_cannot_bypass_participation_boundary() -> None:
+    scholar = _scholar_academic_evidence()
+    scholar["selected_sources"] = [
+        {
+            "source_id": "social:campaign-copy",
+            "source_type": "social_media",
+            "publication_tier": "grey_literature",
+        }
+    ]
+    scholar["support_links"] = [
+        {
+            "link_id": "support:campaign-copy:rec_1",
+            "claim_id": "rec_1",
+            "claim_family": "documented_fact",
+            "claim_use_requested": "academic_support",
+            "claim_use_allowed": "academic_support",
+            "source_ids": ["social:campaign-copy"],
+        }
+    ]
+    scholar["participation_downgrade_records"] = [
+        {
+            "record_id": "participation-downgrade:rec_1:generic-support",
+            "claim_id": "rec_1",
+            "claim_use_requested": "academic_support",
+            "claim_use_allowed": "academic_support",
+            "authority_boundary": "scholar_academic_support_only",
+        }
+    ]
+
+    report = normalize_scholar_academic_evidence_report(scholar)
+
+    assert "policy_design_scholar_participation_authority_leak" in {
+        issue["code"] for issue in report["issues"]
+    }
+
+
 def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrade() -> None:
     brief = ResearchBrief(
         question="Do affected MSMEs prefer wartime credit guarantees?",
@@ -595,6 +672,15 @@ def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrad
             content_sha256="credit-panel-study",
             quality_score=0.88,
             duplicate_of_source_id="literature:credit-panel-working-paper",
+            source_relationships=[
+                SourceRelationship(
+                    relation_id="relation:journal-repost",
+                    relation_type="reposts",
+                    target_source_id="literature:credit-panel-working-paper",
+                    basis_snippet_id="snippet:journal-article:1",
+                    asserted_by="llm_candidate",
+                )
+            ],
         ),
     ]
     snippets = [
@@ -647,6 +733,9 @@ def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrad
                     "literature:credit-panel-working-paper",
                     "literature:credit-panel-journal-article",
                 ],
+                query_node_ids=["q1"],
+                query_context_status="bound_from_snippets",
+                source_relationship_ids=["relation:journal-repost"],
                 support_score=0.24,
                 conflict_score=0.0,
                 metadata={
@@ -667,7 +756,10 @@ def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrad
     )
 
     assert report["issues"] == []
-    assert report["status"] == "pass"
+    assert report["status"] == "blocked"
+    assert {row["code"] for row in report["literature_deficit_blockers"]} == {
+        "policy_design_scholar_source_binding_unverified"
+    }
     assert report["capability_reality_status"] == "implemented"
     assert "academic_support_links" in report["runtime_authority_envelope"]["authoritative_for"]
     assert (
@@ -685,6 +777,21 @@ def test_scholar_web_bundle_adapter_emits_w3d_markers_and_participation_downgrad
     ]
     assert report["dependence_records"][0]["raw_source_count"] == 2
     assert report["dependence_records"][0]["effective_source_count"] == 1
+    assert report["selected_sources"][1]["source_relationships"][0] == {
+        "relation_id": "relation:journal-repost",
+        "relation_type": "reposts",
+        "target_source_id": "literature:credit-panel-working-paper",
+        "basis_snippet_id": "snippet:journal-article:1",
+        "asserted_by": "llm_candidate",
+        "assertion_status": "candidate_unverified",
+    }
+    assert report["support_links"][0]["source_relationship_ids"] == ["relation:journal-repost"]
+    assert report["source_binding_status"] == "not_established"
+    assert report["status"] == "blocked"
+    assert any(
+        blocker["code"] == "policy_design_scholar_source_binding_unverified"
+        for blocker in report["literature_deficit_blockers"]
+    )
     assert report["participation_downgrade_records"][0]["claim_use_allowed"] == "context-only"
 
 
@@ -1054,11 +1161,13 @@ def test_concrete_population_requirement_blocks_copied_scope_with_general_contro
         requirement_specs=[_scope_requirement("general_population")],
     )
 
-    assert general_report["status"] == "pass"
-    assert general_report["literature_deficit_blockers"] == []
+    assert general_report["status"] == "blocked"
+    assert {row["code"] for row in general_report["literature_deficit_blockers"]} == {
+        "policy_design_scholar_source_binding_unverified"
+    }
     assert general_report["support_links"][0]["support_status"] == "supported"
     assert general_report["support_links"][0]["source_ids"] == ["literature:population-study"]
-    assert "policy_design_scholar_literature_deficit_blocker" not in blocking_codes(
+    assert "policy_design_scholar_literature_deficit_blocker" in blocking_codes(
         _scorecard_with_scholar_report(general_report)
     )
 
@@ -1178,8 +1287,10 @@ def test_scholar_requirement_satisfied_by_claim_source_has_no_deficit_blockers()
         requirement_specs=[spec],
     )
 
-    assert report["status"] == "pass"
-    assert report["literature_deficit_blockers"] == []
+    assert report["status"] == "blocked"
+    assert {row["code"] for row in report["literature_deficit_blockers"]} == {
+        "policy_design_scholar_source_binding_unverified"
+    }
 
 
 def test_scholar_requirement_deficits_are_claim_bound() -> None:
@@ -1385,3 +1496,89 @@ def test_scholar_spine_binding_carries_requirement_refs() -> None:
 
     assert binding["requirement_refs"] == ["scholar-support:run:claim.1"]
     assert binding["requirements"][0]["required_independence_breadth"] == 2
+
+
+def test_social_media_metadata_and_type_conflicts_cannot_gain_academic_authority() -> None:
+    source_id = "source:public-voice"
+    snippet_id = "snippet:public-voice"
+    query = "documented public voice"
+
+    for direct_type, metadata_type, explicit_tier in (
+        (None, "social_media", None),
+        ("academic", "social_media", "peer_reviewed"),
+    ):
+        source = {
+            "source_id": source_id,
+            "url": "https://example.org/public-voice",
+            "domain": "example.org",
+            "metadata": {"source_type": metadata_type},
+            "fetch_status": "ok",
+        }
+        if direct_type is not None:
+            source["source_type"] = direct_type
+        if explicit_tier is not None:
+            source["publication_tier"] = explicit_tier
+        bundle = {
+            "bundle_id": f"bundle-public-voice-{direct_type or 'metadata-only'}",
+            "brief": {
+                "question": query,
+                "domain": "public-opinion",
+                "jurisdictions": ["UA"],
+                "required_source_types": ["web"],
+            },
+            "query_graph": {
+                "nodes": [
+                    {
+                        "node_id": "q-public-voice",
+                        "query": query,
+                        "perspective": "public voice",
+                    }
+                ],
+                "root_node_ids": ["q-public-voice"],
+            },
+            "query_traces": [
+                {
+                    "query_node_id": "q-public-voice",
+                    "query": query,
+                    "perspective": "public voice",
+                    "provider": "fixture",
+                    "hit_count": 1,
+                }
+            ],
+            "sources": [source],
+            "snippets": [
+                {
+                    "snippet_id": snippet_id,
+                    "source_id": source_id,
+                    "query_node_id": "q-public-voice",
+                    "text": "Public comments about the programme.",
+                    "start_char": 0,
+                    "end_char": 35,
+                }
+            ],
+            "claim_supports": [
+                {
+                    "claim_id": "claim.public-voice",
+                    "claim_text": "The affected population prefers the programme.",
+                    "source_ids": [source_id],
+                    "snippet_ids": [snippet_id],
+                    "support_score": 0.8,
+                    "metadata": {
+                        "support_status": "supported",
+                        "claim_use_requested": "academic_support",
+                        "population_scope": "affected_population",
+                    },
+                }
+            ],
+        }
+
+        report = build_scholar_academic_evidence_report_from_web_bundle(
+            scholar_evidence_ref=sha("c"),
+            bundle=bundle,
+            corpus_snapshot_ref=sha("d"),
+            lineage_ref=sha("e"),
+        )
+
+        assert report["selected_sources"][0]["publication_tier"] == "grey_literature"
+        assert report["participation_downgrade_records"][0]["claim_use_allowed"] == "context-only"
+        assert report["source_binding_status"] == "not_established"

@@ -20,6 +20,12 @@ conflicts, and independence records.
 - `ScholarClaimRequirementSeed`
 - `ScholarSupportRequirementCompilationResult`
 - `normalize_scholar_support_requirement_specs`
+- `is_participation_like_claim`
+
+The shared participation classifier recognizes public statements, social-media
+opinion signals, and population-support uses in both requirement compilation and
+evidence consumption. It permits contextual use of these sources; it does not
+establish representative population support.
 
 ## Pattern Pass
 

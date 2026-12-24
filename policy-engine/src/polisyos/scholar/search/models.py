@@ -103,6 +103,45 @@ class ResearchBrief(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class QueryClaimContext(BaseModel):
+    """Caller-supplied claim scope that a candidate query is intended to inspect."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim_id: str = Field(min_length=1)
+    requirement_id: str | None = None
+    population_scope: str | None = None
+    comparison_scope: str | None = None
+    period_start: str | None = None
+    period_end: str | None = None
+    support_gap: str | None = None
+    context_basis: Literal[
+        "scholar_support_requirement",
+        "scoped_search_request",
+        "claim_text_input",
+    ]
+    context_status: Literal["consumer_asserted"] = "consumer_asserted"
+    unresolved_dimensions: list[
+        Literal["population_scope", "comparison_scope", "period", "support_gap"]
+    ] = Field(default_factory=list, exclude_if=lambda values: not values)
+
+
+class QueryReplayContext(BaseModel):
+    """Versioned inputs needed to distinguish query executions during replay."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    query_mode: Literal["literal", "template", "semantic", "not_established"]
+    locale: str | None = None
+    normalization_version: str
+    index_version: str
+    constraints_sha256: str
+    search_budget: SearchBudgetControls
+    threshold: float | None = None
+    result_limit: int | None = Field(default=None, ge=1)
+    replay_key: str | None = None
+
+
 class QueryNode(BaseModel):
     """One query expansion node in the deep-research DAG."""
 
@@ -118,6 +157,12 @@ class QueryNode(BaseModel):
     status: Literal["pending", "searched", "expanded", "failed"] = "pending"
     hit_count: int = Field(default=0, ge=0)
     reformulations: list[str] = Field(default_factory=list)
+    query_mode: Literal["literal", "template", "semantic", "not_established"] | None = None
+    claim_contexts: list[QueryClaimContext] = Field(
+        default_factory=list,
+        exclude_if=lambda values: not values,
+    )
+    replay_context: QueryReplayContext | None = None
 
 
 class QueryGraph(BaseModel):
@@ -186,6 +231,28 @@ class FetchResult(BaseModel):
     refresh_reason: str | None = None
 
 
+class SourceRelationship(BaseModel):
+    """Candidate relationship to another source, grounded in one exact local citation span."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    relation_id: str = Field(min_length=1)
+    relation_type: Literal[
+        "official_record_of",
+        "author_statement_about",
+        "quotes",
+        "summarizes",
+        "reposts",
+        "preprint_version_of",
+        "correction_of",
+        "supersedes",
+    ]
+    target_source_id: str = Field(min_length=1)
+    basis_snippet_id: str = Field(min_length=1)
+    asserted_by: Literal["source_text_candidate", "human_candidate", "llm_candidate"]
+    assertion_status: Literal["candidate_unverified"] = "candidate_unverified"
+
+
 class SourceMetadata(BaseModel):
     """Normalized evidence source metadata for citation and ranking."""
 
@@ -227,6 +294,10 @@ class SourceMetadata(BaseModel):
     quality_score: float = 0.0
     anti_seo_score: float = 0.0
     duplicate_of_source_id: str | None = None
+    source_relationships: list[SourceRelationship] = Field(
+        default_factory=list,
+        exclude_if=lambda values: not values,
+    )
     paywalled: bool = False
     error: str | None = None
 
@@ -447,6 +518,7 @@ class SearchQueryTrace(BaseModel):
     searched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     error: str | None = Field(default=None, min_length=1)
     provider_attempts: list[ProviderAttemptTrace] | None = None
+    replay_context: QueryReplayContext | None = None
 
     @model_validator(mode="after")
     def _validate_attempt_sequence(self) -> SearchQueryTrace:
@@ -504,6 +576,12 @@ class ClaimSupportLink(BaseModel):
     claim_text: str
     snippet_ids: list[str] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)
+    query_node_ids: list[str] = Field(default_factory=list, exclude_if=lambda values: not values)
+    query_context_status: Literal["bound_from_snippets", "not_established"] | None = None
+    source_relationship_ids: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda values: not values,
+    )
     support_score: float = 0.0
     conflict_score: float = 0.0
     uncertainty_note: str | None = None
@@ -563,7 +641,7 @@ class WebEvidenceBundle(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0", "1.1"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
     bundle_id: str
     brief: ResearchBrief
     query_graph: QueryGraph
@@ -629,7 +707,7 @@ class WebEvidenceBundle(BaseModel):
             for trace in self.query_traces
             if trace.provider_attempts is not None
         }
-        if self.schema_version == "1.1":
+        if self.schema_version in {"1.1", "1.2"}:
             if any(
                 trace.error not in _PERSISTED_PROVIDER_ERROR_CATEGORIES | {None}
                 for trace in self.query_traces
@@ -650,12 +728,38 @@ class WebEvidenceBundle(BaseModel):
                     )
         source_ids = {source.source_id for source in self.sources}
         snippet_ids = {snippet.snippet_id for snippet in self.snippets}
+        snippet_by_id = {snippet.snippet_id: snippet for snippet in self.snippets}
+        query_nodes = {node.node_id: node for node in self.query_graph.nodes}
         duplicate_sources = len(source_ids) != len(self.sources)
         duplicate_snippets = len(snippet_ids) != len(self.snippets)
+        duplicate_query_nodes = len(query_nodes) != len(self.query_graph.nodes)
         if duplicate_sources:
             raise ValueError("WebEvidenceBundle source_id values must be unique")
         if duplicate_snippets:
             raise ValueError("WebEvidenceBundle snippet_id values must be unique")
+        if duplicate_query_nodes:
+            raise ValueError("WebEvidenceBundle query node IDs must be unique")
+        relationships: dict[str, tuple[SourceMetadata, SourceRelationship]] = {}
+        for source in self.sources:
+            for relation in source.source_relationships:
+                if relation.relation_id in relationships:
+                    raise ValueError("WebEvidenceBundle source relationship IDs must be unique")
+                if relation.target_source_id not in source_ids:
+                    raise ValueError(
+                        f"source relationship references missing target source: "
+                        f"{relation.target_source_id}"
+                    )
+                if relation.target_source_id == source.source_id:
+                    raise ValueError("source relationship cannot target its own source")
+                basis = snippet_by_id.get(relation.basis_snippet_id)
+                if basis is None:
+                    raise ValueError(
+                        f"source relationship references missing basis snippet: "
+                        f"{relation.basis_snippet_id}"
+                    )
+                if basis.source_id != source.source_id:
+                    raise ValueError("source relationship basis must belong to asserting source")
+                relationships[relation.relation_id] = (source, relation)
         for snippet in self.snippets:
             if source_ids and snippet.source_id not in source_ids:
                 raise ValueError(f"snippet references missing source_id: {snippet.source_id}")
@@ -674,10 +778,79 @@ class WebEvidenceBundle(BaseModel):
                 raise ValueError(
                     f"claim support references missing source_id: {missing_sources[0]}"
                 )
+            if self.schema_version == "1.2" and support.snippet_ids:
+                expected_nodes = {snippet_by_id[item].query_node_id for item in support.snippet_ids}
+                expected_sources = {snippet_by_id[item].source_id for item in support.snippet_ids}
+                if set(support.source_ids) != expected_sources:
+                    raise ValueError("schema 1.2 claim support sources must match its snippets")
+                if support.query_context_status == "bound_from_snippets":
+                    if set(support.query_node_ids) != expected_nodes:
+                        raise ValueError(
+                            "schema 1.2 claim support query nodes must match its snippets"
+                        )
+                    if any(item not in query_nodes for item in expected_nodes):
+                        raise ValueError("schema 1.2 claim support references missing query node")
+                    for node_id in expected_nodes:
+                        node_claim_ids = {
+                            context.claim_id for context in query_nodes[node_id].claim_contexts
+                        }
+                        if node_claim_ids and support.claim_id not in node_claim_ids:
+                            raise ValueError("schema 1.2 query node claim context mismatch")
+                elif support.query_context_status == "not_established":
+                    if support.query_node_ids:
+                        raise ValueError(
+                            "unestablished query context cannot carry bound query node IDs"
+                        )
+                else:
+                    raise ValueError("schema 1.2 claim support requires query context status")
+            for relation_id in support.source_relationship_ids:
+                relation = relationships.get(relation_id)
+                if relation is None:
+                    raise ValueError(
+                        f"claim support references missing source relationship: {relation_id}"
+                    )
+                owner, source_relationship = relation
+                if (
+                    owner.source_id not in support.source_ids
+                    or source_relationship.basis_snippet_id not in support.snippet_ids
+                ):
+                    raise ValueError("claim support source relationship is not citation-bound")
         for signal in self.source_quality_signals:
             if source_ids and signal.source_id not in source_ids:
                 raise ValueError(f"quality signal references missing source_id: {signal.source_id}")
         return self
+
+    def _validated_schema_1_2_candidate(self) -> WebEvidenceBundle:
+        """Project a new candidate bundle while preserving unknown legacy provenance."""
+        source = self._validated_schema_1_1_candidate()
+        payload = source.model_dump(mode="python")
+        payload["schema_version"] = "1.2"
+        for support in payload["claim_supports"]:
+            if not support.get("snippet_ids"):
+                continue
+            snippets_by_id = {row["snippet_id"]: row for row in payload["snippets"]}
+            support["source_ids"] = sorted(
+                {snippets_by_id[item]["source_id"] for item in support["snippet_ids"]}
+            )
+            node_ids = {snippets_by_id[item]["query_node_id"] for item in support["snippet_ids"]}
+            query_nodes = {
+                node["node_id"]: node for node in payload["query_graph"].get("nodes", [])
+            }
+            claim_contexts_bound = bool(node_ids) and all(
+                node_id in query_nodes
+                and any(
+                    context.get("claim_id") == support.get("claim_id")
+                    for context in query_nodes[node_id].get("claim_contexts", [])
+                )
+                for node_id in node_ids
+            )
+            if node_ids <= set(query_nodes) and claim_contexts_bound:
+                support["query_node_ids"] = sorted(node_ids)
+                support["query_context_status"] = "bound_from_snippets"
+            else:
+                support["query_node_ids"] = []
+                support["query_context_status"] = "not_established"
+        return WebEvidenceBundle.model_validate(payload)
 
     def _validated_schema_1_1_candidate(self) -> WebEvidenceBundle:
         """Validate a new 1.1 write, projecting only legacy 1.0 errors.

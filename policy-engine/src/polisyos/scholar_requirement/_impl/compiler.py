@@ -32,34 +32,52 @@ _SERIOUS_CLAIM_TYPES = frozenset(
 )
 _PARTICIPATION_FAMILIES = frozenset(
     {
-        "preference",
-        "lived-experience",
-        "lived_experience",
         "acceptability",
         "legitimacy",
-        "procedural-fairness",
-        "procedural_fairness",
+        "lived-experience",
         "objection-dissent",
-        "objection_dissent",
         "participation",
+        "preference",
+        "procedural-fairness",
+        "public-opinion",
+        "public-statement",
+        "public-utterance",
+        "social-media-opinion",
     }
 )
 _PARTICIPATION_USES = frozenset(
     {
-        "affected_person_preference",
         "affected-person-preference",
+        "community-preference",
         "dissent",
         "existence",
         "legitimacy",
+        "population-opinion",
+        "population-prevalence",
+        "population-support",
         "participation-context",
-        "participation_context",
-        "participation_legitimacy",
         "participation-legitimacy",
         "preference",
         "prevalence",
+        "public-opinion",
+        "public-preference",
+        "public-support",
         "qualitative",
+        "representative-support",
         "role-feasibility",
-        "role_feasibility",
+        "support-prevalence",
+    }
+)
+_PARTICIPATION_SOURCE_TYPES = frozenset(
+    {
+        "media",
+        "news-media",
+        "news-report",
+        "press-release",
+        "public-statement",
+        "public-utterance",
+        "social-media",
+        "social-media-post",
     }
 )
 
@@ -162,6 +180,13 @@ class ScholarSupportRequirementSpec(BaseModel):
 
     @model_validator(mode="after")
     def _validate_participation_boundary(self) -> ScholarSupportRequirementSpec:
+        classified_participation = is_participation_like_claim(
+            claim_family=self.claim_family,
+            claim_use=self.claim_use,
+            metadata=self.metadata,
+        )
+        if classified_participation and not self.participation_like_claim:
+            raise ValueError("participation-like Scholar requirements must be classified")
         if self.participation_like_claim:
             if self.participation_claim_use_allowed != "context-only":
                 raise ValueError("participation-like Scholar requirements must allow context-only")
@@ -489,7 +514,11 @@ class ScholarSupportRequirementCompiler:
         claim_type = _normalize(claim.claim_type)
         claim_family = _normalize_optional(claim.claim_family)
         claim_use = _normalize_optional(claim.claim_use)
-        participation_like = _participation_like(claim)
+        participation_like = is_participation_like_claim(
+            claim_family=claim.claim_family,
+            claim_use=claim.claim_use,
+            metadata=claim.metadata,
+        )
         serious = claim_type in _SERIOUS_CLAIM_TYPES or (claim_family or "") in _SERIOUS_CLAIM_TYPES
         publication_tier = _publication_tier(
             authority_level=authority_level,
@@ -942,13 +971,33 @@ def _float(value: object) -> float | None:
         return None
 
 
-def _participation_like(claim: ScholarClaimRequirementSeed) -> bool:
-    metadata = claim.metadata
-    if metadata.get("participation_like") is True:
+def is_participation_like_claim(
+    *,
+    claim_family: object = None,
+    claim_use: object = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> bool:
+    """Classify public voice and population-opinion claims under the same firewall.
+
+    A classified claim may use academic or media publications as context. The
+    classifier does not establish a representative population estimate.
+    """
+    if metadata is not None and metadata.get("participation_like") is True:
         return True
-    family = _normalize_optional(claim.claim_family)
-    use = _normalize_optional(claim.claim_use)
-    return (family in _PARTICIPATION_FAMILIES) or (use in _PARTICIPATION_USES)
+    if (
+        metadata is not None
+        and _semantic_tag(metadata.get("source_type") or metadata.get("source_class"))
+        in _PARTICIPATION_SOURCE_TYPES
+    ):
+        return True
+    family = _semantic_tag(claim_family)
+    use = _semantic_tag(claim_use)
+    return family in _PARTICIPATION_FAMILIES or use in _PARTICIPATION_USES
+
+
+def _semantic_tag(value: object) -> str:
+    text = str(value or "").strip().casefold()
+    return re.sub(r"[-_\s]+", "-", text)
 
 
 def _publication_tier(
@@ -1016,6 +1065,7 @@ __all__ = [
     "ScholarSupportRequirementCompiler",
     "ScholarSupportRequirementSpec",
     "build_scholar_capability_requirement_bindings",
+    "is_participation_like_claim",
     "normalize_scholar_support_requirement_specs",
     "requirement_specs_by_claim",
     "scholar_support_requirement_audit_surface",

@@ -31,6 +31,7 @@ class SourceBindingResult:
 
     passed: bool
     source_text_by_id: dict[str, str] = field(default_factory=dict)
+    source_relationship_basis_bound_ids: tuple[str, ...] = ()
     violations: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
@@ -54,6 +55,12 @@ def validate_web_evidence_source_binding(
     source_text_by_id: dict[str, str] = {}
     required_source_ids = {snippet.source_id for snippet in bundle.snippets}
     source_by_id: dict[str, SourceMetadata] = {}
+    source_relationships = [
+        (source, relation) for source in bundle.sources for relation in source.source_relationships
+    ]
+    required_source_ids.update(
+        relation.target_source_id for _source, relation in source_relationships
+    )
 
     for source in bundle.sources:
         if source.source_id in source_by_id:
@@ -99,7 +106,38 @@ def validate_web_evidence_source_binding(
     )
     violations.extend(span_violations)
     warnings.extend(span_warnings)
-    return _result(source_text_by_id, violations, warnings)
+    span_violation_by_snippet = {
+        snippet.snippet_id: any(
+            violation.endswith(f":{snippet.snippet_id}") for violation in span_violations
+        )
+        for snippet in bundle.snippets
+    }
+    source_relationship_basis_bound_ids: list[str] = []
+    snippet_by_id = {snippet.snippet_id: snippet for snippet in bundle.snippets}
+    for source, relation in source_relationships:
+        basis = snippet_by_id.get(relation.basis_snippet_id)
+        if basis is None:
+            violations.append(f"source_relationship_basis_missing:{relation.relation_id}")
+            continue
+        if basis.source_id != source.source_id:
+            violations.append(f"source_relationship_basis_source_mismatch:{relation.relation_id}")
+            continue
+        if span_violation_by_snippet.get(basis.snippet_id, True):
+            violations.append(f"source_relationship_basis_span_unbound:{relation.relation_id}")
+            continue
+        if source.source_id not in source_text_by_id:
+            violations.append(f"source_relationship_owner_unbound:{relation.relation_id}")
+            continue
+        if relation.target_source_id not in source_text_by_id:
+            violations.append(f"source_relationship_target_unbound:{relation.relation_id}")
+            continue
+        source_relationship_basis_bound_ids.append(relation.relation_id)
+    return _result(
+        source_text_by_id,
+        violations,
+        warnings,
+        source_relationship_basis_bound_ids=source_relationship_basis_bound_ids,
+    )
 
 
 def validate_source_snippet_spans(
@@ -252,12 +290,17 @@ def _result(
     source_text_by_id: dict[str, str],
     violations: list[str],
     warnings: list[str],
+    *,
+    source_relationship_basis_bound_ids: list[str] | None = None,
 ) -> SourceBindingResult:
     normalized_violations = tuple(sorted(dict.fromkeys(violations)))
     normalized_warnings = tuple(sorted(dict.fromkeys(warnings)))
     return SourceBindingResult(
         passed=not normalized_violations,
         source_text_by_id=source_text_by_id,
+        source_relationship_basis_bound_ids=tuple(
+            sorted(dict.fromkeys(source_relationship_basis_bound_ids or ()))
+        ),
         violations=normalized_violations,
         warnings=normalized_warnings,
     )

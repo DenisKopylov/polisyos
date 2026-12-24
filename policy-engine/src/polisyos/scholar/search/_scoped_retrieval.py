@@ -23,7 +23,7 @@ from polisyos.scholar.search.models import (
     WebEvidenceBundle,
     WebSearchHit,
 )
-from polisyos.scholar.search.planner import plan_query_graph
+from polisyos.scholar.search.planner import bind_query_graph_replay_context, plan_query_graph
 from polisyos.scholar.search.providers import _filter_hits_with_diagnostics
 from polisyos.scholar.search.security import _validate_fetch_url_offline, validate_content_type
 from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
@@ -100,7 +100,7 @@ def _read_profiled_bundle(
         and manifest.media_type == ref.media_type == "application/json"
         and schema is not None
         and schema.name == "polisyos.scholar.web_evidence_bundle"
-        and schema.version == "1.1"
+        and schema.version in {"1.1", "1.2"}
         and producer is not None
         and producer.component == "polisyos.scholar.search.service"
         and producer.version == "1.0.0"
@@ -273,6 +273,7 @@ def _lookup(
             provider=_LOCAL,
             searched_at=observed,
             hit_count=node.hit_count,
+            replay_context=node.replay_context,
         )
         for node, _variant in variants
     ]
@@ -302,9 +303,19 @@ def _search(
         scoped_query=request,
         jurisdictions=[request.jurisdiction],
     )
-    graph = plan_query_graph(brief)
+    graph = plan_query_graph(brief, requirement_specs=[requirement] if requirement else None)
     graph.generated_at = observed
     corpus = _read_corpus(cas, request)
+    bind_query_graph_replay_context(
+        graph,
+        constraints=constraints,
+        budgets=budgets,
+        result_limit=None,
+        index_version=(
+            f"cas:{request.corpus_ref.artifact_id}:"
+            f"{request.corpus_ref.manifest_profile_sha256 or 'not_established'}"
+        ),
+    )
     sources, snippets = _bound_citations(cas, request, corpus, budgets)
     accepted, excluded, traces = _lookup(
         graph=graph,
@@ -350,7 +361,25 @@ def _search(
         )
         for row in accepted
     ]
-    source_ids = dict.fromkeys(row.source_id for row in accepted)
+    selected_source_ids = list(dict.fromkeys(row.source_id for row in accepted))
+    corpus_sources = {source.source_id: source for source in corpus.sources}
+    corpus_snippets = {snippet.snippet_id: snippet for snippet in corpus.snippets}
+    bundle_sources = {source_id: sources[source_id] for source_id in selected_source_ids}
+    bundle_snippets = {snippet.snippet_id: snippet for snippet in picked}
+    pending_relationships = [
+        relation
+        for source_id in selected_source_ids
+        for relation in bundle_sources[source_id].source_relationships
+    ]
+    while pending_relationships:
+        relation = pending_relationships.pop()
+        target = corpus_sources.get(relation.target_source_id)
+        if target is not None and target.source_id not in bundle_sources:
+            bundle_sources[target.source_id] = target
+            pending_relationships.extend(target.source_relationships)
+        basis = corpus_snippets.get(relation.basis_snippet_id)
+        if basis is not None:
+            bundle_snippets.setdefault(basis.snippet_id, basis)
     inspected_urls = {
         url for source in sources.values() for url in (str(source.url), source.final_url) if url
     }
@@ -361,16 +390,16 @@ def _search(
         separators=(",", ":"),
     ).encode()
     return WebEvidenceBundle(
-        schema_version="1.1",
+        schema_version="1.2",
         bundle_id=f"webkb.scoped.{content_hash(key)[:24]}",
         brief=brief,
         query_graph=graph,
         query_traces=traces,
-        sources=[sources[source_id] for source_id in source_ids],
-        snippets=picked,
+        sources=list(bundle_sources.values()),
+        snippets=list(bundle_snippets.values()),
         fetch_safety_events=[e for e in corpus.fetch_safety_events if e.url in inspected_urls],
         source_quality_signals=[
-            signal for signal in corpus.source_quality_signals if signal.source_id in source_ids
+            signal for signal in corpus.source_quality_signals if signal.source_id in bundle_sources
         ],
         claim_supports=[support],
         uncertainty_notes=[_NOTE],

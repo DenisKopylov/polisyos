@@ -40,6 +40,7 @@ from polisyos.scholar.search.models import (
 )
 from polisyos.scholar.search.planner import (
     apply_adaptive_query_reformulation,
+    bind_query_graph_replay_context,
     build_research_brief,
     plan_query_graph,
 )
@@ -314,22 +315,68 @@ class ScholarDeepSearchService:
             constraints,
             requirement_specs=scholar_requirements,
         )
-        graph = query_graph or plan_query_graph(
+        expected_graph = plan_query_graph(
             active_brief,
             max_depth=search_budgets.max_depth,
+            requirement_specs=scholar_requirements,
+            claim_texts=active_claim_texts or [active_brief.question],
+        )
+        graph = query_graph or expected_graph
+        if query_graph is not None:
+            expected_contexts = (
+                expected_graph.nodes[0].claim_contexts if expected_graph.nodes else []
+            )
+            if any(
+                node.claim_contexts and node.claim_contexts != expected_contexts
+                for node in graph.nodes
+            ):
+                raise ValueError("query graph claim context mismatch; rebuild the query graph")
+        query_result_limit = max(5, min(search_budgets.max_fetch_pages, 20))
+        graph = bind_query_graph_replay_context(
+            graph,
+            constraints=active_constraints,
+            budgets=search_budgets,
+            result_limit=query_result_limit,
         )
 
         bundle = (
             resume_bundle._validated_schema_1_1_candidate()
             if resume_bundle is not None
             else WebEvidenceBundle(
-                schema_version="1.1",
+                schema_version="1.2",
                 bundle_id=_bundle_id(active_brief, graph),
                 brief=active_brief,
                 query_graph=graph,
             )
         )
-        if not bundle.query_graph.nodes:
+        if resume_bundle is not None:
+            if bundle.brief != active_brief:
+                raise ValueError("search resume brief changed; start a new bundle")
+            if scholar_requirements:
+                expected_claim_contexts = {
+                    node.node_id: node.claim_contexts for node in graph.nodes
+                }
+                actual_claim_contexts = {
+                    node.node_id: node.claim_contexts for node in bundle.query_graph.nodes
+                }
+                if any(
+                    contexts and contexts != expected_claim_contexts.get(node_id, [])
+                    for node_id, contexts in actual_claim_contexts.items()
+                ):
+                    raise ValueError("search resume claim context changed; start a new bundle")
+            expected_nodes = {node.node_id: node for node in graph.nodes}
+            for prior_node in bundle.query_graph.nodes:
+                expected_node = expected_nodes.get(prior_node.node_id)
+                if (
+                    prior_node.replay_context is not None
+                    and expected_node is not None
+                    and expected_node.replay_context is not None
+                    and prior_node.replay_context != expected_node.replay_context
+                ):
+                    raise ValueError("search resume replay context changed; start a new bundle")
+            if query_graph is not None and bundle.query_graph != query_graph:
+                raise ValueError("search resume query graph changed; start a new bundle")
+        elif not bundle.query_graph.nodes:
             bundle.query_graph = graph
         if bundle.brief != active_brief:
             bundle.brief = active_brief
@@ -384,12 +431,18 @@ class ScholarDeepSearchService:
             if not batch_nodes:
                 continue
 
+            bind_query_graph_replay_context(
+                bundle.query_graph,
+                constraints=active_constraints,
+                budgets=search_budgets,
+                result_limit=query_result_limit,
+            )
             search_results = await asyncio.gather(
                 *[
                     self._provider_policy.search_with_attempts(
                         node.query,
                         constraints=active_constraints,
-                        max_results=max(5, min(search_budgets.max_fetch_pages, 20)),
+                        max_results=query_result_limit,
                         timeout_s=self._search_timeout_s,
                         deadline=deadline,
                     )
@@ -428,6 +481,7 @@ class ScholarDeepSearchService:
                     hit_count=len(hits),
                     error=persisted_error,
                     provider_attempts=provider_attempts,
+                    replay_context=node.replay_context,
                 )
                 bundle.query_traces.append(query_trace)
                 if not hits:
@@ -528,6 +582,12 @@ class ScholarDeepSearchService:
                         min_hit_count=2,
                         max_children=2,
                     )
+                    bind_query_graph_replay_context(
+                        bundle.query_graph,
+                        constraints=active_constraints,
+                        budgets=search_budgets,
+                        result_limit=query_result_limit,
+                    )
                     queue.extend(child.node_id for child in children)
 
                 done_queries = sum(
@@ -551,8 +611,11 @@ class ScholarDeepSearchService:
         bundle.claim_supports = _build_claim_supports(
             claim_texts=active_claim_texts or [active_brief.question],
             snippets=bundle.snippets,
+            sources=bundle.sources,
             requirement_specs=scholar_requirements,
         )
+        bundle.schema_version = "1.2"
+        bundle = bundle._validated_schema_1_2_candidate()
         bundle.uncertainty_notes = sorted(dict.fromkeys(bundle.uncertainty_notes))
         bundle.partial = bundle.partial or any(
             node.status == "pending" for node in bundle.query_graph.nodes
@@ -599,7 +662,11 @@ class ScholarDeepSearchService:
         """Persist a `WebEvidenceBundle` into CAS."""
         if self._cas is None:
             raise ValueError("persist_bundle requires a CAS-backed ScholarDeepSearchService")
-        persistable_bundle = bundle._validated_schema_1_1_candidate()
+        persistable_bundle = (
+            bundle._validated_schema_1_2_candidate()
+            if bundle.schema_version == "1.2"
+            else bundle._validated_schema_1_1_candidate()
+        )
         if persistable_bundle.brief.scoped_query is not None:
             verify_scoped_replay(self._cas, persistable_bundle)
         return self._cas.put_json(
@@ -707,9 +774,11 @@ def _build_claim_supports(
     *,
     claim_texts: Sequence[str],
     snippets: Sequence[SourceSnippet],
+    sources: Sequence[SourceMetadata],
     requirement_specs: Sequence[ScholarSupportRequirementSpec] | None = None,
 ) -> list[ClaimSupportLink]:
     supports: list[ClaimSupportLink] = []
+    source_by_id = {source.source_id: source for source in sources}
     requirements = list(requirement_specs or ())
     claim_rows: list[tuple[str, str, ScholarSupportRequirementSpec | None]] = []
     if requirements:
@@ -728,7 +797,18 @@ def _build_claim_supports(
         )
         selected = [(score, snippet) for score, snippet in ranked if score > 0][:8]
         snippet_ids = [snippet.snippet_id for _, snippet in selected]
+        snippet_id_set = set(snippet_ids)
         source_ids = sorted(dict.fromkeys(snippet.source_id for _, snippet in selected))
+        query_node_ids = sorted(dict.fromkeys(snippet.query_node_id for _, snippet in selected))
+        source_relationship_ids = sorted(
+            {
+                relation.relation_id
+                for source_id in source_ids
+                if (source := source_by_id.get(source_id)) is not None
+                for relation in source.source_relationships
+                if relation.basis_snippet_id in snippet_id_set
+            }
+        )
         support_score = sum(score for score, _ in selected) / max(len(selected), 1)
         conflict_score, uncertainty_note = detect_conflict_score(
             claim_text,
@@ -745,6 +825,9 @@ def _build_claim_supports(
                 claim_text=claim_text,
                 snippet_ids=snippet_ids,
                 source_ids=source_ids,
+                query_node_ids=query_node_ids,
+                query_context_status="bound_from_snippets",
+                source_relationship_ids=source_relationship_ids,
                 support_score=round(support_score, 6),
                 conflict_score=round(conflict_score, 6),
                 uncertainty_note=uncertainty_note,

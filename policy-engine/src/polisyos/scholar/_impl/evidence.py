@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from polisyos.scholar_requirement import (
     ScholarSupportRequirementSpec,
+    is_participation_like_claim,
     normalize_scholar_support_requirement_specs,
     requirement_specs_by_claim,
 )
@@ -27,33 +28,6 @@ _RUNTIME_PROVENANCE_KINDS = frozenset(
 )
 _STALE_STATUSES = frozenset({"expired", "fail", "failed", "stale"})
 _DEFAULT_MAX_SOURCE_AGE_DAYS = 1095
-_PARTICIPATION_LIKE_CLAIM_USES = frozenset(
-    {
-        "affected_person_preference",
-        "affected-person-preference",
-        "dissent",
-        "existence",
-        "legitimacy",
-        "participation_legitimacy",
-        "participation-legitimacy",
-        "preference",
-        "prevalence",
-        "qualitative",
-        "role-feasibility",
-        "role_feasibility",
-    }
-)
-_HIGH_AUTHORITY_PARTICIPATION_USES = frozenset(
-    {
-        "affected_person_preference",
-        "affected-person-preference",
-        "legitimacy",
-        "participation_legitimacy",
-        "participation-legitimacy",
-        "preference",
-        "prevalence",
-    }
-)
 
 
 def build_scholar_academic_evidence_report(
@@ -82,6 +56,7 @@ def build_scholar_academic_evidence_report(
     cas_ref: str | None = None,
     runtime_event_ref: str | None = None,
     producer_component: str = "polisyos.scholar.academic_evidence",
+    source_binding_status: Literal["recomputed", "not_established"] = "not_established",
 ) -> dict[str, Any]:
     """Build and normalize Scholar's Phase 12.3 evidence record."""
 
@@ -92,6 +67,7 @@ def build_scholar_academic_evidence_report(
         "runtime_event_ref": runtime_event_ref,
         "capability_reality_status": "implemented",
         "runtime_authority_envelope": _authority_envelope(),
+        "source_binding_status": source_binding_status,
         "provenance_kind": "runtime_emitted",
         "producer_component": producer_component,
         "research_intent": dict(research_intent),
@@ -136,6 +112,7 @@ def build_scholar_academic_evidence_report_from_web_bundle(
     runtime_event_ref: str | None = None,
     max_source_age_days: int = _DEFAULT_MAX_SOURCE_AGE_DAYS,
     as_of: date | datetime | str | None = None,
+    source_binding_status: Literal["recomputed", "not_established"] = "not_established",
     requirement_specs: Sequence[Mapping[str, Any] | ScholarSupportRequirementSpec] | None = None,
 ) -> dict[str, Any]:
     """Build W3.D Scholar academic evidence from a search evidence bundle.
@@ -175,7 +152,10 @@ def build_scholar_academic_evidence_report_from_web_bundle(
     selected_sources = [
         {
             "source_id": source_id,
-            "source_family": _text(source.get("source_type")) or "web",
+            "source_type": _preferred_source_type(source),
+            "source_type_assertions": _source_type_assertions(source),
+            "source_family": _preferred_source_type(source) or "web",
+            "source_relationships": _mapping_list(source.get("source_relationships")),
             "domain": _text(source.get("domain")),
             "source_family_independence_tag": independence_tags[source_id],
             "underlying_study_id": independence_tags[source_id],
@@ -351,10 +331,14 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         duplicate_markers=_duplicate_markers_from_sources(sources),
         polarity_markers=_polarity_markers_from_supports(support_links),
         dependence_records=dependence_records,
-        participation_downgrade_records=_participation_downgrades_from_supports(support_links),
+        participation_downgrade_records=_participation_downgrades_from_supports(
+            support_links=support_links,
+            selected_sources=selected_sources,
+        ),
         literature_deficit_blockers=literature_deficit_blockers,
         support_requirement_specs=scholar_requirements,
         source_family_independence_tags=independence_tags,
+        source_binding_status=source_binding_status,
     )
 
 
@@ -380,6 +364,10 @@ def normalize_scholar_academic_evidence_report(
             )
         )
     normalized["schema_version"] = SCHOLAR_ACADEMIC_EVIDENCE_SCHEMA_VERSION
+    source_binding_status = _text(report.get("source_binding_status"))
+    if source_binding_status not in {"recomputed", "not_established"}:
+        source_binding_status = "not_established"
+    normalized["source_binding_status"] = source_binding_status
 
     ref = _text(
         report.get(SCHOLAR_ACADEMIC_EVIDENCE_REF_KEY)
@@ -407,11 +395,41 @@ def normalize_scholar_academic_evidence_report(
             )
         )
 
+    support_requirement_specs = normalize_scholar_support_requirement_specs(
+        report.get("support_requirement_specs")
+        or report.get("scholar_support_requirement_specs")
+        or report.get("requirement_specs")
+    )
     blockers = _mapping_list(
         report.get("literature_deficit_blockers")
         or report.get("retrieval_blocker_refs")
         or report.get("blockers")
     )
+    binding_blockers: list[dict[str, Any]] = []
+    if source_binding_status != "recomputed" and not any(
+        row.get("code") == "policy_design_scholar_source_binding_unverified" for row in blockers
+    ):
+        requirement_ids = sorted({spec.requirement_id for spec in support_requirement_specs})
+        for requirement_id in requirement_ids or [None]:
+            blocker: dict[str, Any] = {
+                "blocker_id": (
+                    f"scholar-source-binding-unverified:{requirement_id}"
+                    if requirement_id
+                    else "scholar-source-binding-unverified"
+                ),
+                "code": "policy_design_scholar_source_binding_unverified",
+                "severity": "block",
+                "dimension": "exact_source_binding",
+                "observed": source_binding_status,
+                "required": "recomputed_source_binding",
+                "next_action": (
+                    "Reopen each cited source from its selected CAS snapshot and verify "
+                    "citation spans before using this report as support."
+                ),
+            }
+            if requirement_id:
+                blocker["requirement_id"] = requirement_id
+            binding_blockers.append(blocker)
     selected_sources = _mapping_list(report.get("selected_sources"))
     rejected_sources = _mapping_list(report.get("rejected_sources"))
     source_scoring = _mapping_list(report.get("source_scoring"))
@@ -426,11 +444,6 @@ def normalize_scholar_academic_evidence_report(
         report.get("participation_downgrade_records")
         or report.get("participation_downgrades")
         or report.get("claim_use_downgrades")
-    )
-    support_requirement_specs = normalize_scholar_support_requirement_specs(
-        report.get("support_requirement_specs")
-        or report.get("scholar_support_requirement_specs")
-        or report.get("requirement_specs")
     )
     requirements_by_claim = requirement_specs_by_claim(support_requirement_specs)
     generated_participation_downgrades = False
@@ -632,6 +645,7 @@ def normalize_scholar_academic_evidence_report(
     issues.extend(
         _participation_downgrade_issues(
             support_links=support_links,
+            selected_sources=selected_sources,
             participation_downgrade_records=participation_downgrade_records,
             field_present=(
                 "participation_downgrade_records" in report
@@ -675,6 +689,7 @@ def normalize_scholar_academic_evidence_report(
     normalized["polarity_markers"] = polarity_markers
     normalized["dependence_records"] = dependence_records
     normalized["participation_downgrade_records"] = participation_downgrade_records
+    blockers.extend(binding_blockers)
     normalized["literature_deficit_blockers"] = blockers
     normalized["support_requirement_specs"] = [
         spec.model_dump(mode="json") for spec in support_requirement_specs
@@ -1054,6 +1069,7 @@ def _dependence_record_issues(
 def _participation_downgrade_issues(
     *,
     support_links: Sequence[Mapping[str, Any]],
+    selected_sources: Sequence[Mapping[str, Any]],
     participation_downgrade_records: Sequence[Mapping[str, Any]],
     field_present: bool,
     blockers: Sequence[Mapping[str, Any]],
@@ -1074,7 +1090,14 @@ def _participation_downgrade_issues(
                 ),
             )
         ]
-    participation_like_links = [link for link in support_links if _participation_like_link(link)]
+    sources_by_id = {
+        source_id: source
+        for source in selected_sources
+        if (source_id := _source_id(source)) is not None
+    }
+    participation_like_links = [
+        link for link in support_links if _participation_like_link(link, sources_by_id)
+    ]
     if not participation_like_links:
         return []
     issues: list[dict[str, Any]] = []
@@ -1084,7 +1107,6 @@ def _participation_downgrade_issues(
             records_by_claim.setdefault(claim_id, []).append(record)
     for link in participation_like_links:
         claim_id = _claim_id(link) or "unknown_claim"
-        requested = _claim_use(link)
         records = records_by_claim.get(claim_id, [])
         if not records:
             issues.append(
@@ -1117,24 +1139,31 @@ def _participation_downgrade_issues(
                     )
                 )
                 continue
-            if (
-                requested in _HIGH_AUTHORITY_PARTICIPATION_USES
-                and allowed in _HIGH_AUTHORITY_PARTICIPATION_USES
-                and not _text(record.get("participation_ref"))
-                and not _text(record.get("participation_provenance_ref"))
-            ):
+            if allowed != "context-only":
                 issues.append(
                     _issue(
                         "policy_design_scholar_participation_authority_leak",
                         (
-                            "Academic Scholar support cannot by itself satisfy "
-                            "affected-person prevalence, preference, or legitimacy."
+                            "Public voice, media, and social sources remain context-only "
+                            "until representative participation evidence is verified."
                         ),
                         next_action=(
-                            "Downgrade to a supported claim use or attach real "
-                            "participation provenance before preserving prevalence or "
-                            "legitimacy authority."
+                            "Keep Scholar-derived participation use context-only; a source "
+                            "reference alone does not establish a valid sampling frame, "
+                            "nonresponse treatment, or transfer rule."
                         ),
+                        refs=[claim_id],
+                    )
+                )
+                continue
+            if _text(record.get("authority_boundary")) != (
+                "academic_publication_not_participation_provenance"
+            ):
+                issues.append(
+                    _issue(
+                        "policy_design_scholar_participation_authority_leak",
+                        "Context-only participation records must retain the authority boundary.",
+                        next_action="Preserve the ADR-0167 participation boundary.",
                         refs=[claim_id],
                     )
                 )
@@ -1175,7 +1204,7 @@ def _validated_bundle_payload_for_evidence_report(bundle: object) -> dict[str, A
     """Validate versioned traces before copying them into a persisted report."""
     payload = _bundle_payload(bundle)
     if "schema_version" in payload:
-        if payload["schema_version"] not in ("1.0", "1.1"):
+        if payload["schema_version"] not in ("1.0", "1.1", "1.2"):
             raise ValueError("unsupported WebEvidenceBundle schema version")
         from polisyos.scholar.search.models import WebEvidenceBundle
 
@@ -1481,6 +1510,9 @@ def _support_link_from_bundle(
         or "general_population",
         "source_ids": source_ids,
         "snippet_ids": snippet_ids,
+        "query_node_ids": _text_list(row.get("query_node_ids")),
+        "query_context_status": _text(row.get("query_context_status")) or "not_established",
+        "source_relationship_ids": _text_list(row.get("source_relationship_ids")),
         "citation_ids": [f"citation:{snippet_id}" for snippet_id in snippet_ids],
         "support_score": _float(row.get("support_score")) or 0.0,
         "conflict_score": _float(row.get("conflict_score")) or 0.0,
@@ -1618,13 +1650,20 @@ def _dependence_records_from_sources(
 
 
 def _participation_downgrades_from_supports(
+    *,
     support_links: Sequence[Mapping[str, Any]],
+    selected_sources: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
+    selected_sources_by_id = {
+        source_id: source
+        for source in selected_sources
+        if (source_id := _source_id(source)) is not None
+    }
     records: list[dict[str, Any]] = []
     for link in support_links:
         claim_id = _claim_id(link) or "claim.unknown"
         requested = _claim_use(link) or "academic_support"
-        participation_like = _participation_like_link(link)
+        participation_like = _participation_like_link(link, selected_sources_by_id)
         records.append(
             {
                 "record_id": f"participation-downgrade:{claim_id}:{requested}",
@@ -1911,10 +1950,16 @@ def _citation_network_depth_observed(sources: Sequence[Mapping[str, Any]]) -> in
 
 
 def _publication_tier_from_source(source: Mapping[str, Any]) -> str:
+    assertions = _source_type_assertions(source)
+    normalized_assertions = {_normalize_source_type(value) for value in assertions}
+    if len(normalized_assertions) > 1 or any(
+        is_participation_like_claim(metadata={"source_type": value}) for value in assertions
+    ):
+        return "grey_literature"
     explicit = _text(source.get("publication_tier"))
     if explicit:
         return explicit
-    source_type = (_text(source.get("source_type")) or "").casefold()
+    source_type = (_preferred_source_type(source) or "").casefold()
     domain = (_text(source.get("domain")) or "").casefold()
     if source_type in {"academic", "journal", "peer_reviewed", "systematic_review"}:
         return "peer_reviewed"
@@ -2019,24 +2064,86 @@ def _record_collapses_sources(record: Mapping[str, Any], source_ids: Sequence[st
     return effective_count is not None and raw_count > 1 and effective_count < raw_count
 
 
-def _participation_like_link(link: Mapping[str, Any]) -> bool:
-    claim_use = _claim_use(link)
-    if claim_use in _PARTICIPATION_LIKE_CLAIM_USES:
-        return True
+def _participation_like_link(
+    link: Mapping[str, Any], selected_sources: Mapping[str, Mapping[str, Any]]
+) -> bool:
     metadata = link.get("metadata")
-    if isinstance(metadata, Mapping):
-        metadata_use = _claim_use(metadata)
-        if metadata_use in _PARTICIPATION_LIKE_CLAIM_USES:
-            return True
-        if metadata.get("participation_like") is True:
-            return True
     claim_family = (
         _text(link.get("claim_family"))
         or _text(link.get("family"))
         or _text(link.get("support_family"))
-        or ""
-    ).casefold()
-    return claim_family in {"participation", "preference", "legitimacy"}
+    )
+    if is_participation_like_claim(
+        claim_family=claim_family,
+        claim_use=_claim_use(link),
+        metadata=metadata if isinstance(metadata, Mapping) else None,
+    ):
+        return True
+    source_ids = _text_list(
+        link.get("source_ids") or link.get("source_id") or link.get("literature_refs")
+    )
+    for source_id in source_ids:
+        source = selected_sources.get(source_id)
+        if source is None:
+            continue
+        source_metadata = source.get("metadata")
+        candidate_metadata = dict(source_metadata) if isinstance(source_metadata, Mapping) else {}
+        source_type_assertions = _source_type_assertions(source)
+        if not source_type_assertions:
+            source_type_assertions = [
+                value
+                for key in ("source_type", "source_class", "source_family")
+                if (value := _text(candidate_metadata.get(key))) is not None
+            ]
+        for source_type in source_type_assertions:
+            metadata_for_type = dict(candidate_metadata)
+            metadata_for_type["source_type"] = source_type
+            if is_participation_like_claim(
+                claim_family=(
+                    _text(source.get("claim_family"))
+                    or _text(source.get("family"))
+                    or _text(source.get("source_family"))
+                ),
+                claim_use=_claim_use(link),
+                metadata=metadata_for_type,
+            ):
+                return True
+    return False
+
+
+def _source_type_assertions(source: Mapping[str, Any]) -> list[str]:
+    """Collect every source-class assertion so disagreement cannot upgrade authority."""
+    values: list[str] = []
+    for key in ("source_type", "source_class", "source_family"):
+        if value := _text(source.get(key)):
+            values.append(value)
+    metadata = source.get("metadata")
+    if isinstance(metadata, Mapping):
+        for key in ("source_type", "source_class", "source_family"):
+            if value := _text(metadata.get(key)):
+                values.append(value)
+    values.extend(_text_list(source.get("source_type_assertions")))
+    return list(dict.fromkeys(values))
+
+
+def _preferred_source_type(source: Mapping[str, Any]) -> str | None:
+    direct = _text(
+        source.get("source_type") or source.get("source_class") or source.get("source_family")
+    )
+    if direct is not None:
+        return direct
+    metadata = source.get("metadata")
+    if isinstance(metadata, Mapping):
+        return _text(
+            metadata.get("source_type")
+            or metadata.get("source_class")
+            or metadata.get("source_family")
+        )
+    return None
+
+
+def _normalize_source_type(value: str) -> str:
+    return "-".join(value.casefold().replace("_", "-").split())
 
 
 def _claim_use(row: Mapping[str, Any]) -> str:

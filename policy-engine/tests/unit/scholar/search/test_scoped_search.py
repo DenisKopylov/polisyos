@@ -318,9 +318,20 @@ async def test_scoped_deep_search_replays_exact_names_without_promoting_claim_su
     )
     discovery = _assert_unsupported_candidate_only(result, claim_id=request.claim_id)
 
+    assert result.schema_version == "1.2"
     assert result.brief.scoped_query == request
     assert result.query_graph.brief.scoped_query == request
     assert result.query_graph.brief == result.brief
+    assert all(node.query_mode == "literal" for node in result.query_graph.nodes)
+    assert all(node.replay_context is not None for node in result.query_graph.nodes)
+    assert all(trace.replay_context is not None for trace in result.query_traces)
+    assert all(
+        context.claim_id == request.claim_id
+        and context.population_scope == request.population_scope
+        and context.support_gap == request.gap
+        for node in result.query_graph.nodes
+        for context in node.claim_contexts
+    )
     _assert_query_traces_cover_executed_variants(result)
     expected_queries = {record.canonical_name for record in fixture.owner_names}
     assert {node.query for node in result.query_graph.nodes} == expected_queries

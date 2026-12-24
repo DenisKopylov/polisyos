@@ -300,7 +300,7 @@ def test_enrich_topic_bootstraps_seed_sources_from_web(
     payload_bytes = cas.get_bytes(ArtifactID.model_validate(captured["web_evidence_artifact_id"]))
     persisted = json.loads(payload_bytes)
     typed_persisted = from_canonical_bytes(payload_bytes)
-    assert persisted["schema_version"] == "1.1"
+    assert persisted["schema_version"] == "1.2"
     assert [
         attempt["provider"] for attempt in persisted["query_traces"][0]["provider_attempts"]
     ] == expected_provider_calls
@@ -605,10 +605,10 @@ def test_enrich_topic_persists_value_free_provider_attempt_trace(
     )
 
     assert result.bundle_id == "bundle.provider-attempt-privacy"
-    assert captured["web_evidence_bundle"].schema_version == "1.1"
+    assert captured["web_evidence_bundle"].schema_version == "1.2"
     artifact_id = ArtifactID.model_validate(captured["web_evidence_artifact_id"])
     manifest = cas.get_manifest(artifact_id)
-    assert manifest.artifact_schema.version == "1.1"
+    assert manifest.artifact_schema.version == "1.2"
     payload_bytes = cas.get_bytes(artifact_id)
     payload_text = payload_bytes.decode("utf-8")
     assert all(marker not in payload_text for marker in (url_marker, mailto_marker, payload_marker))

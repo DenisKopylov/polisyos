@@ -219,11 +219,23 @@ async def test_deep_search_builds_citation_ready_bundle(monkeypatch, tmp_path):
     ref = service.persist_bundle(bundle)
 
     assert bundle.bundle_id.startswith("webkb.")
+    assert bundle.schema_version == "1.2"
     assert len(bundle.query_traces) >= 1
+    assert all(trace.replay_context is not None for trace in bundle.query_traces)
+    assert all(
+        any(context.claim_id == "claim.1" for context in node.claim_contexts)
+        for node in bundle.query_graph.nodes
+    )
     assert len(bundle.sources) >= 2
     assert len(bundle.snippets) >= 2
     assert bundle.claim_supports
-    assert bundle.claim_supports[0].snippet_ids
+    supporting_links = [link for link in bundle.claim_supports if link.snippet_ids]
+    assert supporting_links
+    assert supporting_links[0].query_context_status == "bound_from_snippets"
+    assert supporting_links[0].query_node_ids
+    assert set(supporting_links[0].query_node_ids) <= {
+        node.node_id for node in bundle.query_graph.nodes
+    }
     assert any(source.domain in {"agency.gov", "journal.edu"} for source in bundle.sources)
     assert str(ref.artifact_id).startswith("sha256:")
 
@@ -800,7 +812,7 @@ async def test_deep_search_persists_safe_provider_error_aggregate_and_rejects_ta
     )
     ref = service.persist_bundle(bundle)
     manifest = cas.get_manifest(ref)
-    assert manifest.artifact_schema.version == "1.1"
+    assert manifest.artifact_schema.version == "1.2"
     payload_bytes = cas.get_bytes(ref)
     payload_text = payload_bytes.decode("utf-8")
     assert all(marker not in payload_text for marker in (url_marker, mailto_marker, payload_marker))
@@ -979,7 +991,7 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
 
     assert status.status == "completed"
     assert status.result_bundle is not None
-    assert status.result_bundle.schema_version == "1.1"
+    assert status.result_bundle.schema_version == "1.2"
     assert status.result_bundle.query_traces[0].provider_attempts is None
     assert status.result_bundle.query_traces[0].error == "legacy_error_not_established"
     assert status.result_bundle.no_hit_frontier[0].error == "legacy_error_not_established"
@@ -1001,11 +1013,11 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
 
     bundle_ref = service.persist_bundle(status.result_bundle)
     bundle_bytes = reopened_cas.get_bytes(bundle_ref)
-    assert reopened_cas.get_manifest(bundle_ref).artifact_schema.version == "1.1"
+    assert reopened_cas.get_manifest(bundle_ref).artifact_schema.version == "1.2"
     assert sentinel.encode() not in bundle_bytes
     typed_bundle_payload = from_canonical_bytes(bundle_bytes)
     fresh_bundle = WebEvidenceBundle.model_validate(typed_bundle_payload)
-    assert fresh_bundle.schema_version == "1.1"
+    assert fresh_bundle.schema_version == "1.2"
     assert fresh_bundle.query_traces[0].provider_attempts is None
     assert fresh_bundle.query_traces[0].error == "legacy_error_not_established"
 
@@ -1013,7 +1025,7 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
     completed_checkpoint = ResearchJobCheckpoint.model_validate(
         from_canonical_bytes(completed_checkpoint_bytes)
     )
-    assert completed_checkpoint.bundle.schema_version == "1.1"
+    assert completed_checkpoint.bundle.schema_version == "1.2"
     assert completed_checkpoint.bundle.query_traces[0].provider_attempts is None
     assert sentinel.encode() not in completed_checkpoint_bytes
 

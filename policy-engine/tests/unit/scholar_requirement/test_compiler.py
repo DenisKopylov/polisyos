@@ -94,6 +94,62 @@ def test_compiler_downgrades_participation_like_publication_authority() -> None:
     assert "P14" in spec.pattern_guards
 
 
+def test_public_voice_and_population_opinion_aliases_share_the_participation_firewall() -> None:
+    compiler = ScholarSupportRequirementCompiler()
+    cases = (
+        ("public_statement", "population_support"),
+        ("social-media-opinion", "representative_support"),
+        ("public_utterance", "prevalence"),
+    )
+
+    for index, (family, use) in enumerate(cases):
+        result = compiler.compile(
+            {
+                "run_id": f"run.public-voice.{index}",
+                "authority_level": "production",
+                "claims": [
+                    {
+                        "claim_id": f"claim.public-voice.{index}",
+                        "claim_text": "Residents support the proposal.",
+                        "claim_family": family,
+                        "claim_use": use,
+                    }
+                ],
+            }
+        )
+        spec = result.requirements[0]
+        assert spec.participation_like_claim is True
+        assert spec.participation_claim_use_allowed == "context-only"
+        assert spec.authority_boundary == "academic_publication_not_participation_provenance"
+
+
+def test_public_opinion_spec_cannot_downgrade_to_generic_academic_support() -> None:
+    payload = (
+        ScholarSupportRequirementCompiler()
+        .compile(
+            {
+                "run_id": "run.public-voice.invalid",
+                "claims": [
+                    {
+                        "claim_id": "claim.public-voice.invalid",
+                        "claim_text": "Residents support the proposal.",
+                        "claim_family": "public_statement",
+                        "claim_use": "population_support",
+                    }
+                ],
+            }
+        )
+        .requirements[0]
+        .model_dump(mode="json")
+    )
+    payload["participation_like_claim"] = False
+    payload["participation_claim_use_allowed"] = "academic_support"
+    payload["authority_boundary"] = "scholar_academic_support_only"
+
+    with pytest.raises(ValidationError, match="participation-like Scholar requirements"):
+        ScholarSupportRequirementSpec.model_validate(payload)
+
+
 def test_spec_is_strict_and_requires_nontrivial_collapse_rules() -> None:
     with pytest.raises(ValidationError):
         ScholarClaimRequirementSeed(

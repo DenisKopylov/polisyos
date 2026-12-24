@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
-from typing import TYPE_CHECKING
+import unicodedata
+from typing import TYPE_CHECKING, Literal
 
-from polisyos.scholar.search.models import QueryGraph, QueryNode, ResearchBrief
+from polisyos.scholar.search.models import (
+    QueryClaimContext,
+    QueryGraph,
+    QueryNode,
+    QueryReplayContext,
+    ResearchBrief,
+    SearchBudgetControls,
+    SearchConstraints,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from polisyos.core.contracts.scholar import ResearchIntent
+    from polisyos.scholar_requirement import ScholarSupportRequirementSpec
 
 _DEFAULT_PERSPECTIVES = [
     "official policy source",
@@ -148,13 +159,21 @@ def plan_query_graph(
     *,
     max_depth: int = 2,
     per_perspective_queries: int = 2,
+    requirement_specs: Sequence[ScholarSupportRequirementSpec] | None = None,
+    claim_texts: Sequence[str] | None = None,
+    root_query_mode: Literal["literal", "template"] = "literal",
 ) -> QueryGraph:
-    """Build an initial query DAG with one root node and perspective expansion nodes."""
+    """Build a query DAG with explicit candidate claim context and query mode."""
     if max_depth < 0:
         raise ValueError("max_depth must be >= 0")
     if per_perspective_queries < 1:
         raise ValueError("per_perspective_queries must be >= 1")
 
+    claim_contexts = _claim_contexts(
+        brief,
+        requirement_specs or (),
+        claim_texts=claim_texts or (),
+    )
     if brief.scoped_query is not None:
         # These nodes are exact lookups in one selected corpus. They are never
         # reformulated or offered to the public web provider chain.
@@ -164,14 +183,19 @@ def plan_query_graph(
         scoped_nodes = [
             QueryNode(
                 node_id=_node_id(
-                    variant.model_dump_json(),
+                    variant.query,
                     perspective="exact",
                     depth=0,
                     parent_id=None,
+                    query_mode="literal",
+                    claim_contexts=claim_contexts,
+                    identity_context=variant.provenance_ref,
                 ),
-                query=variant.query,
+                query=_normalize_query_text(variant.query),
                 perspective=f"exact:{variant.locale}",
                 rationale=variant.provenance_ref,
+                query_mode="literal",
+                claim_contexts=claim_contexts,
             )
             for variant in variants
         ]
@@ -186,7 +210,15 @@ def plan_query_graph(
         time_window_start=brief.time_window_start,
         time_window_end=brief.time_window_end,
     )
-    root_id = _node_id(root_query, perspective="root", depth=0, parent_id=None)
+    root_query = _normalize_query_text(root_query)
+    root_id = _node_id(
+        root_query,
+        perspective="root",
+        depth=0,
+        parent_id=None,
+        query_mode=root_query_mode,
+        claim_contexts=claim_contexts,
+    )
     nodes = [
         QueryNode(
             node_id=root_id,
@@ -195,6 +227,8 @@ def plan_query_graph(
             depth=0,
             parent_id=None,
             rationale="root broad query",
+            query_mode=root_query_mode,
+            claim_contexts=claim_contexts,
         )
     ]
 
@@ -212,6 +246,7 @@ def plan_query_graph(
                         source_hints=_SOURCE_TYPE_HINTS.get(perspective, []),
                         variant_index=variant_index,
                     )
+                    query = _normalize_query_text(query)
                     nodes.append(
                         QueryNode(
                             node_id=_node_id(
@@ -219,12 +254,16 @@ def plan_query_graph(
                                 perspective=perspective,
                                 depth=1,
                                 parent_id=root_id,
+                                query_mode="template",
+                                claim_contexts=claim_contexts,
                             ),
                             query=query,
                             perspective=perspective,
                             depth=1,
                             parent_id=root_id,
                             rationale=f"perspective expansion: {perspective}",
+                            query_mode="template",
+                            claim_contexts=claim_contexts,
                         )
                     )
 
@@ -254,18 +293,23 @@ def apply_adaptive_query_reformulation(
     for variant in query_variants:
         if variant == node.query:
             continue
+        variant = _normalize_query_text(variant)
         child = QueryNode(
             node_id=_node_id(
                 variant,
                 perspective=node.perspective,
                 depth=node.depth + 1,
                 parent_id=node.node_id,
+                query_mode="template",
+                claim_contexts=node.claim_contexts,
             ),
             query=variant,
             perspective=node.perspective,
             depth=node.depth + 1,
             parent_id=node.node_id,
             rationale="adaptive reformulation after low search yield",
+            query_mode="template",
+            claim_contexts=list(node.claim_contexts),
         )
         if child.node_id not in {existing.node_id for existing in graph.nodes}:
             graph.nodes.append(child)
@@ -274,6 +318,160 @@ def apply_adaptive_query_reformulation(
     if children:
         node.status = "expanded"
     return children
+
+
+def bind_query_graph_replay_context(
+    graph: QueryGraph,
+    *,
+    constraints: SearchConstraints,
+    budgets: SearchBudgetControls,
+    result_limit: int | None,
+    index_version: str = "not_established",
+    threshold: float | None = None,
+) -> QueryGraph:
+    """Bind pending nodes to the exact constraints and budget for this execution."""
+    constraints_payload = constraints.model_dump(mode="json", exclude_none=True)
+    constraints_sha256 = hashlib.sha256(
+        json.dumps(
+            constraints_payload,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    locale = constraints.locale.strip() or graph.brief.locale
+    for node in graph.nodes:
+        if node.status != "pending" and node.replay_context is None:
+            # Historical nodes lacked replay inputs; keep the missing fact unknown.
+            continue
+        query_mode = node.query_mode or "literal"
+        if query_mode == "semantic":
+            raise ValueError("semantic query expansion requires a configured semantic producer")
+        normalized_query = _normalize_query_text(node.query)
+        node.query = normalized_query
+        node.query_mode = query_mode
+        replay_payload = {
+            "query": normalized_query,
+            "query_mode": query_mode,
+            "locale": locale,
+            "normalization_version": "unicode_nfc_whitespace_v1",
+            "index_version": index_version,
+            "constraints_sha256": constraints_sha256,
+            "search_budget": budgets.model_dump(mode="json"),
+            "threshold": threshold,
+            "result_limit": result_limit,
+            "claim_contexts": [
+                context.model_dump(mode="json", exclude_none=True)
+                for context in node.claim_contexts
+            ],
+        }
+        replay_key = hashlib.sha256(
+            json.dumps(
+                replay_payload,
+                sort_keys=True,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        expected = QueryReplayContext(
+            query_mode=query_mode,
+            locale=locale,
+            normalization_version="unicode_nfc_whitespace_v1",
+            index_version=index_version,
+            constraints_sha256=constraints_sha256,
+            search_budget=budgets,
+            threshold=threshold,
+            result_limit=result_limit,
+            replay_key=replay_key,
+        )
+        if node.replay_context is not None and node.replay_context != expected:
+            raise ValueError("query replay context changed; start a new search bundle")
+        node.replay_context = expected
+    return graph
+
+
+def _claim_contexts(
+    brief: ResearchBrief,
+    requirements: Sequence[ScholarSupportRequirementSpec],
+    *,
+    claim_texts: Sequence[str],
+) -> list[QueryClaimContext]:
+    request = brief.scoped_query
+    if request is not None:
+        return [
+            QueryClaimContext(
+                claim_id=request.claim_id,
+                population_scope=request.population_scope,
+                period_start=request.as_of.isoformat(),
+                period_end=request.as_of.isoformat(),
+                support_gap=request.gap,
+                context_basis="scoped_search_request",
+                unresolved_dimensions=["comparison_scope"],
+            )
+        ]
+    contexts: list[QueryClaimContext] = []
+    if not requirements and claim_texts:
+        for index, claim_text in enumerate(claim_texts):
+            if not claim_text.strip():
+                continue
+            unresolved = ["population_scope", "comparison_scope", "support_gap"]
+            if brief.time_window_start is None and brief.time_window_end is None:
+                unresolved.append("period")
+            contexts.append(
+                QueryClaimContext(
+                    claim_id=f"claim.{index + 1}",
+                    population_scope=None,
+                    period_start=brief.time_window_start,
+                    period_end=brief.time_window_end,
+                    context_basis="claim_text_input",
+                    unresolved_dimensions=unresolved,
+                )
+            )
+        return contexts
+    for requirement in requirements:
+        metadata = requirement.metadata
+        comparison = _optional_context_text(metadata, "comparison_scope")
+        gap = _optional_context_text(metadata, "support_gap") or _optional_context_text(
+            metadata, "gap"
+        )
+        unresolved: list[
+            Literal["population_scope", "comparison_scope", "period", "support_gap"]
+        ] = []
+        if not requirement.population_scope:
+            unresolved.append("population_scope")
+        if comparison is None:
+            unresolved.append("comparison_scope")
+        if brief.time_window_start is None and brief.time_window_end is None:
+            unresolved.append("period")
+        if gap is None:
+            unresolved.append("support_gap")
+        contexts.append(
+            QueryClaimContext(
+                claim_id=requirement.claim_id,
+                requirement_id=requirement.requirement_id,
+                population_scope=requirement.population_scope or None,
+                comparison_scope=comparison,
+                period_start=brief.time_window_start,
+                period_end=brief.time_window_end,
+                support_gap=gap,
+                context_basis="scholar_support_requirement",
+                unresolved_dimensions=unresolved,
+            )
+        )
+    return contexts
+
+
+def _optional_context_text(metadata: object, key: str) -> str | None:
+    if not isinstance(metadata, dict):
+        return None
+    value = metadata.get(key)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _normalize_query_text(value: str) -> str:
+    """Apply the versioned normalization without interpreting query operators."""
+    normalized = unicodedata.normalize("NFC", value)
+    return " ".join(normalized.split())
 
 
 def _compose_query(
@@ -369,13 +567,29 @@ def _node_id(
     perspective: str,
     depth: int,
     parent_id: str | None,
+    query_mode: str = "literal",
+    claim_contexts: Sequence[QueryClaimContext] = (),
+    identity_context: str | None = None,
 ) -> str:
-    payload = f"{query}|{perspective}|{depth}|{parent_id or ''}".encode()
-    return f"qg.{hashlib.sha256(payload).hexdigest()[:24]}"
+    payload = {
+        "query": _normalize_query_text(query),
+        "perspective": perspective,
+        "depth": depth,
+        "parent_id": parent_id,
+        "query_mode": query_mode,
+        "claim_contexts": [
+            context.model_dump(mode="json", exclude_none=True) for context in claim_contexts
+        ],
+    }
+    if identity_context is not None:
+        payload["identity_context"] = identity_context
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return f"qg.{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24]}"
 
 
 __all__ = [
     "apply_adaptive_query_reformulation",
+    "bind_query_graph_replay_context",
     "build_research_brief",
     "plan_query_graph",
 ]

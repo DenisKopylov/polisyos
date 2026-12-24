@@ -67,10 +67,29 @@ def build_scholar_academic_evidence_boundary_record(
     blockers = _mapping_list(normalized.get("literature_deficit_blockers")) or _mapping_list(
         normalized.get("blockers")
     )
+    source_binding_status = _text(normalized.get("source_binding_status")) or "not_established"
+    if source_binding_status != "recomputed" and not any(
+        row.get("code") == "policy_design_scholar_source_binding_unverified"
+        for row in blockers
+    ):
+        blockers.append(
+            {
+                "blocker_id": "scholar-source-binding-unverified",
+                "code": "policy_design_scholar_source_binding_unverified",
+                "severity": "block",
+                "dimension": "exact_source_binding",
+                "observed": source_binding_status,
+                "required": "recomputed_source_binding",
+                "next_action": (
+                    "Reopen each cited source from its selected CAS snapshot and verify "
+                    "citation spans before using this report as support."
+                ),
+            }
+        )
     status = str(normalized.get("status") or "").strip().casefold()
     if issues:
         boundary_status = "failed"
-    elif status == "blocked" or blockers:
+    elif status == "blocked" or blockers or source_binding_status != "recomputed":
         boundary_status = "blocked"
     else:
         boundary_status = "pass"
@@ -92,6 +111,7 @@ def build_scholar_academic_evidence_boundary_record(
         "evidence_ref": evidence_ref,
         "cas_ref": evidence_ref,
         "runtime_event_ref": runtime_event_ref,
+        "source_binding_status": source_binding_status,
         "scholar_evidence_ref": _text(normalized.get(SCHOLAR_ACADEMIC_EVIDENCE_REF_KEY)),
         "blockers": blockers,
         "issues": issues,

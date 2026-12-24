@@ -18,12 +18,17 @@ from polisyos.scholar.search.fetcher import (
 )
 from polisyos.scholar.search.jobs import DeepResearchJobManager
 from polisyos.scholar.search.models import (
+    ClaimSupportLink,
     FetchResult,
     FetchSafetyEvent,
     QueryGraph,
+    QueryNode,
     ResearchBrief,
     SearchBudgetControls,
     SearchConstraints,
+    SourceMetadata,
+    SourceRelationship,
+    SourceSnippet,
     WebEvidenceBundle,
     WebSearchHit,
 )
@@ -276,7 +281,9 @@ def _persist_unchecked_scoped_bundle(
         opts=ArtifactWriteOptions(
             kind="scholar.web_evidence_bundle",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.scholar.web_evidence_bundle", version="1.1"),
+            schema=SchemaInfo(
+                name="polisyos.scholar.web_evidence_bundle", version=bundle.schema_version
+            ),
             producer=ProducerInfo(component="polisyos.scholar.search.service", version="1.0.0"),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -694,3 +701,138 @@ async def test_load_scoped_result_rejects_injected_discovery_and_ambiguous_owner
     ambiguous_ref = service.persist_bundle(ambiguous_result)
     with pytest.raises(ValueError, match="owner is ambiguous"):
         service.load_scoped_result(ambiguous_ref, request=ambiguous_request)
+
+
+def test_source_relationship_basis_and_target_replay_against_cas(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    original = _bundle_for_source(cas)
+    source = original.sources[0]
+    target = source.model_copy(update={"source_id": "source:target"})
+    relation = SourceRelationship(
+        relation_id="relationship:repost:1",
+        relation_type="reposts",
+        target_source_id=target.source_id,
+        basis_snippet_id=original.snippets[0].snippet_id,
+        asserted_by="llm_candidate",
+    )
+    source_with_relation = source.model_copy(update={"source_relationships": [relation]})
+    query = QueryNode(
+        node_id="q1",
+        query="minimum wage earnings",
+        perspective="overview",
+        query_mode="literal",
+    )
+    payload = original.model_dump(mode="python", exclude_none=True)
+    payload.update(
+        {
+            "schema_version": "1.2",
+            "query_graph": QueryGraph(
+                brief=original.brief,
+                nodes=[query],
+                root_node_ids=[query.node_id],
+            ),
+            "sources": [source_with_relation, target],
+        }
+    )
+    bundle = WebEvidenceBundle.model_validate(payload)
+
+    result = validate_web_evidence_source_binding(bundle, cas=cas)
+
+    assert result.passed is True
+    assert result.source_relationship_basis_bound_ids == (relation.relation_id,)
+    assert bundle.sources[0].source_relationships[0].assertion_status == "candidate_unverified"
+
+    shifted_payload = dict(payload)
+    shifted_payload["snippets"] = [
+        original.snippets[0].model_copy(update={"start_char": original.snippets[0].start_char + 1})
+    ]
+    shifted = WebEvidenceBundle.model_validate(shifted_payload)
+    shifted_result = validate_web_evidence_source_binding(shifted, cas=cas)
+    assert shifted_result.passed is False
+    assert f"source_relationship_basis_span_unbound:{relation.relation_id}" in (
+        shifted_result.violations
+    )
+    assert shifted_result.source_relationship_basis_bound_ids == ()
+
+    wrong_target = target.model_copy(update={"content_sha256": "0" * 64})
+    wrong_target_payload = dict(payload)
+    wrong_target_payload["sources"] = [source_with_relation, wrong_target]
+    wrong_target_result = validate_web_evidence_source_binding(
+        WebEvidenceBundle.model_validate(wrong_target_payload),
+        cas=cas,
+    )
+    assert wrong_target_result.passed is False
+    assert any(
+        item == "source_relationship_target_unbound:relationship:repost:1"
+        for item in wrong_target_result.violations
+    )
+
+    missing_target_payload = dict(payload)
+    missing_target_payload["sources"] = [source_with_relation]
+    with pytest.raises(ValueError, match="missing target source"):
+        WebEvidenceBundle.model_validate(missing_target_payload)
+
+
+def test_legacy_query_without_claim_context_downgrades_in_schema_1_2() -> None:
+    brief = ResearchBrief(question="legacy wage evidence")
+    bundle = WebEvidenceBundle(
+        schema_version="1.1",
+        bundle_id="bundle.legacy-query-context",
+        brief=brief,
+        query_graph=QueryGraph(
+            brief=brief,
+            nodes=[QueryNode(node_id="legacy-query", query=brief.question, perspective="root")],
+            root_node_ids=["legacy-query"],
+        ),
+        sources=[
+            SourceMetadata(
+                source_id="source:legacy",
+                url="https://example.org/wage-study",
+                domain="example.org",
+            )
+        ],
+        snippets=[
+            SourceSnippet(
+                snippet_id="snippet:legacy",
+                source_id="source:legacy",
+                url="https://example.org/wage-study",
+                query_node_id="legacy-query",
+                perspective="root",
+                text="Wage evidence.",
+                start_char=0,
+                end_char=15,
+            )
+        ],
+        claim_supports=[
+            ClaimSupportLink(
+                claim_id="claim:wage",
+                claim_text="Wage policy changes earnings.",
+                snippet_ids=["snippet:legacy"],
+                source_ids=["source:legacy"],
+                support_score=0.5,
+                metadata={"support_status": "supported"},
+            )
+        ],
+    )
+
+    projected = bundle._validated_schema_1_2_candidate()
+
+    assert projected.schema_version == "1.2"
+    assert projected.claim_supports[0].query_context_status == "not_established"
+    assert projected.claim_supports[0].query_node_ids == []
+
+
+def test_legacy_bundle_read_keeps_new_relationship_fields_absent() -> None:
+    legacy = WebEvidenceBundle(
+        schema_version="1.1",
+        bundle_id="bundle.legacy-source-relations",
+        brief=ResearchBrief(question="old source relation bytes"),
+        query_graph=QueryGraph(brief=ResearchBrief(question="old source relation bytes")),
+    )
+    legacy_payload = legacy.model_dump(mode="json", exclude_none=True)
+    restored = WebEvidenceBundle.model_validate(legacy_payload)
+
+    assert restored.model_dump(mode="json", exclude_none=True) == legacy_payload
+    assert "source_relationships" not in legacy_payload
+    assert "query_node_ids" not in legacy_payload
+    assert restored._validated_schema_1_2_candidate().schema_version == "1.2"

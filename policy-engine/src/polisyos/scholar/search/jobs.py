@@ -264,6 +264,7 @@ class DeepResearchJobManager:
         if (
             not binding.passed
             or binding.warnings
+            or not checkpoint.bundle.snippets
             or any(
                 source.raw_artifact_ref is None
                 or source.raw_artifact_ref.manifest_profile_sha256 is None
@@ -279,6 +280,7 @@ class DeepResearchJobManager:
             lineage_ref=_bundle_runtime_ref(checkpoint.bundle, suffix="lineage"),
             runtime_event_ref=f"event://scholar/deep-research/{job_id}/academic-evidence",
             as_of=report["freshness"]["as_of"],
+            source_binding_status="recomputed",
             requirement_specs=checkpoint.requirement_specs,
         )
         spec = CanonSpec(forbid_floats=False)
@@ -497,6 +499,12 @@ class DeepResearchJobManager:
         requirement_specs: list[ScholarSupportRequirementSpec] | None = None,
     ) -> ArtifactRef:
         persistable_bundle = bundle._validated_schema_1_1_candidate()
+        binding = validate_web_evidence_source_binding(
+            persistable_bundle, cas=self._cas, require_all_sources=True
+        )
+        binding_verified = (
+            binding.passed and not binding.warnings and bool(persistable_bundle.snippets)
+        )
         report = build_scholar_academic_evidence_report_from_web_bundle(
             scholar_evidence_ref=_bundle_runtime_ref(
                 persistable_bundle, suffix="academic-evidence"
@@ -505,8 +513,43 @@ class DeepResearchJobManager:
             corpus_snapshot_ref=_bundle_runtime_ref(persistable_bundle, suffix="corpus-snapshot"),
             lineage_ref=_bundle_runtime_ref(persistable_bundle, suffix="lineage"),
             runtime_event_ref=f"event://scholar/deep-research/{job_id}/academic-evidence",
+            source_binding_status=(
+                "recomputed" if binding_verified else "not_established"
+            ),
             requirement_specs=requirement_specs,
         )
+        if not binding_verified:
+            blockers = [
+                dict(row)
+                for row in report.get("literature_deficit_blockers", [])
+                if isinstance(row, dict)
+            ]
+            if not any(
+                row.get("code") == "policy_design_scholar_source_binding_unverified"
+                for row in blockers
+            ):
+                blockers.append(
+                    {
+                        "blocker_id": "scholar-source-binding-unverified",
+                        "code": "policy_design_scholar_source_binding_unverified",
+                        "severity": "block",
+                        "dimension": "exact_source_binding",
+                        "observed": "not_established",
+                        "required": "recomputed_source_binding",
+                        "violation_codes": sorted(
+                            {item.partition(":")[0] for item in binding.violations}
+                        ),
+                        "warning_codes": sorted(
+                            {item.partition(":")[0] for item in binding.warnings}
+                        ),
+                        "next_action": (
+                            "Reopen each cited source from its selected CAS snapshot and "
+                            "verify citation spans before using this report as support."
+                        ),
+                    }
+                )
+            report["literature_deficit_blockers"] = blockers
+            report["status"] = "fail" if report.get("issues") else "blocked"
         return await self._async_cas.put_json(
             report,
             ArtifactWriteOptions(

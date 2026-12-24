@@ -384,3 +384,131 @@ def test_schedule_is_unchanged_by_input_permutation_at_the_same_budget() -> None
         assert finite_program_schedule(candidates, budget, strategy) == finite_program_schedule(
             candidates[::-1], budget, strategy
         )
+
+
+def test_three_action_order_search_matches_exact_oracle_and_preserves_open_remainder() -> None:
+    axes = (
+        FiniteProgramAxis(metric_id="coverage", unit="points", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+        FiniteProgramAxis(metric_id="harm", unit="points", direction="minimize"),
+    )
+    orders = (
+        "program:A>B>C",
+        "program:B>A>C",
+        "program:A>C>B",
+        "program:B>C>A",
+        "program:C>A>B",
+        "program:C>B>A",
+    )
+    incompatible = "program:A>B>X"
+    missing_required = "program:B>C"
+    limited = "program:limited:A>X>C"
+    base_effect = {"A": 2.0, "B": 3.0, "C": 1.0}
+    synergy_bonus = 5.0
+    exact_values = {
+        "program:A>B>C": {
+            "coverage": sum(base_effect.values()) + synergy_bonus,
+            "cost": 8.0,
+            "harm": 3.0,
+        },
+        "program:B>A>C": {"coverage": 8.0, "cost": 6.0, "harm": 2.0},
+        "program:A>C>B": {"coverage": 7.0, "cost": 4.0, "harm": 1.0},
+        "program:B>C>A": {"coverage": 9.0, "cost": 9.0, "harm": 4.0},
+        "program:C>A>B": {"coverage": 6.0, "cost": 5.0, "harm": 2.0},
+        "program:C>B>A": {"coverage": 10.0, "cost": 10.0, "harm": 4.0},
+    }
+    candidates = tuple(
+        FiniteProgramCandidate(
+            candidate_id=candidate_id,
+            mechanism_id=f"mechanism:{candidate_id}",
+            cheap_score=0.5,
+            effort_limit=1,
+            exclusion_reasons=(
+                ("incompatible_action_pair:B+X",)
+                if candidate_id == incompatible
+                else ("required_action_missing:A",)
+                if candidate_id == missing_required
+                else ()
+            ),
+        )
+        for candidate_id in (*orders, incompatible, missing_required, limited)
+    )
+
+    def run(rows: tuple[FiniteProgramCandidate, ...], budget: FiniteProgramBudget):
+        calls: list[str] = []
+
+        def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+            calls.append(candidate.candidate_id)
+            if candidate.candidate_id == limited:
+                return FiniteProgramOutcome(
+                    status="limited",
+                    joint_result_ref=None,
+                    model_values={"world": {"coverage": 14.0, "harm": 0.0}},
+                    work_units=1,
+                    reasons=("cost_not_measured",),
+                )
+            index = orders.index(candidate.candidate_id) + 1
+            return FiniteProgramOutcome(
+                status="feasible",
+                joint_result_ref=_ref(index + 100),
+                model_values={"world": exact_values[candidate.candidate_id]},
+                work_units=1,
+            )
+
+        result = run_finite_program_search(rows, budget, "approximation_first", evaluate)
+        return result, calls
+
+    full_budget = FiniteProgramBudget(joint_trials=7, work_units=7)
+    full, calls = run(candidates, full_budget)
+    assert exact_values["program:A>B>C"]["coverage"] == 11.0
+    assert exact_values["program:A>B>C"]["coverage"] > sum(base_effect.values())
+    assert full.scheduled == tuple(sorted((*orders, limited)))
+    assert full.native_stage_b == len(orders) + 1
+    assert set(calls) == set(orders) | {limited}
+    assert incompatible not in calls
+    assert full.stopping_reason == "finite_space_examined"
+    full_by_id = {row.candidate_id: row for row in full.trials}
+    assert full_by_id[incompatible].status == "infeasible"
+    assert full_by_id[incompatible].reasons == ("incompatible_action_pair:B+X",)
+    assert full_by_id[missing_required].status == "infeasible"
+    assert full_by_id[missing_required].reasons == ("required_action_missing:A",)
+    assert full_by_id[limited].status == "limited"
+    assert full_by_id[limited].reasons == ("cost_not_measured",)
+
+    exact_trials = tuple(
+        _trial(candidate_id, index + 200, {"world": values})
+        for index, (candidate_id, values) in enumerate(exact_values.items())
+    )
+    expected_frontier, expected_dominated = _independent_oracle(axes, ("world",), exact_trials)
+    actual_frontier, actual_dominated = frontier_for_trials(axes, ("world",), full.trials)
+    assert expected_frontier == {
+        "program:A>B>C",
+        "program:B>A>C",
+        "program:A>C>B",
+    }
+    assert set(actual_frontier) == expected_frontier
+    assert {key: set(value) for key, value in actual_dominated.items()} == (expected_dominated)
+    assert limited not in actual_frontier
+    assert all(limited not in owners for owners in actual_dominated.values())
+
+    permuted, permuted_calls = run(candidates[::-1], full_budget)
+    permuted_frontier, permuted_dominated = frontier_for_trials(axes, ("world",), permuted.trials)
+    assert permuted.scheduled == full.scheduled
+    assert set(permuted_calls) == set(calls)
+    assert set(permuted_frontier) == expected_frontier
+    assert {key: set(value) for key, value in permuted_dominated.items()} == (expected_dominated)
+
+    early_budget = FiniteProgramBudget(joint_trials=2, work_units=2)
+    early, early_calls = run(candidates, early_budget)
+    early_by_id = {row.candidate_id: row for row in early.trials}
+    assert early.scheduled == tuple(sorted((*orders, limited))[:2])
+    assert early_calls == list(early.scheduled)
+    assert early.stopping_reason == "joint_trial_limit"
+    early_frontier, _ = frontier_for_trials(axes, ("world",), early.trials)
+    assert set(early_frontier) == {"program:A>B>C", "program:A>C>B"}
+    assert set(early_frontier) != expected_frontier
+    for candidate_id in (set(orders) | {limited}) - set(early_calls):
+        assert early_by_id[candidate_id].status == "open"
+        assert early_by_id[candidate_id].reasons == ("joint_trial_limit",)
+    assert early_by_id[incompatible].status == "infeasible"
+    assert early_by_id[missing_required].status == "infeasible"

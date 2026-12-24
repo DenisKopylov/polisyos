@@ -32,6 +32,8 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HUMAN_DECISION_EXPOSURE_EVENT_MANIFEST_VERSION,
     HUMAN_DECISION_EXPOSURE_SESSION_ARTIFACT_KIND,
     HUMAN_DECISION_EXPOSURE_SESSION_MANIFEST_VERSION,
+    HUMAN_DECISION_POSITION_ARTIFACT_KIND,
+    HUMAN_DECISION_POSITION_MANIFEST_VERSION,
     HUMAN_DECISION_PRESENTATION_CONTRACT_ARTIFACT_KIND,
     HUMAN_DECISION_PRESENTATION_CONTRACT_MANIFEST_VERSION,
     HUMAN_DECISION_PRINCIPAL_BINDING_ARTIFACT_KIND,
@@ -57,6 +59,12 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionPA2GateInput,
     HumanDecisionPA2GatewayAdapterInput,
     HumanDecisionPA2ReplaySelector,
+    HumanDecisionPositionEntry,
+    HumanDecisionPositionOptionSummary,
+    HumanDecisionPositionProjection,
+    HumanDecisionPositionReceipt,
+    HumanDecisionPositionRecord,
+    HumanDecisionPositionSetReadback,
     HumanDecisionPresentationContract,
     HumanDecisionPrincipalBinding,
     HumanDecisionProductionGateInput,
@@ -101,6 +109,7 @@ if TYPE_CHECKING:
         BoundActionPermissionVerification,
     )
     from polisyos.runtime.http.security import RuntimeHumanDecisionCustody
+    from polisyos.runtime.quality.problem_framing import ProblemFramingReadback
 
 _TModel = TypeVar("_TModel", bound=BaseModel)
 _RECORD_SCHEMA_NAME = "polisyos.runtime.HumanDecisionRecord"
@@ -115,6 +124,7 @@ _PRODUCTION_APPROVAL_PACKET_KIND = "runtime.production_approval_" + "packet"
 _PRODUCTION_APPROVAL_PACKET_SCHEMA_NAME = "polisyos.runtime.ProductionApprovalPacket"
 _PRODUCTION_APPROVAL_PACKET_SCHEMA_VERSION = "2.0"
 _PRODUCTION_APPROVAL_PACKET_SCHEMA_ID = "policyos.production_approval_" + "packet.v2"
+_HUMAN_DECISION_POSITION_SCHEMA_NAME = "polisyos.runtime.HumanDecisionPositionRecord"
 _RAW_APPROVAL_READY = "approval_" + "ready"
 _RAW_APPROVAL_STATE_FIELD = "approval_" + "state"
 _QUALITY_SCORECARD_KIND = "runtime.quality_scorecard"
@@ -328,6 +338,7 @@ class ProductionApprovalPacketReceipt:
 class _ResolvedSignedArtifact:
     model: BaseModel
     ref: str
+    manifest: artifacts.ArtifactManifest
     signer_identity: str
     key_id: str
     durable_event_id: str
@@ -1995,6 +2006,768 @@ class HumanDecisionService:
         if receipt is None:  # pragma: no cover - finalized fence invariant
             raise HumanDecisionPersistenceError("human-decision record custody did not complete")
         return receipt
+
+    def create_position(
+        self,
+        gate_input: HumanDecisionGateInput,
+        *,
+        framing_readback: ProblemFramingReadback,
+        ordered_positions: tuple[HumanDecisionPositionEntry, ...],
+        idempotency_key: str,
+        bound_permission: BoundActionPermissionVerification,
+        write_context: HumanDecisionWriteContext,
+    ) -> HumanDecisionPositionReceipt:
+        """Persist one participant position without reserving a protected action.
+
+        The exact signed request, framing revision and scope, actor binding, and
+        ordered entries form the CAS payload. A repeat key returns the same
+        custodied artifact; changing its meaning refuses the replay.
+        """
+
+        authorization_module = import_module("polisyos.runtime.http.authorization")
+        bound_permission_type = authorization_module.BoundActionPermissionVerification
+        if type(bound_permission) is not bound_permission_type:
+            raise HumanDecisionOperationalResolutionError("DS9-DECISION-PERMISSION-UNVERIFIED")
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key
+            or idempotency_key != idempotency_key.strip()
+            or len(idempotency_key) > 256
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-IDEMPOTENCY-KEY-INVALID")
+        if not ordered_positions:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-ENTRIES-MISSING")
+        preview = self._resolve_gate(
+            gate_input,
+            bound_permission=None,
+            require_bound_mutation=False,
+        )
+        if preview.projection.status != "available" or preview.request is None:
+            raise HumanDecisionUnavailableError(preview.projection)
+        request = preview.request
+        from polisyos.runtime.http.resource_binding import (
+            human_decision_create_from_bound_resource,
+        )
+
+        try:
+            bound_context = human_decision_create_from_bound_resource(
+                bound_permission.bound_resource,
+                run_id=gate_input.run_id,
+            )
+        except Exception as exc:
+            raise HumanDecisionOperationalResolutionError(
+                "DS9-DECISION-PERMISSION-UNVERIFIED"
+            ) from exc
+        expected_bound_body = {
+            "source_kind": gate_input.source_kind,
+            "source_ref": getattr(gate_input, "source_ref", None),
+            "production_packet_ref": getattr(gate_input, "production_packet_ref", None),
+            "decision_request_ref": gate_input.decision_request_ref,
+            "decision_request_digest": gate_input.decision_request_digest,
+            "basis_ref": gate_input.basis_ref,
+            "basis_digest": gate_input.basis_digest,
+            "principal_binding_ref": gate_input.principal_binding_ref,
+            "reviewer_separation_ref": gate_input.reviewer_separation_ref,
+            "presentation_contract_ref": gate_input.presentation_contract_ref,
+            "action_kind": getattr(gate_input, "action_kind", None),
+            "framing_revision_ref": request.framing_revision_ref.model_dump(mode="json")
+            if request.framing_revision_ref is not None
+            else None,
+            "framing_frame_id": request.framing_frame_id,
+            "framing_scope_ref": request.framing_scope_ref,
+            "idempotency_key": idempotency_key,
+            "ordered_positions": [item.model_dump(mode="json") for item in ordered_positions],
+        }
+        if (
+            bound_context.get("body") != expected_bound_body
+            or bound_context.get("exposure_session_ref") != gate_input.exposure_session_ref
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-DECISION-PERMISSION-UNVERIFIED")
+        resolved = self._resolve_gate(
+            gate_input,
+            bound_permission=bound_permission,
+            require_bound_mutation=True,
+        )
+        if resolved.projection.status != "available":
+            raise HumanDecisionUnavailableError(resolved.projection)
+        if not self._custody.available:
+            raise HumanDecisionUnavailableError(resolved.projection)
+        request = resolved.request
+        principal = resolved.principal
+        if (
+            request is None
+            or principal is None
+            or resolved.valid_from is None
+            or resolved.valid_until is None
+        ):
+            raise HumanDecisionPersistenceError("position gate lost signed request or principal")
+        framing_module = import_module("polisyos.runtime.quality.problem_framing")
+        if type(framing_readback) is not framing_module.ProblemFramingReadback:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        revision = framing_readback.revision
+        if (
+            write_context.tenant_id != gate_input.tenant_id
+            or write_context.run_id != gate_input.run_id
+            or write_context.cell_id != revision.cell_id
+            or revision.tenant_id != gate_input.tenant_id
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        if revision.submission.case_context is not None and (
+            revision.actor_subject != principal.principal_subject
+            or revision.submission.case_context.case_id != request.case_id
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        frame = next(
+            (
+                candidate
+                for candidate in revision.submission.frames
+                if candidate.frame_id == request.framing_frame_id
+            ),
+            None,
+        )
+        if frame is None:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        recomputed_scope_ref = (
+            frame.scope_ref_v1() if revision.schema_version.endswith(".v1") else frame.scope_ref()
+        )
+        if (
+            request.framing_revision_ref != framing_readback.revision_ref
+            or request.framing_frame_id != frame.frame_id
+            or request.framing_scope_ref != recomputed_scope_ref
+            or framing_readback.frame_scope_refs.get(frame.frame_id) != recomputed_scope_ref
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        allowed_options = {
+            (unknown.unknown_id, option.option_id)
+            for unknown in frame.unknowns
+            if unknown.resolution_kind == "user_choice"
+            for option in unknown.options
+        }
+        for entry in ordered_positions:
+            if (
+                entry.option_id is not None
+                and (
+                    entry.unknown_id,
+                    entry.option_id,
+                )
+                not in allowed_options
+            ):
+                raise HumanDecisionOperationalResolutionError("DS9-POSITION-OPTION-MISMATCH")
+        now = self._now()
+        if now < resolved.valid_from or now >= resolved.valid_until:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-REVALIDATION-REQUIRED")
+        source_ref = resolved.source_artifact_ref or resolved.production_basis_ref
+        if source_ref is None:
+            raise HumanDecisionPersistenceError("position gate lost its signed source ref")
+
+        idempotency_key_digest = _sha256_ref({"key": idempotency_key})
+        framing_ref = framing_readback.revision_ref
+        request_digest = _sha256_ref(request.model_dump(mode="json"))
+        submission = {
+            "tenant_id": gate_input.tenant_id,
+            "cell_id": write_context.cell_id,
+            "run_id": gate_input.run_id,
+            "case_id": request.case_id,
+            "source_kind": gate_input.source_kind,
+            "source_ref": source_ref,
+            "gate_input": gate_input.model_dump(mode="json"),
+            "human_decision_request_ref": request.request_ref,
+            "decision_request_digest": request_digest,
+            "framing_revision_ref": framing_ref.model_dump(mode="json"),
+            "framing_frame_id": frame.frame_id,
+            "framing_scope_ref": recomputed_scope_ref,
+            "actor_subject": principal.principal_subject,
+            "actor_ref": principal.actor_ref,
+            "actor_role": request.required_role,
+            "principal_binding_ref": gate_input.principal_binding_ref,
+            "ordered_positions": [row.model_dump(mode="json") for row in ordered_positions],
+        }
+        submission_digest = _sha256_ref(submission)
+        event_identity = _sha256_ref(
+            {
+                "tenant_id": gate_input.tenant_id,
+                "cell_id": write_context.cell_id,
+                "run_id": gate_input.run_id,
+                "actor_subject": principal.principal_subject,
+                "idempotency_key_digest": idempotency_key_digest,
+            }
+        )
+        position_id = f"human-position-{event_identity[7:39]}"
+        record = HumanDecisionPositionRecord(
+            position_id=position_id,
+            tenant_id=gate_input.tenant_id,
+            cell_id=write_context.cell_id,
+            run_id=gate_input.run_id,
+            case_id=request.case_id,
+            source_kind=gate_input.source_kind,
+            source_ref=source_ref,
+            gate_input=gate_input,
+            human_decision_request_ref=request.request_ref,
+            decision_request_digest=request_digest,
+            framing_revision_ref=framing_ref,
+            framing_frame_id=frame.frame_id,
+            framing_scope_ref=recomputed_scope_ref,
+            actor_subject=principal.principal_subject,
+            actor_ref=principal.actor_ref,
+            actor_role=request.required_role,
+            principal_binding_ref=cast("str", gate_input.principal_binding_ref),
+            principal_binding_digest=cast("str", gate_input.principal_binding_ref),
+            idempotency_key_digest=idempotency_key_digest,
+            submission_digest=submission_digest,
+            ordered_positions=ordered_positions,
+            valid_from=resolved.valid_from,
+            valid_until=resolved.valid_until,
+            verifier_epoch=self._verifier_epoch(),
+            rule_version_ref=request.rule_version_ref,
+            authority_boundary=_participant_position_boundary(request.rule_version_ref),
+        )
+        matching = self._matching_position_key(
+            tenant_id=gate_input.tenant_id,
+            cell_id=write_context.cell_id,
+            run_id=gate_input.run_id,
+            actor_subject=principal.principal_subject,
+            idempotency_key_digest=idempotency_key_digest,
+        )
+        if matching:
+            if len(matching) != 1 or matching[0].record.submission_digest != submission_digest:
+                raise HumanDecisionOperationalResolutionError("DS9-POSITION-IDEMPOTENCY-CONFLICT")
+            return matching[0]
+        if (
+            self._custody.signer is None
+            or self._custody.signer_identity is None
+            or self._custody.verifier is None
+        ):
+            raise HumanDecisionPersistenceError("participant position custody is unavailable")
+        payload = record.model_dump(mode="json")
+        record_ref = _sha256_ref(payload)
+        input_refs = tuple(
+            ref
+            for ref in (
+                source_ref,
+                request.request_ref,
+                gate_input.principal_binding_ref,
+                gate_input.reviewer_separation_ref,
+                gate_input.presentation_contract_ref,
+                gate_input.exposure_session_ref,
+                str(framing_ref.artifact_id),
+                recomputed_scope_ref,
+            )
+            if ref is not None
+        )
+        event_id = f"evt_human_position_{event_identity[7:31]}"
+        try:
+            result = self._sink.write_authority_artifact(
+                payload,
+                artifacts.ArtifactWriteOptions(
+                    kind=HUMAN_DECISION_POSITION_ARTIFACT_KIND,
+                    media_type="application/json",
+                    schema=artifacts.SchemaInfo(
+                        name=_HUMAN_DECISION_POSITION_SCHEMA_NAME,
+                        version=HUMAN_DECISION_POSITION_MANIFEST_VERSION,
+                    ),
+                    producer=artifacts.ProducerInfo(
+                        component="polisyos.runtime.http.human_decisions.position",
+                        version="1.0",
+                    ),
+                ),
+                authority_fields=self._position_authority_fields(
+                    record=record,
+                    context=write_context,
+                    input_refs=input_refs,
+                    event_id=event_id,
+                    generated_at=now,
+                ),
+            )
+            written_ref = str(result.cas_ref.artifact_id)
+            if written_ref != record_ref or result.payload_sha256 != record_ref[7:]:
+                raise HumanDecisionPersistenceError(
+                    "participant position CAS digest changed "
+                    f"(expected_ref={record_ref}, actual_ref={written_ref}, "
+                    f"payload_sha256={result.payload_sha256})"
+                )
+            if self._sink.get_artifact_signature(written_ref) is None:
+                self._sink.sign_artifact(
+                    written_ref,
+                    self._custody.signer,
+                    signer_identity=self._custody.signer_identity,
+                )
+            verification = self._sink.verify_artifact_signature(
+                written_ref,
+                self._custody.verifier,
+                strict_identity=True,
+            )
+            if (
+                not verification.ok
+                or verification.signer_identity != self._custody.signer_identity
+                or verification.key_id != self._custody.signer.key_id
+            ):
+                raise HumanDecisionPersistenceError("participant position signature did not verify")
+            loaded = self._read_position_custody(
+                written_ref,
+                tenant_id=gate_input.tenant_id,
+                run_id=gate_input.run_id,
+            )
+            if loaded.model != record:
+                raise HumanDecisionPersistenceError("participant position readback changed")
+            report = self._sink.reconcile_authority_artifact(
+                written_ref,
+                expected_tenant_id=gate_input.tenant_id,
+                expected_cell_id=write_context.cell_id,
+                expected_run_id=gate_input.run_id,
+                expected_job_id=write_context.job_id,
+            )
+            if report.durable_event_id != event_id:
+                raise HumanDecisionPersistenceError("participant position durable event changed")
+            return self._position_receipt(
+                record,
+                loaded.ref,
+                loaded.manifest,
+                event_id,
+            )
+        except Exception as exc:
+            try:
+                replay = self._matching_position_key(
+                    tenant_id=gate_input.tenant_id,
+                    cell_id=write_context.cell_id,
+                    run_id=gate_input.run_id,
+                    actor_subject=principal.principal_subject,
+                    idempotency_key_digest=idempotency_key_digest,
+                )
+            except Exception:
+                replay = ()
+            if len(replay) == 1 and replay[0].record.submission_digest == submission_digest:
+                return replay[0]
+            if isinstance(exc, HumanDecisionPersistenceError):
+                raise
+            cause = exc
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            reason = getattr(cause, "reason", None)
+            failure_detail = (
+                f"{reason.code}: {reason.message}" if reason is not None else str(cause)
+            )
+            raise HumanDecisionPersistenceError(
+                f"participant position custody did not complete ({failure_detail})"
+            ) from exc
+
+    def read_position_set(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+        run_id: str,
+        case_id: str,
+        framing_frame_id: str,
+        framing_scope_ref: str,
+        framing_readback: ProblemFramingReadback,
+    ) -> HumanDecisionPositionSetReadback:
+        """Return all verified positions for one exact framing scope, without private text."""
+
+        framing_module = import_module("polisyos.runtime.quality.problem_framing")
+        if type(framing_readback) is not framing_module.ProblemFramingReadback:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        revision = framing_readback.revision
+        frame = next(
+            (
+                candidate
+                for candidate in revision.submission.frames
+                if candidate.frame_id == framing_frame_id
+            ),
+            None,
+        )
+        if frame is None:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        expected_scope = (
+            frame.scope_ref_v1() if revision.schema_version.endswith(".v1") else frame.scope_ref()
+        )
+        if (
+            revision.tenant_id != tenant_id
+            or revision.cell_id != cell_id
+            or (
+                revision.submission.case_context is not None
+                and revision.submission.case_context.case_id != case_id
+            )
+            or framing_scope_ref != expected_scope
+            or framing_readback.frame_scope_refs.get(frame.frame_id) != expected_scope
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SCOPE-MISMATCH")
+        now = self._now()
+        artifact_inventory_status: Literal["complete", "not_established"] = "complete"
+        try:
+            views = self._sink.human_decision_position_views()
+        except Exception:
+            views = ()
+            artifact_inventory_status = "not_established"
+        selected: dict[
+            str,
+            tuple[HumanDecisionPositionRecord, artifacts.ArtifactManifest, str],
+        ] = {}
+        if artifact_inventory_status == "complete":
+            for selected_ref, manifest in views:
+                closure = manifest.same_input_closure
+                if closure is None or manifest.kind != HUMAN_DECISION_POSITION_ARTIFACT_KIND:
+                    artifact_inventory_status = "not_established"
+                    selected.clear()
+                    break
+                if (closure.tenant_id, closure.cell_id, closure.run_id) != (
+                    tenant_id,
+                    cell_id,
+                    run_id,
+                ):
+                    continue
+                try:
+                    resolved = self._read_position_custody(
+                        selected_ref,
+                        tenant_id=tenant_id,
+                        run_id=run_id,
+                    )
+                    report = self._sink.reconcile_authority_artifact(
+                        selected_ref,
+                        expected_tenant_id=tenant_id,
+                        expected_cell_id=cell_id,
+                        expected_run_id=run_id,
+                        expected_job_id=closure.job_id,
+                    )
+                    if report.durable_event_id is None:
+                        raise ValueError("participant_position_durable_event_missing")
+                    record = cast("HumanDecisionPositionRecord", resolved.model)
+                    if (
+                        record.cell_id != cell_id
+                        or record.case_id != case_id
+                        or record.framing_revision_ref != framing_readback.revision_ref
+                        or record.framing_frame_id != frame.frame_id
+                        or record.framing_scope_ref != expected_scope
+                    ):
+                        continue
+                    artifact_id = str(selected_ref.artifact_id)
+                    prior = selected.get(artifact_id)
+                    current = (record, resolved.manifest, report.durable_event_id)
+                    if prior is not None and prior != current:
+                        raise ValueError("participant_position_manifest_conflict")
+                    selected[artifact_id] = current
+                except Exception:
+                    artifact_inventory_status = "not_established"
+                    selected.clear()
+                    break
+
+        projections: list[HumanDecisionPositionProjection] = []
+        option_rows: list[HumanDecisionPositionOptionSummary] = []
+        for artifact_id, (record, manifest, _event_id) in selected.items():
+            currentness: Literal["current", "expired", "revalidation_required"]
+            if now >= record.valid_until:
+                currentness = "expired"
+            elif (
+                now < record.valid_from
+                or record.verifier_epoch != self._verifier_epoch()
+                or not self._position_gate_current(record, now=now)
+            ):
+                currentness = "revalidation_required"
+            else:
+                currentness = "current"
+            recorded_at = manifest.created_at
+            for entry in record.ordered_positions:
+                projections.append(
+                    HumanDecisionPositionProjection(
+                        record_ref=artifact_id,
+                        actor_ref=record.actor_ref,
+                        actor_role=record.actor_role,
+                        position=entry.position,
+                        ordinal=entry.ordinal,
+                        unknown_id=entry.unknown_id,
+                        option_id=entry.option_id,
+                        framing_revision_ref=record.framing_revision_ref,
+                        framing_frame_id=record.framing_frame_id,
+                        framing_scope_ref=record.framing_scope_ref,
+                        recorded_at=recorded_at,
+                        valid_until=record.valid_until,
+                        currentness=currentness,
+                    )
+                )
+        projections.sort(key=lambda row: (row.recorded_at, row.record_ref, row.ordinal))
+        allowed_options = tuple(
+            (unknown.unknown_id, option.option_id)
+            for unknown in frame.unknowns
+            if unknown.resolution_kind == "user_choice"
+            for option in unknown.options
+        )
+        for unknown_id, option_id in allowed_options:
+            option_rows.append(_position_option_summary(unknown_id, option_id, projections))
+        return HumanDecisionPositionSetReadback(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            run_id=run_id,
+            case_id=case_id,
+            framing_revision_ref=framing_readback.revision_ref,
+            framing_frame_id=frame.frame_id,
+            framing_scope_ref=expected_scope,
+            positions=tuple(projections),
+            options=tuple(option_rows),
+            artifact_inventory_status=artifact_inventory_status,
+        )
+
+    def _matching_position_key(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+        run_id: str,
+        actor_subject: str,
+        idempotency_key_digest: str,
+    ) -> tuple[HumanDecisionPositionReceipt, ...]:
+        """Find exact idempotency-key artifacts after complete CAS and event readback."""
+
+        matches: dict[str, HumanDecisionPositionReceipt] = {}
+        for selected_ref, manifest in self._sink.human_decision_position_views():
+            closure = manifest.same_input_closure
+            if closure is None or manifest.kind != HUMAN_DECISION_POSITION_ARTIFACT_KIND:
+                raise HumanDecisionOperationalResolutionError(
+                    "DS9-POSITION-INVENTORY-NOT-ESTABLISHED"
+                )
+            if (closure.tenant_id, closure.cell_id, closure.run_id) != (tenant_id, cell_id, run_id):
+                continue
+            resolved = self._read_position_custody(
+                selected_ref,
+                tenant_id=tenant_id,
+                run_id=run_id,
+            )
+            record = cast("HumanDecisionPositionRecord", resolved.model)
+            if (
+                record.cell_id != cell_id
+                or record.actor_subject != actor_subject
+                or record.idempotency_key_digest != idempotency_key_digest
+            ):
+                continue
+            report = self._sink.reconcile_authority_artifact(
+                selected_ref,
+                expected_tenant_id=tenant_id,
+                expected_cell_id=cell_id,
+                expected_run_id=run_id,
+                expected_job_id=closure.job_id,
+            )
+            if report.durable_event_id is None:
+                raise HumanDecisionOperationalResolutionError("DS9-POSITION-READBACK-CHANGED")
+            receipt = self._position_receipt(
+                record,
+                resolved.ref,
+                resolved.manifest,
+                report.durable_event_id,
+            )
+            prior = matches.get(receipt.record_ref)
+            if prior is not None and prior != receipt:
+                raise HumanDecisionOperationalResolutionError("DS9-POSITION-READBACK-CHANGED")
+            matches[receipt.record_ref] = receipt
+        return tuple(matches.values())
+
+    def _position_receipt(
+        self,
+        record: HumanDecisionPositionRecord,
+        ref: str | artifacts.ArtifactRef,
+        manifest: artifacts.ArtifactManifest,
+        event_id: str,
+    ) -> HumanDecisionPositionReceipt:
+        """Build a readback receipt only from verified signed artifact metadata."""
+
+        signer = self._custody.signer
+        signer_identity = self._custody.signer_identity
+        if signer is None or signer_identity is None:
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-CUSTODY-NOT-ESTABLISHED")
+        record_ref = str(ref.artifact_id) if isinstance(ref, artifacts.ArtifactRef) else ref
+        return HumanDecisionPositionReceipt(
+            record=record,
+            record_ref=record_ref,
+            record_digest=record_ref,
+            durable_event_id=event_id,
+            custody_signer_identity=signer_identity,
+            custody_key_id=signer.key_id,
+            recorded_at=manifest.created_at,
+        )
+
+    def _read_position_custody(
+        self,
+        position_ref: str | artifacts.ArtifactRef,
+        *,
+        tenant_id: str,
+        run_id: str,
+    ) -> _ResolvedSignedArtifact:
+        """Reopen one exact position under the custody signer and manifest contract."""
+
+        try:
+            resolved = self._read_signed_model(
+                position_ref,
+                expected_kind=HUMAN_DECISION_POSITION_ARTIFACT_KIND,
+                expected_schema_name=_HUMAN_DECISION_POSITION_SCHEMA_NAME,
+                expected_schema_version=HUMAN_DECISION_POSITION_MANIFEST_VERSION,
+                model_type=HumanDecisionPositionRecord,
+                expected_tenant_id=tenant_id,
+                expected_run_id=run_id,
+            )
+        except _ResolutionIssueError as exc:
+            raise HumanDecisionOperationalResolutionError(exc.reason.code) from exc
+        record = cast("HumanDecisionPositionRecord", resolved.model)
+        expected_submission_digest = _sha256_ref(
+            {
+                "tenant_id": record.tenant_id,
+                "cell_id": record.cell_id,
+                "run_id": record.run_id,
+                "case_id": record.case_id,
+                "source_kind": record.source_kind,
+                "source_ref": record.source_ref,
+                "gate_input": record.gate_input.model_dump(mode="json"),
+                "human_decision_request_ref": record.human_decision_request_ref,
+                "decision_request_digest": record.decision_request_digest,
+                "framing_revision_ref": record.framing_revision_ref.model_dump(mode="json"),
+                "framing_frame_id": record.framing_frame_id,
+                "framing_scope_ref": record.framing_scope_ref,
+                "actor_subject": record.actor_subject,
+                "actor_ref": record.actor_ref,
+                "actor_role": record.actor_role,
+                "principal_binding_ref": record.principal_binding_ref,
+                "ordered_positions": [
+                    row.model_dump(mode="json") for row in record.ordered_positions
+                ],
+            }
+        )
+        expected_position_identity = _sha256_ref(
+            {
+                "tenant_id": record.tenant_id,
+                "cell_id": record.cell_id,
+                "run_id": record.run_id,
+                "actor_subject": record.actor_subject,
+                "idempotency_key_digest": record.idempotency_key_digest,
+            }
+        )
+        closure = resolved.manifest.same_input_closure
+        if (
+            resolved.signer_identity != self._custody.signer_identity
+            or record.tenant_id != tenant_id
+            or record.run_id != run_id
+            or closure is None
+            or (closure.tenant_id, closure.cell_id, closure.run_id)
+            != (record.tenant_id, record.cell_id, record.run_id)
+            or record.source_kind != record.gate_input.source_kind
+            or record.source_ref != record.gate_input.source_ref
+            or record.human_decision_request_ref != record.gate_input.decision_request_ref
+            or record.decision_request_digest != record.gate_input.decision_request_digest
+            or record.submission_digest != expected_submission_digest
+            or record.position_id != f"human-position-{expected_position_identity[7:39]}"
+        ):
+            raise HumanDecisionOperationalResolutionError("DS9-POSITION-SOURCE-INVALID")
+        return resolved
+
+    def _position_gate_current(
+        self,
+        record: HumanDecisionPositionRecord,
+        *,
+        now: datetime,
+    ) -> bool:
+        """Re-resolve source, request, role and validity before counting a position."""
+
+        try:
+            resolved = self._resolve_gate(
+                record.gate_input,
+                bound_permission=None,
+                require_bound_mutation=False,
+            )
+        except Exception:
+            return False
+        request = resolved.request
+        principal = resolved.principal
+        return bool(
+            resolved.projection.status == "available"
+            and request is not None
+            and principal is not None
+            and resolved.valid_from is not None
+            and resolved.valid_until is not None
+            and resolved.valid_from <= now < resolved.valid_until
+            and request.case_id == record.case_id
+            and request.request_ref == record.human_decision_request_ref
+            and _sha256_ref(request.model_dump(mode="json")) == record.decision_request_digest
+            and request.framing_revision_ref == record.framing_revision_ref
+            and request.framing_frame_id == record.framing_frame_id
+            and request.framing_scope_ref == record.framing_scope_ref
+            and principal.principal_subject == record.actor_subject
+            and principal.actor_ref == record.actor_ref
+            and request.required_role == record.actor_role
+            and record.principal_binding_ref == record.gate_input.principal_binding_ref
+        )
+
+    def _position_authority_fields(
+        self,
+        *,
+        record: HumanDecisionPositionRecord,
+        context: HumanDecisionWriteContext,
+        input_refs: tuple[str, ...],
+        event_id: str,
+        generated_at: datetime,
+    ) -> Mapping[str, object]:
+        """Bind the position CAS to its exact scope and durable diagnostic event."""
+
+        closure_hash = _sha256_ref(
+            {
+                "tenant_id": context.tenant_id,
+                "cell_id": context.cell_id,
+                "run_id": context.run_id,
+                "input_refs": input_refs,
+                "submission_digest": record.submission_digest,
+            }
+        )
+        created = generated_at.isoformat()
+        return {
+            "evidence_id": record.position_id,
+            "evidence_class": "authority_bearing",
+            "authority_role": "producer_authority",
+            "provenance_kind": "runtime_emitted",
+            "owner": context.owner,
+            "reader_contract": "runtime_quality.human_decision_position.reader",
+            "reader_contract_version": "1.0",
+            "tenant_id": context.tenant_id,
+            "cell_id": context.cell_id,
+            "run_id": context.run_id,
+            "job_id": context.job_id,
+            "trace_id": context.trace_id,
+            "span_id": context.span_id,
+            "parent_span_id": context.parent_span_id,
+            "requested_execution_profile": context.requested_execution_profile,
+            "effective_execution_profile": context.effective_execution_profile,
+            "phase": "human_decision_position_custody",
+            "generated_at": created,
+            "as_of_time": created,
+            "same_input_closure": {
+                "closure_id": f"human-position.{closure_hash[7:31]}",
+                "status": "closed",
+                "run_id": context.run_id,
+                "job_id": context.job_id,
+                "tenant_id": context.tenant_id,
+                "cell_id": context.cell_id,
+                "effective_mode_ref": context.effective_mode_ref,
+                "degradation_ledger_ref": context.degradation_ledger_ref,
+                "evidence_input_refs": input_refs,
+                "closure_sha256": closure_hash,
+            },
+            "input_refs": input_refs,
+            "effective_mode_ref": context.effective_mode_ref,
+            "degradation_ledger_ref": context.degradation_ledger_ref,
+            "semantic_binding_ref": record.submission_digest,
+            "validation_status": "pass",
+            "blocking_status": "non_blocking",
+            "governance": GovernanceMetadata(
+                classification="restricted",
+                authority_boundary="runtime.human_decision_position_custody",
+                pii="identity_bound",
+                retention_policy="runtime-quality-90d",
+                review_status="runtime_verified",
+                override_policy="human_decision_record_required_for_protected_action",
+                approval_policy="participant_position_is_not_action_permission",
+            ),
+            "event_id": event_id,
+            "event_source": "polisyos.runtime.http.human_decisions",
+            "event_type": "polisyos.runtime.diagnostic.cas_write.v1",
+            "event_subject": (
+                f"run/{context.run_id}/case/{record.case_id}/position/{record.position_id}"
+            ),
+            "state_after": "persisted",
+            "canon_spec": canon.CanonSpec(),
+        }
 
     def read_record(
         self, record_ref: str | artifacts.ArtifactRef, *, tenant_id: str, run_id: str
@@ -3967,6 +4740,7 @@ class HumanDecisionService:
             HUMAN_DECISION_EXPOSURE_SESSION_ARTIFACT_KIND,
             HUMAN_DECISION_EXPOSURE_EVENT_ARTIFACT_KIND,
             HUMAN_DECISION_RECORD_ARTIFACT_KIND,
+            HUMAN_DECISION_POSITION_ARTIFACT_KIND,
             _PRODUCTION_APPROVAL_PACKET_KIND,
         }
         trusted_identity = (
@@ -4040,6 +4814,7 @@ class HumanDecisionService:
         return _ResolvedSignedArtifact(
             model=model,
             ref=str(ref.artifact_id) if isinstance(ref, artifacts.ArtifactRef) else ref,
+            manifest=manifest,
             signer_identity=signer_identity,
             key_id=key_id,
             durable_event_id=report.durable_event_id,
@@ -5449,6 +6224,47 @@ def _human_act_boundary(rule_version_ref: str) -> AuthorityBoundary:
             "policyos_custody_signature",
             "publication_authority",
             "claim_evidence",
+        ],
+        source_authority="human_governance",
+        posture="governed",
+        rule_version_refs=[rule_version_ref],
+    )
+
+
+def _position_option_summary(
+    unknown_id: str,
+    option_id: str,
+    positions: Sequence[HumanDecisionPositionProjection],
+) -> HumanDecisionPositionOptionSummary:
+    """Summarize one option without converting silence or support into consent."""
+
+    relevant = tuple(
+        row for row in positions if row.unknown_id == unknown_id and row.option_id == option_id
+    )
+    current = tuple(row for row in relevant if row.currentness == "current")
+    counts = Counter(row.position for row in current)
+    return HumanDecisionPositionOptionSummary(
+        unknown_id=unknown_id,
+        option_id=option_id,
+        status="contested" if counts["objection"] else "not_established",
+        current_support_count=counts["support"],
+        current_advice_count=counts["advice"],
+        current_objection_count=counts["objection"],
+        current_recusal_count=counts["recusal"],
+        stale_position_count=sum(row.currentness != "current" for row in relevant),
+    )
+
+
+def _participant_position_boundary(rule_version_ref: str) -> AuthorityBoundary:
+    """Allow a verified position to establish only what the participant stated."""
+
+    return AuthorityBoundary(
+        authoritative_for=["participant_position"],
+        may_not_use_for=[
+            "human_decision_act",
+            "protected_action_permission",
+            "monitoring_consent",
+            "publication_authority",
         ],
         source_authority="human_governance",
         posture="governed",

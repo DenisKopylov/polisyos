@@ -205,6 +205,7 @@ _OWNED_PATH_RESOLVERS = {
     ("runtime.run.human_decision_gate", "run_id"): _ResolverKind.RUN,
     ("runtime.run.human_decision_record", "run_id"): _ResolverKind.RUN,
     ("runtime.run.human_decision_evidence", "run_id"): _ResolverKind.RUN,
+    ("runtime.run.human_decision_positions", "run_id"): _ResolverKind.RUN,
     (
         "runtime.run.human_decision_review_effectiveness",
         "run_id",
@@ -1393,6 +1394,7 @@ def _bind_owned_existing_path(
             "runtime.run.human_decision_record",
             "runtime.run.human_decision_gate",
             "runtime.run.human_decision_evidence",
+            "runtime.run.human_decision_positions",
         }:
             resource_id, tenant_id, owned_run_binding = _resolve_owned_run_for_binding(
                 request,

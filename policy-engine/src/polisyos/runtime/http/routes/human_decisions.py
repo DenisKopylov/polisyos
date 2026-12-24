@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, cast
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NoReturn, cast
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactID, ArtifactOwnershipError, ArtifactRef
 from polisyos.runtime.http.authorization import (
     ActionPermissionVerification,
     BoundActionPermissionVerification,
@@ -28,7 +30,7 @@ from polisyos.runtime.http.dependencies import (
     require_access_scope,
     set_authz_resource,
 )
-from polisyos.runtime.http.errors import conflict, forbidden, service_unavailable
+from polisyos.runtime.http.errors import conflict, forbidden, not_found, service_unavailable
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.resource_binding import (
     human_decision_create_owner_from_bound_request,
@@ -44,6 +46,9 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionGateResponse,
     HumanDecisionMode,
     HumanDecisionPA2GateInput,
+    HumanDecisionPositionEntry,
+    HumanDecisionPositionReceipt,
+    HumanDecisionPositionSetReadback,
     HumanDecisionProductionGateInput,
     HumanDecisionRecoveryNotEstablished,
     HumanDecisionRecoveryResponse,
@@ -61,6 +66,10 @@ from polisyos.runtime.http.services.human_decisions import (
 from polisyos.runtime.http.services.review_effectiveness import ReviewEffectivenessService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
 from polisyos.runtime.quality import DecisionAction, HumanDecisionRecord
+from polisyos.runtime.quality.problem_framing import (
+    FRAMING_REVISION_KIND,
+    ProblemFramingRepository,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -123,6 +132,46 @@ class HumanDecisionMutationRequest(BaseModel):
         return self
 
 
+class HumanDecisionPositionMutationRequest(BaseModel):
+    """Participant position fields, isolated from protected-action selection."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_kind: HumanDecisionSourceKind
+    source_ref: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    production_packet_ref: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    decision_request_ref: str = Field(min_length=1, max_length=300)
+    decision_request_digest: str = Field(pattern=_SHA256_PATTERN)
+    basis_ref: str | None = Field(default=None, min_length=1, max_length=300)
+    basis_digest: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    principal_binding_ref: str = Field(pattern=_SHA256_PATTERN)
+    reviewer_separation_ref: str = Field(pattern=_SHA256_PATTERN)
+    presentation_contract_ref: str = Field(pattern=_SHA256_PATTERN)
+    action_kind: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_.:-]*$",
+        max_length=120,
+    )
+    framing_revision_ref: ArtifactRef
+    framing_frame_id: str = Field(min_length=1, max_length=120)
+    framing_scope_ref: str = Field(pattern=_SHA256_PATTERN)
+    idempotency_key: str = Field(min_length=1, max_length=256)
+    ordered_positions: tuple[HumanDecisionPositionEntry, ...] = Field(min_length=1, max_length=40)
+
+    @model_validator(mode="after")
+    def _source_arm(self) -> HumanDecisionPositionMutationRequest:
+        if self.source_kind == "agent_action_authority":
+            if self.source_ref is None or self.action_kind is None:
+                raise ValueError("PA2 positions require source_ref and action_kind")
+            if self.production_packet_ref is not None:
+                raise ValueError("PA2 positions cannot carry a production packet")
+        elif self.action_kind is not None:
+            raise ValueError("production positions cannot carry PA2 action_kind")
+        if self.idempotency_key != self.idempotency_key.strip():
+            raise ValueError("human-decision position idempotency key must be canonical")
+        return self
+
+
 _GATE_AUTHZ = require_action_permission(
     RuntimePermission.RUNS_REVIEW,
     ResourceBindingSpec(
@@ -181,6 +230,22 @@ _CREATE_AUTHZ = require_action_permission(
     ),
 )
 _CREATE_STEP_UP = require_step_up(StepUpClass.HUMAN_DECISION)
+_POSITION_READ_AUTHZ = require_action_permission(
+    RuntimePermission.RUNS_REVIEW,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.OWNED_EXISTING_PATH,
+        resource_kind="runtime.run.human_decision_positions",
+        path_parameter="run_id",
+        query_selector_parameters=(
+            "case_id",
+            "framing_revision_id",
+            "manifest_profile_sha256",
+            "framing_frame_id",
+            "framing_scope_ref",
+        ),
+        allow_empty_body=True,
+    ),
+)
 _RuntimeContextDependency = Annotated[
     RuntimeApiContext,
     Depends(get_runtime_api_context),
@@ -669,6 +734,287 @@ if router is not None:
             reservation_id=receipt.reservation_id,
             reservation_version=receipt.reservation_version,
         )
+
+    @router.post(
+        "/{run_id}/human-decision-positions",
+        response_model=HumanDecisionPositionReceipt,
+        status_code=201,
+        operation_id="create_run_human_decision_position",
+        dependencies=[Depends(_CREATE_AUTHZ), Depends(_CREATE_STEP_UP)],
+    )
+    def create_run_human_decision_position(
+        run_id: str,
+        body: HumanDecisionPositionMutationRequest,
+        exposure_session_ref: Annotated[
+            str,
+            Header(
+                alias="X-PolicyOS-Human-Decision-Exposure",
+                pattern=_SHA256_PATTERN,
+            ),
+        ],
+        request: Request,
+        ctx: _RuntimeContextDependency,
+        service: _HumanDecisionServiceDependency,
+    ) -> HumanDecisionPositionReceipt:
+        """Record a participant position without selecting a protected action."""
+
+        bound_context, run = human_decision_create_owner_from_bound_request(
+            request,
+            ctx=ctx,
+            run_id=run_id,
+        )
+        if run is None:
+            run = _require_run(request, ctx=ctx, run_id=run_id)
+        else:
+            enforce_run_tenant_access(request, ctx=ctx, run=run)
+        tenant_id = _run_tenant_id(run)
+        cell_id = run.details.cell_id
+        if not isinstance(cell_id, str) or not cell_id:
+            raise service_unavailable(
+                "The run lacks a framing scope binding",
+                code="human_decision_position_scope_unbound",
+            )
+        set_authz_resource(
+            request,
+            tenant_id=tenant_id,
+            kind="runtime.run.human_decision_position",
+            artifact_id=run_id,
+        )
+        proof = _action_proof(request, _CREATE_AUTHZ)
+        if type(proof) is not BoundActionPermissionVerification:
+            raise forbidden(
+                "Human-decision position lacks its frozen pre-policy resource",
+                code="authorization_binding_context_missing",
+            )
+        bound_body = bound_context.get("body")
+        bound_exposure_session_ref = bound_context.get("exposure_session_ref")
+        if (
+            not isinstance(bound_body, dict)
+            or HumanDecisionPositionMutationRequest.model_validate(bound_body) != body
+            or bound_exposure_session_ref != exposure_session_ref
+        ):
+            raise forbidden(
+                "Human-decision position changed after authorization",
+                code="authorization_binding_context_mismatch",
+            )
+        scope = require_access_scope(request)
+        actor_subject = scope.user_sub or scope.spiffe_id
+        if not isinstance(actor_subject, str) or not actor_subject:
+            raise forbidden(
+                "Human-decision position lacks an authenticated subject",
+                code="human_decision_permission_unverified",
+            )
+        try:
+            framing_readback = ProblemFramingRepository(ctx.store).read_for_actor(
+                body.framing_revision_ref,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                actor_subject=actor_subject,
+            )
+        except (ArtifactOwnershipError, FileNotFoundError) as exc:
+            raise not_found(
+                "The selected framing revision is unavailable.",
+                code="human_decision_position_framing_unavailable",
+            ) from exc
+        except ValueError as exc:
+            raise conflict(
+                "The selected framing revision could not be verified.",
+                code="human_decision_position_framing_invalid",
+            ) from exc
+        if framing_readback.frame_scope_refs.get(body.framing_frame_id) != body.framing_scope_ref:
+            raise conflict(
+                "The selected framing scope changed after submission.",
+                code="human_decision_position_scope_mismatch",
+            )
+        gate_input = _gate_input(
+            source_kind=body.source_kind,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            source_ref=body.source_ref,
+            production_packet_ref=body.production_packet_ref,
+            decision_request_ref=body.decision_request_ref,
+            decision_request_digest=body.decision_request_digest,
+            basis_ref=body.basis_ref,
+            principal_binding_ref=body.principal_binding_ref,
+            reviewer_separation_ref=body.reviewer_separation_ref,
+            presentation_contract_ref=body.presentation_contract_ref,
+            exposure_session_ref=exposure_session_ref,
+            basis_digest=body.basis_digest,
+            action_kind=body.action_kind,
+        )
+        request_id = ensure_request_id(request)
+        owner = scope.user_sub or scope.spiffe_id
+        try:
+            receipt = service.create_position(
+                gate_input,
+                framing_readback=framing_readback,
+                ordered_positions=body.ordered_positions,
+                idempotency_key=body.idempotency_key,
+                bound_permission=proof,
+                write_context=HumanDecisionWriteContext(
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                    run_id=run_id,
+                    job_id=f"human-position-http-{request_id}",
+                    trace_id=str(getattr(request.state, "trace_id", None) or f"trace-{request_id}"),
+                    span_id=str(getattr(request.state, "span_id", None) or f"span-{request_id}"),
+                    parent_span_id=None,
+                    owner=owner,
+                    requested_execution_profile="governed",
+                    effective_execution_profile="governed",
+                    effective_mode_ref="runtime://human-decision/position",
+                ),
+            )
+        except HumanDecisionUnavailableError as exc:
+            _raise_unavailable(exc)
+        except HumanDecisionOperationalResolutionError as exc:
+            raise conflict(
+                "The participant position could not be bound to current case scope.",
+                code=exc.code,
+            ) from exc
+        except HumanDecisionPersistenceError as exc:
+            raise service_unavailable(
+                "Participant position custody did not complete",
+                code="human_decision_position_nonreceipt",
+            ) from exc
+        record_data_access_audit(
+            request,
+            resource_id=receipt.record_ref,
+            tenant_id=tenant_id,
+            outcome="human_decision_position_recorded",
+            metadata={"run_id": run_id, "case_id": receipt.record.case_id},
+        )
+        return receipt
+
+    @router.get(
+        "/{run_id}/human-decision-positions",
+        response_model=HumanDecisionPositionSetReadback,
+        operation_id="get_run_human_decision_positions",
+        dependencies=[Depends(_POSITION_READ_AUTHZ)],
+    )
+    def get_run_human_decision_positions(
+        run_id: str,
+        request: Request,
+        ctx: _RuntimeContextDependency,
+        service: _HumanDecisionServiceDependency,
+        case_id: Annotated[str, Query(min_length=1, max_length=200)],
+        framing_revision_id: Annotated[str, Query(pattern=_SHA256_PATTERN)],
+        manifest_profile_sha256: Annotated[str, Query(pattern=_SHA256_PATTERN)],
+        framing_frame_id: Annotated[str, Query(min_length=1, max_length=120)],
+        framing_scope_ref: Annotated[str, Query(pattern=_SHA256_PATTERN)],
+    ) -> HumanDecisionPositionSetReadback:
+        """Read every verified position summary while withholding participant text."""
+
+        run = _require_run(request, ctx=ctx, run_id=run_id)
+        tenant_id = _run_tenant_id(run)
+        cell_id = run.details.cell_id
+        if not isinstance(cell_id, str) or not cell_id:
+            raise service_unavailable(
+                "The run lacks a framing scope binding",
+                code="human_decision_position_scope_unbound",
+            )
+        set_authz_resource(
+            request,
+            tenant_id=tenant_id,
+            kind="runtime.run.human_decision_positions",
+            artifact_id=run_id,
+        )
+        proof = _action_proof(request, _POSITION_READ_AUTHZ)
+        expected_selectors = tuple(
+            sorted(
+                (
+                    ("run_id", json.dumps(run_id, ensure_ascii=False, separators=(",", ":"))),
+                    ("case_id", json.dumps(case_id, ensure_ascii=False, separators=(",", ":"))),
+                    (
+                        "framing_revision_id",
+                        json.dumps(
+                            framing_revision_id,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    ),
+                    (
+                        "manifest_profile_sha256",
+                        json.dumps(
+                            manifest_profile_sha256,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    ),
+                    (
+                        "framing_frame_id",
+                        json.dumps(framing_frame_id, ensure_ascii=False, separators=(",", ":")),
+                    ),
+                    (
+                        "framing_scope_ref",
+                        json.dumps(framing_scope_ref, ensure_ascii=False, separators=(",", ":")),
+                    ),
+                )
+            )
+        )
+        if type(proof) is not BoundActionPermissionVerification:
+            raise forbidden(
+                "Human-decision position read lacks a bound principal proof",
+                code="authorization_binding_context_missing",
+            )
+        if proof.bound_resource.canonical_selectors != expected_selectors:
+            raise forbidden(
+                "Human-decision position read selectors changed after authorization",
+                code="authorization_binding_context_mismatch",
+            )
+        revision_ref = ArtifactRef(
+            artifact_id=ArtifactID.model_validate(framing_revision_id),
+            kind=FRAMING_REVISION_KIND,
+            media_type="application/json",
+            manifest_profile_sha256=manifest_profile_sha256,
+        )
+        scope = require_access_scope(request)
+        actor_subject = scope.user_sub or scope.spiffe_id
+        if not isinstance(actor_subject, str) or not actor_subject:
+            raise forbidden(
+                "Human-decision position read lacks an authenticated subject",
+                code="human_decision_permission_unverified",
+            )
+        try:
+            framing_readback = ProblemFramingRepository(ctx.store).read_for_actor(
+                revision_ref,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                actor_subject=actor_subject,
+            )
+        except (ArtifactOwnershipError, FileNotFoundError) as exc:
+            raise not_found(
+                "The selected framing revision is unavailable.",
+                code="human_decision_position_framing_unavailable",
+            ) from exc
+        except ValueError as exc:
+            raise conflict(
+                "The selected framing revision could not be verified.",
+                code="human_decision_position_framing_invalid",
+            ) from exc
+        try:
+            result = service.read_position_set(
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                run_id=run_id,
+                case_id=case_id,
+                framing_frame_id=framing_frame_id,
+                framing_scope_ref=framing_scope_ref,
+                framing_readback=framing_readback,
+            )
+        except HumanDecisionOperationalResolutionError as exc:
+            raise conflict(
+                "The participant-position readback is not established for this scope.",
+                code=exc.code,
+            ) from exc
+        record_data_access_audit(
+            request,
+            resource_id=framing_revision_id,
+            tenant_id=tenant_id,
+            outcome="human_decision_position_set_read",
+            metadata={"run_id": run_id, "case_id": case_id},
+        )
+        return result
 
     @router.post(
         "/{run_id}/human-decisions/recovery",

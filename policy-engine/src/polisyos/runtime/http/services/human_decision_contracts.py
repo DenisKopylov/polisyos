@@ -67,6 +67,12 @@ HUMAN_DECISION_EXPOSURE_EVENT_V1: Literal["policyos.runtime.human_decision_expos
 HUMAN_DECISION_EXPOSURE_EVENT_MANIFEST_VERSION = "1.0"
 HUMAN_DECISION_EXPOSURE_EVENT_ARTIFACT_KIND = "runtime_quality.human_decision_exposure_event"
 
+HUMAN_DECISION_POSITION_V1: Literal["policyos.runtime.human_decision_position.v1"] = (
+    "policyos.runtime.human_decision_position.v1"
+)
+HUMAN_DECISION_POSITION_MANIFEST_VERSION = "1.0"
+HUMAN_DECISION_POSITION_ARTIFACT_KIND = "runtime_quality.human_decision_position"
+
 _SHA256_PATTERN = r"^sha256:[0-9a-f]{64}$"
 _ACTION_KIND_PATTERN = r"^[a-z][a-z0-9_.:-]*$"
 
@@ -713,6 +719,182 @@ class HumanDecisionCreateResponse(Layer2ReadinessModel):
         # ``record.record_ref`` is the signed human-action attempt address.  The
         # outer ref/digest is the CAS address of those bytes; making a payload
         # contain its own content hash would be an impossible fixed point.
+        return self
+
+
+class HumanDecisionPositionEntry(Layer2ReadinessModel):
+    """One ordered, non-operational participant position on a framing option."""
+
+    ordinal: int = Field(ge=1, le=40)
+    position: Literal["support", "advice", "objection", "recusal"]
+    unknown_id: str | None = Field(default=None, min_length=1, max_length=120)
+    option_id: str | None = Field(default=None, min_length=1, max_length=120)
+    statement: str | None = Field(default=None, min_length=1, max_length=1_000)
+
+    @model_validator(mode="after")
+    def _position_shape(self) -> Self:
+        if (self.unknown_id is None) != (self.option_id is None):
+            raise ValueError("human-decision position target must bind unknown and option together")
+        if self.position in {"support", "objection"} and self.option_id is None:
+            raise ValueError("support and objection positions require a framing option")
+        if self.position in {"advice", "objection"} and self.statement is None:
+            raise ValueError("advice and objection positions require a text statement")
+        return self
+
+
+class HumanDecisionPositionRecord(Layer2ReadinessModel):
+    """Immutable evidence of one participant's scoped position, never action permission."""
+
+    schema_version: Literal["policyos.runtime.human_decision_position.v1"] = (
+        HUMAN_DECISION_POSITION_V1
+    )
+    position_id: str = Field(min_length=1, max_length=200)
+    tenant_id: str = Field(min_length=1, max_length=200)
+    cell_id: str | None = Field(default=None, min_length=1, max_length=200)
+    run_id: str = Field(min_length=1, max_length=200)
+    case_id: str = Field(min_length=1, max_length=200)
+    source_kind: HumanDecisionSourceKind
+    source_ref: str = Field(pattern=_SHA256_PATTERN)
+    gate_input: HumanDecisionGateInput
+    human_decision_request_ref: str = Field(min_length=1, max_length=300)
+    decision_request_digest: str = Field(pattern=_SHA256_PATTERN)
+    framing_revision_ref: ArtifactRef
+    framing_frame_id: str = Field(min_length=1, max_length=120)
+    framing_scope_ref: str = Field(pattern=_SHA256_PATTERN)
+    actor_subject: str = Field(min_length=1, max_length=300)
+    actor_ref: str = Field(min_length=1, max_length=300)
+    actor_role: DecisionRole
+    principal_binding_ref: str = Field(pattern=_SHA256_PATTERN)
+    principal_binding_digest: str = Field(pattern=_SHA256_PATTERN)
+    idempotency_key_digest: str = Field(pattern=_SHA256_PATTERN)
+    submission_digest: str = Field(pattern=_SHA256_PATTERN)
+    ordered_positions: tuple[HumanDecisionPositionEntry, ...] = Field(min_length=1, max_length=40)
+    valid_from: AwareDatetime
+    valid_until: AwareDatetime
+    verifier_epoch: str = Field(min_length=1, max_length=200)
+    rule_version_ref: str = Field(min_length=1, max_length=300)
+    authority_boundary: AuthorityBoundary
+    operational_authority: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _exact_position_binding(self) -> Self:
+        if (
+            self.gate_input.tenant_id != self.tenant_id
+            or self.gate_input.run_id != self.run_id
+            or self.gate_input.source_kind != self.source_kind
+            or self.gate_input.source_ref != self.source_ref
+            or self.gate_input.decision_request_ref != self.human_decision_request_ref
+            or self.gate_input.decision_request_digest != self.decision_request_digest
+            or self.gate_input.principal_binding_ref != self.principal_binding_ref
+            or self.framing_revision_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("human-decision position refs are not exact-bound")
+        if self.principal_binding_ref != self.principal_binding_digest:
+            raise ValueError("human-decision position principal binding digest changed")
+        if self.valid_until <= self.valid_from:
+            raise ValueError("human-decision position validity interval is empty")
+        if tuple(row.ordinal for row in self.ordered_positions) != tuple(
+            range(1, len(self.ordered_positions) + 1)
+        ):
+            raise ValueError("human-decision position entry order is not contiguous")
+        boundary = self.authority_boundary
+        if (
+            boundary.source_authority != "human_governance"
+            or "participant_position" not in boundary.authoritative_for
+            or not {
+                "human_decision_act",
+                "protected_action_permission",
+                "monitoring_consent",
+            }.issubset(boundary.may_not_use_for)
+        ):
+            raise ValueError("participant position cannot authorize an action or monitoring")
+        return self
+
+
+class HumanDecisionPositionReceipt(Layer2ReadinessModel):
+    """Custody and durable-event readback returned to the position author."""
+
+    record: HumanDecisionPositionRecord
+    record_ref: str = Field(pattern=_SHA256_PATTERN)
+    record_digest: str = Field(pattern=_SHA256_PATTERN)
+    durable_event_id: str = Field(min_length=1, max_length=300)
+    custody_signer_identity: str = Field(min_length=1, max_length=300)
+    custody_key_id: str = Field(pattern=_SHA256_PATTERN)
+    recorded_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _exact_receipt(self) -> Self:
+        if self.record_ref != self.record_digest:
+            raise ValueError("human-decision position ref and digest changed")
+        return self
+
+
+class HumanDecisionPositionProjection(Layer2ReadinessModel):
+    """Text-redacted summary of one authenticated participant position."""
+
+    record_ref: str = Field(pattern=_SHA256_PATTERN)
+    actor_ref: str = Field(min_length=1, max_length=300)
+    actor_role: DecisionRole
+    position: Literal["support", "advice", "objection", "recusal"]
+    ordinal: int = Field(ge=1, le=40)
+    unknown_id: str | None = Field(default=None, min_length=1, max_length=120)
+    option_id: str | None = Field(default=None, min_length=1, max_length=120)
+    framing_revision_ref: ArtifactRef
+    framing_frame_id: str = Field(min_length=1, max_length=120)
+    framing_scope_ref: str = Field(pattern=_SHA256_PATTERN)
+    recorded_at: AwareDatetime
+    valid_until: AwareDatetime
+    currentness: Literal["current", "expired", "revalidation_required"]
+    text_withheld: Literal[True] = True
+    operational_authority: Literal[False] = False
+
+
+class HumanDecisionPositionOptionSummary(Layer2ReadinessModel):
+    """Evidence-bearing option status that never treats silence as consent."""
+
+    unknown_id: str = Field(min_length=1, max_length=120)
+    option_id: str = Field(min_length=1, max_length=120)
+    status: Literal["contested", "not_established"]
+    current_support_count: int = Field(ge=0)
+    current_advice_count: int = Field(ge=0)
+    current_objection_count: int = Field(ge=0)
+    current_recusal_count: int = Field(ge=0)
+    stale_position_count: int = Field(ge=0)
+    participant_denominator_status: Literal["not_established"] = "not_established"
+    operational_authority: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _status_never_implies_consent(self) -> Self:
+        if self.status != ("contested" if self.current_objection_count else "not_established"):
+            raise ValueError("participant option status contradicts observed objections")
+        return self
+
+
+class HumanDecisionPositionSetReadback(Layer2ReadinessModel):
+    """Complete artifact-inventory readback for a framing scope, with private text withheld."""
+
+    tenant_id: str = Field(min_length=1, max_length=200)
+    cell_id: str | None = Field(default=None, min_length=1, max_length=200)
+    run_id: str = Field(min_length=1, max_length=200)
+    case_id: str = Field(min_length=1, max_length=200)
+    framing_revision_ref: ArtifactRef
+    framing_frame_id: str = Field(min_length=1, max_length=120)
+    framing_scope_ref: str = Field(pattern=_SHA256_PATTERN)
+    positions: tuple[HumanDecisionPositionProjection, ...]
+    options: tuple[HumanDecisionPositionOptionSummary, ...]
+    artifact_inventory_status: Literal["complete", "not_established"]
+    participant_denominator_status: Literal["not_established"] = "not_established"
+    operational_authority: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _projection_is_scope_bound(self) -> Self:
+        if any(
+            row.framing_revision_ref != self.framing_revision_ref
+            or row.framing_frame_id != self.framing_frame_id
+            or row.framing_scope_ref != self.framing_scope_ref
+            for row in self.positions
+        ):
+            raise ValueError("human-decision position projection changed framing scope")
         return self
 
 

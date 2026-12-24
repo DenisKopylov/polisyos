@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any, NamedTuple
 
 import chex
 import jax
@@ -13,6 +15,21 @@ from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.rewards import compute_agent_reward
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
+
+
+class HybridActionDecision(NamedTuple):
+    """Measured per-agent planning signal and the resulting action choice.
+
+    ``signal`` is ``None`` when the planner has no usable measurement. The
+    availability and selection flags are arrays so callers can retain them in
+    JAX-compatible traces. This local planning signal is not a world-model
+    uncertainty estimate, calibration result, or authorization for a policy.
+    """
+
+    action: jax.Array
+    signal: jax.Array | None
+    signal_available: jax.Array
+    mpc_selected: jax.Array
 
 
 @dataclass(frozen=True)
@@ -103,13 +120,49 @@ class HybridPlanner:
     actor_critic: ActorCritic
     mpc_planner: MPCPlanner
     mpc_threshold: float = 0.1
+    mpc_signal_provider: Callable[[Any, int], float | jax.Array | None] | None = None
 
     def get_action(self, state, agent_idx: int, rng_key: chex.PRNGKey) -> jnp.ndarray:
+        """Return an action, using MPC only when a measured signal is available."""
+
+        return self.get_action_decision(state, agent_idx, rng_key).action
+
+    def get_action_decision(
+        self, state, agent_idx: int, rng_key: chex.PRNGKey
+    ) -> HybridActionDecision:
+        """Return the action and typed evidence for the local planner branch.
+
+        Missing measurements select the ActorCritic action and remain explicitly
+        unavailable. They are never converted to a zero-valued score.
+        """
+
         obs = build_temporal_observations(state, horizon=self.mpc_planner.horizon)
         action_out, _ = self.actor_critic(obs[agent_idx : agent_idx + 1], deterministic=True)
         base_action = action_out.squeeze(0)
-        uncertainty = jnp.asarray(self._estimate_uncertainty(state, agent_idx), dtype=jnp.float32)
-        should_use_mpc = uncertainty > jnp.asarray(self.mpc_threshold, dtype=jnp.float32)
+        if self.mpc_signal_provider is None:
+            return HybridActionDecision(
+                base_action,
+                None,
+                jnp.asarray(False),
+                jnp.asarray(False),
+            )
+
+        raw_signal = self.mpc_signal_provider(state, agent_idx)
+        if raw_signal is None:
+            return HybridActionDecision(
+                base_action,
+                None,
+                jnp.asarray(False),
+                jnp.asarray(False),
+            )
+
+        signal = jnp.asarray(raw_signal, dtype=jnp.float32)
+        if signal.shape != ():
+            raise ValueError("mpc_signal_provider must return a scalar or None")
+        signal_available = jnp.isfinite(signal)
+        should_use_mpc = signal_available & (
+            signal > jnp.asarray(self.mpc_threshold, dtype=jnp.float32)
+        )
 
         def _use_mpc(key):
             key1, key2 = jax.random.split(key)
@@ -119,8 +172,5 @@ class HybridPlanner:
             best_idx = self.mpc_planner.plan_index(state, agent_idx, candidates, key2)
             return candidates[best_idx]
 
-        return jax.lax.cond(should_use_mpc, _use_mpc, lambda _: base_action, rng_key)
-
-    def _estimate_uncertainty(self, state, agent_idx: int) -> float:
-        del state, agent_idx
-        return 0.0
+        action = jax.lax.cond(should_use_mpc, _use_mpc, lambda _: base_action, rng_key)
+        return HybridActionDecision(action, signal, signal_available, should_use_mpc)

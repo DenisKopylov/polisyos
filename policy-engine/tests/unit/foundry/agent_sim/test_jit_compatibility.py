@@ -93,6 +93,7 @@ def test_hybrid_planner_uses_tracer_safe_mpc_path(simple_state) -> None:
         actor_critic=actor_critic,
         mpc_planner=MPCPlanner(simulator=PureExecutor([_NoOpMechanism()]), horizon=2, n_samples=2),
         mpc_threshold=-1.0,
+        mpc_signal_provider=lambda _state, _agent_idx: jnp.asarray(0.0, dtype=jnp.float32),
     )
 
     action = jax.jit(lambda state, key: planner.get_action(state, 0, key))(
@@ -101,6 +102,28 @@ def test_hybrid_planner_uses_tracer_safe_mpc_path(simple_state) -> None:
     )
 
     assert action.shape == (1,)
+
+
+def test_hybrid_planner_preserves_unknown_signal_and_uses_base_action(simple_state) -> None:
+    obs_dim = build_temporal_observations(simple_state, horizon=2).shape[-1]
+    actor_critic = ActorCritic(
+        obs_dim=obs_dim, action_dim=1, hidden_dims=[8], key=jax.random.PRNGKey(42)
+    )
+    planner = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=MPCPlanner(simulator=PureExecutor([_NoOpMechanism()]), horizon=2, n_samples=2),
+        mpc_threshold=-1.0,
+        mpc_signal_provider=lambda _state, _agent_idx: None,
+    )
+    obs = build_temporal_observations(simple_state, horizon=2)
+    expected_action, _ = actor_critic(obs[:1], deterministic=True)
+
+    decision = planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(8))
+
+    assert decision.signal is None
+    assert not bool(decision.signal_available)
+    assert not bool(decision.mpc_selected)
+    assert jnp.array_equal(decision.action, expected_action.squeeze(0))
 
 
 def test_batch_create_agents_vectorized_path_is_jit_safe() -> None:

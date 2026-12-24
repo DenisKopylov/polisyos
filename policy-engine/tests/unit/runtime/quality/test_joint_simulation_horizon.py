@@ -673,6 +673,150 @@ def test_runs_individual_pairwise_joint_on_real_ncm_with_content_bound_receipt()
     verify_simulation_receipt(result.receipt, result.content_bound_payload())
 
 
+def test_two_atom_ncm_result_matches_independent_exact_do_enumeration() -> None:
+    """The bounded NCM fixture matches an explicit finite do-world oracle."""
+    request = _request().model_copy(update={"horizon": HorizonSpec(start=0, end=0, step=1)})
+    result = JointSimulationHorizonController().run(request)
+
+    def exact_firm_survival(income_do: int, balance_do: int) -> float:
+        return 1.0 + 2.0 * income_do + 3.0 * balance_do + 5.0 * income_do * balance_do
+
+    baseline = exact_firm_survival(0, 0)
+    expected_scopes = {
+        frozenset(),
+        frozenset({"income_subsidy"}),
+        frozenset({"balance_grant"}),
+        frozenset({"income_subsidy", "balance_grant"}),
+    }
+    observed_scopes = {frozenset()}
+    for trajectory in result.trajectories:
+        scope = frozenset(trajectory.atom_ids)
+        observed_scopes.add(scope)
+        income_do = int("income_subsidy" in scope)
+        balance_do = int("balance_grant" in scope)
+        exact = exact_firm_survival(income_do, balance_do)
+        point = trajectory.points[0]
+        assert point.step == 0
+        assert point.outcomes["firm_survival"] == pytest.approx(exact)
+        assert point.effect["firm_survival"] == pytest.approx(exact - baseline)
+
+    assert observed_scopes == expected_scopes
+    assert request.baseline_state["firm_survival"] == baseline
+    exact_interaction = (
+        exact_firm_survival(1, 1)
+        - exact_firm_survival(1, 0)
+        - exact_firm_survival(0, 1)
+        + exact_firm_survival(0, 0)
+    )
+    assert result.interaction_terms[0].by_step[0] == pytest.approx(exact_interaction)
+
+
+def test_three_atom_ncm_oracle_detects_hidden_triple_after_unchanged_pairs() -> None:
+    """A joint-only third-order effect remains visible after all pair results match."""
+
+    def request_with_triple_effect(coefficient: float) -> JointSimulationRequest:
+        ncm_payload = _ncm_with_cross_term().model_dump(mode="python")
+        for equation in ncm_payload["structural_equations"]:
+            if equation["variable"] == "firm_survival":
+                equation["parents"] = ["income_delta", "balance_delta", "labor_count_delta"]
+                equation["equation_params"]["noise_expression"] = (
+                    "1.0 + (2.0 * income_delta) + (3.0 * balance_delta) "
+                    "+ (4.0 * labor_count_delta) + (5.0 * income_delta * balance_delta) "
+                    f"+ ({coefficient} * income_delta * balance_delta * labor_count_delta) "
+                    "+ (0.0 * u)"
+                )
+        base = _request(ncm=NCMSpec.model_validate(ncm_payload)).model_copy(
+            update={
+                "evidence_state": {
+                    "income_delta": 0.0,
+                    "balance_delta": 0.0,
+                    "labor_count_delta": 0.0,
+                    "firm_survival": 1.0,
+                }
+            }
+        )
+        third = _atom(
+            intervention_id="labor_delta",
+            mechanism_kind="labor_market",
+            causal_variable="firms.labor_count",
+            engine_variable="labor_count_delta",
+            value=1.0,
+            world_model_record_ref=base.world_model_record_ref,
+            mechanism_variables=("firms.labor_count",),
+        )
+        return base.model_copy(
+            update={
+                "horizon": HorizonSpec(start=0, end=0, step=1),
+                "intervention_atoms": (*base.intervention_atoms, third),
+            }
+        )
+
+    def exact_outcome(income_do: int, balance_do: int, labor_do: int, triple: float) -> float:
+        return (
+            1.0
+            + 2.0 * income_do
+            + 3.0 * balance_do
+            + 4.0 * labor_do
+            + 5.0 * income_do * balance_do
+            + triple * income_do * balance_do * labor_do
+        )
+
+    controller = JointSimulationHorizonController()
+    with_triple_request = request_with_triple_effect(13.0)
+    with_triple = controller.run(with_triple_request)
+    without_triple_request = request_with_triple_effect(0.0)
+    without_triple = controller.run(without_triple_request)
+
+    def outcomes_by_scope(
+        result: JointSimulationResult, *, triple_effect: float
+    ) -> dict[frozenset[str], float]:
+        outcomes = {frozenset(): 1.0}
+        for trajectory in result.trajectories:
+            scope = frozenset(trajectory.atom_ids)
+            income_do = int("income_subsidy" in scope)
+            balance_do = int("balance_grant" in scope)
+            labor_do = int("labor_delta" in scope)
+            assert trajectory.points[0].outcomes["firm_survival"] == pytest.approx(
+                exact_outcome(income_do, balance_do, labor_do, triple_effect)
+            )
+            outcomes[scope] = trajectory.points[0].outcomes["firm_survival"]
+        return outcomes
+
+    with_triple_outcomes = outcomes_by_scope(with_triple, triple_effect=13.0)
+    without_triple_outcomes = outcomes_by_scope(without_triple, triple_effect=0.0)
+    assert set(with_triple_outcomes) == set(without_triple_outcomes)
+    expected_scopes = {
+        frozenset(),
+        frozenset({"income_subsidy"}),
+        frozenset({"balance_grant"}),
+        frozenset({"labor_delta"}),
+        frozenset({"income_subsidy", "balance_grant"}),
+        frozenset({"income_subsidy", "labor_delta"}),
+        frozenset({"balance_grant", "labor_delta"}),
+        frozenset({"income_subsidy", "balance_grant", "labor_delta"}),
+    }
+    assert set(with_triple_outcomes) == expected_scopes
+    for scope in expected_scopes:
+        assert with_triple_outcomes[scope] == pytest.approx(
+            exact_outcome(
+                int("income_subsidy" in scope),
+                int("balance_grant" in scope),
+                int("labor_delta" in scope),
+                13.0,
+            )
+        )
+        if len(scope) <= 2:
+            assert with_triple_outcomes[scope] == without_triple_outcomes[scope]
+
+    assert with_triple_outcomes[
+        frozenset({"income_subsidy", "balance_grant", "labor_delta"})
+    ] - without_triple_outcomes[
+        frozenset({"income_subsidy", "balance_grant", "labor_delta"})
+    ] == pytest.approx(13.0)
+    assert with_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(13.0)
+    assert without_triple.higher_order_residuals["firm_survival"][0] == pytest.approx(0.0)
+
+
 def test_operation_receipt_memo_requires_fresh_cas_and_exact_signed_payload(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:

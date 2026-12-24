@@ -7,6 +7,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from graphlib import CycleError, TopologicalSorter
 from itertools import combinations
+from time import perf_counter_ns
 from typing import TYPE_CHECKING, Annotated, Literal
 
 import numpy as np
@@ -49,7 +50,7 @@ from polisyos.scientist.policy_design import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Iterator
 
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.contracts import FoundryExecutionInputBasis
@@ -57,8 +58,10 @@ if TYPE_CHECKING:
     from polisyos.lex import LegalCorpusTrust, LegalEditionComparisonRead
 
 _KIND = "runtime.quality.legal_amendment_search"
-_PRODUCER = ProducerInfo(component=__name__, version="1.0")
-_SCHEMA = SchemaInfo(name="polisyos.runtime.quality.LegalAmendmentSearch", version="1.0")
+_LEGACY_PRODUCER = ProducerInfo(component=__name__, version="1.0")
+_LEGACY_SCHEMA = SchemaInfo(name="polisyos.runtime.quality.LegalAmendmentSearch", version="1.0")
+_PRODUCER = ProducerInfo(component=__name__, version="1.1")
+_SCHEMA = SchemaInfo(name="polisyos.runtime.quality.LegalAmendmentSearch", version="1.1")
 _CANON = CanonSpec(forbid_floats=False)
 _Id = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,79}$")]
 _Hash = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -119,6 +122,22 @@ class LegalNormAmendment(_Record):
     proposed_effective_date: date
     institutional_load: _Load
     competent_owner: _Id
+    requires_amendment_ids: tuple[_Id, ...] = ()
+    excludes_amendment_ids: tuple[_Id, ...] = ()
+    initiator_authority_ref: ArtifactRef | None = None
+
+    @model_validator(mode="after")
+    def validate_dependencies(self) -> LegalNormAmendment:
+        required = set(self.requires_amendment_ids)
+        excluded = set(self.excludes_amendment_ids)
+        if (
+            len(required) != len(self.requires_amendment_ids)
+            or len(excluded) != len(self.excludes_amendment_ids)
+            or self.amendment_id in required | excluded
+            or required.intersection(excluded)
+        ):
+            raise ValueError("legal_amendment_dependency_ids_not_distinct")
+        return self
 
 
 class LegalSearchPriorities(_Record):
@@ -156,6 +175,12 @@ class LegalAmendmentSearchRequest(_Record):
         ]
         if len(set(ids)) != len(ids):
             raise ValueError("legal_amendment_menu_ids_not_distinct")
+        amendment_ids = {row.amendment_id for row in self.norm_amendments}
+        if any(
+            not (set(row.requires_amendment_ids) | set(row.excludes_amendment_ids)) <= amendment_ids
+            for row in self.norm_amendments
+        ):
+            raise ValueError("legal_amendment_dependency_target_unbound")
         if self.start_date >= date.max or any(
             not self.start_date < row.proposed_effective_date < date.max
             or (row.proposed_effective_date - self.start_date).days > 3660
@@ -177,6 +202,12 @@ class LegalClauseRevision(_Record):
     proposed_rule_text: str
     proposed_effective_date: date
     competent_owner: str
+    requires_amendment_ids: tuple[str, ...] = ()
+    excludes_amendment_ids: tuple[str, ...] = ()
+    initiator_authority_ref: ArtifactRef | None = None
+    initiator_authority_status: Literal[
+        "not_supplied", "unverified_candidate_reference", "legacy_not_recorded"
+    ] = "legacy_not_recorded"
     previous_expressions: dict[str, str]
     proposed_expressions: dict[str, str]
     previous_reference_provisions: tuple[str, ...]
@@ -235,6 +266,14 @@ class _SearchRecord(_Record):
     baseline: LegalAmendmentStage
     alternatives: tuple[LegalAmendmentAlternative, ...]
     optimization_receipt: _Selection | None = None
+    search_candidate_menu_ids: tuple[str, ...] | None = None
+    search_dependency_exclusions: dict[str, tuple[str, ...]] | None = None
+    search_considered_alternative_ids: tuple[str, ...] | None = None
+    search_unexamined_alternative_ids: tuple[str, ...] | None = None
+    search_elapsed_ms: int | None = Field(default=None, ge=0)
+    search_stop_reason: Literal["all_candidates_checked", "alternative_budget_exhausted"] | None = (
+        None
+    )
     authority_purpose: Literal["bounded_local_legal_design_comparison"] = (
         "bounded_local_legal_design_comparison"
     )
@@ -249,6 +288,38 @@ class _SearchRecord(_Record):
         "selected_foundry_step_and_response_model"
     )
 
+    @model_validator(mode="after")
+    def validate_search_receipt(self) -> _SearchRecord:
+        values = (
+            self.search_candidate_menu_ids,
+            self.search_dependency_exclusions,
+            self.search_considered_alternative_ids,
+            self.search_unexamined_alternative_ids,
+            self.search_elapsed_ms,
+            self.search_stop_reason,
+        )
+        if all(value is None for value in values):
+            return self
+        if any(value is None for value in values):
+            raise ValueError("legal_amendment_search_receipt_incomplete")
+        candidate_menu_ids = self.search_candidate_menu_ids or ()
+        dependency_exclusions = self.search_dependency_exclusions or {}
+        considered_ids = self.search_considered_alternative_ids or ()
+        unexamined_ids = self.search_unexamined_alternative_ids or ()
+        if (
+            len(candidate_menu_ids) != len(set(candidate_menu_ids))
+            or len(considered_ids) != len(set(considered_ids))
+            or len(unexamined_ids) != len(set(unexamined_ids))
+            or considered_ids != tuple(row.alternative_id for row in self.alternatives)
+            or candidate_menu_ids != (*considered_ids, *unexamined_ids)
+            or set(candidate_menu_ids).intersection(dependency_exclusions)
+            or self.search_elapsed_ms is None
+            or self.search_stop_reason
+            != ("all_candidates_checked" if not unexamined_ids else "alternative_budget_exhausted")
+        ):
+            raise ValueError("legal_amendment_search_receipt_denominator_mismatch")
+        return self
+
 
 class LegalAmendmentSearchRead(_SearchRecord):
     """Return the demonstrated candidate paths, cutoff and authority limitation."""
@@ -260,6 +331,16 @@ class LegalAmendmentSearchRead(_SearchRecord):
         "proved_on_selected_menu", "best_found", "no_eligible_path", "incomplete_no_eligible_path"
     ]
     objective_upper_bound: int | None = None
+    objective_bound_status: Literal[
+        "selected_menu_optimum", "not_established", "legacy_unreconciled"
+    ]
+    transition_horizon_start: date
+    transition_horizon_end: date
+    candidate_menu_ids: tuple[str, ...]
+    dependency_exclusions: dict[str, tuple[str, ...]]
+    considered_alternative_ids: tuple[str, ...]
+    search_budget: int = Field(ge=1, le=192)
+    legacy_reconciliation_status: Literal["current", "legacy_authority_unverified"] = "current"
 
 
 @dataclass(frozen=True)
@@ -280,6 +361,23 @@ class _Plan:
     path: _Path
     project: LegalProjectEdit | None
     amendments: tuple[LegalNormAmendment, ...]
+
+
+@dataclass(frozen=True)
+class _PlanDescriptor:
+    key: str
+    path: _Path
+    project_id: str | None
+    amendment_ids: tuple[str, ...]
+    excluded_reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PlanWindow:
+    checked: tuple[_Plan, ...]
+    candidate_ids: tuple[str, ...]
+    remaining_ids: tuple[str, ...]
+    dependency_exclusions: dict[str, tuple[str, ...]]
 
 
 def _digest(value: object) -> str:
@@ -336,7 +434,11 @@ def _comparison_source_limitations(
 
 
 def _basis(
-    store: FileSystemCAS, request: LegalAmendmentSearchRequest, trust: LegalCorpusTrust
+    store: FileSystemCAS,
+    request: LegalAmendmentSearchRequest,
+    trust: LegalCorpusTrust,
+    *,
+    legacy_record: bool = False,
 ) -> _Basis:
     comparison = read_legal_edition_comparison(store, request.edition_comparison_ref, trust=trust)
     matches = [row for row in comparison.request.branches if row.branch_id == request.branch_id]
@@ -455,6 +557,8 @@ def _basis(
     by_id = {row.norm_id: row for row in pack.norms}
     revisions = {}
     for item in request.norm_amendments:
+        if item.initiator_authority_ref is not None:
+            _edge(item.initiator_authority_ref, "candidate_initiator_authority_evidence")
         prior = by_id.get(item.replacement.norm_id)
         if (
             prior is None
@@ -480,6 +584,16 @@ def _basis(
             proposed_rule_text=item.replacement.description,
             proposed_effective_date=item.proposed_effective_date,
             competent_owner=item.competent_owner,
+            requires_amendment_ids=item.requires_amendment_ids,
+            excludes_amendment_ids=item.excludes_amendment_ids,
+            initiator_authority_ref=item.initiator_authority_ref,
+            initiator_authority_status=(
+                "legacy_not_recorded"
+                if legacy_record
+                else "unverified_candidate_reference"
+                if item.initiator_authority_ref is not None
+                else "not_supplied"
+            ),
             previous_expressions=_expressions(prior),
             proposed_expressions=_expressions(item.replacement),
             previous_reference_provisions=_refs(prior),
@@ -491,26 +605,70 @@ def _basis(
     return _Basis(pack_ref, pack, bundle, basis, cases, source_limitations, unbound, revisions)
 
 
-def _plans(request: LegalAmendmentSearchRequest) -> tuple[_Plan, ...]:
+def _plan_descriptors(request: LegalAmendmentSearchRequest) -> Iterator[_PlanDescriptor]:
     projects = sorted(request.project_edits, key=lambda row: row.edit_id)
     laws = sorted(request.norm_amendments, key=lambda row: row.amendment_id)
-    result = [
-        _Plan(f"project/{project.edit_id}", "project_edit", project, ()) for project in projects
-    ]
+    for project in projects:
+        yield _PlanDescriptor(f"project/{project.edit_id}", "project_edit", project.edit_id, ())
     for count in range(1, len(laws) + 1):
         for subset in combinations(laws, count):
+            selected_ids = {row.amendment_id for row in subset}
+            name = "+".join(row.amendment_id for row in subset)
+            blocker_set = {
+                f"required:{required_id}"
+                for row in subset
+                for required_id in row.requires_amendment_ids
+                if required_id not in selected_ids
+            }
+            blocker_set.update(
+                f"excluded:{excluded_id}"
+                for row in subset
+                for excluded_id in row.excludes_amendment_ids
+                if excluded_id in selected_ids
+            )
             if len({row.replacement.norm_id for row in subset}) != count:
-                continue
-            amendments = tuple(
-                sorted(subset, key=lambda row: (row.proposed_effective_date, row.amendment_id))
+                blocker_set.add("duplicate_replacement_norm")
+            blockers = tuple(sorted(blocker_set))
+            amendment_ids = tuple(row.amendment_id for row in subset)
+            project_ids: tuple[str | None, ...] = (None, *(row.edit_id for row in projects))
+            for project_id in project_ids:
+                key = f"law/{name}" if project_id is None else f"mixed/{project_id}/{name}"
+                path: _Path = "legal_amendment" if project_id is None else "mixed"
+                yield _PlanDescriptor(key, path, project_id, amendment_ids, blockers)
+
+
+def _plans(request: LegalAmendmentSearchRequest, *, limit: int) -> _PlanWindow:
+    """Materialize only the bounded prefix and retain the complete named remainder."""
+    projects = {row.edit_id: row for row in request.project_edits}
+    amendments = {row.amendment_id: row for row in request.norm_amendments}
+    descriptors = _plan_descriptors(request)
+    checked: list[_Plan] = []
+    candidate_ids: list[str] = []
+    exclusions: dict[str, tuple[str, ...]] = {}
+    for descriptor in descriptors:
+        if descriptor.excluded_reasons:
+            exclusions[descriptor.key] = descriptor.excluded_reasons
+            continue
+        candidate_ids.append(descriptor.key)
+        if len(checked) >= limit:
+            continue
+        project = projects.get(descriptor.project_id) if descriptor.project_id else None
+        selected_amendment_ids = tuple(
+            amendment_id for amendment_id in descriptor.amendment_ids if amendment_id in amendments
+        )
+        selected_amendments = tuple(
+            sorted(
+                (amendments[item] for item in selected_amendment_ids),
+                key=lambda row: (row.proposed_effective_date, row.amendment_id),
             )
-            name = "+".join(row.amendment_id for row in amendments)
-            result.append(_Plan(f"law/{name}", "legal_amendment", None, amendments))
-            result.extend(
-                _Plan(f"mixed/{project.edit_id}/{name}", "mixed", project, amendments)
-                for project in projects
-            )
-    return tuple(result)
+        )
+        checked.append(_Plan(descriptor.key, descriptor.path, project, selected_amendments))
+    return _PlanWindow(
+        checked=tuple(checked),
+        candidate_ids=tuple(candidate_ids),
+        remaining_ids=tuple(candidate_ids[len(checked) :]),
+        dependency_exclusions=exclusions,
+    )
 
 
 def _policy(base: PolicySpec, project: LegalProjectEdit) -> PolicySpec:
@@ -659,6 +817,8 @@ def _evaluate_stage(
     project: LegalProjectEdit | None,
     amendments: tuple[LegalNormAmendment, ...],
     executions: dict[str, _Execution],
+    *,
+    authority_review: bool = True,
 ) -> LegalAmendmentStage:
     pack = basis.pack
     if amendments:
@@ -708,6 +868,13 @@ def _evaluate_stage(
         limitations[case.case_id] = (
             *basis.source_limitations[case.case_id],
             *checked.limitations,
+            *(
+                f"{amendment.amendment_id}:initiator_authority_reference_unverified"
+                if amendment.initiator_authority_ref is not None
+                else f"{amendment.amendment_id}:initiator_authority_reference_not_supplied"
+                for amendment in amendments
+                if authority_review
+            ),
             *(
                 f"{norm}:unbound_selected_source"
                 for norm in checked.applicable_norm_ids
@@ -763,6 +930,8 @@ def _alternatives(
     basis: _Basis,
     plans: tuple[_Plan, ...],
     executions: dict[str, _Execution],
+    *,
+    authority_review: bool = True,
 ) -> tuple[LegalAmendmentAlternative, ...]:
     prior = request.priorities
     roster_dates = sorted({case.date for case in basis.cases})
@@ -781,7 +950,15 @@ def _alternatives(
             project = plan.project if not active or day < full_effect else None
             key = (day, project.edit_id if project else "", tuple(x.amendment_id for x in active))
             if key not in cache:
-                cache[key] = _evaluate_stage(request, basis, day, project, active, executions)
+                cache[key] = _evaluate_stage(
+                    request,
+                    basis,
+                    day,
+                    project,
+                    active,
+                    executions,
+                    authority_review=authority_review,
+                )
             stages.append(cache[key])
         terminal = stages[-1]
         units = terminal.outcome / prior.outcome_quantum
@@ -931,10 +1108,66 @@ def _inputs(record: _SearchRecord, pack_ref: ArtifactRef) -> list[InputRef]:
         _edge(record.request.edition_comparison_ref, "selected_lex_comparison"),
         _edge(pack_ref, "selected_legal_edition"),
         *[
+            _edge(
+                amendment.initiator_authority_ref,
+                f"candidate_authority/{amendment.amendment_id}",
+            )
+            for amendment in sorted(
+                record.request.norm_amendments, key=lambda row: row.amendment_id
+            )
+            if amendment.initiator_authority_ref is not None
+        ],
+        *[
             _edge(ref, f"foundry_execution/{key or 'base'}")
             for key, ref in sorted(record.executions.items())
         ],
     ]
+
+
+def _limit_legacy_amendment_claims(
+    alternatives: tuple[LegalAmendmentAlternative, ...],
+) -> tuple[LegalAmendmentAlternative, ...]:
+    """Keep old result bytes readable while projecting missing authority as a limitation."""
+    limited = []
+    for alternative in alternatives:
+        if not alternative.amendments:
+            limited.append(alternative)
+            continue
+        stages = []
+        for stage in alternative.stages:
+            limitations = {
+                case_id: tuple(
+                    dict.fromkeys(
+                        (*reasons, "legacy_initiator_authority_not_independently_verified")
+                    )
+                )
+                for case_id, reasons in stage.limitations_by_case.items()
+            }
+            stages.append(
+                stage.model_copy(
+                    update={
+                        "limitations_by_case": limitations,
+                        "model_status": (
+                            "candidate_blocked"
+                            if stage.model_status == "candidate_blocked"
+                            else "conditional"
+                        ),
+                    }
+                )
+            )
+        limited.append(
+            alternative.model_copy(
+                update={
+                    "stages": tuple(stages),
+                    "model_status": (
+                        "candidate_blocked"
+                        if alternative.model_status == "candidate_blocked"
+                        else "conditional"
+                    ),
+                }
+            )
+        )
+    return tuple(limited)
 
 
 def execute_legal_amendment_search(
@@ -944,9 +1177,10 @@ def execute_legal_amendment_search(
     trust: LegalCorpusTrust,
 ) -> ArtifactRef:
     """Recheck legal edit combinations with Lex and replay affected Foundry programs."""
+    search_started = perf_counter_ns()
     basis = _basis(store, request, trust)
-    plans = _plans(request)
-    checked = plans[: request.max_alternatives]
+    plan_window = _plans(request, limit=request.max_alternatives)
+    checked = plan_window.checked
     projects = {p.project.edit_id: p.project for p in checked if p.project}
     executions = {
         "": request.base_execution_ref,
@@ -958,13 +1192,23 @@ def execute_legal_amendment_search(
     measured = _outcomes(store, request, basis, executions)
     baseline = _evaluate_stage(request, basis, request.start_date, None, (), measured)
     paths = _alternatives(request, basis, checked, measured)
-    proof = _solve(request, _eligible(paths)) if len(checked) == len(plans) else None
+    proof = _solve(request, _eligible(paths)) if not plan_window.remaining_ids else None
     record = _SearchRecord(
         request=request,
         executions=executions,
         baseline=baseline,
         alternatives=paths,
         optimization_receipt=proof,
+        search_candidate_menu_ids=plan_window.candidate_ids,
+        search_dependency_exclusions=plan_window.dependency_exclusions,
+        search_considered_alternative_ids=tuple(plan.key for plan in checked),
+        search_unexamined_alternative_ids=plan_window.remaining_ids,
+        search_elapsed_ms=(perf_counter_ns() - search_started) // 1_000_000,
+        search_stop_reason=(
+            "all_candidates_checked"
+            if not plan_window.remaining_ids
+            else "alternative_budget_exhausted"
+        ),
     )
     return store.put_json(
         record.model_dump(mode="json"),
@@ -989,28 +1233,62 @@ def read_legal_amendment_search(
     """Reconcile the input graph and evidence before projecting the bounded answer."""
     _edge(ref, "selected_amendment_comparison")
     manifest = store.get_manifest(ref)
-    if ref.kind != _KIND or manifest.artifact_schema != _SCHEMA or manifest.producer != _PRODUCER:
+    current = manifest.artifact_schema == _SCHEMA and manifest.producer == _PRODUCER
+    legacy = manifest.artifact_schema == _LEGACY_SCHEMA and manifest.producer == _LEGACY_PRODUCER
+    if ref.kind != _KIND or not (current or legacy):
         raise ValueError("legal_amendment_result_owner_or_schema_refused")
     record = _SearchRecord.model_validate(load_core_json_artifact(store, ref))
     request = record.request
-    basis = _basis(store, request, trust)
+    basis = _basis(store, request, trust, legacy_record=legacy)
     if list(manifest.inputs) != _inputs(record, basis.pack_ref):
         raise ValueError("legal_amendment_result_input_lineage_refused")
-    plans = _plans(request)
-    checked = plans[: request.max_alternatives]
+    plan_window = _plans(request, limit=request.max_alternatives)
+    checked = plan_window.checked
     keys = {"", *(p.project.edit_id for p in checked if p.project)}
     if set(record.executions) != keys or record.executions[""] != request.base_execution_ref:
         raise ValueError("legal_amendment_execution_denominator_changed")
+    if legacy:
+        if any(
+            value is not None
+            for value in (
+                record.search_candidate_menu_ids,
+                record.search_dependency_exclusions,
+                record.search_considered_alternative_ids,
+                record.search_unexamined_alternative_ids,
+                record.search_elapsed_ms,
+                record.search_stop_reason,
+            )
+        ):
+            raise ValueError("legal_amendment_legacy_search_receipt_unexpected")
+    elif (
+        record.search_candidate_menu_ids != plan_window.candidate_ids
+        or record.search_dependency_exclusions != plan_window.dependency_exclusions
+        or record.search_considered_alternative_ids != tuple(plan.key for plan in checked)
+        or record.search_unexamined_alternative_ids != plan_window.remaining_ids
+        or record.search_stop_reason
+        != (
+            "all_candidates_checked"
+            if not plan_window.remaining_ids
+            else "alternative_budget_exhausted"
+        )
+    ):
+        raise ValueError("legal_amendment_search_menu_denominator_changed")
     measured = _outcomes(store, request, basis, record.executions)
     baseline = _evaluate_stage(request, basis, request.start_date, None, (), measured)
-    paths = _alternatives(request, basis, checked, measured)
+    paths = _alternatives(request, basis, checked, measured, authority_review=not legacy)
     replay = record.model_copy(update={"baseline": baseline, "alternatives": paths})
     if record.model_dump(mode="json") != replay.model_dump(mode="json"):
         raise ValueError("legal_amendment_recomputed_paths_changed")
+    if legacy:
+        paths = _limit_legacy_amendment_claims(paths)
     eligible = _eligible(paths)
     best = eligible[0] if eligible else None
-    remaining = tuple(plan.key for plan in plans[len(checked) :])
-    proved = _reconcile_proof(request, record.optimization_receipt, eligible, remaining)
+    remaining = plan_window.remaining_ids
+    proved = (
+        _reconcile_proof(request, record.optimization_receipt, eligible, remaining)
+        if not legacy
+        else False
+    )
     status = (
         "proved_on_selected_menu"
         if proved
@@ -1020,11 +1298,35 @@ def read_legal_amendment_search(
         if remaining
         else "no_eligible_path"
     )
-    return LegalAmendmentSearchRead(
-        **record.model_dump(),
-        result_ref=ref,
-        chosen_id=best.alternative_id if best else None,
-        unexamined_alternative_ids=remaining,
-        optimization_status=status,
-        objective_upper_bound=best.objective_points if proved and best else None,
+    projection = record.model_dump()
+    projection.update(
+        {
+            "result_ref": ref,
+            "alternatives": paths,
+            "chosen_id": best.alternative_id if best else None,
+            "unexamined_alternative_ids": remaining,
+            "optimization_status": status,
+            "objective_upper_bound": best.objective_points if proved and best else None,
+            "objective_bound_status": (
+                "legacy_unreconciled"
+                if legacy
+                else "selected_menu_optimum"
+                if proved
+                else "not_established"
+            ),
+            "transition_horizon_start": request.start_date,
+            "transition_horizon_end": max(
+                (case.date for case in basis.cases), default=request.start_date
+            ),
+            "candidate_menu_ids": plan_window.candidate_ids,
+            "dependency_exclusions": plan_window.dependency_exclusions,
+            "considered_alternative_ids": tuple(plan.key for plan in checked),
+            "search_budget": request.max_alternatives,
+            "search_elapsed_ms": record.search_elapsed_ms if not legacy else None,
+            "search_stop_reason": record.search_stop_reason if not legacy else None,
+            "legacy_reconciliation_status": (
+                "legacy_authority_unverified" if legacy else "current"
+            ),
+        }
     )
+    return LegalAmendmentSearchRead.model_validate(projection)

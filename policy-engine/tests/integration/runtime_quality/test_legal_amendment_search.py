@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -48,13 +49,22 @@ from polisyos.lex.normpack.corpus_review import (
     execute_legal_corpus_review,
 )
 from polisyos.runtime.quality.legal_amendment_search import (
+    _KIND,
+    _LEGACY_PRODUCER,
+    _LEGACY_SCHEMA,
     LegalAmendmentSearchRead,
     LegalAmendmentSearchRequest,
     LegalNormAmendment,
     LegalProjectEdit,
     LegalSearchPriorities,
     ProjectActionEdit,
+    _alternatives,
+    _basis,
     _comparison_source_limitations,
+    _evaluate_stage,
+    _outcomes,
+    _plans,
+    _SearchRecord,
     execute_legal_amendment_search,
     legal_amendment_rule_digest,
     read_legal_amendment_search,
@@ -395,6 +405,10 @@ def _menu(
             proposed_effective_date=when,
             institutional_load=load,
             competent_owner=rule.backend_metadata["competent_owner"],
+            requires_amendment_ids=("renew_agreement",) if name == "verify_territory" else (),
+            excludes_amendment_ids=("verify_territory",)
+            if hidden and name == "relax_instruction"
+            else (),
         )
 
     def project(name: str, path: str, load: int) -> LegalProjectEdit:
@@ -438,6 +452,81 @@ def _menu(
     )
 
 
+def _planning_amendment(
+    amendment_id: str,
+    *,
+    requires: tuple[str, ...] = (),
+    excludes: tuple[str, ...] = (),
+) -> LegalNormAmendment:
+    return LegalNormAmendment(
+        amendment_id=amendment_id,
+        prior_rule_sha256="sha256:" + "a" * 64,
+        replacement=NormRule(
+            norm_id=f"rule_{amendment_id}",
+            rule_type="obligation",
+            description=f"Candidate rule for {amendment_id}.",
+        ),
+        proposed_effective_date=_NOW + timedelta(days=1),
+        institutional_load=1,
+        competent_owner="legal_owner",
+        requires_amendment_ids=requires,
+        excludes_amendment_ids=excludes,
+    )
+
+
+def test_plan_window_bounds_materialization_and_records_dependency_remainder() -> None:
+    artifact_ref = ArtifactRef(
+        artifact_id="sha256:" + "1" * 64,
+        kind="fixture.selected_edition",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "2" * 64,
+    )
+    execution_ref = SimulationResultRef(
+        artifact_id="sha256:" + "3" * 64,
+        manifest_profile_sha256="sha256:" + "4" * 64,
+    )
+    request = LegalAmendmentSearchRequest(
+        edition_comparison_ref=artifact_ref,
+        branch_id="branch_a",
+        base_execution_ref=execution_ref,
+        start_date=_NOW,
+        project_owner="programme_owner",
+        project_edits=(),
+        norm_amendments=(
+            _planning_amendment("change_a", requires=("change_b",)),
+            _planning_amendment("change_b", requires=("change_a",)),
+            _planning_amendment("change_c", excludes=("change_b",)),
+        ),
+        priorities=LegalSearchPriorities(
+            outcome_state_path="agents.income",
+            outcome_unit="usd",
+            outcome_quantum=Decimal("1"),
+            minimum_outcome=Decimal("0"),
+            benefit_weight=1,
+            delay_day_weight=1,
+            independent_edit_weight=1,
+            institutional_load_weight=1,
+        ),
+        max_alternatives=1,
+    )
+
+    window = _plans(request, limit=request.max_alternatives)
+
+    assert tuple(plan.key for plan in window.checked) == ("law/change_c",)
+    assert window.remaining_ids == ("law/change_a+change_b",)
+    assert window.dependency_exclusions == {
+        "law/change_a": ("required:change_b",),
+        "law/change_a+change_c": ("required:change_b",),
+        "law/change_b": ("required:change_a",),
+        "law/change_b+change_c": ("excluded:change_b", "required:change_a"),
+        "law/change_a+change_b+change_c": ("excluded:change_b",),
+    }
+    invalid_payload = request.model_dump(mode="python")
+    invalid_payload["norm_amendments"][0]["requires_amendment_ids"] = ("missing_change",)
+    with pytest.raises(ValidationError, match="dependency_target_unbound"):
+        LegalAmendmentSearchRequest.model_validate(invalid_payload)
+
+
 def _oracle(hidden: bool) -> dict:
     opening = (Fraction(100), Fraction(200))
     after_a = (opening[0] * Fraction(9, 8), opening[1])
@@ -450,6 +539,11 @@ def _oracle(hidden: bool) -> dict:
     ]
     valid_paths = {}
     for combo in schedules:
+        if hidden and (
+            ("verify_territory" in combo and "renew_agreement" not in combo)
+            or ("relax_instruction" in combo and "verify_territory" in combo)
+        ):
+            continue
         end = max((choices[change][0] for change in combo), default=0)
         law_path = "+".join(combo)
         for edit in (None, "local_two", "remote_two"):
@@ -484,7 +578,7 @@ def _oracle(hidden: bool) -> dict:
                     "candidate_blocked"
                     if not legal
                     else "candidate_eligible"
-                    if refs_closed
+                    if refs_closed and not applied
                     else "conditional"
                 )
                 stages.append(
@@ -598,6 +692,61 @@ def _without_optimality(store: FileSystemCAS, ref: ArtifactRef) -> ArtifactRef:
     )
 
 
+def _legacy_record_copy(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    trust: LegalCorpusTrust,
+) -> ArtifactRef:
+    """Persist the historical v1 wire shape to exercise its limited readback."""
+    record = _SearchRecord.model_validate(load_core_json_artifact(store, ref))
+    payload = record.model_dump(mode="json")
+    payload["optimization_receipt"] = None
+    request_data = payload["request"]
+    for amendment in request_data["norm_amendments"]:
+        amendment.pop("requires_amendment_ids", None)
+        amendment.pop("excludes_amendment_ids", None)
+        amendment.pop("initiator_authority_ref", None)
+    legacy_request = LegalAmendmentSearchRequest.model_validate(request_data)
+    basis = _basis(store, legacy_request, trust, legacy_record=True)
+    window = _plans(legacy_request, limit=legacy_request.max_alternatives)
+    measured = _outcomes(store, legacy_request, basis, record.executions)
+    baseline = _evaluate_stage(legacy_request, basis, legacy_request.start_date, None, (), measured)
+    alternatives = _alternatives(
+        legacy_request, basis, window.checked, measured, authority_review=False
+    )
+    payload["request"] = legacy_request.model_dump(mode="json")
+    payload["baseline"] = baseline.model_dump(mode="json")
+    payload["alternatives"] = [item.model_dump(mode="json") for item in alternatives]
+    for key in (
+        "search_candidate_menu_ids",
+        "search_dependency_exclusions",
+        "search_considered_alternative_ids",
+        "search_unexamined_alternative_ids",
+        "search_elapsed_ms",
+        "search_stop_reason",
+    ):
+        payload.pop(key, None)
+    for alternative in payload["alternatives"]:
+        for revision in alternative["amendments"]:
+            revision.pop("requires_amendment_ids", None)
+            revision.pop("excludes_amendment_ids", None)
+            revision.pop("initiator_authority_ref", None)
+            revision.pop("initiator_authority_status", None)
+    manifest = store.get_manifest(ref)
+    return store.put_json(
+        payload,
+        PutOptions(
+            kind=_KIND,
+            media_type="application/json",
+            schema=_LEGACY_SCHEMA,
+            producer=_LEGACY_PRODUCER,
+            inputs=list(manifest.inputs),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
 def test_selected_legal_paths_match_independent_oracle_and_cutoff(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -649,27 +798,71 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             ref_file.write_text(output.result_ref.model_dump_json(), encoding="utf-8")
             fresh = _new_process(store, source.path, source.trust, "--read", ref_file)
             assert fresh == output
+            legacy_ref = _legacy_record_copy(store, output.result_ref, source.trust)
+            legacy_read = read_legal_amendment_search(store, legacy_ref, trust=source.trust)
+            assert legacy_read.legacy_reconciliation_status == "legacy_authority_unverified"
+            assert legacy_read.objective_bound_status == "legacy_unreconciled"
+            assert legacy_read.optimization_status == "best_found"
+            assert legacy_read.objective_upper_bound is None
+            assert legacy_read.search_elapsed_ms is None
+            assert legacy_read.search_stop_reason is None
+            legacy_amendment_paths = tuple(
+                item for item in legacy_read.alternatives if item.amendments
+            )
+            assert legacy_amendment_paths
+            assert all(
+                item.model_status in {"candidate_blocked", "conditional"}
+                for item in legacy_amendment_paths
+            )
+            legacy_amendment_path = next(
+                item for item in legacy_amendment_paths if item.model_status == "conditional"
+            )
+            assert legacy_amendment_path.model_status == "conditional"
+            assert any(
+                "legacy_initiator_authority_not_independently_verified" in limitation
+                for stage in legacy_amendment_path.stages
+                for values in stage.limitations_by_case.values()
+                for limitation in values
+            )
             assert output.baseline.model_status == "candidate_blocked"
             assert output.baseline.outcome == Decimal("390.625")
+            assert output.transition_horizon_start == _NOW
+            assert output.transition_horizon_end == _DAYS[-1]
+            assert output.search_budget == request.max_alternatives
+            assert output.search_stop_reason == "all_candidates_checked"
+            assert output.search_elapsed_ms is not None and output.search_elapsed_ms >= 0
+            assert output.objective_bound_status == "selected_menu_optimum"
+            assert output.candidate_menu_ids == output.considered_alternative_ids
             oracle = _check_oracle(output, hidden=hidden)
-            winner = "mixed/local_two/renew_agreement" + ("+verify_territory" if hidden else "")
+            winner = "project/local_two"
             assert output.chosen_id == winner
             assert output.optimization_status == "proved_on_selected_menu"
             assert output.objective_upper_bound == oracle[winner]["objective"]
             chosen = next(item for item in output.alternatives if item.alternative_id == winner)
             assert chosen.next_owner == "programme_manager"
-            assert chosen.amendments[0].competent_owner == "agreement_parties"
-            assert chosen.stages[-1].authority_basis == "hypothetical_not_enacted"
-            assert chosen.amendments[0].source_quotes == (
+            assert chosen.amendments == ()
+            joint_id = "mixed/local_two/renew_agreement" + ("+verify_territory" if hidden else "")
+            joint = next(item for item in output.alternatives if item.alternative_id == joint_id)
+            assert joint.model_status == "conditional"
+            assert joint.amendments[0].competent_owner == "agreement_parties"
+            assert joint.amendments[0].initiator_authority_status == "not_supplied"
+            assert joint.stages[-1].authority_basis == "hypothetical_not_enacted"
+            assert any(
+                "initiator_authority_reference_not_supplied" in limitation
+                for values in joint.stages[-1].limitations_by_case.values()
+                for limitation in values
+            )
+            assert joint.amendments[0].source_quotes == (
                 "The cross-border agreement ends before the exception opens.",
             )
             assert chosen.stages[0].program_graph_ref != output.baseline.program_graph_ref
             assert "current_legal_permission" in fresh.may_not_use_for
             if hidden:
-                assert chosen.amendments[0].new_reference_provisions == ("section-certification",)
-                assert len(chosen.stages[-1].reference_order_by_case) == 4
-                for order in chosen.stages[-1].reference_order_by_case.values():
+                assert joint.amendments[0].new_reference_provisions == ("section-certification",)
+                assert len(joint.stages[-1].reference_order_by_case) == 4
+                for order in joint.stages[-1].reference_order_by_case.values():
                     assert order.index("certification") < order.index("agreement")
+                assert "law/relax_instruction+verify_territory" in output.dependency_exclusions
                 held = next(
                     item
                     for item in output.alternatives
@@ -682,6 +875,7 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             assert stripped_read.chosen_id == winner
             assert stripped_read.optimization_status == "best_found"
             assert stripped_read.objective_upper_bound is None
+            assert stripped_read.objective_bound_status == "not_established"
             assert stripped_read.unexamined_alternative_ids == ()
             limited = request.model_copy(update={"max_alternatives": 1})
             limited_ref = execute_legal_amendment_search(store, limited, trust=source.trust)
@@ -690,6 +884,11 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             assert cutoff.optimization_status == "best_found"
             assert cutoff.optimization_receipt is None and cutoff.objective_upper_bound is None
             assert len(cutoff.unexamined_alternative_ids) == len(oracle) - 1
+            assert cutoff.considered_alternative_ids == ("project/local_two",)
+            assert cutoff.search_stop_reason == "alternative_budget_exhausted"
+            assert cutoff.search_budget == 1
+            if hidden:
+                assert joint_id in cutoff.unexamined_alternative_ids
             wrong_edit = request.norm_amendments[0].model_copy(
                 update={"competent_owner": "local_vendor"}
             )
@@ -699,6 +898,37 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
                     request.model_copy(update={"norm_amendments": (wrong_edit,)}),
                     trust=source.trust,
                 )
+            if not hidden:
+                retimed_amendment = request.norm_amendments[0].model_copy(
+                    update={"proposed_effective_date": _CERTIFICATION}
+                )
+                retimed_request = request.model_copy(
+                    update={
+                        "norm_amendments": (
+                            retimed_amendment,
+                            *request.norm_amendments[1:],
+                        ),
+                        "max_alternatives": 4,
+                    }
+                )
+                retimed_ref = execute_legal_amendment_search(
+                    store, retimed_request, trust=source.trust
+                )
+                retimed_read = read_legal_amendment_search(store, retimed_ref, trust=source.trust)
+                original_relax = next(
+                    item
+                    for item in output.alternatives
+                    if item.alternative_id == "law/relax_instruction"
+                )
+                retimed_relax = next(
+                    item
+                    for item in retimed_read.alternatives
+                    if item.alternative_id == "law/relax_instruction"
+                )
+                assert original_relax.stages[0].date == _EXPIRES
+                assert retimed_relax.stages[0].date == _CERTIFICATION
+                assert retimed_relax.amendments[0].proposed_effective_date == _CERTIFICATION
+                assert retimed_relax.stages[0].authority_basis == "hypothetical_not_enacted"
             checked[name] = {
                 "request": request.model_dump(mode="json"),
                 "fresh_read": fresh.model_dump(mode="json"),

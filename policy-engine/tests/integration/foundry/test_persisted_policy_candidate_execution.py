@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,12 @@ from polisyos.foundry.compile.api import compile as compile_foundry
 from polisyos.foundry.data_plane.bindings import load_input_bindings
 from polisyos.foundry.execute.api import execute as execute_foundry
 from polisyos.foundry.execute.executor import load_state_snapshot
+from polisyos.ir.governance import InterventionSpec
+from polisyos.ir.kernel import MoneyValue
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.policy_design import (
+    BudgetAllocationEntry,
+    BudgetPeriodCapacity,
     PolicyCandidateSchema,
     load_policy_candidate_schema,
     persist_policy_candidate_schema,
@@ -210,3 +215,138 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
 
     with pytest.raises(ValueError, match="policy_candidate_artifact_ref_kind_mismatch"):
         persist_policy_candidate_trinity_bundle(store, registry.bundle_ref)
+
+
+@pytest.mark.integration
+def test_period_capacity_controls_candidate_to_foundry_handoff(tmp_path: Path) -> None:
+    """Individually feasible measures can exceed the same period capacity together."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    bindings = prepare_trivial_input_bindings(
+        store, registry.bundle_ref, n_agents=2, n_firms=1, agent_income=100
+    )
+    snapshot = load_input_bindings(store, bindings).data_snapshot_ref
+    bundle = build_trivial_trinity_bundle(str(registry.bundle_ref.artifact_id))
+    bundle = bundle.model_copy(
+        update={
+            "model_spec": bundle.model_spec.model_copy(
+                update={"data_snapshot_ref": str(snapshot.artifact_id)}
+            )
+        }
+    )
+    (first,) = bundle.policy_spec.interventions
+    second = first.model_copy(
+        update={"intervention_id": "surcharge", "params": {"rate": Decimal("0.2")}}
+    )
+    source_inputs = [
+        input_ref_from_artifact_ref(snapshot, role="world_model_data_snapshot"),
+        input_ref_from_artifact_ref(registry.bundle_ref, role="world_model_registry"),
+    ]
+    capacity = BudgetPeriodCapacity(
+        capacity_id="treasury_week_0",
+        party_ref="treasury",
+        period_unit="week",
+        period_index=0,
+        amount=MoneyValue(amount=Decimal("10"), currency="USD", nominal_year=2026),
+    )
+
+    def write_candidate(
+        actions: tuple[InterventionSpec, ...],
+        capacities: list[BudgetPeriodCapacity],
+        *,
+        party_ref: str = "treasury",
+        each: Decimal = Decimal("6"),
+    ) -> ArtifactRef:
+        action_bundle = bundle.model_copy(
+            update={
+                "policy_spec": bundle.policy_spec.model_copy(
+                    update={"interventions": list(actions)}
+                )
+            }
+        )
+        candidate = PolicyCandidateSchema.from_trinity_bundle(action_bundle)
+        candidate = PolicyCandidateSchema.model_validate(
+            {
+                **candidate.model_dump(mode="python"),
+                "schema_version": "1.1",
+                "budget_allocation": [
+                    BudgetAllocationEntry(
+                        allocation_id=f"cost_{action.intervention_id}",
+                        intervention_id=action.intervention_id,
+                        amount=MoneyValue(
+                            amount=each,
+                            currency="USD",
+                            nominal_year=2026,
+                        ),
+                        party_ref=party_ref,
+                        period_unit="week",
+                        period_start=0,
+                        period_count=1,
+                    )
+                    for action in actions
+                ],
+                "period_capacity_schedule": capacities,
+            }
+        )
+        return persist_policy_candidate_schema(
+            store,
+            candidate,
+            inputs=source_inputs,
+            return_selected_profile=True,
+        )
+
+    for action, expected_balance in ((first, 20.0), (second, 40.0)):
+        candidate_ref = write_candidate((action,), [capacity])
+        trinity_ref = persist_policy_candidate_trinity_bundle(store, candidate_ref)
+        assert (
+            input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")
+            in store.get_manifest(trinity_ref).inputs
+        )
+        compiled = compile_foundry(
+            store,
+            CompileRequest(
+                policy_ref=trinity_ref,
+                registry_bundle_ref=registry.bundle_ref,
+                compile_config=FoundryCompileConfig(jit=False),
+                return_selected_profile=True,
+            ),
+        )
+        assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+        executed = execute_foundry(
+            store,
+            ExecuteRequest(
+                exec_plan_ref=compiled.exec_plan_ref,
+                registry_bundle_ref=registry.bundle_ref,
+                input_bindings_ref=bindings,
+                return_selected_profile=True,
+            ),
+        )
+        assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+        fresh = FileSystemCAS(tmp_path / "cas")
+        simulation = validate_core_model_json_artifact(
+            SimulationResult, fresh, executed.simulation_result_ref
+        )
+        assert simulation.exec_plan_ref == compiled.exec_plan_ref
+        assert simulation.state_snapshot_ref is not None
+        world = load_state_snapshot(fresh, snapshot_ref=simulation.state_snapshot_ref)
+        assert float(world.government_balance) == pytest.approx(expected_balance)
+
+    rejected = (
+        (write_candidate((first, second), [capacity]), "program_period_capacity_exceeded"),
+        (write_candidate((first,), []), "period_capacity_missing"),
+        (
+            write_candidate((first,), [capacity], party_ref="another_party"),
+            "period_capacity_missing",
+        ),
+        (
+            write_candidate((first,), [capacity], each=Decimal("10.000000000000000001")),
+            "program_period_capacity_exceeded",
+        ),
+    )
+    for candidate_ref, reason in rejected:
+        # The candidate remains readable, with its declared inputs and scope.
+        fresh = FileSystemCAS(tmp_path / "cas")
+        restored = load_policy_candidate_schema(fresh, candidate_ref)
+        assert restored.budget_allocation[0].period_unit == "week"
+        with pytest.raises(ValueError, match=reason):
+            persist_policy_candidate_trinity_bundle(fresh, candidate_ref)

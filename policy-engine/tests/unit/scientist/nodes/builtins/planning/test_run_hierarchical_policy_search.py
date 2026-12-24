@@ -83,7 +83,11 @@ from polisyos.scientist.policy_design.output import (
     PolicyFrontierReport,
     load_policy_frontier_report,
 )
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import (
+    BudgetAllocationEntry,
+    BudgetPeriodCapacity,
+    PolicyCandidateSchema,
+)
 from polisyos.scientist.policy_design.search import (
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
@@ -942,6 +946,44 @@ def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallbac
     assert records[1].objective_value is None
     assert _select_champion_candidate(search_result).candidate_id == "available_candidate"
 
+    # A correctly computed scalar cannot carry a policy that is missing the
+    # capacity schedule for its new periodized cost.
+    period_refused = PolicyCandidateSchema.model_validate(
+        {
+            **available.model_dump(mode="python"),
+            "schema_version": "1.1",
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="week_cost",
+                    amount=MoneyValue(amount=Decimal(2), currency="USD", nominal_year=2026),
+                    period_unit="week",
+                    period_start=0,
+                    period_count=1,
+                    party_ref="service",
+                )
+            ],
+        }
+    )
+    capacity_limited_result = SimpleNamespace(
+        state=SimpleNamespace(
+            parameter_search_results={
+                "available": SimpleNamespace(
+                    history=[
+                        SimpleNamespace(
+                            **{
+                                **vars(available_iteration),
+                                "candidate": period_refused.model_dump(mode="json"),
+                            }
+                        )
+                    ]
+                )
+            },
+            structure_candidates=[],
+        )
+    )
+    assert _iter_candidate_records(capacity_limited_result)[0].objective_value == 0.0
+    assert _select_champion_candidate(capacity_limited_result) is None
+
     # A legacy scalar remains admissible only when its exact source replay
     # matches. Changing the underlying observation removes it from ranking.
     changed_source_iteration = SimpleNamespace(
@@ -1289,3 +1331,64 @@ def test_finite_stress_trial_is_independent_of_blueprint_producer_state(
         prepare_stage_b(_independent_policy_trial_state(parent))
 
     assert parent.model_dump(mode="python") == before
+
+
+def test_stage_b_refuses_period_overspend_before_compiling(
+    execution_context, minimal_state
+) -> None:
+    """A sub-float budget difference prevents native dispatch and remains visible."""
+    base = PolicyCandidateSchema.from_trinity_bundle(_bundle())
+
+    def money(value: str) -> MoneyValue:
+        return MoneyValue(amount=Decimal(value), currency="USD", nominal_year=2026)
+
+    candidate = PolicyCandidateSchema.model_validate(
+        {
+            **base.model_dump(mode="python"),
+            "schema_version": "1.1",
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="staff_cost",
+                    amount=money("10.000000000000000001"),
+                    party_ref="service",
+                    period_unit="week",
+                    period_start=1,
+                    period_count=1,
+                )
+            ],
+            "period_capacity_schedule": [
+                BudgetPeriodCapacity(
+                    capacity_id="service_week_1",
+                    party_ref="service",
+                    period_unit="week",
+                    period_index=1,
+                    amount=money("10"),
+                )
+            ],
+        }
+    )
+    with patch(
+        "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search."
+        "CompileFoundryNode.execute",
+        side_effect=AssertionError("capacity-refused candidate reached compilation"),
+    ):
+        result = _evaluate_candidate_payload(
+            execution_context,
+            minimal_state,
+            candidate_payload=candidate.as_search_payload(),
+            context={},
+        )
+
+    assert result["status"] == "rejected"
+    assert result["blocked_reason"] == "program_period_capacity_exceeded"
+    assert result["details"] == {
+        "reason": None,
+        "period_unit": "week",
+        "period_index": 1,
+        "load": "10.000000000000000001",
+        "capacity": "10",
+        "party_ref": "service",
+    }
+    gate = result["policy_evaluation"]["hard_constraints"]["program_period_capacity_constraint"]
+    assert gate["value"] == 1.0
+    assert gate["status"] == "violated"

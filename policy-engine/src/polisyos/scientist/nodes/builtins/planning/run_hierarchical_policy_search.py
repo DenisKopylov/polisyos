@@ -155,6 +155,7 @@ from polisyos.scientist.orchestration.engine.protocol import (
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
+from polisyos.scientist.policy_design._period_capacity import assess_period_capacity
 from polisyos.scientist.policy_design.objectives import (
     ObjectiveStack,
     PolicyEvaluationBundle,
@@ -733,8 +734,10 @@ class HierarchicalPolicySearchAdapter:
                     continue
                 bundles.append((structure.candidate_hash, bundle))
             state.narrative_variants = coordinator.run_narrative_search(bundles)
-        state_payload = state.model_dump(mode="python") if hasattr(state, "model_dump") else state
-        return HierarchicalSearchResult(state=state_payload, shared_frontier=[])
+        # Preserve typed mechanism parameter values in this in-memory handoff.
+        # A dict roundtrip would turn nested MoneyValue objects into raw mappings
+        # and change the already validated structures' program fingerprints.
+        return HierarchicalSearchResult(state=state, shared_frontier=[])
 
 
 def _coerce_lex_policy_bundle_input(
@@ -948,10 +951,11 @@ class RunHierarchicalPolicySearchNode:
         selected_champion = _select_champion_candidate(search_result, source_store=ctx.store)
         champion = selected_champion or candidate
 
-        champion_trinity_ref = _persist_trinity_bundle(
-            ctx,
-            champion.trinity_bundle,
-            state=state,
+        champion_capacity = assess_period_capacity(champion)
+        champion_trinity_ref = (
+            _persist_trinity_bundle(ctx, champion.trinity_bundle, state=state)
+            if champion_capacity.refusal_code is None
+            else None
         )
         frontier_ref = _persist_frontier_report(
             ctx,
@@ -989,18 +993,28 @@ class RunHierarchicalPolicySearchNode:
             "champion_candidate_hash": (
                 None if selected_champion is None else selected_champion.candidate_hash()
             ),
-            "champion_status": ("not_established" if selected_champion is None else "selected"),
+            "champion_status": (
+                "not_established"
+                if selected_champion is None or champion_trinity_ref is None
+                else "selected"
+            ),
+            **(
+                {"execution_refusal": champion_capacity.refusal_code}
+                if champion_trinity_ref is None
+                else {}
+            ),
             "completed_ex_ante_candidate_comparison": (
                 candidate_comparison.model_dump(mode="json")
                 if candidate_comparison is not None
                 else None
             ),
         }
-        new_state.inputs[INPUT_TRINITY_BUNDLE_REF] = champion_trinity_ref
+        if champion_trinity_ref is not None:
+            new_state.inputs[INPUT_TRINITY_BUNDLE_REF] = champion_trinity_ref
         if frontier_ref is not None:
             new_state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF] = frontier_ref
 
-        artifacts = [champion_trinity_ref]
+        artifacts = [champion_trinity_ref] if champion_trinity_ref is not None else []
         if frontier_ref is not None:
             artifacts.append(frontier_ref)
         events = (
@@ -1015,6 +1029,18 @@ class RunHierarchicalPolicySearchNode:
                 )
             ]
         )
+        if champion_trinity_ref is None:
+            return NodeOutcome(
+                status="fail",
+                state=new_state,
+                artifacts=artifacts,
+                events=events,
+                error=NodeError(
+                    code=node_errors.ERROR_INVALID_STATE,
+                    message="Policy search has no candidate with an executable period budget.",
+                    details={"reason": champion_capacity.refusal_code},
+                ),
+            )
         return NodeOutcome(status="ok", state=new_state, artifacts=artifacts, events=events)
 
 
@@ -1252,6 +1278,20 @@ def _evaluate_candidate_payload(
     candidate = PolicyCandidateSchema.model_validate(
         _candidate_payload_without_hash(candidate_payload)
     )
+    capacity = assess_period_capacity(candidate)
+    if capacity.refusal_code is not None:
+        return _rejected_stage_b_result(
+            candidate,
+            blocked_reason=capacity.refusal_code,
+            details={
+                "reason": capacity.reason,
+                "period_unit": capacity.period_unit,
+                "period_index": capacity.peak_period,
+                "load": capacity.peak_load,
+                "capacity": capacity.peak_capacity,
+                "party_ref": capacity.party_ref,
+            },
+        )
     candidate_state = branch_state(
         state,
         write_paths=(
@@ -1631,6 +1671,8 @@ def _iter_candidate_records(
 def _candidate_rank_key(
     record: _CandidateEvaluationRecord,
 ) -> tuple[float, float, float, int] | None:
+    if assess_period_capacity(record.candidate).refusal_code is not None:
+        return None
     evaluation = record.evaluation
     if evaluation is None:
         if record.objective_value is None:

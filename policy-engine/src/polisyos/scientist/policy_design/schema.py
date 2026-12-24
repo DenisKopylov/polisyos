@@ -26,6 +26,7 @@ from polisyos.ir.kernel import MoneyValue, ParamValue
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent.constraint_context import extract_budget_envelope
+from polisyos.scientist.policy_design._period_capacity import assess_period_capacity
 
 POLICY_CANDIDATE_SCHEMA_VERSION = "1.0"
 _POLICY_CANDIDATE_ARTIFACT_SCHEMA_VERSION = "1.1"
@@ -527,6 +528,8 @@ def persist_policy_candidate_trinity_bundle(
     execution contract, and binds that artifact back to the selected candidate
     view so callers can recover the complete rollout, population, budget,
     fallback, monitoring, assumption, harm, and provenance envelope.
+    Periodized loads must fit the candidate's complete monetary schedule.
+    This bounded reconciliation provides no independent capacity evidence.
 
     Args:
         store: CAS that owns the selected candidate and the emitted bundle.
@@ -547,6 +550,9 @@ def persist_policy_candidate_trinity_bundle(
     if candidate_ref.manifest_profile_sha256 is None:
         raise ValueError("policy_candidate_selected_profile_required")
     candidate = load_policy_candidate_schema(store, candidate_ref)
+    capacity = assess_period_capacity(candidate)
+    if capacity.refusal_code is not None:
+        raise ValueError(f"{capacity.refusal_code}:{capacity.reason or 'scheduled_load'}")
     selected = persist_trinity_bundle_artifact(
         ensure_ir_artifact_store(store),
         candidate.trinity_bundle,

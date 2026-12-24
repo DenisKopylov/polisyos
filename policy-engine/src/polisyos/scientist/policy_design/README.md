@@ -60,6 +60,23 @@ The appointed reviewer signs the selected reference through CAS. Use that
 reference as `objection_ref` in `replay-design-feedback` and supply the trust
 configuration for the case.
 
+## Scheduled candidate costs
+
+A candidate with periodized costs must have a matching capacity schedule
+before the candidate-to-Trinity handoff or a hierarchical search trial can
+enter compilation. Weekly, monthly, quarterly and yearly allocations use
+their declared period indexes. The shared check sums overlapping loads by
+capacity kind, party and period unit and matches the currency and nominal
+year. It keeps resource costs and fiscal transfers distinct. Missing input
+or a capacity overrun leaves a candidate readable and blocks the handoff.
+
+This check establishes consistency of the selected candidate's monetary
+assumptions. Operational throughput, staff availability, the alignment of
+monetary periods with simulation steps, and independent cost evidence still
+require their corresponding owners. A replay uses the candidate profile
+recorded by the Trinity manifest so the applicable assumptions can be read
+alongside the compiler and execution results.
+
 ## Persisted Frontier Artifacts
 
 `PolicyFrontierReport` and `RejectedAlternativesSummary` support schema v1 and

@@ -47,6 +47,10 @@ from polisyos.scientist.methods.autotune.models import (
 from polisyos.scientist.methods.backtesting.adversarial import (
     build_challenge_suite_result,
 )
+from polisyos.scientist.methods.backtesting.phase_d4_source import (
+    PhaseD4ReplayError,
+    build_phase_d4_suite_roster,
+)
 from polisyos.scientist.methods.doe.stress_report import (
     StressOutcomeBasis,
     VulnerabilityType,
@@ -629,12 +633,13 @@ def test_phase_d4_missing_optional_stress_report_stays_visible_and_does_not_bloc
     score_resolutions = []
     resolve_components = policy_blueprint_runtime_benchmarks.resolve_stress_score_components
 
-    def _resolve_and_capture(store, components, *, expected_candidate_ref):
+    def _resolve_and_capture(store, components, *, expected_candidate_ref, **kwargs):
         resolved_components.extend(components)
         resolution = resolve_components(
             store,
             components,
             expected_candidate_ref=expected_candidate_ref,
+            **kwargs,
         )
         score_resolutions.append(resolution)
         return resolution
@@ -675,8 +680,8 @@ def test_phase_d4_missing_optional_stress_report_stays_visible_and_does_not_bloc
     )
     assert len(resolved_components) == 1
     assert len(score_resolutions) == 1
-    assert score_resolutions[0].status == "not_evaluated"
-    assert score_resolutions[0].reason_code == "zero_expected_denominator"
+    assert score_resolutions[0].status == "unbound"
+    assert score_resolutions[0].reason_code == "phase_d4_selected_roster_missing"
     basis_ref = resolved_components[0].outcome_basis_ref
     assert basis_ref.manifest_profile_sha256 is not None
     basis_payload = from_canonical_bytes(ctx.store.get_bytes(basis_ref))
@@ -695,6 +700,31 @@ def test_phase_d4_missing_optional_stress_report_stays_visible_and_does_not_bloc
         )
         == benchmark_refs[0]
     )
+
+
+def test_phase_d4_suite_roster_refuses_unresolvable_required_selection_evaluation(
+    tmp_path: Path,
+) -> None:
+    ctx = _context(tmp_path, "run_unresolvable_phase_d4_selection")
+    candidate_ref = persist_policy_candidate_schema(
+        ctx.store, _candidate(), return_selected_profile=True
+    )
+    missing_selection_ref = ArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex("a" * 64),
+        kind="scientist.benchmark_evaluation.missing_loop",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "b" * 64,
+    )
+
+    with pytest.raises(PhaseD4ReplayError, match="phase_d4_selection_evaluation_unreadable"):
+        build_phase_d4_suite_roster(
+            ctx.store,
+            rotating_evaluation_refs=[],
+            expected_candidate_ref=candidate_ref,
+            expected_selection_evaluation_ref=missing_selection_ref,
+            expected_run_id="run_unresolvable_phase_d4_selection",
+            expected_loop_id="missing_loop",
+        )
 
 
 def test_runtime_funnel_refuses_sidecar_registry_without_root_capability(tmp_path: Path) -> None:

@@ -358,7 +358,7 @@ def build_phase_d4_suite_roster(
     *,
     rotating_evaluation_refs: Sequence[ArtifactRef] | None,
     expected_candidate_ref: ArtifactRef,
-    expected_selection_evaluation_ref: ArtifactRef,
+    expected_selection_evaluation_ref: ArtifactRef | None,
     expected_run_id: str,
     expected_loop_id: str,
 ) -> PhaseD4SuiteRoster:
@@ -376,9 +376,19 @@ def build_phase_d4_suite_roster(
         not expected_run_id.strip()
         or not expected_loop_id.strip()
         or expected_candidate_ref.manifest_profile_sha256 is None
+        or expected_selection_evaluation_ref is None
         or expected_selection_evaluation_ref.manifest_profile_sha256 is None
     ):
         raise PhaseD4ReplayError("phase_d4_selected_roster_context_missing")
+    selected_selection = load_selected_benchmark_evaluation(
+        store, expected_selection_evaluation_ref
+    )
+    if (
+        selected_selection.candidate_ref != expected_candidate_ref
+        or selected_selection.loop_id != expected_loop_id
+        or selected_selection.resolved_runtime_split_type() is not BenchmarkSplit.SELECTION
+    ):
+        raise PhaseD4ReplayError("phase_d4_selected_roster_context_mismatch")
     selected_refs = list(rotating_evaluation_refs)
     selected_keys = [item.model_dump_json() for item in selected_refs]
     if len(selected_keys) != len(set(selected_keys)):

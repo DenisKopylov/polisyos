@@ -20,6 +20,7 @@ from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.methods import MethodRegistry, MethodSignature
 from polisyos.scientist.methods.autotune.benchmark_pareto import (
+    SELECTED_METHOD_WALL_TIME_METRIC,
     MethodJobParetoCandidate,
     MethodJobParetoReport,
     _comparison_inputs,
@@ -30,6 +31,7 @@ from polisyos.scientist.methods.autotune.models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
     BenchmarkSuite,
+    MetricDirection,
     PromotionPolicy,
     load_model_artifact,
     persist_benchmark_evaluation,
@@ -203,6 +205,34 @@ def test_method_job_front_reopens_two_splits_and_the_3d_indicator(tmp_path: Path
     )
     assert _ParetoScoreMethod.calls == 9
 
+    unmeasured_cost_policy = PromotionPolicy(
+        loop_id="v5_search",
+        primary_metric=SELECTED_METHOD_WALL_TIME_METRIC,
+        direction=MetricDirection.MINIMIZE,
+        compare_split=BenchmarkSplit.SELECTION,
+        unit="ms",
+    )
+    unmeasured_cost_axis = _coordinate_for_policy(unmeasured_cost_policy).coordinate_id
+    unmeasured_cost_ref = persist_method_job_front(
+        store,
+        suite_ref=suite_ref,
+        policies=(unmeasured_cost_policy,),
+        candidates=(
+            MethodJobParetoCandidate(
+                candidate_ref=candidate_refs[0].candidate_ref,
+                evaluation_refs_by_coordinate={
+                    unmeasured_cost_axis: candidate_refs[0].evaluation_refs_by_coordinate[axes[0]]
+                },
+            ),
+        ),
+    )
+    unmeasured_cost_report = fresh.load_method_job_front(unmeasured_cost_ref)
+    assert unmeasured_cost_report.coordinate_refusals == (
+        {unmeasured_cost_axis: "coordinate_execution_measurement_unavailable"},
+    )
+    assert unmeasured_cost_report.front.members == []
+    assert unmeasured_cost_report.hypervolume_indicator is None
+
     # A valid artifact with a foreign split cannot meet the hidden coordinate.
     hidden = policies[1].model_copy(update={"compare_split": BenchmarkSplit.HIDDEN_HOLDOUT})
     hidden_id = _coordinate_for_policy(hidden).coordinate_id
@@ -369,14 +399,22 @@ def test_pareto_report_reopens_real_method_execution_measurement(
         min_sample_count=1,
     )
     axis = _coordinate_for_policy(policy).coordinate_id
+    runtime_policy = PromotionPolicy(
+        loop_id="b157_diagnostic",
+        primary_metric=SELECTED_METHOD_WALL_TIME_METRIC,
+        direction=MetricDirection.MINIMIZE,
+        compare_split=BenchmarkSplit.SELECTION,
+        unit="ms",
+    )
+    runtime_axis = _coordinate_for_policy(runtime_policy).coordinate_id
     selected = persist_method_job_front(
         store,
         suite_ref=suite_ref,
-        policies=(policy,),
+        policies=(policy, runtime_policy),
         candidates=(
             MethodJobParetoCandidate(
                 candidate_ref=candidate_ref,
-                evaluation_refs_by_coordinate={axis: evaluation_ref},
+                evaluation_refs_by_coordinate={axis: evaluation_ref, runtime_axis: evaluation_ref},
             ),
         ),
     )
@@ -393,3 +431,30 @@ def test_pareto_report_reopens_real_method_execution_measurement(
     assert observation.measurement.native_peak_memory_bytes is None
     assert observation.measurement.energy_status == "not_measured"
     assert observation.measurement.energy_joules is None
+    runtime_observation = report.candidates[0].execution_observations_by_coordinate[runtime_axis]
+    assert runtime_observation.status == "available"
+    assert runtime_observation.measurement is not None
+    assert runtime_observation.measurement.wall_time_ms == observation.measurement.wall_time_ms
+    assert report.coordinate_refusals == ({},)
+    (runtime_member,) = report.front.members
+    assert runtime_member.coordinate_values[runtime_axis] == -observation.measurement.wall_time_ms
+    assert "selected_method.wall_time_ms.v1" not in runtime_member.evaluation.selection_metrics
+
+    invalid_policy = runtime_policy.model_copy(update={"unit": "seconds"})
+    invalid_axis = _coordinate_for_policy(invalid_policy).coordinate_id
+    refused_ref = persist_method_job_front(
+        store,
+        suite_ref=suite_ref,
+        policies=(invalid_policy,),
+        candidates=(
+            MethodJobParetoCandidate(
+                candidate_ref=candidate_ref,
+                evaluation_refs_by_coordinate={invalid_axis: evaluation_ref},
+            ),
+        ),
+    )
+    refused = load_method_job_front(FileSystemCAS(tmp_path / "cas"), refused_ref)
+    assert refused.coordinate_refusals == (
+        {invalid_axis: "coordinate_execution_measurement_policy_mismatch"},
+    )
+    assert refused.front.members == []

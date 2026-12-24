@@ -105,6 +105,14 @@ packet again, binds it to the candidate/evaluation/attempt, and carries its ref
 in the benchmark evaluation. This is candidate-grade engineering observation;
 it does not admit a policy-effect mapping or alter promotion authority.
 
+An admitted MethodJob Pareto report can include the versioned
+`selected_method.wall_time_ms.v1` coordinate in milliseconds. It uses only the
+freshly admitted packet for that exact evaluation attempt, candidate, method,
+and selected inputs. The coordinate is a candidate-comparison aid for the
+selection split, not an evaluation metric, energy estimate, charge, or promotion
+gate. Missing, historical, or rejected packets leave the coordinate unavailable
+and the front incomplete. Native peak memory and energy remain `not_measured`.
+
 The packet reader also verifies what the method actually received. Execution
 evidence records every dispatched input's full ArtifactRef selector and
 selected manifest schema, plus a canonical dtype, shape, and content fingerprint

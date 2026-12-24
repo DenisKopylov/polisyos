@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -25,6 +26,7 @@ from .models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
     BenchmarkSuite,
+    MetricDirection,
     PromotionPolicy,
     load_model_artifact,
 )
@@ -35,6 +37,12 @@ from .pareto import (
     _coordinate_for_policy,
 )
 from .registry import _methodjob_source_admission_failure
+
+# The selection coordinate is measured from a freshly read, method-bound
+# execution packet. It is not a benchmark quality metric or a promotion policy.
+SELECTED_METHOD_WALL_TIME_METRIC = "selected_method.wall_time_ms.v1"
+_SELECTED_METHOD_WALL_TIME_UNIT = "ms"
+
 
 _REPORT_KIND = "scientist.autotune.method_job.pareto_front"
 _REPORT_SCHEMA_V1 = SchemaInfo(
@@ -135,11 +143,35 @@ def _selected_coordinate(
         evaluation = load_model_artifact(store, evaluation_ref, BenchmarkEvaluation)
         if manifest.artifact_schema.version != evaluation.suite_version:
             return None, "coordinate_evaluation_schema_mismatch"
-        if evaluation.runtime_split_type is not policy.compare_split:
-            return None, "coordinate_runtime_split_mismatch"
         if policy.compare_split not in {BenchmarkSplit.SELECTION, BenchmarkSplit.HOLDOUT}:
             return None, "coordinate_method_job_split_unsupported"
-        if evaluation.metadata.get("metric_unit") != policy.unit:
+        if evaluation.runtime_split_type is not policy.compare_split:
+            return None, "coordinate_runtime_split_mismatch"
+        source_policy = policy
+        selected_runtime = policy.primary_metric == SELECTED_METHOD_WALL_TIME_METRIC
+        if selected_runtime:
+            if (
+                policy.compare_split is not BenchmarkSplit.SELECTION
+                or policy.direction is not MetricDirection.MINIMIZE
+                or policy.unit != _SELECTED_METHOD_WALL_TIME_UNIT
+            ):
+                return None, "coordinate_execution_measurement_policy_mismatch"
+            basis = evaluation.metadata.get("method_request_basis")
+            if not isinstance(basis, Mapping):
+                return None, "methodjob_source_request_incomplete"
+            try:
+                source_policy = PromotionPolicy.model_validate(
+                    {
+                        "loop_id": policy.loop_id,
+                        "primary_metric": basis["primary_metric"],
+                        "direction": basis["direction"],
+                        "compare_split": basis["split"],
+                        "unit": basis.get("unit"),
+                    }
+                )
+            except (KeyError, TypeError, ValueError, ValidationError):
+                return None, "methodjob_source_request_invalid"
+        elif evaluation.metadata.get("metric_unit") != policy.unit:
             return None, "coordinate_unit_mismatch"
         refusal = _methodjob_source_admission_failure(
             store=store,
@@ -147,10 +179,15 @@ def _selected_coordinate(
             evaluation_ref=evaluation_ref,
             evaluation=evaluation,
             suite_ref=suite_ref,
-            policy=policy,
+            policy=source_policy,
         )
         if refusal is not None:
             return None, refusal
+        if selected_runtime:
+            observation = _selected_execution_observation(store, evaluation_ref=evaluation_ref)
+            if observation.status != "available" or observation.measurement is None:
+                return None, "coordinate_execution_measurement_" + observation.status
+            return observation.measurement.wall_time_ms, None
         value = evaluation.primary_value(split=policy.compare_split, metric=policy.primary_metric)
         if value is None:
             return None, "coordinate_source_metric_missing"
@@ -238,7 +275,10 @@ def _reconcile_report(
             values[axis] = value
             # The legacy split maps can represent only one value for a metric.
             # Canonical rows retain each unit/direction even if that label repeats.
-            if metric_counts[policy.compare_split, policy.primary_metric] == 1:
+            if (
+                policy.primary_metric != SELECTED_METHOD_WALL_TIME_METRIC
+                and metric_counts[policy.compare_split, policy.primary_metric] == 1
+            ):
                 metrics = selection if policy.compare_split is BenchmarkSplit.SELECTION else holdout
                 metrics[policy.primary_metric] = value
         evaluations.append(

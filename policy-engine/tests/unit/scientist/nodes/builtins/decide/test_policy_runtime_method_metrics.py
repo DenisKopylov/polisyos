@@ -1834,6 +1834,9 @@ def _exercise_public_execute_method_metric_source(
     assert len(vector.method_metric_observations) == 1
     observation = vector.method_metric_observations[0]
     captured_bundle = validate_core_model_json_artifact(MethodExecutionBundle, store, bundle_ref)
+    assert captured_bundle.schema_version == "1.4"
+    assert captured_bundle.runtime_schedules
+    assert all(row.completion == "completed" for row in captured_bundle.runtime_schedules)
     captured_occurrence = next(
         item for item in captured_bundle.occurrences if item.node_id == "ex_ante_node"
     )
@@ -3863,6 +3866,91 @@ def test_search_hte_receiver_projects_ir_physical_ref_for_core_bounded_read(tmp_
     assert bounded.effective_ref == core_ref
 
 
+def _reissue_projection_with_replaced_bundle(artifacts, mutated_bundle):
+    """Rebind a changed execution to the actual selected simulation and its manifest."""
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.canon import CanonSpec
+    from polisyos.core.contracts.foundry import MethodExecutionBundle, SimulationResult
+
+    store = artifacts["store"]
+    execute_result = artifacts["execute_result"]
+    work = artifacts["work"]
+    bundle_ref = artifacts["bundle_ref"]
+    binding_ref = artifacts["binding_ref"]
+    original_bundle_manifest = store.get_manifest(bundle_ref)
+    malformed_bundle_ref = store.put_json(
+        mutated_bundle,
+        PutOptions(
+            kind=MethodExecutionBundle.ARTIFACT_KIND,
+            media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
+                version=MethodExecutionBundle.ARTIFACT_SCHEMA_VERSION,
+            ),
+            inputs=original_bundle_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    simulation = validate_core_model_json_artifact(
+        SimulationResult,
+        store,
+        execute_result.simulation_result_ref,
+    )
+    simulation_manifest = store.get_manifest(execute_result.simulation_result_ref)
+    simulation_inputs = [
+        edge for edge in simulation_manifest.inputs if edge.role != "method_execution"
+    ]
+    simulation_inputs.append(
+        input_ref_from_artifact_ref(malformed_bundle_ref, role="method_execution")
+    )
+    malformed_simulation_ref = store.put_json(
+        simulation,
+        PutOptions(
+            kind=SimulationResult.ARTIFACT_KIND,
+            media_type=SimulationResult.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=SimulationResult.ARTIFACT_SCHEMA_NAME,
+                version=simulation.schema_version,
+            ),
+            inputs=simulation_inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    outcome = prepare_method_metric_projection_admission(
+        store,
+        source_tuple=_MethodMetricSourceTuple(
+            job_id=work.job_id,
+            run_id=work.run_id,
+            attempt=work.attempt,
+            method_result_ref=None,
+            simulation_result_ref=malformed_simulation_ref,
+            method_execution_bundle_ref=malformed_bundle_ref,
+            method_metric_binding_set_ref=binding_ref,
+        ),
+    )
+    return outcome, malformed_simulation_ref, malformed_bundle_ref
+
+
+def test_incomplete_schedule_cannot_establish_a_method_metric(tmp_path, monkeypatch) -> None:
+    """A partial schedule cannot promote an otherwise identical successful dispatch."""
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.contracts.foundry import MethodExecutionBundle
+
+    artifacts = _exercise_public_execute_method_metric_source(tmp_path, monkeypatch)
+    original = validate_core_model_json_artifact(
+        MethodExecutionBundle, artifacts["store"], artifacts["bundle_ref"]
+    )
+    first, *others = original.runtime_schedules
+    partial = first.model_copy(update={"completion": "partial"})
+    mutated = original.model_copy(update={"runtime_schedules": (partial, *others)})
+    outcome, _, _ = _reissue_projection_with_replaced_bundle(artifacts, mutated)
+    assert outcome.status == "verification_missing"
+    assert outcome.limitations == ("method_metric_schedule_not_complete",)
+    assert outcome.admission is None
+
+
 def test_returned_runtime_type_mismatch_limits_persisted_metric_at_both_search_consumers(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3871,11 +3959,9 @@ def test_returned_runtime_type_mismatch_limits_persisted_metric_at_both_search_c
     from types import SimpleNamespace
 
     from polisyos.core.artifacts import validate_core_model_json_artifact
-    from polisyos.core.canon import CanonSpec
     from polisyos.core.contracts.foundry import (
         MethodExecutionBundle,
         MethodOutputPayload,
-        SimulationResult,
     )
     from polisyos.scientist.methods.search.funnel.level3_medium import (
         Level3MediumFidelity,
@@ -3949,58 +4035,8 @@ def test_returned_runtime_type_mismatch_limits_persisted_metric_at_both_search_c
     assert mutated_result.pop("runtime_type") == "builtins.str"
     assert original_dump == mutated_dump
 
-    original_bundle_manifest = store.get_manifest(bundle_ref)
-    malformed_bundle_ref = store.put_json(
-        mutated_bundle,
-        PutOptions(
-            kind=MethodExecutionBundle.ARTIFACT_KIND,
-            media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
-                version=MethodExecutionBundle.ARTIFACT_SCHEMA_VERSION,
-            ),
-            inputs=original_bundle_manifest.inputs,
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=True,
-    )
-    simulation = validate_core_model_json_artifact(
-        SimulationResult,
-        store,
-        execute_result.simulation_result_ref,
-    )
-    simulation_manifest = store.get_manifest(execute_result.simulation_result_ref)
-    simulation_inputs = [
-        edge for edge in simulation_manifest.inputs if edge.role != "method_execution"
-    ]
-    simulation_inputs.append(
-        input_ref_from_artifact_ref(malformed_bundle_ref, role="method_execution")
-    )
-    malformed_simulation_ref = store.put_json(
-        simulation,
-        PutOptions(
-            kind=SimulationResult.ARTIFACT_KIND,
-            media_type=SimulationResult.ARTIFACT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=SimulationResult.ARTIFACT_SCHEMA_NAME,
-                version=simulation.schema_version,
-            ),
-            inputs=simulation_inputs,
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=True,
-    )
-    outcome = prepare_method_metric_projection_admission(
-        store,
-        source_tuple=_MethodMetricSourceTuple(
-            job_id=work.job_id,
-            run_id=work.run_id,
-            attempt=work.attempt,
-            method_result_ref=None,
-            simulation_result_ref=malformed_simulation_ref,
-            method_execution_bundle_ref=malformed_bundle_ref,
-            method_metric_binding_set_ref=binding_ref,
-        ),
+    outcome, malformed_simulation_ref, malformed_bundle_ref = (
+        _reissue_projection_with_replaced_bundle(artifacts, mutated_bundle)
     )
     assert outcome.status == "verified", outcome.limitations
     assert outcome.admission is not None

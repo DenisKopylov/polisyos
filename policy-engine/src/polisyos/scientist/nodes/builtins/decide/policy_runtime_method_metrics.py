@@ -94,6 +94,11 @@ MAX_METHOD_METRIC_MANIFEST_INPUTS = 100_000
 MAX_METHOD_METRIC_VECTOR_INPUTS = 65_536
 MAX_METHOD_METRIC_BINDINGS = 512
 MAX_METHOD_EXECUTION_OCCURRENCES = 2048
+# A selected schedule describes execution. It cannot establish a restricted
+# call or grant authority to reuse a captured value from another method.
+_METRIC_WITNESS_BUNDLE_VERSIONS = frozenset({"1.2", "1.4"})
+_METRIC_BUNDLE_VERSIONS = _METRIC_WITNESS_BUNDLE_VERSIONS | {"1.1"}
+_METRIC_MANIFEST_VERSIONS = _METRIC_BUNDLE_VERSIONS | {"1.0"}
 MAX_METHOD_METRIC_OBSERVATIONS = 8192
 METHOD_METRIC_PROJECTION_VERIFIER_ID = "scientist.ad01.method_metric_projection"
 METHOD_METRIC_PROJECTION_VERIFIER_REVISION = "1.0"
@@ -1568,7 +1573,7 @@ def _validate_small_source_manifests(
         raise _InvalidProjectionError("selected_simulation_result_schema_invalid")
     if bundle_manifest.artifact_schema is None or (
         bundle_manifest.artifact_schema.name != "polisyos.core.MethodExecutionBundle"
-        or bundle_manifest.artifact_schema.version not in {"1.0", "1.1", "1.2"}
+        or bundle_manifest.artifact_schema.version not in _METRIC_MANIFEST_VERSIONS
     ):
         raise _InvalidProjectionError("selected_method_execution_bundle_schema_invalid")
     if binding_manifest.artifact_schema is None or (
@@ -3453,7 +3458,7 @@ def _admit_method_metric_observations(
         or bundle_manifest.media_type != "application/json"
         or bundle_schema is None
         or bundle_schema.name != "polisyos.core.MethodExecutionBundle"
-        or bundle_schema.version not in {"1.0", "1.1", "1.2"}
+        or bundle_schema.version not in _METRIC_MANIFEST_VERSIONS
     ):
         raise _InvalidProjectionError("selected_method_execution_bundle_schema_invalid")
     if bundle_schema.version == "1.0":
@@ -3463,7 +3468,10 @@ def _admit_method_metric_observations(
         raise _UnestablishedProjectionError(
             "legacy_method_execution_bundle_v1_0_lacks_current_prestate_contract"
         )
-    if require_restricted_exante_call_witness and bundle_schema.version != "1.2":
+    if (
+        require_restricted_exante_call_witness
+        and bundle_schema.version not in _METRIC_WITNESS_BUNDLE_VERSIONS
+    ):
         raise _UnestablishedProjectionError(
             "restricted_exante_call_witness_requires_method_execution_bundle_v1_2"
         )
@@ -3472,8 +3480,27 @@ def _admit_method_metric_observations(
         bundle_read,
         expected_kind="foundry.method_execution_bundle",
         expected_schema_name="polisyos.core.MethodExecutionBundle",
-        expected_schema_versions={"1.1", "1.2"},
+        expected_schema_versions=set(_METRIC_BUNDLE_VERSIONS),
     )
+    if bundle.schema_version == "1.4":
+        if bundle.method_output_consumptions or any(
+            slot.retention_status == "selected_dataflow_output"
+            for item in bundle.occurrences
+            for slot in item.returned_slots
+        ):
+            raise _UnestablishedProjectionError("method_metric_dataflow_source_not_reconciled")
+        scheduled = {schedule.invocation_id for schedule in bundle.runtime_schedules}
+        attempted = {
+            item.invocation_id
+            for item in bundle.occurrences
+            if item.node_kind == "method" and item.status in {"succeeded", "failed"}
+        }
+        if (
+            not scheduled
+            or scheduled != attempted
+            or any(schedule.completion != "completed" for schedule in bundle.runtime_schedules)
+        ):
+            raise _UnestablishedProjectionError("method_metric_schedule_not_complete")
     _require_exact_payload_ref(bundle.program_graph_ref, kind="foundry.program_graph")
     _require_payload_ref_match(
         bundle.exec_plan_ref,
@@ -4914,7 +4941,7 @@ def _observe_binding_occurrence(
     restricted_witness = None
     if require_restricted_exante_call_witness:
         if (
-            bundle_schema_version != "1.2"
+            bundle_schema_version not in _METRIC_WITNESS_BUNDLE_VERSIONS
             or binding.method_fqn != "policy.evaluation.ex_ante_simulation@1.0.0"
             or occurrence.method_fqn != binding.method_fqn
             or occurrence.restricted_call_witness is None

@@ -4123,6 +4123,16 @@ def test_framing_proposal_rejects_replayed_answers_after_an_edit(
         submission = origin["revision"]["submission"]
         assert submission["case_context"]["status"] == "candidate_unverified"
         assert submission["case_context"]["billing_status"] == "unrun"
+        ref = origin["revision_ref"]
+        revision_path = f"{path}/{ref['artifact_id']}"
+        params = {"manifest_profile_sha256": ref["manifest_profile_sha256"]}
+        other = client.get(revision_path, headers=headers("peer-read", "peer"), params=params)
+        assert other.status_code == 404, other.text
+        assert other.json()["code"] == "nl_framing_unavailable"
+        assert initial["question"] not in other.text
+        restored = client.get(revision_path, headers=headers("read"), params=params)
+        assert restored.json() == origin
+        assert restored.headers["Cache-Control"] == "no-store"
         assert client.post(path, headers=headers("forge"), json=submission).status_code == 403
         frame = "percentage_point_change"
         answer = {

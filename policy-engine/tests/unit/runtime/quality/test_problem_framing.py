@@ -356,6 +356,17 @@ def test_server_case_answer_is_bound_to_author_scope_and_option(tmp_path) -> Non
     next_submission = ProblemFramingSubmission.model_validate(next_data)
     second = repo.submit(next_submission, **scope, **author)
 
+    reopened = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    assert reopened.read_for_actor(second.revision_ref, **scope, **author) == second
+    other_case = submission.model_copy(
+        update={
+            "case_context": submission.case_context.model_copy(update={"case_id": "case-b"}),
+            "previous_revision_ref": second.revision_ref,
+        }
+    )
+    with pytest.raises(DesignProblemAuthorityError, match="case_lineage_mismatch"):
+        reopened.submit(other_case, **scope, **author)
+    assert reopened.read_for_actor(first.revision_ref, **scope, **author) == first
     selection = ProblemFramingSelectionRequest(
         revision_ref=second.revision_ref,
         frame_id=frame.frame_id,

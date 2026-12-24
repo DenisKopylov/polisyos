@@ -721,6 +721,8 @@ class ProblemFramingRepository:
             old = previous.revision
             if old.actor_subject != actor_subject:
                 raise DesignProblemAuthorityError("pdc_framing_revision_actor_mismatch")
+            if self._case_id(old.submission) != self._case_id(submission):
+                raise DesignProblemAuthorityError("pdc_framing_case_lineage_mismatch")
             new_scopes = {frame.scope_ref() for frame in submission.frames}
             previous_current_scopes = {frame.scope_ref() for frame in old.submission.frames}
             change = "same_scope" if new_scopes == previous_current_scopes else "changed_scope"
@@ -767,6 +769,66 @@ class ProblemFramingRepository:
                 for frame in revision.submission.frames
             },
         )
+
+    @staticmethod
+    def _case_id(submission: ProblemFramingSubmission) -> str | None:
+        context = submission.case_context
+        return context.case_id if context is not None else None
+
+    def read_for_actor(
+        self, revision_ref: ArtifactRef, *, tenant_id: str, cell_id: str, actor_subject: str
+    ) -> ProblemFramingReadback:
+        """Reopen a managed conversation for its author and verify its full predecessor chain.
+
+        Shared, manually submitted framing drafts retain the tenant/cell read contract.
+        A managed revision can be historical. Only the reservation owner selects a live head.
+        """
+        selected = self.read(revision_ref, tenant_id=tenant_id, cell_id=cell_id)
+        revision = selected.revision
+        if revision.submission.case_context is not None:
+            if revision.actor_subject != actor_subject:
+                raise artifacts.ArtifactOwnershipError("Framing conversation is unavailable.")
+            self._verify_history(revision)
+        return selected
+
+    def _verify_history(self, revision: ProblemFramingRevision) -> None:
+        actor_subject = revision.actor_subject
+        tenant_id, cell_id = revision.tenant_id, revision.cell_id
+        case_id = self._case_id(revision.submission)
+        while (parent_ref := revision.submission.previous_revision_ref) is not None:
+            parent = self.read(parent_ref, tenant_id=tenant_id, cell_id=cell_id).revision
+            if (
+                parent.actor_subject != actor_subject
+                or self._case_id(parent.submission) != case_id
+                or parent.revision_number + 1 != revision.revision_number
+                or parent.original_question != revision.original_question
+                or parent.original_language != revision.original_language
+                or revision.change == "initial"
+            ):
+                raise DesignProblemAuthorityError("pdc_framing_case_lineage_mismatch")
+            current_context = revision.submission.case_context
+            parent_context = parent.submission.case_context
+            if (
+                current_context is not None
+                and current_context.answers
+                and (
+                    parent_context is None
+                    or current_context.answers[:-1] != parent_context.answers
+                    or current_context.model_copy(update={"answers": ()})
+                    != parent_context.model_copy(update={"answers": ()})
+                    or revision.submission.frames != parent.submission.frames
+                    or revision.submission.language != parent.submission.language
+                )
+            ):
+                raise DesignProblemAuthorityError("pdc_framing_case_answer_history_mismatch")
+            revision = parent
+        if (
+            revision.revision_number != 1
+            or revision.change != "initial"
+            or revision.original_question != revision.submission.question
+            or revision.original_language != revision.submission.language
+        ):
+            raise DesignProblemAuthorityError("pdc_framing_case_lineage_mismatch")
 
     def validate_selection(
         self,
@@ -955,6 +1017,7 @@ class ProblemFramingRepository:
                 tenant_id=tenant_id,
                 cell_id=cell_id,
             )
+            self._verify_history(revision)
         if revision.schema_version != _LEGACY_REVISION_SCHEMA:
             for unknown in frame.unknowns:
                 if not unknown.hard:

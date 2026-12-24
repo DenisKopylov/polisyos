@@ -807,8 +807,11 @@ def submit_nl_problem_framing(
     try:
         repository = ProblemFramingRepository(ctx.store)
         if body.previous_revision_ref is not None:
-            previous = repository.read(
-                body.previous_revision_ref, tenant_id=tenant_id, cell_id=cell_id
+            previous = repository.read_for_actor(
+                body.previous_revision_ref,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                actor_subject=subject,
             )
             if previous.revision.submission.case_context is not None:
                 raise forbidden("Edit a managed case through the proposal route.")
@@ -833,11 +836,13 @@ def submit_nl_problem_framing(
 def get_nl_problem_framing(
     revision_id: str,
     request: Request,
+    response: Response,
     manifest_profile_sha256: str = Query(..., pattern=r"^sha256:[0-9a-f]{64}$"),
     ctx: RuntimeApiContext = Depends(get_runtime_api_context),
 ) -> ProblemFramingReadback:
-    """Read an exact selected CAS view within the current principal's tenant and cell."""
-    tenant_id, cell_id, _ = _framing_principal(request)
+    """Read a shared draft or the author's exact managed conversation revision."""
+    tenant_id, cell_id, subject = _framing_principal(request)
+    response.headers["Cache-Control"] = "no-store"
     try:
         revision_ref = ArtifactRef(
             artifact_id=ArtifactID.model_validate(revision_id),
@@ -845,8 +850,8 @@ def get_nl_problem_framing(
             media_type="application/json",
             manifest_profile_sha256=manifest_profile_sha256,
         )
-        return ProblemFramingRepository(ctx.store).read(
-            revision_ref, tenant_id=tenant_id, cell_id=cell_id
+        return ProblemFramingRepository(ctx.store).read_for_actor(
+            revision_ref, tenant_id=tenant_id, cell_id=cell_id, actor_subject=subject
         )
     except (ValueError, ArtifactOwnershipError, FileNotFoundError) as exc:
         raise not_found(

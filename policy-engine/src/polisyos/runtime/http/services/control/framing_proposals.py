@@ -286,7 +286,9 @@ class FramingProposals:
             raise DesignProblemAuthorityError("framing_current_local_selection_required")
 
     def _read(self, ref: ArtifactRef, case_id: str) -> ProblemFramingReadback:
-        current = self.repository.read(ref, tenant_id=self.tenant_id, cell_id=self.cell_id)
+        current = self.repository.read_for_actor(
+            ref, tenant_id=self.tenant_id, cell_id=self.cell_id, actor_subject=self.actor_subject
+        )
         case = current.revision.submission.case_context
         if (
             current.revision_ref != ref

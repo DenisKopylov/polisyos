@@ -848,11 +848,9 @@ class FallbackRouter:
             except BaseException as exc:
                 if dispatched is not None and self._dispatch_unknown is not None:
                     self._dispatch_unknown(dispatched)
-                if (
-                    operation_budget is not None
-                    and dispatched is not None
-                    and _is_ambiguous_dispatch_failure(exc)
-                ):
+                # A route's own admission is sufficient to make a missing
+                # response ambiguous, even outside a logical retry scope.
+                if dispatched is not None and _is_ambiguous_dispatch_failure(exc):
                     raise FallbackDispatchOutcomeUnknown("provider_post_response_missing") from exc
                 raise
 

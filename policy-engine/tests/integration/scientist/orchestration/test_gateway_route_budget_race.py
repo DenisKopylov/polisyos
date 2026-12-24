@@ -174,6 +174,8 @@ def _serve_metered_model(root: Path) -> None:
                 ]
             if mode == "empty":
                 message["content"] = "   "
+            if mode == "truncated":
+                finish_reason = "length"
             if mode == "unsolicited-tool":
                 message["tool_calls"] = [
                     {
@@ -317,7 +319,10 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
     from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
     from polisyos.scientist.orchestration.llm.dispatch_budget import SignedGatewayProviderReceipt
     from polisyos.scientist.orchestration.llm.factory import create_traced_gateway_client
-    from polisyos.scientist.orchestration.llm.fallback_router import GatewayRouteUnavailable
+    from polisyos.scientist.orchestration.llm.fallback_router import (
+        FallbackDispatchOutcomeUnknown,
+        GatewayRouteUnavailable,
+    )
 
     provider_root = tmp_path / "provider"
     provider_root.mkdir()
@@ -401,10 +406,16 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
                 FileBudgetLedger(ledger_path).resolve_compute(f"gateway:{child_attempt.attempt_id}")
                 is None
             )
+            with pytest.raises(FallbackDispatchOutcomeUnknown):
+                await pending
+            assert trace == [started]
+            # The lost response must not initiate a second transfer. A separate
+            # request, refused on the primary for lack of remaining budget, must
+            # still recheck the other recipient's grant before any transmission.
             with pytest.raises(
                 LLMSettlementOwnershipError, match="source_grant_recipient_mismatch"
             ):
-                await pending
+                await parent.generate(user=_NESTED_PROMPT, max_tokens=12)
         finally:
             if not pending.done():
                 pending.cancel()
@@ -413,7 +424,9 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
             await child.aclose()
             await parent.aclose()
 
-        _, denied = trace
+        _, unavailable, denied = trace
+        assert unavailable.primary
+        assert unavailable.attempt_id != started.attempt_id
         assert not denied.primary and denied.url == alternate_url
         source_decisions = [
             json.loads(row) for row in (tmp_path / "rights.access.jsonl").read_text().splitlines()
@@ -422,6 +435,7 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
             (event["actor"], event["decision"], event["denied_reason"])
             for event in source_decisions
         ] == [
+            ("primary-recipient", "admitted", ""),
             ("primary-recipient", "admitted", ""),
             ("primary-recipient", "admitted", ""),
             ("alternate-recipient", "denied", "source_grant_recipient_mismatch"),
@@ -565,7 +579,8 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
         ledger = FileBudgetLedger(tmp_path / "budget.json")
         tariff = _route_tariff("primary", endpoints["primary"])
         ledger.load_or_bootstrap(
-            BudgetState(limits={_ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=Decimal("0.06"))})
+            # Seven bounded fixture attempts, including the truncated correct answer.
+            BudgetState(limits={_ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=Decimal("0.07"))})
         )
         request = {"user": _PRIMARY_PROMPT, "max_tokens": 12}
         binding = LLMProducerOperationBinding(
@@ -865,7 +880,7 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                     (root / "receipts" / f"{new_attempt}.json").read_bytes()
                 )
             )
-            for mode in ("empty", "bad-gateway", "unsolicited-tool"):
+            for mode in ("empty", "bad-gateway", "unsolicited-tool", "truncated"):
                 (root / "response-mode").write_text(mode)
                 operation = probe.model_copy(update={"operation_id": f"probe-{mode}"})
                 limited = replace(alt_budget, operation_binding=operation)
@@ -881,14 +896,24 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                     return nullcontext()
 
                 count = len(list((root / "received").iterdir()))
-                with pytest.raises(RuntimeError, match="All LLM endpoints exhausted"):
+                with pytest.raises(
+                    RuntimeError,
+                    match=(
+                        "gateway_probe_response_unverified_finish"
+                        if mode == "truncated"
+                        else "All LLM endpoints exhausted"
+                    ),
+                ):
                     await verify_selected_chat(
                         config=route, budget=limited, dispatch_admission=check_approval
                     )
                 [only] = attempts
                 assert len(list((root / "received").iterdir())) == count + 1
                 held = limited.read_admitted(only.attempt_id, only.payload_sha256)
-                assert held.status == "unknown" and held.actual_amount is None
+                # A well-formed but truncated answer completed transport. Its
+                # amount stays reserved until the independent receipt arrives.
+                expected_status = "reserved" if mode == "truncated" else "unknown"
+                assert held.status == expected_status and held.actual_amount is None
                 assert held.reserved_amount == limited.tariff.max_charge_usd
                 assert (
                     load_provider_verification(
@@ -1058,6 +1083,31 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
         assert proof is not None and proof.verified_capabilities == ["chat", "tool_calling"]
         assert proof.successful_probe_observations[1].tools_sha256 == dispatch.tools_sha256
         assert budget.reconcile_capability_observation(proof)
+        # Even another valid identifier changes what the provider returned.
+        # A pinned content-only event cannot establish a structured action.
+        [original_call] = measured.tool_calls
+        event = measured.settlement.event
+        assert event.structured_response_digest
+        for altered_response in (
+            replace(measured.response, tool_calls=[replace(original_call, id="other-call")]),
+            replace(measured.response, tool_calls=[replace(original_call, name="other")]),
+            replace(measured.response, tool_calls=[replace(original_call, arguments={"value": 8})]),
+            replace(measured.response, tool_calls=[]),
+            replace(measured.response, raw={"choices": [{"finish_reason": "stop"}]}),
+        ):
+            assert altered_response.content == measured.content
+            with pytest.raises(ValueError, match="gateway_capability"):
+                budget.bind_capability_observation(
+                    proof, reply=replace(measured, response=altered_response)
+                )
+        legacy = replace(event, structured_response_digest=None)
+        legacy_ack = replace(measured.settlement.ack, payload_digest=legacy.payload_digest)
+        legacy_settlement = replace(measured.settlement, event=legacy, ack=legacy_ack)
+        with pytest.raises(ValueError, match="gateway_capability"):
+            budget.bind_capability_observation(
+                proof, reply=replace(measured, settlement=legacy_settlement)
+            )
+        assert budget.reconcile_capability_observation(proof)
         budget.settle(
             SignedGatewayProviderReceipt.model_validate_json(
                 (root / "receipts" / f"{dispatch.attempt_id}.json").read_bytes()
@@ -1084,7 +1134,10 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
                 log.append(selected_dispatch)
                 return nullcontext()
 
-            with pytest.raises(LLMSettlementOwnershipError, match="probe_response_unverified"):
+            reason = "finish" if mode == "bad-finish" else "call"
+            with pytest.raises(
+                LLMSettlementOwnershipError, match=f"probe_response_unverified_{reason}$"
+            ):
                 await verify_selected_tool(
                     config=config,
                     budget=wrong_budget,

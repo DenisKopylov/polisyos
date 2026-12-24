@@ -625,6 +625,36 @@ class TestFallbackRouter:
         assert budget.attempts_used == 2
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [TimeoutError, ConnectionResetError])
+    async def test_admitted_attempt_without_retry_scope_retains_unknown(
+        self, two_endpoints, failure
+    ):
+        admitted = []
+        unknown = []
+        router = FallbackRouter(
+            two_endpoints,
+            dispatch_admission=admitted.append,
+            dispatch_unknown=unknown.append,
+        )
+
+        async def lose_response(**kwargs):
+            kwargs["_before_dispatch"]()
+            raise failure("lost response after admission")
+
+        with (
+            patch(
+                "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+                side_effect=lose_response,
+            ) as post,
+            pytest.raises(FallbackDispatchOutcomeUnknown),
+        ):
+            await router.generate(user="one provider attempt")
+        assert post.await_count == 1
+        [attempt] = admitted
+        assert attempt.primary
+        assert unknown == [attempt]
+
+    @pytest.mark.asyncio
     async def test_unknown_post_timeout_does_not_fall_back(self, two_endpoints):
         controller = AdaptiveRecipientController(
             min_concurrency=1,

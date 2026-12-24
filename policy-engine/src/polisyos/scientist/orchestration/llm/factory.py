@@ -779,25 +779,38 @@ async def _verify_selected_probe(
     request_has_format = bool(request.get("response_format"))
     finish_reason = _probe_finish_reason(reply)
     tool_calls = reply.tool_calls or []
-    if request_has_tools:
-        response_matches = _normalize_probe_tool_calls(tool_calls, finish_reason) is not None
-    else:
-        response_matches = not tool_calls and _probe_answer_matches(request, reply.content)
+    # Keep diagnostics finite and payload-free. An inconclusive response must
+    # never grant a capability, even when a physical attempt is already charged.
     if (
         event.kind != "provider"
         or event.physical_attempt_id != dispatch.attempt_id
         or event.physical_payload_sha256 != dispatch.payload_sha256
-        or not response_matches
         or dispatch.requires_tools != request_has_tools
         or (request_has_tools and not dispatch.tools_sha256)
         or (not request_has_tools and dispatch.tools_sha256 is not None)
         or dispatch.requires_response_format != request_has_format
-        or usage.usage_status != "known"
+    ):
+        raise LLMSettlementOwnershipError("gateway_probe_response_unverified_dispatch")
+    if request_has_tools:
+        if finish_reason == "length":
+            raise LLMSettlementOwnershipError("gateway_probe_response_unverified_truncated")
+        if finish_reason != "tool_calls":
+            raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
+        if len(tool_calls) != 1:
+            raise LLMSettlementOwnershipError("gateway_probe_response_unverified_count")
+        if _normalize_probe_tool_calls(tool_calls, finish_reason) is None:
+            raise LLMSettlementOwnershipError("gateway_probe_response_unverified_call")
+    elif finish_reason not in (None, "stop"):
+        raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
+    elif tool_calls or not _probe_answer_matches(request, reply.content):
+        raise LLMSettlementOwnershipError("gateway_probe_response_unverified_answer")
+    if (
+        usage.usage_status != "known"
         or usage.prompt_tokens <= 0
         or not 0 < usage.completion_tokens <= request["max_tokens"]
         or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens
     ):
-        raise LLMSettlementOwnershipError("gateway_probe_response_unverified")
+        raise LLMSettlementOwnershipError("gateway_probe_response_unverified_usage")
     _require_operation_dispatch(config, binding, dispatch, budget)
     capabilities = ["chat"]
     if request_has_tools:

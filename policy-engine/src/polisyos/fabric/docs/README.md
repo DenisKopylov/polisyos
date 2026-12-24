@@ -38,7 +38,7 @@ chunk artifacts that downstream claim extraction can consume.
 
 | Entrypoint                                                                          | Description                                                                                      |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `DocSourceSpec`                                                                     | Public source specification for document ingestion.                                              |
+| `DocSourceSpec`                                                                     | Public source specification with an optional non-authoritative document role.                    |
 | `ingest_doc_bytes()`                                                                | Persist raw bytes and emit the initial document provenance event.                                |
 | `normalize_doc()`                                                                   | Normalize raw bytes into canonical text.                                                         |
 | `structure_doc()`                                                                   | Extract sections, anchors, and structure metadata.                                               |
@@ -67,8 +67,12 @@ profile, purpose, audience, recipient, and effect. The reader checks the
 persisted provenance and recomputes the normalization and quote position from
 the preserved raw bytes. The internal model effect and outward release require
 their respective permission. Configured publisher and source-type annotations
-carry provenance within the representation. Whether the holder is competent
-for a substantive claim belongs to the claim verifier.
+carry provenance within the representation. The optional `document_role`
+(`source_document`, `amendment_proposal`, `original_version`, or `imported_state`) is retained in
+`DocMeta` and returned by `read_document_span()` as `source_annotation_only`. It can narrow a
+consumer use: the legal source reader refuses amendment proposals and imported state. A positive
+role never establishes legal effect or current law. Whether the holder is competent for a
+substantive claim belongs to the claim verifier.
 
 [The retained source basis reader](./epoch_source_basis.py) replays the exact
 selected document representation and its signed grant or revocation records

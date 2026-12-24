@@ -60,6 +60,8 @@ def _build_props(source: DocSourceSpec) -> dict[str, str]:
     props: dict[str, str] = {}
     if source.source_type:
         props["source_type"] = source.source_type
+    if source.document_role is not None:
+        props["document_role"] = source.document_role
     if source.title:
         props["title"] = source.title
     if source.publisher:

@@ -27,7 +27,9 @@ from polisyos.fabric.docs.library import (
     _REPRESENTATION_SCHEMA,
     _read_document,
     document_representation_sha256,
+    document_role_from_meta,
 )
+from polisyos.fabric.docs.types import DocumentRole
 from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseGrant,
     SignedSourceUseRevocation,
@@ -60,6 +62,8 @@ class DocumentSourceObservation(_EpochSourceBasisModel):
     document_version_id: str = Field(min_length=1)
     raw_sha256: _Digest
     retrieved_at: AwareDatetime
+    document_role: DocumentRole | None = None
+    document_role_authority: Literal["source_annotation_only"] = "source_annotation_only"
 
     @model_validator(mode="after")
     def _refs_are_selected(self) -> DocumentSourceObservation:
@@ -249,7 +253,7 @@ def read_document_source_observation(
 
     selected = _require_selected_document_ref(cas, representation_ref)
     try:
-        rep, _meta, _normalized = _read_document(cas, selected, source_id)
+        rep, meta, _normalized = _read_document(cas, selected, source_id)
         raw = cas.get_bytes(rep.raw_ref)
     except SourceAccessRefusal:
         raise
@@ -265,6 +269,7 @@ def read_document_source_observation(
         document_version_id=rep.doc_version_id,
         raw_sha256=raw_sha256,
         retrieved_at=rep.transport.retrieved_at,
+        document_role=document_role_from_meta(meta),
     )
 
 

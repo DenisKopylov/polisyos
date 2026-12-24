@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from polisyos.fabric.docs import DocSourceSpec
+from polisyos.fabric.docs import DocSourceSpec, DocumentRole
 from polisyos.scholar.orchestrator.errors import ScholarAcquireError, ScholarValidationError
 from polisyos.scholar.orchestrator.types import AcquireResult
 
@@ -37,6 +37,7 @@ def _doc_source_from_source(
         source_type=props.get("source_type"),
         title=props.get("title"),
         publisher=props.get("publisher"),
+        document_role=cast("DocumentRole | None", props.get("document_role")),
     )
 
 

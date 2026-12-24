@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -36,7 +36,7 @@ from .backends.pdf import DocPdfExtractionError
 from .errors import DocPipelineError, DocUnsupportedMimeError, DocValidationError
 from .ingestion import ingest_doc_bytes
 from .normalize import _normalized_document_payload, normalize_doc
-from .types import DocNormalizeOptions
+from .types import DOCUMENT_ROLE_VALUES, DocNormalizeOptions, DocumentRole
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -163,6 +163,18 @@ class AuthorizedDocumentSpan(DocumentSpan):
     canonical_url: str
     source_type: str | None
     publisher: str | None
+    document_role: DocumentRole | None
+    document_role_authority: Literal["source_annotation_only"] = "source_annotation_only"
+
+
+def document_role_from_meta(meta: DocMeta) -> DocumentRole | None:
+    """Return the validated source-declared role; it never grants legal authority."""
+    value = meta.props.get("document_role")
+    if value is None:
+        return None
+    if type(value) is not str or value not in DOCUMENT_ROLE_VALUES:
+        raise SourceAccessRefusal("document_role_invalid")
+    return cast("DocumentRole", value)
 
 
 def document_representation_sha256(ref: ArtifactRef) -> str:
@@ -579,4 +591,5 @@ def read_document_span(
             canonical_url=rep.canonical_url,
             source_type=meta.props.get("source_type"),
             publisher=meta.props.get("publisher"),
+            document_role=document_role_from_meta(meta),
         )

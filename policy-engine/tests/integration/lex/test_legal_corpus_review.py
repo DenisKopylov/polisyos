@@ -21,6 +21,7 @@ from polisyos.data_forge.read_api.legal import (
     LegalSourceRelationRequest,
     persist_legal_source_attestation,
     persist_legal_source_relation,
+    read_legal_source_relation,
 )
 from polisyos.lex import LegalCorpusRead
 from polisyos.lex.normpack.corpus_review import LegalCorpusAction, LegalCorpusRequirement
@@ -332,6 +333,56 @@ def test_same_count_replacements_withhold_only_dependent_scope(tmp_path: Path) -
     assert changed.returncode != 0 and "legal_corpus_replay_mismatch" in changed.stderr
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("document_role", ["amendment_proposal", "imported_state"])
+def test_non_normative_document_roles_cannot_enter_the_legal_source_relation(
+    tmp_path: Path, document_role: str
+) -> None:
+    case = make_legal_corpus_fixture(tmp_path / document_role)
+    source = case.source
+    original = source.attestations["exception"]
+
+    with pytest.raises(ValueError, match="legal_source_document_role_not_normative"):
+        source.version(
+            f"role-{document_role}",
+            target=original.target,
+            level="statute",
+            quote="The proposed annual income limit is 25 000 units.",
+            starts=date(2026, 1, 1),
+            known=date(2026, 1, 1),
+            document_role=document_role,  # type: ignore[arg-type]
+        )
+
+    assert f"role-{document_role}" not in case.versions
+    assert source.attestations[f"role-{document_role}"].target == original.target
+
+
+@pytest.mark.integration
+def test_original_version_role_requires_the_existing_independent_source_review(
+    tmp_path: Path,
+) -> None:
+    case = make_legal_corpus_fixture(tmp_path / "original-version")
+    source = case.source
+    original = source.attestations["exception"]
+    version = source.version(
+        "original-edition",
+        target=original.target.model_copy(update={"version_id": "v0"}),
+        level="statute",
+        quote="The original published limit is 20 000 units.",
+        starts=date(2025, 1, 1),
+        known=date(2025, 1, 1),
+        document_role="original_version",
+    )
+
+    receipt = read_legal_source_relation(
+        source.store, version.relation_ref, trust=source.trust.source_trust
+    )
+    assert receipt.document_role == "original_version"
+    assert receipt.authoritative_for == "selected_source_text"
+    assert "current_law" in receipt.may_not_use_for
+
+
+@pytest.mark.integration
 def test_native_source_relation_rejects_unverified_quotes_and_authority(tmp_path: Path) -> None:
     """Hold source claims with retained citation labels when decisive provenance changes."""
     case = make_legal_corpus_fixture(tmp_path / "archive")
@@ -351,6 +402,9 @@ def test_native_source_relation_rejects_unverified_quotes_and_authority(tmp_path
     exact = LegalSourceRelationReceipt.model_validate_json(positive.stdout)
     assert exact.target == original.target and exact.span.quote == original.span.quote
     assert exact.authoritative_for == "selected_source_text"
+    assert exact.document_role == "source_document"
+    assert exact.document_role_authority == "source_annotation_only"
+    assert {"legal_effect", "current_law"}.issubset(exact.may_not_use_for)
 
     alternatives = (
         (

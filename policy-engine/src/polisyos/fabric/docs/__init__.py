@@ -20,6 +20,7 @@ from .library import (
     DocumentTransport,
     begin_document_capture,
     document_representation_sha256,
+    document_role_from_meta,
     persist_http_document,
     read_document_span,
 )
@@ -35,6 +36,7 @@ from .types import (
     DocSourceSpec,
     DocStructureOptions,
     DocStructureResult,
+    DocumentRole,
 )
 
 __all__ = [
@@ -54,6 +56,7 @@ __all__ = [
     "DocValidationError",
     "DocumentCaptureResult",
     "DocumentRepresentation",
+    "DocumentRole",
     "DocumentSpan",
     "DocumentTransport",
     "SourceHolder",
@@ -61,6 +64,7 @@ __all__ = [
     "begin_document_capture",
     "chunk_doc",
     "document_representation_sha256",
+    "document_role_from_meta",
     "ingest_doc_bytes",
     "normalize_doc",
     "persist_http_document",

@@ -13,6 +13,16 @@ from typing import TYPE_CHECKING, Literal
 
 from .errors import DocValidationError
 
+DocumentRole = Literal[
+    "source_document", "amendment_proposal", "original_version", "imported_state"
+]
+DOCUMENT_ROLE_VALUES = (
+    "source_document",
+    "amendment_proposal",
+    "original_version",
+    "imported_state",
+)
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -26,7 +36,8 @@ class DocSourceSpec:
 
     Exactly one locator must be set among ``canonical_url``, ``official_id``, and
     ``source_locator``. ``license`` is required because persisted ``DocMeta`` records are reused
-    by downstream legal and academic pipelines.
+    by downstream legal and academic pipelines. ``document_role`` is a source-declared annotation;
+    it guides readers but does not establish legal effect or currentness.
     """
 
     canonical_url: str | None = None
@@ -39,6 +50,7 @@ class DocSourceSpec:
     source_type: str | None = None
     title: str | None = None
     publisher: str | None = None
+    document_role: DocumentRole | None = None
 
     def __post_init__(self) -> None:
         identity_fields = [
@@ -53,6 +65,10 @@ class DocSourceSpec:
             )
         if not self.license:
             raise DocValidationError("license is required for DocSourceSpec")
+        if self.document_role is not None and (
+            type(self.document_role) is not str or self.document_role not in DOCUMENT_ROLE_VALUES
+        ):
+            raise DocValidationError("document_role_invalid")
 
 
 @dataclass(frozen=True)
@@ -179,4 +195,5 @@ __all__ = [
     "DocSourceSpec",
     "DocStructureOptions",
     "DocStructureResult",
+    "DocumentRole",
 ]

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.error import HTTPError, URLError
 
 from polisyos.fabric.docs import (
     DocSourceSpec,
+    DocumentRole,
     DocumentTransport,
     begin_document_capture,
     persist_http_document,
@@ -44,6 +45,7 @@ def _doc_source_from_source(source: SourceSpec, *, canonical_url: str) -> DocSou
         source_type=props.get("source_type"),
         title=props.get("title"),
         publisher=props.get("publisher"),
+        document_role=cast("DocumentRole | None", props.get("document_role")),
     )
 
 

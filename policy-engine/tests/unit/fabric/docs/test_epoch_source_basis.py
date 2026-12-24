@@ -22,7 +22,7 @@ from polisyos.fabric.docs.library import (
     document_representation_sha256,
     persist_http_document,
 )
-from polisyos.fabric.docs.types import DocSourceSpec
+from polisyos.fabric.docs.types import DocSourceSpec, DocumentRole
 from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseGrant,
     SignedSourceUseRevocation,
@@ -55,7 +55,7 @@ class _Case:
     retrieved_at: datetime
 
 
-def _case(tmp_path: Path) -> _Case:
+def _case(tmp_path: Path, *, document_role: DocumentRole | None = None) -> _Case:
     store = FileSystemCAS(tmp_path / "cas")
     canonical_url = "https://source.example.test/policy/one"
     retrieved_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -81,6 +81,7 @@ def _case(tmp_path: Path) -> _Case:
             language="en",
             source_type="controlled_fixture",
             publisher="Source Holder",
+            document_role=document_role,
         ),
         mime="text/html",
         raw_bytes=raw,
@@ -183,6 +184,8 @@ def test_observation_replays_selected_document_without_rights_authority(
     assert observation.document_source_id == case.request.source_id
     assert observation.raw_sha256 == str(observation.raw_ref.artifact_id)
     assert observation.retrieved_at == case.retrieved_at
+    assert observation.document_role is None
+    assert observation.document_role_authority == "source_annotation_only"
 
 
 def test_basis_verifies_signed_grant_and_leaves_rights_ledger_unchanged(
@@ -209,7 +212,27 @@ def test_basis_verifies_signed_grant_and_leaves_rights_ledger_unchanged(
     assert basis.signed_grant == case.signed_grant
     assert basis.rights_history_scope == "retained_signed_history_as_of"
     assert basis.live_authority == "not_established"
+    assert basis.document_role is None
+    assert basis.document_role_authority == "source_annotation_only"
+    legacy_payload = basis.model_dump(mode="python")
+    legacy_payload.pop("document_role")
+    legacy_payload.pop("document_role_authority")
+    assert DocumentSourceBasis.model_validate(legacy_payload) == basis
     assert case.rights_path.read_bytes() == original_ledger
+
+
+def test_observation_and_basis_replay_source_declared_document_role(tmp_path: Path) -> None:
+    case = _case(tmp_path, document_role="amendment_proposal")
+
+    observation = read_document_source_observation(
+        case.store, case.representation_ref, source_id=case.request.source_id
+    )
+    basis = _basis(case)
+
+    assert observation.document_role == "amendment_proposal"
+    assert observation.document_role_authority == "source_annotation_only"
+    assert basis.document_role == "amendment_proposal"
+    assert basis.live_authority == "not_established"
 
 
 def test_observation_rejects_missing_and_alternate_representation_profiles(

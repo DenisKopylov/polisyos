@@ -26,6 +26,7 @@ from polisyos.data_forge.read_api.legal import (
 )
 from polisyos.fabric.docs import (
     DocSourceSpec,
+    DocumentRole,
     DocumentSpan,
     DocumentTransport,
     begin_document_capture,
@@ -118,6 +119,7 @@ class LegalCorpusSourceFixture:
         dependencies: tuple[LegalCorpusDependency, ...] = (),
         event_kind: Literal["text", "repeal"] = "text",
         language_role: Literal["original", "official_equivalent"] = "original",
+        document_role: DocumentRole | None = "source_document",
     ) -> LegalCorpusVersion:
         """Capture native source bytes, grant exact use, sign and verify the source assertion."""
         resolved_scope = self.scope if scope is None else scope
@@ -136,6 +138,7 @@ class LegalCorpusSourceFixture:
                 jurisdiction=resolved_scope.jurisdiction,
                 language=target.language,
                 source_type="controlled_fixture",
+                document_role=document_role,
             ),
             mime="text/html",
             raw_bytes=body,

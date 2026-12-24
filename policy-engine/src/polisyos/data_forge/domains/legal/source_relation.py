@@ -27,9 +27,11 @@ from polisyos.data_forge.domains.legal.contracts import LexNotReadyError
 from polisyos.fabric import SourceUseRequest
 from polisyos.fabric.docs import (
     DocumentRepresentation,
+    DocumentRole,
     DocumentSpan,
     SourceHolder,
     SourceRecipient,
+    document_role_from_meta,
     read_document_span,
 )
 from polisyos.fabric.ingestion import SourceRightsJournal
@@ -248,9 +250,12 @@ class LegalSourceRelationReceipt(LegalSourceRelationAttestation):
     source_grant_sha256: _Digest
     retrieved_at: AwareDatetime
     authoritative_for: Literal["selected_source_text"] = "selected_source_text"
+    document_role: DocumentRole | None = None
+    document_role_authority: Literal["source_annotation_only"] = "source_annotation_only"
     may_not_use_for: tuple[str, ...] = (
         "complete_legal_claim",
         "legal_effect",
+        "current_law",
         "institutional_authority",
         "publication",
     )
@@ -367,6 +372,10 @@ def _verify_legal_source_relation(
         attested.doc_version_id,
         attested.raw_sha256,
     )
+    # Role metadata only vetoes known non-normative documents; positive labels do not replace
+    # the independent reviewer signature, publisher binding, exact text, or effective-date review.
+    if opened.document_role in {"amendment_proposal", "imported_state"}:
+        raise ValueError("legal_source_document_role_not_normative")
     if (
         evidence != expected
         or (metadata.language, metadata.jurisdiction)
@@ -414,6 +423,10 @@ def read_legal_source_relation(
         raise ValueError("legal_source_relation_lineage_mismatch")
     if _verify_legal_source_relation(store, relation.request, trust) != relation:
         raise ValueError("legal_source_relation_replay_mismatch")
+    source_rep = DocumentRepresentation.model_validate_json(
+        read_core_json_artifact_bytes(store, relation.attestation.source_ref)
+    )
+    source_meta = DocMeta.model_validate(load_core_json_artifact(store, source_rep.doc_meta_ref))
     return LegalSourceRelationReceipt(
         **relation.attestation.model_dump(),
         relation_ref=ref,
@@ -421,6 +434,8 @@ def read_legal_source_relation(
         source_class=relation.source_class,
         source_grant_sha256=relation.source_grant_sha256,
         retrieved_at=relation.retrieved_at,
+        document_role=document_role_from_meta(source_meta),
+        document_role_authority="source_annotation_only",
     )
 
 

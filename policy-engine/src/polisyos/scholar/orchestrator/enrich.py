@@ -6,7 +6,7 @@ import time
 import warnings
 from collections import Counter
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts import ArtifactID
@@ -38,6 +38,7 @@ from polisyos.fabric.claims.persist import (
 )
 from polisyos.fabric.docs import (
     DocSourceSpec,
+    DocumentRole,
     chunk_doc,
     ingest_doc_bytes,
     normalize_doc,
@@ -146,6 +147,7 @@ def _doc_source_from_source(
         source_type=props.get("source_type"),
         title=props.get("title"),
         publisher=props.get("publisher"),
+        document_role=cast("DocumentRole | None", props.get("document_role")),
     )
 
 

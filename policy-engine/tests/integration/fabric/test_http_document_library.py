@@ -27,10 +27,19 @@ from polisyos.core.security import AccessScope, PIIAccessLevel, PolicyOSRole
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest
 from polisyos.fabric.connectors.sources.ckan_catalog import CKANCatalogConnector
 from polisyos.fabric.connectors.types import FetchError
+from polisyos.fabric.docs import (
+    DocSourceSpec,
+    DocumentRole,
+    DocValidationError,
+    document_role_from_meta,
+)
 from polisyos.fabric.docs.library import (
     DocumentSpan,
+    DocumentTransport,
+    begin_document_capture,
     current_document_ref,
     document_representation_sha256,
+    persist_http_document,
     read_document_span,
 )
 from polisyos.fabric.ingestion.source_rights import (
@@ -46,6 +55,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceUseRevocation,
 )
 from polisyos.ir.loading.citations import AnchorKind, FragmentLocator
+from polisyos.ir.world import DocMeta
 from polisyos.scholar.discover.http_fetch import capture_url_document
 from polisyos.scholar.orchestrator.errors import ScholarAcquireError
 from polisyos.scholar.search.models import SearchConstraints
@@ -128,14 +138,31 @@ def _serve(
             thread.join(timeout=2)
 
 
-def _capture(*, url: str, cas: FileSystemCAS, tmp_path: Path) -> DocumentCaptureResult:
+def _capture(
+    *,
+    url: str,
+    cas: FileSystemCAS,
+    tmp_path: Path,
+    language: str | None = None,
+    document_role: DocumentRole | None = None,
+    title: str = "Municipal notice",
+) -> DocumentCaptureResult:
+    props = {
+        "publisher": "Municipal Data Office",
+        "source_type": "official_statistics",
+        "title": title,
+    }
+    if language is not None:
+        props["language"] = language
+    if document_role is not None:
+        props["document_role"] = document_role
     return capture_url_document(
         SourceSpec(
             kind="url",
             canonical_url=url,
             url=url,
             license="local acceptance fixture",
-            props={"publisher": "Municipal Data Office", "source_type": "official_statistics"},
+            props=props,
         ),
         cas=cas,
         fact_log_root=tmp_path / "facts",
@@ -265,7 +292,11 @@ def test_exact_http_html_and_pdf_have_independent_current_reuse(tmp_path: Path) 
         representation_ref=html.representation_ref,
         span=html_span,
     )
+    html_meta = load_core_json_artifact(fresh, html.representation.doc_meta_ref)
+    assert "document_role" not in html_meta["props"]
     assert read_html.quote == _QUOTE
+    assert read_html.document_role is None
+    assert read_html.document_role_authority == "source_annotation_only"
     with pytest.raises(SourceAccessRefusal, match="document_exact_representation_mismatch"):
         read_document_span(
             cas=fresh,
@@ -356,6 +387,259 @@ def test_exact_http_html_and_pdf_have_independent_current_reuse(tmp_path: Path) 
     )
     with pytest.raises(SourceAccessRefusal, match="source_grant_revoked"):
         read_document_span(**kwargs)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "language", "document_role", "sentence"),
+    [
+        (
+            "/ru",
+            "ru",
+            "source_document",
+            "Компенсация не предоставляется, если месячный доход превышает 20 000 рублей.",
+        ),
+        (
+            "/uk",
+            "uk",
+            "original_version",
+            "Допомога не надається, якщо місячний дохід перевищує 30 000 гривень.",
+        ),
+    ],
+)
+def test_exact_reader_preserves_russian_and_ukrainian_negation_and_document_role(
+    tmp_path: Path, path: str, language: str, document_role: DocumentRole, sentence: str
+) -> None:
+    body = f"<html><body><p>{sentence}</p></body></html>".encode()
+    cas = FileSystemCAS(tmp_path / "cas")
+    with _serve({path: (body, "text/html; charset=utf-8", f"{path}-1")}) as root:
+        capture = _capture(
+            url=root + path,
+            cas=cas,
+            tmp_path=tmp_path,
+            language=language,
+            document_role=document_role,
+        )
+
+    assert capture.status == "complete"
+    assert capture.representation.normalized_ref is not None
+    meta = load_core_json_artifact(cas, capture.representation.doc_meta_ref)
+    assert meta["props"]["document_role"] == document_role
+    assert meta["language"] == language
+    with pytest.raises(SourceAccessRefusal, match="document_role_invalid"):
+        document_role_from_meta(
+            DocMeta.model_validate(
+                meta | {"props": dict(meta["props"]) | {"document_role": "current_law"}}
+            )
+        )
+    text = load_core_json_artifact(cas, capture.representation.normalized_ref)["text"]
+    start = text.index(sentence)
+    span = DocumentSpan(
+        locator=FragmentLocator(
+            anchor_kind=AnchorKind.PARAGRAPH,
+            offset_start=start,
+            offset_end=start + len(sentence),
+        ),
+        quote=sentence,
+    )
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    request = _request(
+        capture, purpose="policy-review", audience="review-team", grant=f"{language}-role"
+    )
+    _grant(request, key=key, rights=rights, holder=holder, recipient=recipient)
+
+    opened = read_document_span(
+        cas=cas,
+        rights=rights,
+        scope=scope,
+        request=request,
+        representation_ref=capture.representation_ref,
+        span=span,
+    )
+
+    assert opened.quote == sentence
+    assert ("не предоставляется" in sentence) if language == "ru" else ("не надається" in sentence)
+    assert opened.document_role == document_role
+    assert opened.document_role_authority == "source_annotation_only"
+    assert opened.raw_sha256 == content_hash(body, prefix=True)
+    assert opened.doc_version_id == capture.representation.doc_version_id
+
+
+@pytest.mark.integration
+def test_document_role_changes_exact_representation_without_changing_raw_hash(
+    tmp_path: Path,
+) -> None:
+    body = b"<html><body><p>Annual notice</p></body></html>"
+    canonical_url = "https://source.example.test/same"
+    retrieved_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    transport = DocumentTransport(
+        requested_url=canonical_url,
+        final_url=canonical_url,
+        redirect_chain=(),
+        status_code=200,
+        content_type="text/html; charset=utf-8",
+        retrieved_at=retrieved_at,
+        byte_size=len(body),
+        max_bytes=8192,
+    )
+    cas = FileSystemCAS(tmp_path / "cas")
+
+    def capture_role(document_role: DocumentRole) -> DocumentCaptureResult:
+        return persist_http_document(
+            cas=cas,
+            fact_log_root=tmp_path / "facts",
+            source=DocSourceSpec(
+                canonical_url=canonical_url,
+                license="local acceptance fixture",
+                retrieved_at=retrieved_at,
+                language="en",
+                source_type="official_statistics",
+                title="Annual notice",
+                publisher="Municipal Data Office",
+                document_role=document_role,
+            ),
+            mime="text/html",
+            raw_bytes=body,
+            transport=transport,
+            attempt=begin_document_capture(cas, canonical_url),
+        )
+
+    source_document = capture_role("source_document")
+    amendment_proposal = capture_role("amendment_proposal")
+    source_meta = load_core_json_artifact(cas, source_document.representation.doc_meta_ref)
+    proposal_meta = load_core_json_artifact(cas, amendment_proposal.representation.doc_meta_ref)
+    assert (
+        source_document.representation.raw_ref.artifact_id
+        == amendment_proposal.representation.raw_ref.artifact_id
+    )
+    assert (
+        source_document.representation.doc_version_id
+        == amendment_proposal.representation.doc_version_id
+    )
+    assert source_meta["props"]["title"] == proposal_meta["props"]["title"]
+    assert source_meta["props"]["document_role"] == "source_document"
+    assert proposal_meta["props"]["document_role"] == "amendment_proposal"
+    assert (
+        source_document.representation.doc_meta_ref
+        != amendment_proposal.representation.doc_meta_ref
+    )
+    assert source_document.representation_ref != amendment_proposal.representation_ref
+    assert document_representation_sha256(source_document.representation_ref) != (
+        document_representation_sha256(amendment_proposal.representation_ref)
+    )
+
+
+def test_doc_source_role_rejects_unknown_value_and_absence_stays_optional() -> None:
+    with pytest.raises(DocValidationError, match="document_role_invalid"):
+        DocSourceSpec(
+            canonical_url="https://source.example.test/law",
+            license="controlled test source",
+            document_role="current_law",  # type: ignore[arg-type]
+        )
+    source = DocSourceSpec(
+        canonical_url="https://source.example.test/law",
+        license="controlled test source",
+    )
+    assert source.document_role is None
+
+
+@pytest.mark.integration
+def test_number_change_at_same_url_rejects_the_old_exact_quote(tmp_path: Path) -> None:
+    old_sentence = "Компенсация не предоставляется при доходе выше 20 000 рублей."
+    new_sentence = "Компенсация не предоставляется при доходе выше 25 000 рублей."
+    old_body = f"<html><body><p>{old_sentence}</p></body></html>".encode()
+    new_body = f"<html><body><p>{new_sentence}</p></body></html>".encode()
+    responses = {"/notice": (old_body, "text/html; charset=utf-8", "notice-v1")}
+    cas = FileSystemCAS(tmp_path / "cas")
+    with _serve(responses) as root:
+        before = _capture(
+            url=root + "/notice",
+            cas=cas,
+            tmp_path=tmp_path,
+            language="ru",
+            document_role="source_document",
+        )
+        responses["/notice"] = (new_body, "text/html; charset=utf-8", "notice-v2")
+        after = _capture(
+            url=root + "/notice",
+            cas=cas,
+            tmp_path=tmp_path,
+            language="ru",
+            document_role="source_document",
+        )
+
+    before_meta = load_core_json_artifact(cas, before.representation.doc_meta_ref)
+    after_meta = load_core_json_artifact(cas, after.representation.doc_meta_ref)
+    assert before_meta["props"]["title"] == after_meta["props"]["title"]
+    assert before.representation.canonical_url == after.representation.canonical_url
+    assert before.representation.doc_source_id == after.representation.doc_source_id
+    assert before.representation.doc_version_id != after.representation.doc_version_id
+    assert before.representation.raw_ref.artifact_id != after.representation.raw_ref.artifact_id
+    assert before.representation_ref != after.representation_ref
+    assert document_representation_sha256(
+        before.representation_ref
+    ) != document_representation_sha256(after.representation_ref)
+
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    old_request = _request(
+        before, purpose="policy-review", audience="review-team", grant="notice-v1"
+    )
+    new_request = _request(
+        after, purpose="policy-review", audience="review-team", grant="notice-v2"
+    )
+    _grant(old_request, key=key, rights=rights, holder=holder, recipient=recipient)
+    _grant(new_request, key=key, rights=rights, holder=holder, recipient=recipient)
+
+    old_text = load_core_json_artifact(cas, before.representation.normalized_ref)["text"]
+    new_text = load_core_json_artifact(cas, after.representation.normalized_ref)["text"]
+    old_start = old_text.index(old_sentence)
+    old_span = DocumentSpan(
+        locator=FragmentLocator(
+            anchor_kind=AnchorKind.PARAGRAPH,
+            offset_start=old_start,
+            offset_end=old_start + len(old_sentence),
+        ),
+        quote=old_sentence,
+    )
+    new_start = new_text.index(new_sentence)
+    new_span = DocumentSpan(
+        locator=FragmentLocator(
+            anchor_kind=AnchorKind.PARAGRAPH,
+            offset_start=new_start,
+            offset_end=new_start + len(new_sentence),
+        ),
+        quote=new_sentence,
+    )
+    assert (
+        read_document_span(
+            cas=cas,
+            rights=rights,
+            scope=scope,
+            request=old_request,
+            representation_ref=before.representation_ref,
+            span=old_span,
+        ).quote
+        == old_sentence
+    )
+    with pytest.raises(SourceAccessRefusal, match="document_quote_mismatch"):
+        read_document_span(
+            cas=cas,
+            rights=rights,
+            scope=scope,
+            request=new_request,
+            representation_ref=after.representation_ref,
+            span=old_span,
+        )
+    updated = read_document_span(
+        cas=cas,
+        rights=rights,
+        scope=scope,
+        request=new_request,
+        representation_ref=after.representation_ref,
+        span=new_span,
+    )
+    assert updated.quote == new_sentence
+    assert updated.raw_sha256 == content_hash(new_body, prefix=True)
 
 
 @pytest.mark.integration

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import chex
@@ -102,6 +102,7 @@ class PopulationAwareExecutor(GraphAwareExecutor):
         prng_config: dict[str, int] | None = None,
         aggregate_every: int | None = None,
         compute_gini: bool = False,
+        observed_masks: Mapping[str, jnp.ndarray] | None = None,
     ):
         if distribution_config is None:
             distribution_config = DistributionConfig()
@@ -114,6 +115,7 @@ class PopulationAwareExecutor(GraphAwareExecutor):
             prng_config=prng_config,
             aggregate_every=aggregate_every,
             compute_gini=compute_gini,
+            observed_masks=observed_masks,
         )
         self.lifecycle_config = lifecycle_config
         self.lifecycle_frequency = lifecycle_frequency

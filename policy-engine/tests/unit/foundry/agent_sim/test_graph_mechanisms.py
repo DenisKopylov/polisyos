@@ -1,6 +1,12 @@
+import json
+
 import jax
 import jax.numpy as jnp
+import pytest
 
+from polisyos.common.serialization import to_python_data
+from polisyos.foundry.agent_sim.distributions import DistributionConfig
+from polisyos.foundry.agent_sim.graph_executor import GraphAwareExecutor
 from polisyos.foundry.agent_sim.graph_mechanisms import (
     InformationDiffusionMechanism,
     LaborNetworkMechanism,
@@ -15,8 +21,14 @@ from polisyos.foundry.agent_sim.graphs import (
     compute_degrees,
     scatter_messages,
 )
+from polisyos.foundry.agent_sim.population import LifecycleConfig
+from polisyos.foundry.agent_sim.population_executor import PopulationAwareExecutor
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.contracts.fidelity import FidelityLevel
+
+
+def _assert_strict_json_finite(value: object) -> None:
+    json.dumps(to_python_data(value), allow_nan=False)
 
 
 def _make_state() -> GlobalState:
@@ -65,10 +77,220 @@ def test_social_influence_updates_only_active_targets() -> None:
         "consumption_correlation",
         "neighbor_support_count",
         "neighbor_support_fraction",
+        "mean_neighbor_consumption_identified",
+        "consumption_correlation_identified",
+        "neighbor_support_fraction_identified",
     }
     assert bool(jnp.isclose(metrics["neighbor_support_count"], 1.0))
+    assert bool(metrics["mean_neighbor_consumption_identified"])
     assert bool(jnp.isclose(metrics["neighbor_support_fraction"], 1.0 / 3.0))
-    assert bool(jnp.isnan(metrics["consumption_correlation"]))
+    assert bool(jnp.isclose(metrics["consumption_correlation"], 0.0))
+    assert not bool(metrics["consumption_correlation_identified"])
+
+
+def test_social_influence_uses_observed_mask_for_sender_and_receiver() -> None:
+    state = _make_state()
+    state = state.replace(
+        graph=state.graph.replace(
+            edges=state.graph.edges.replace(weights=jnp.array([0.0, 1.0], dtype=jnp.float32))
+        )
+    )
+    mechanism = SocialInfluenceMechanism(
+        influence_strength=1.0,
+        observed_masks={"consumption": jnp.array([True, False, True, False])},
+    )
+
+    next_state, metrics = mechanism.apply(state, None, FidelityLevel.SURROGATE_FLUID)
+
+    # A recorded zero-weight edge is still observed support and differs from
+    # having only a missing sender, which falls back to the receiver baseline.
+    assert bool(jnp.isclose(next_state.agents.consumption_target[2], 0.0))
+    assert bool(jnp.isclose(metrics["neighbor_support_count"], 1.0))
+    missing_sender = SocialInfluenceMechanism(
+        influence_strength=1.0,
+        observed_masks={"consumption": jnp.array([False, False, True, False])},
+    )
+    missing_state, missing_metrics = missing_sender.apply(
+        state, None, FidelityLevel.SURROGATE_FLUID
+    )
+    assert bool(jnp.isclose(missing_state.agents.consumption_target[2], 9.0))
+    assert bool(jnp.isclose(missing_metrics["neighbor_support_count"], 0.0))
+    assert bool(jnp.isclose(missing_metrics["mean_neighbor_consumption"], 0.0))
+    assert not bool(missing_metrics["mean_neighbor_consumption_identified"])
+    hidden_edge = SocialInfluenceMechanism(
+        influence_strength=1.0,
+        observed_masks={
+            "consumption": jnp.array([True, False, True, False]),
+            "graph.edges": jnp.array([False, True]),
+        },
+    )
+    hidden_edge_state, hidden_edge_metrics = hidden_edge.apply(
+        state, None, FidelityLevel.SURROGATE_FLUID
+    )
+    assert bool(jnp.isclose(hidden_edge_state.agents.consumption_target[2], 9.0))
+    assert bool(jnp.isclose(hidden_edge_metrics["neighbor_support_count"], 0.0))
+
+    missing_receiver = SocialInfluenceMechanism(
+        influence_strength=1.0,
+        observed_masks={"consumption": jnp.array([True, False, False, False])},
+    )
+    receiver_state, receiver_metrics = missing_receiver.apply(
+        state, None, FidelityLevel.SURROGATE_FLUID
+    )
+    assert bool(jnp.isclose(receiver_state.agents.consumption_target[2], 4.0))
+    assert bool(jnp.isclose(receiver_metrics["neighbor_support_count"], 0.0))
+
+
+def test_graph_observations_apply_independent_variable_masks() -> None:
+    state = _make_state()
+    state = state.replace(
+        agents=state.agents.replace(
+            wealth=jnp.array([20.0, jnp.nan, 1.0, 100.0], dtype=jnp.float32),
+            consumption=jnp.array([jnp.nan, 3.0, 9.0, 7.0], dtype=jnp.float32),
+            income=jnp.array([jnp.nan, 6.0, 2.0, 8.0], dtype=jnp.float32),
+        )
+    )
+    observations = build_graph_enhanced_observations(
+        state,
+        observed_masks={
+            "wealth": jnp.array([True, False, True, False]),
+            "consumption": jnp.array([False, True, True, False]),
+            "income": jnp.array([False, True, True, False]),
+        },
+    )
+
+    # Receiver 2 sees sender 0 for wealth and sender 1 for consumption.
+    assert bool(jnp.isclose(observations[2, -11], 20.0))
+    assert bool(jnp.isclose(observations[2, -10], 3.0))
+    assert bool(jnp.isclose(observations[2, -9], 1.0))
+    assert bool(jnp.isclose(observations[2, -8], 1.0))
+    assert bool(jnp.isclose(observations[2, -7], 1.0))
+    # Rank is computed only across active observed wealth values; hidden and padded
+    # nodes do not become artificial low-wealth peers.
+    assert bool(jnp.isclose(observations[1, -4], 0.0))
+    assert bool(jnp.isclose(observations[2, -4], 0.0))
+    assert bool(jnp.isclose(observations[0, 0], 20.0))
+    assert bool(jnp.isclose(observations[0, 1], 0.0))
+    assert bool(jnp.isclose(observations[0, 2], 0.0))
+    assert bool(jnp.isclose(observations[0, -3], 1.0))
+    assert bool(jnp.isclose(observations[0, -2], 0.0))
+    assert bool(jnp.isclose(observations[0, -1], 0.0))
+    assert bool(jnp.all(jnp.isfinite(observations)))
+
+
+def test_graph_edge_observation_mask_changes_degree_and_pagerank() -> None:
+    state = _make_state()
+    fully_observed = build_graph_enhanced_observations(state)
+    one_edge_unobserved = build_graph_enhanced_observations(
+        state, observed_masks={"graph.edges": jnp.array([False, True])}
+    )
+
+    assert bool(jnp.isclose(fully_observed[0, -6], 1.0))
+    assert bool(jnp.isclose(one_edge_unobserved[0, -6], 0.0))
+    assert not bool(jnp.isclose(fully_observed[2, -5], one_edge_unobserved[2, -5]))
+
+
+def test_graph_executor_metrics_use_only_observed_edges() -> None:
+    state = _make_state()
+    executor = GraphAwareExecutor(
+        [SocialInfluenceMechanism()],
+        distribution_config=DistributionConfig(update_frequency=1),
+        graph_update_frequency=0,
+        observed_masks={"graph.edges": jnp.array([False, True])},
+    )
+
+    _, metrics = executor.run(state, 1)
+
+    assert bool(jnp.isclose(metrics["graph_density"][0], 1.0 / 6.0))
+
+
+def test_graph_executor_rejects_static_edge_masks_with_rewiring() -> None:
+    with pytest.raises(ValueError, match="graph_edge_observation_mask_requires_static_graph"):
+        GraphAwareExecutor(
+            [SocialInfluenceMechanism()],
+            distribution_config=DistributionConfig(update_frequency=1),
+            observed_masks={"graph.edges": jnp.array([True, True])},
+        )
+
+
+def test_graph_aware_executor_passes_masks_to_graph_mechanisms() -> None:
+    state = _make_state()
+    executor = GraphAwareExecutor(
+        [SocialInfluenceMechanism(influence_strength=1.0)],
+        distribution_config=DistributionConfig(update_frequency=1),
+        graph_update_frequency=0,
+        observed_masks={"consumption": jnp.array([True, False, True, False])},
+    )
+
+    next_state, _ = executor.run(state, 1)
+
+    assert bool(jnp.isclose(next_state.agents.consumption_target[2], 1.0))
+
+
+def test_population_executor_passes_masks_to_graph_mechanisms() -> None:
+    state = _make_state()
+    executor = PopulationAwareExecutor(
+        [SocialInfluenceMechanism(influence_strength=1.0)],
+        lifecycle_config=LifecycleConfig(),
+        lifecycle_frequency=0,
+        distribution_config=DistributionConfig(update_frequency=1),
+        graph_update_frequency=0,
+        observed_masks={"consumption": jnp.array([True, False, True, False])},
+    )
+
+    next_state, _ = executor.run(state, 1)
+
+    assert bool(jnp.isclose(next_state.agents.consumption_target[2], 1.0))
+
+
+def test_graph_mask_reaches_other_graph_variable_consumers() -> None:
+    state = _make_state()
+    state = state.replace(
+        agents=state.agents.replace(
+            information_level=jnp.array([0.2, 0.9, 0.1, 0.7], dtype=jnp.float32)
+        )
+    )
+    information_mechanism = InformationDiffusionMechanism(
+        diffusion_rate=1.0,
+        decay_rate=0.0,
+        observed_masks={"information_level": jnp.array([True, False, True, False])},
+    )
+    masked_info_state, _ = information_mechanism.apply(
+        state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID
+    )
+    unmasked_info_state, _ = InformationDiffusionMechanism(
+        diffusion_rate=1.0, decay_rate=0.0
+    ).apply(state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID)
+    assert bool(
+        masked_info_state.agents.information_level[2]
+        < unmasked_info_state.agents.information_level[2]
+    )
+    _, empty_info_metrics = InformationDiffusionMechanism(
+        diffusion_rate=1.0,
+        decay_rate=0.0,
+        observed_masks={"information_level": jnp.zeros((4,), dtype=jnp.bool_)},
+    ).apply(state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID)
+    assert bool(jnp.isclose(empty_info_metrics["observation_support_count"], 0.0))
+    assert bool(jnp.isclose(empty_info_metrics["mean_info_level"], 0.0))
+    assert not bool(empty_info_metrics["observation_metrics_identified"])
+    _assert_strict_json_finite(empty_info_metrics)
+
+    lending_state, lending_metrics = NetworkLendingMechanism(
+        max_loan_fraction=0.2,
+        interest_rate=0.1,
+        observed_masks={"wealth": jnp.array([True, False, True, False])},
+    ).apply(state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID)
+    assert bool(jnp.isclose(lending_metrics["total_loans"], 0.0))
+    assert bool(jnp.isclose(lending_metrics["loan_decision_support_count"], 1.0))
+    assert bool(lending_metrics["loan_decisions_identified"])
+    assert bool(jnp.isclose(lending_state.agents.wealth[2], state.agents.wealth[2]))
+
+    labor_state, _ = LaborNetworkMechanism(
+        referral_probability=1.0,
+        observed_masks={"employed": jnp.array([False, True, True, False])},
+    ).apply(state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID)
+    assert bool(labor_state.agents.employed[2])
+    assert bool(jnp.isclose(labor_state.agents.income[2], 6.0))
 
 
 def test_graph_aggregation_reports_active_observed_support_separately_from_zero() -> None:
@@ -161,8 +383,9 @@ def test_graph_support_and_values_are_stable_under_eight_node_permutation() -> N
     )
     values = jnp.arange(1, 9, dtype=jnp.float32)[:, None]
     active = jnp.array([True, True, True, False, True, True, True, True])
+    observed = jnp.array([True, False, True, True, True, False, True, True])
     baseline, baseline_support = aggregate_messages_with_support(
-        values, edges, aggregation="mean", active=active
+        values, edges, aggregation="mean", active=active, observed=observed
     )
 
     permutation = jnp.array([5, 2, 7, 0, 4, 1, 6, 3], dtype=jnp.int32)
@@ -172,7 +395,11 @@ def test_graph_support_and_values_are_stable_under_eight_node_permutation() -> N
         receivers=inverse[receivers],
     )
     permuted, permuted_support = aggregate_messages_with_support(
-        values[permutation], permuted_edges, aggregation="mean", active=active[permutation]
+        values[permutation],
+        permuted_edges,
+        aggregation="mean",
+        active=active[permutation],
+        observed=observed[permutation],
     )
 
     assert bool(jnp.allclose(permuted, baseline[permutation]))
@@ -183,7 +410,7 @@ def test_graph_observations_expose_neighbor_support_separately_from_zero_values(
     observations = build_graph_enhanced_observations(_make_state())
 
     assert observations.shape[0] == 4
-    assert bool(jnp.array_equal(observations[:, -4], jnp.array([0.0, 0.0, 1.0, 0.0])))
+    assert bool(jnp.array_equal(observations[:, -7], jnp.array([0.0, 0.0, 1.0, 0.0])))
 
 
 def test_information_diffusion_is_bounded_and_preserves_inactive_agents() -> None:
@@ -231,6 +458,31 @@ def test_network_lending_conserves_active_wealth_and_records_borrower_debt() -> 
     )
     assert bool(jnp.isclose(metrics["total_loans"], 14.0))
     assert bool(jnp.isclose(metrics["n_borrowers"], 1.0))
+
+
+def test_labor_metrics_exclude_hidden_employment_and_keep_empty_support_unknown() -> None:
+    state = _make_state()
+    only_receiver_observed = LaborNetworkMechanism(
+        referral_probability=1.0,
+        observed_masks={"employed": jnp.array([False, False, True, False])},
+    )
+    _, metrics = only_receiver_observed.apply(
+        state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID
+    )
+    assert bool(jnp.isclose(metrics["employment_observation_support_count"], 1.0))
+    assert bool(jnp.isclose(metrics["unemployment_rate"], 1.0))
+
+    no_employment_observed = LaborNetworkMechanism(
+        referral_probability=1.0,
+        observed_masks={"employed": jnp.zeros((4,), dtype=jnp.bool_)},
+    )
+    _, empty_metrics = no_employment_observed.apply(
+        state, jax.random.PRNGKey(0), FidelityLevel.SURROGATE_FLUID
+    )
+    assert bool(jnp.isclose(empty_metrics["employment_observation_support_count"], 0.0))
+    assert bool(jnp.isclose(empty_metrics["unemployment_rate"], 0.0))
+    assert not bool(empty_metrics["unemployment_rate_identified"])
+    _assert_strict_json_finite(empty_metrics)
 
 
 def test_labor_network_uses_neighbor_referrals() -> None:

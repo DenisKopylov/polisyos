@@ -91,6 +91,7 @@ from polisyos.scientist.policy_design.schema import (
     MonitoringSignalSpec,
     PolicyCandidateSchema,
     RolloutStep,
+    load_policy_candidate_schema,
 )
 
 
@@ -495,11 +496,11 @@ class SubgroupImpactReport(ArtifactMinimalityMixin):
 
 
 class UncertaintyReport(ArtifactMinimalityMixin):
-    """Readiness-oriented summary of the uncertainty channels still binding a candidate."""
+    """Readiness summary with the exact typed envelope used to compute uncertainty levels."""
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: str = Field("1.1", pattern=r"^\d+\.\d+$")
     candidate_id: str = Field(min_length=1)
     artifact_functions: set[ArtifactFunction] = Field(
         default_factory=lambda: artifact_functions_field(
@@ -509,8 +510,26 @@ class UncertaintyReport(ArtifactMinimalityMixin):
     )
     readiness_level: str = Field(min_length=1)
     uncertainties: dict[str, float] = Field(default_factory=dict)
+    source_envelope: UncertaintyEnvelope | None = None
     summary_notes: list[str] = Field(default_factory=list)
     binding_types: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_source_envelope_projection(self) -> UncertaintyReport:
+        if self.source_envelope is None:
+            return self
+        expected = {
+            uncertainty_type.value: estimate.level
+            for uncertainty_type, estimate in self.source_envelope.uncertainties.items()
+        }
+        expected_binding_types = sorted(
+            uncertainty_type.value
+            for uncertainty_type, estimate in self.source_envelope.uncertainties.items()
+            if estimate.level >= 0.5
+        )
+        if self.uncertainties != expected or self.binding_types != expected_binding_types:
+            raise ValueError("uncertainty_report_projection_mismatch")
+        return self
 
 
 class TranslatorComplianceDiagnosticReport(BaseModel):
@@ -1111,6 +1130,13 @@ class PolicyArtifactBuilder:
             source.promotion_result is not None
             and source.promotion_result.promotion_decision.promoted
         )
+        if source.candidate_ref is not None:
+            persisted_candidate = load_policy_candidate_schema(store, source.candidate_ref)
+            if (
+                source.candidate.candidate_hash() != source.candidate_hash
+                or persisted_candidate.candidate_hash() != source.candidate_hash
+            ):
+                raise ValueError("policy_output_candidate_binding_mismatch")
         readiness = source.readiness_contract
         if promoted:
             raise ValueError("policy_promotion_owner_receipt_not_established")
@@ -1467,15 +1493,17 @@ class PolicyArtifactBuilder:
             uncertainty_type.value: estimate.level
             for uncertainty_type, estimate in envelope.uncertainties.items()
         }
-        binding_types = [
+        binding_types = sorted(
             uncertainty_type.value
             for uncertainty_type, estimate in envelope.uncertainties.items()
             if estimate.level >= 0.5
-        ]
+        )
         return UncertaintyReport(
+            schema_version="1.1",
             candidate_id=source.candidate.candidate_id,
             readiness_level=readiness_level,
             uncertainties=uncertainties,
+            source_envelope=envelope,
             binding_types=binding_types,
             summary_notes=[f"{key}={value:.3f}" for key, value in sorted(uncertainties.items())],
         )

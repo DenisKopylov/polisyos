@@ -103,12 +103,14 @@ from polisyos.scientist.policy_design.output import (
     PolicyFrontierReport,
     RejectedAlternativesSummary,
     TranslatorComplianceDiagnosticReport,
+    UncertaintyReport,
     load_champion_policy_dossier,
     load_policy_artifact_bundle,
     load_policy_brief,
     load_policy_frontier_report,
     load_rejected_alternatives_summary,
     load_replayable_audit_bundle,
+    load_uncertainty_report,
     persist_policy_frontier_report,
     persist_rejected_alternatives_summary,
     persist_translator_compliance_diagnostic_report,
@@ -618,6 +620,21 @@ def test_policy_artifact_builder_round_trip(tmp_path) -> None:
         build_input,
         claim_owner=build_default_claim_ledger_owner(store=store),
     )
+    changed_candidate = candidate.model_copy(
+        update={"metadata": {**candidate.metadata, "semantic_change": "new source basis"}}
+    )
+    mismatched_source = build_input.model_copy(
+        update={
+            "candidate": changed_candidate,
+            "candidate_hash": changed_candidate.candidate_hash(),
+        }
+    )
+    with pytest.raises(ValueError, match="policy_output_candidate_binding_mismatch"):
+        PolicyArtifactBuilder().build(
+            store,
+            mismatched_source,
+            claim_owner=build_default_claim_ledger_owner(store=store),
+        )
 
     bundle = load_policy_artifact_bundle(store, bundle_ref)
     dossier = load_champion_policy_dossier(store, bundle.champion_policy_dossier_ref)
@@ -625,6 +642,27 @@ def test_policy_artifact_builder_round_trip(tmp_path) -> None:
     audit = load_replayable_audit_bundle(store, bundle.replayable_audit_bundle_ref)
 
     assert bundle.policy_brief_ref is not None
+    uncertainty = load_uncertainty_report(store, bundle.uncertainty_report_ref)
+    assert uncertainty.schema_version == "1.1"
+    assert uncertainty.candidate_id == candidate.candidate_id
+    assert uncertainty.source_envelope == build_input.uncertainty_envelope
+    assert uncertainty.source_envelope is not None
+    statistical = uncertainty.source_envelope.uncertainties[UncertaintyType.STATISTICAL]
+    assert statistical.source == "test"
+    assert statistical.quantification_method == "bootstrap"
+    uncertainty_manifest = store.get_manifest(bundle.uncertainty_report_ref)
+    assert any(
+        edge.role == "candidate"
+        and edge.artifact_id == candidate_ref.artifact_id
+        and edge.manifest_profile_sha256 == candidate_ref.manifest_profile_sha256
+        for edge in uncertainty_manifest.inputs
+    )
+
+    mismatched_payload = uncertainty.model_dump(mode="json", exclude_none=True)
+    mismatched_payload["source_envelope"]["uncertainties"]["statistical"]["level"] = 0.9
+    with pytest.raises(ValueError, match="uncertainty_report_projection_mismatch"):
+        UncertaintyReport.model_validate(mismatched_payload)
+
     assert bundle.welfare_bundle_ref == bundle.phase3_gate.welfare_bundle_ref
     assert bundle.ambiguity_certificate_ref == bundle.phase3_gate.ambiguity_certificate_ref
     assert dossier.readiness_level == DecisionReadiness.RECOMMENDATION_READY.value

@@ -1,0 +1,20 @@
+id = "2026-12-24-policy-output-typed-uncertainty"
+title = "Retain typed uncertainty inputs in policy output reports"
+type = "changed"
+component = "scientist"
+owner = "team-scientist"
+summary = "Policy artifact output reports now retain the typed source uncertainty envelope and validate that projected levels and binding types agree with it. Policy output assembly also reopens the selected candidate and checks its content hash against the candidate used for downstream reports."
+evidence = [
+  "src/polisyos/scientist/policy_design/output.py",
+  "tests/unit/scientist/policy_design/test_phase_b_output.py",
+]
+compatibility = "UncertaintyReport schema 1.1 adds an optional typed source envelope. Existing schema 1.0 reports remain readable. Public function signatures are unchanged."
+change_class = "python-public-api"
+surface_classification = "public_stable: polisyos.scientist.policy_design.output.UncertaintyReport; internal: PolicyArtifactBuilder source revalidation"
+api = "New reports preserve uncertainty values, source labels, quantification methods, reducibility and recommended actions. Fresh reads reject a report whose level or binding projection disagrees with the retained envelope."
+migration = "Regenerate policy output reports to retain the typed source envelope. Existing reports remain readable and do not gain provenance retroactively."
+limitations = "The report preserves the declared source and method fields but does not independently verify their underlying scientific evidence. Existing readiness and publication gates remain in force."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = []
+runbook_docs = []

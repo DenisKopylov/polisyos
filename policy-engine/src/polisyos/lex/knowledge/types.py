@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from polisyos.core import contracts
+from polisyos.core import artifacts, contracts
+from polisyos.data_forge.read_api.legal import LegalSourceScope
 
 epoch_contract = contracts.epoch
 
@@ -383,6 +385,29 @@ ThresholdEvaluationReason = Literal[
 TemporalCompetenceStatus = Literal["in_force", "not_yet_in_force", "stale", "blocked"]
 
 
+class LegalThresholdReviewBasis(BaseModel):
+    """Identities and time selection of one independently reconciled threshold."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    statement_ref: artifacts.ArtifactRef
+    source_relation_ref: artifacts.ArtifactRef
+    as_of: date
+    knowledge_cutoff: AwareDatetime
+    review_valid_until: AwareDatetime
+    scope: LegalSourceScope
+    action_id: str
+    source_class: Literal["official_archive", "controlled_fixture"]
+    predicate_provenance: Literal["independently_reconciled"] = "independently_reconciled"
+    authoritative_for: Literal["scoped_numeric_condition"] = "scoped_numeric_condition"
+    may_not_use_for: tuple[
+        Literal["legal_effect"],
+        Literal["lawfulness_of_action"],
+        Literal["institutional_authority"],
+        Literal["publication"],
+    ] = ("legal_effect", "lawfulness_of_action", "institutional_authority", "publication")
+
+
 class LegalRuleThresholdRow(BaseModel):
     """Resolved L3 threshold row bound to its normative fact and provision lineage."""
 
@@ -410,6 +435,9 @@ class LegalRuleThresholdRow(BaseModel):
     effective_to: str = ""
     temporal_resolution_status: str = ""
     trust_tier: FactTrustTier = "search_candidate"
+    review_basis: LegalThresholdReviewBasis | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LegalThresholdEvaluation(BaseModel):
@@ -431,6 +459,9 @@ class LegalThresholdEvaluation(BaseModel):
     temporal_status: TemporalCompetenceStatus = "blocked"
     obligation_ref: str = ""
     provision_ref: str = ""
+    review_basis: LegalThresholdReviewBasis | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LegalTemporalCompetence(BaseModel):
@@ -447,6 +478,9 @@ class LegalTemporalCompetence(BaseModel):
     amendment_type: str = ""
     stale_after: str = ""
     reason: str = ""
+    review_basis: LegalThresholdReviewBasis | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LegalSourceAnchor(BaseModel):

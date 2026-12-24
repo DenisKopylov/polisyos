@@ -1,0 +1,30 @@
+id = "2026-12-24-lex-reviewed-thresholds"
+title = "Reopen the selected rule review before using a legal threshold"
+type = "added"
+component = "lex"
+owner = "team-polisyos"
+summary = "Lex can evaluate a reviewed numeric condition for one scope, source edition, legal date and knowledge cutoff. It checks continued access to the source and rejects conflicting values or units."
+evidence = ["tests/unit/lex/knowledge/test_reviewed_threshold.py", "src/polisyos/lex/knowledge/README.md"]
+compatibility = "The store accepts an optional keyword-only threshold_review configuration. Existing unconfigured stores cannot verify legal thresholds. Results omit review_basis when it is absent. The public entrypoint export list is unchanged."
+change_class = "python-public-api"
+surface_classification = "public_stable: polisyos.lex.knowledge"
+migration = "Configure the independently verified corpus and signed threshold statements only for the selected scope. No existing candidate record acquires authority."
+api = "LegalKnowledgeStore, LegalRuleThresholdRow, LegalThresholdEvaluation and LegalTemporalCompetence"
+limitations = "The reviewed result covers a numeric condition. It grants no general legal effect, institutional or publication rights. Controlled fixtures require an explicit opt-in."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = false
+migration_docs = ["src/polisyos/lex/knowledge/README.md"]
+runbook_docs = []
+
+[[compatibility_change]]
+id = "lex-reviewed-numeric-condition"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.lex.knowledge"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "Applications can configure an independent threshold review and inspect its scope, exact source references and dates when reading a verified condition."
+generated_client_compatibility = "not_applicable"
+migration_docs = ["src/polisyos/lex/knowledge/README.md"]
+runbook_docs = []

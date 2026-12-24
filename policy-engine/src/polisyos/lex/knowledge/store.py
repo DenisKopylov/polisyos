@@ -10,9 +10,11 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from math import isfinite
 from pathlib import Path
 from threading import Lock
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import duckdb
 import numpy as np
@@ -22,6 +24,10 @@ from polisyos.core import artifacts, contracts
 from polisyos.data_forge.read_api import legal as legal_read_api
 from polisyos.data_forge.read_api.legal import (
     require_legal_source_relation_verification,
+)
+from polisyos.lex.knowledge.threshold_review import (
+    LegalThresholdReviewError,
+    _read_reviewed_condition,
 )
 from polisyos.lex.knowledge.types import (
     LegalDocVersionResult,
@@ -34,7 +40,11 @@ from polisyos.lex.knowledge.types import (
     LegalSourceBundle,
     LegalTemporalCompetence,
     LegalThresholdEvaluation,
+    LegalThresholdReviewBasis,
 )
+
+if TYPE_CHECKING:
+    from polisyos.lex.knowledge.threshold_review import LegalThresholdReviewAccess
 
 logger = get_logger(__name__)
 ArtifactID = artifacts.ArtifactID
@@ -228,6 +238,7 @@ class LegalKnowledgeStore:
         index_dir: Path,
         *,
         canonical_db_ref_path: Path | None = None,
+        threshold_review: LegalThresholdReviewAccess | None = None,
     ) -> None:
         """Open owner data while keeping evidence refs independent of its mount path.
 
@@ -236,8 +247,10 @@ class LegalKnowledgeStore:
             index_dir: Physical vector-index directory.
             canonical_db_ref_path: Stable logical path used only in emitted DuckDB evidence
                 references. When omitted, the physical path preserves the standalone-store API.
+            threshold_review: Optional owner configuration for a scoped, signed legal threshold.
         """
 
+        self._threshold_review = threshold_review
         self._db_path = db_path
         self._index_dir = index_dir
         self._canonical_db_ref_path = canonical_db_ref_path or db_path
@@ -623,9 +636,6 @@ class LegalKnowledgeStore:
                 selected.append(f"{default_sql} AS {column_name}")
         return ", ".join(selected)
 
-    def _threshold_fact_table(self) -> str:
-        require_legal_source_relation_verification()
-
     def _to_rule_threshold_row(self, row: tuple) -> LegalRuleThresholdRow:
         provision_ref = ""
         doc_id = str(row[8] or "")
@@ -682,8 +692,8 @@ class LegalKnowledgeStore:
             normalized_threshold_value=normalized_threshold_value,
             canonical_unit=canonical_unit,
             temporal_status=temporal_status,
-            obligation_ref=self._duckdb_ref(f"lex_normative_facts/{threshold.fact_id}"),
             provision_ref=threshold.provision_ref,
+            review_basis=threshold.review_basis,
         )
 
     def _duckdb_ref(self, fragment: str) -> str:
@@ -698,30 +708,6 @@ class LegalKnowledgeStore:
         if metric:
             return f"lex_rule_thresholds?metric={metric}"
         return "lex_rule_thresholds/unresolved"
-
-    @staticmethod
-    def _scope_applies(*, declared_scope: str, candidate_scope: str) -> bool:
-        declared_tokens = LegalKnowledgeStore._scope_tokens(declared_scope)
-        candidate_tokens = LegalKnowledgeStore._scope_tokens(candidate_scope)
-        if not declared_tokens or not candidate_tokens:
-            return False
-        return declared_tokens == candidate_tokens or declared_tokens.issubset(candidate_tokens)
-
-    @staticmethod
-    def _scope_tokens(value: str) -> set[str]:
-        return {
-            token
-            for token in (
-                str(value or "")
-                .strip()
-                .lower()
-                .replace(",", " ")
-                .replace(";", " ")
-                .replace(":", " ")
-                .split()
-            )
-            if token
-        }
 
     def _unit_registry(self) -> dict[str, tuple[str, float, str]]:
         if self._unit_registry_cache is not None:
@@ -806,13 +792,13 @@ class LegalKnowledgeStore:
             return None
         dimension, multiplier, canonical_unit = entry
         try:
-            return (float(value) * multiplier, dimension, canonical_unit)
+            normalized = float(value) * multiplier
         except TypeError, ValueError:
             return None
+        return (normalized, dimension, canonical_unit) if isfinite(normalized) else None
 
     @staticmethod
-    def _operator_registry() -> dict[str, Any]:
-        tolerance = 1e-9
+    def _operator_registry(*, tolerance: float = 1e-9) -> dict[str, Any]:
         return {
             "lte": lambda candidate, values: candidate <= values[0] + tolerance,
             "<=": lambda candidate, values: candidate <= values[0] + tolerance,
@@ -872,9 +858,8 @@ class LegalKnowledgeStore:
         operator = str(threshold.operator or "").strip().lower()
         if operator in {"range", "between", "interval", "in", "∈"}:
             values = self._parse_numeric_values(threshold.value_decimal, threshold.value_text)
-            if operator in {"range", "between", "interval"} and len(values) >= 2:
-                lo, hi = min(values[:2]), max(values[:2])
-                return (lo, hi)
+            if operator in {"range", "between", "interval"}:
+                return (min(values), max(values)) if len(values) == 2 else ()
             if operator in {"in", "∈"} and values:
                 return tuple(dict.fromkeys(values))
         if threshold.value_decimal is None:
@@ -2115,36 +2100,43 @@ class LegalKnowledgeStore:
         domain: str | None = None,
         doc_family_id: str | None = None,
     ) -> LegalRuleThresholdRow | None:
-        """Resolve a threshold row and bind it to its normative fact/provision context."""
+        """Resolve a threshold in the configured scope and legal time.
 
-        if not self._table_exists("lex_rule_thresholds"):
-            return None
-        clauses: list[str] = []
-        params: list[Any] = []
-        if threshold_id:
-            clauses.append("t.threshold_id = ?")
-            params.append(str(threshold_id).strip())
-        elif metric:
-            clauses.append("t.metric = ?")
-            params.append(str(metric).strip())
-        else:
-            return None
+        The batch graph supplies candidate rows. Fresh source and signature review
+        determines whether a selected row can support a numeric condition.
+        """
 
-        fact_table = self._threshold_fact_table()
-        fact_clauses, fact_params = self._fact_filters(
-            alias="f",
-            jurisdiction=jurisdiction,
-            domain=domain,
-            as_of=None,
-            include_candidates=False,
-            selected_table=fact_table,
-        )
-        clauses.extend(fact_clauses)
-        params.extend(fact_params)
-        if doc_family_id:
-            clauses.append("f.doc_family_id = ?")
-            params.append(str(doc_family_id).strip())
-        where_sql = self._to_where_sql(clauses)
+        if not (threshold_id or metric) or not self._table_exists("lex_rule_thresholds"):
+            return None
+        access = self._threshold_review
+        if access is None:
+            require_legal_source_relation_verification()
+        expected_as_of = access.as_of.isoformat()
+        if (
+            (as_of is not None and as_of != expected_as_of)
+            or (applies_to is not None and applies_to != access.scope.population)
+            or (jurisdiction is not None and jurisdiction != access.scope.jurisdiction)
+            or (domain is not None and domain != access.scope.domain)
+        ):
+            raise LegalThresholdReviewError("legal_threshold_query_scope_or_time_mismatch")
+        reviewed_ids = tuple(key for key, _ in access.statement_refs)
+        if not reviewed_ids or (threshold_id is not None and threshold_id not in reviewed_ids):
+            raise LegalThresholdReviewError("legal_threshold_review_selection_not_established")
+        # Freeze candidate selection to the review's finite set. The independent
+        # rule and corpus decide admission, never trust-tier or confidence columns.
+        fact_table = "lex_facts"
+        if not self._table_exists(fact_table):
+            raise LegalThresholdReviewError("legal_threshold_graph_facts_unavailable")
+        clauses = ["t.threshold_id IN (" + ", ".join("?" for _ in reviewed_ids) + ")"]
+        params: list[Any] = list(reviewed_ids)
+        for col, value in (
+            ("t.threshold_id", threshold_id),
+            ("t.metric", metric),
+            ("f.doc_family_id", doc_family_id),
+        ):
+            if value is not None:
+                clauses.append(f"{col} = ?")
+                params.append(value)
         fact_select = self._select_sql(
             table_name=fact_table,
             alias="f",
@@ -2154,7 +2146,7 @@ class LegalKnowledgeStore:
                 ("version_id", "''"),
                 ("provision_anchor", "''"),
                 ("provision_citation", "''"),
-                ("jurisdiction", "'UA'"),
+                ("jurisdiction", "''"),
                 ("top_domain", "''"),
                 ("norm_type", "''"),
                 ("norm_type_canon", "''"),
@@ -2169,38 +2161,78 @@ class LegalKnowledgeStore:
             SELECT t.threshold_id, t.fact_id, t.metric, t.operator, t.value_decimal,
                    t.value_text, t.unit, t.applies_to, {fact_select}
             FROM lex_rule_thresholds t
-            LEFT JOIN {fact_table} f ON f.fact_id = t.fact_id
-            {where_sql}
-            ORDER BY COALESCE(f.confidence, 0.0) DESC, t.threshold_id ASC
-            LIMIT 16
+            JOIN {fact_table} f ON f.fact_id = t.fact_id
+            {self._to_where_sql(clauses)}
+            LIMIT 2
             """,
             params,
         ).fetchall()
-        resolved_rows = [self._to_rule_threshold_row(row) for row in rows]
-        if as_of:
-            in_force_rows = [
-                threshold
-                for threshold in resolved_rows
-                if self._threshold_temporal_status_from_row(
-                    threshold=threshold,
-                    as_of=as_of,
-                ).status
-                == "in_force"
-            ]
-            if in_force_rows:
-                resolved_rows = in_force_rows
-        if applies_to is not None:
-            applicable_rows = [
-                threshold
-                for threshold in resolved_rows
-                if self._scope_applies(
-                    declared_scope=threshold.applies_to,
-                    candidate_scope=applies_to,
-                )
-            ]
-            if applicable_rows:
-                return applicable_rows[0]
-        return resolved_rows[0] if resolved_rows else None
+        if len(rows) != 1:
+            raise LegalThresholdReviewError("legal_threshold_graph_selection_unresolved")
+        (selected_row,) = rows
+        if not selected_row[13]:
+            raise LegalThresholdReviewError("legal_threshold_graph_jurisdiction_missing")
+        try:
+            source_value_decimal = (
+                None if selected_row[4] is None else Decimal(str(selected_row[4]))
+            )
+            row = self._to_rule_threshold_row(selected_row)
+        except (InvalidOperation, ValueError) as exc:
+            raise LegalThresholdReviewError("legal_threshold_graph_number_unresolved") from exc
+        values = tuple(Decimal(str(value)) for value in self._threshold_operator_values(row))
+        reviewed = _read_reviewed_condition(access, row.threshold_id, as_of=access.as_of)
+        statement = reviewed.statement
+        if (
+            row.fact_id,
+            row.doc_id,
+            row.doc_family_id,
+            row.version_id,
+            row.provision_anchor,
+            row.top_domain,
+            row.jurisdiction,
+            row.applies_to,
+            row.metric,
+            row.operator,
+            source_value_decimal,
+            row.value_text,
+            row.unit,
+            values,
+        ) != (
+            statement.fact_id,
+            statement.doc_id,
+            statement.target.act_id,
+            statement.target.version_id,
+            statement.target.provision_id,
+            statement.scope.domain,
+            statement.scope.jurisdiction,
+            statement.applies_to,
+            statement.metric,
+            statement.operator,
+            statement.source_value_decimal,
+            statement.source_value_text,
+            statement.unit,
+            statement.values,
+        ):
+            raise LegalThresholdReviewError("legal_threshold_graph_statement_mismatch")
+        basis = LegalThresholdReviewBasis(
+            statement_ref=reviewed.statement_ref,
+            source_relation_ref=statement.source_relation_ref,
+            as_of=access.as_of,
+            knowledge_cutoff=access.knowledge_cutoff,
+            review_valid_until=statement.review_valid_until,
+            scope=access.scope,
+            action_id=access.action_id,
+            source_class=reviewed.source_class,
+        )
+        return row.model_copy(
+            update={
+                "effective_from": reviewed.effective_from.isoformat(),
+                "effective_to": reviewed.effective_until.isoformat(),
+                "temporal_resolution_status": "resolved",
+                "trust_tier": "search_candidate",
+                "review_basis": basis,
+            }
+        )
 
     def evaluate_rule_threshold(
         self,
@@ -2234,29 +2266,7 @@ class LegalKnowledgeStore:
                 threshold_ref=threshold_ref,
                 temporal_status="blocked",
             )
-        if not self._scope_applies(
-            declared_scope=threshold.applies_to,
-            candidate_scope=applies_to,
-        ):
-            return self._threshold_evaluation(
-                threshold,
-                status="not_applicable",
-                reason="threshold_not_applicable",
-            )
-        temporal_status: LegalTemporalCompetence
-        if as_of:
-            temporal_status = self.resolve_threshold_temporal_competence(
-                threshold_id=threshold.threshold_id,
-                as_of=as_of,
-            )
-            if temporal_status.status != "in_force":
-                return self._threshold_evaluation(
-                    threshold,
-                    status="blocked",
-                    reason="temporal_not_in_force",
-                    temporal_status=temporal_status.status,
-                )
-        if candidate_value is None:
+        if candidate_value is None or isinstance(candidate_value, bool):
             return self._threshold_evaluation(
                 threshold,
                 status="blocked",
@@ -2287,6 +2297,10 @@ class LegalKnowledgeStore:
         ]
         threshold_dimensions = {value[1] for value in normalized_thresholds}
         threshold_units = {value[2] for value in normalized_thresholds}
+        if candidate_dimension.startswith("unit:") or any(
+            dimension.startswith("unit:") for dimension in threshold_dimensions
+        ):
+            return self._threshold_evaluation(threshold, status="blocked", reason="unit_unresolved")
         if threshold_dimensions != {candidate_dimension}:
             return self._threshold_evaluation(
                 threshold,
@@ -2298,7 +2312,7 @@ class LegalKnowledgeStore:
             )
         threshold_value_norms = tuple(value[0] for value in normalized_thresholds)
         threshold_unit_norm = sorted(threshold_units)[0]
-        operator_fn = self._operator_registry().get(str(threshold.operator).strip().lower())
+        operator_fn = self._operator_registry(tolerance=0.0).get(threshold.operator.strip().lower())
         if operator_fn is None:
             return self._threshold_evaluation(
                 threshold,
@@ -2334,168 +2348,16 @@ class LegalKnowledgeStore:
     def _date_to_iso(value: date | None) -> str:
         return "" if value is None else value.isoformat()
 
-    def _threshold_lineage_rows(
-        self,
-        threshold: LegalRuleThresholdRow,
-    ) -> list[LegalRuleThresholdRow]:
-        if not threshold.doc_family_id or not threshold.metric:
-            return [threshold]
-        fact_table = self._threshold_fact_table()
-        fact_select = self._select_sql(
-            table_name=fact_table,
-            alias="f",
-            fields=(
-                ("doc_id", "''"),
-                ("doc_family_id", "''"),
-                ("version_id", "''"),
-                ("provision_anchor", "''"),
-                ("provision_citation", "''"),
-                ("jurisdiction", "'UA'"),
-                ("top_domain", "''"),
-                ("norm_type", "''"),
-                ("norm_type_canon", "''"),
-                ("effective_from", "''"),
-                ("effective_to", "''"),
-                ("temporal_resolution_status", "''"),
-                ("trust_tier", "'search_candidate'"),
-            ),
-        )
-        rows = self._con.execute(
-            f"""
-            SELECT t.threshold_id, t.fact_id, t.metric, t.operator, t.value_decimal,
-                   t.value_text, t.unit, t.applies_to, {fact_select}
-            FROM lex_rule_thresholds t
-            LEFT JOIN {fact_table} f ON f.fact_id = t.fact_id
-            WHERE f.doc_family_id = ?
-              AND t.metric = ?
-            ORDER BY COALESCE(f.effective_from, '') ASC,
-                     COALESCE(f.doc_date_acc, '') ASC,
-                     COALESCE(f.version_id, '') ASC,
-                     t.threshold_id ASC
-            """,
-            [threshold.doc_family_id, threshold.metric],
-        ).fetchall()
-        lineage = [self._to_rule_threshold_row(row) for row in rows]
-        return lineage or [threshold]
-
-    def _threshold_effective_start(self, threshold: LegalRuleThresholdRow) -> date | None:
-        explicit = self._parse_lex_date(threshold.effective_from)
-        if explicit is not None:
-            return explicit
-        if threshold.version_id:
-            try:
-                row = self._con.execute(
-                    """
-                    SELECT doc_date_acc
-                    FROM lex_doc_versions
-                    WHERE version_id = ? OR doc_id = ?
-                    ORDER BY version_rank ASC NULLS LAST
-                    LIMIT 1
-                    """,
-                    [threshold.version_id, threshold.doc_id],
-                ).fetchone()
-            except duckdb.Error:
-                row = None
-            if row is not None:
-                resolved = self._parse_lex_date(str(row[0] or ""))
-                if resolved is not None:
-                    return resolved
-        return None
-
-    def _threshold_next_start(
-        self,
-        *,
-        threshold: LegalRuleThresholdRow,
-        start: date | None,
-    ) -> date | None:
-        candidates: list[date] = []
-        if threshold.doc_family_id and self._table_exists("lex_doc_versions"):
-            try:
-                version_rows = self._con.execute(
-                    """
-                    SELECT doc_date_acc
-                    FROM lex_doc_versions
-                    WHERE doc_family_id = ?
-                      AND (version_id != ? OR doc_id != ?)
-                    ORDER BY version_rank ASC NULLS LAST, doc_date_acc ASC
-                    """,
-                    [threshold.doc_family_id, threshold.version_id, threshold.doc_id],
-                ).fetchall()
-            except duckdb.Error:
-                version_rows = []
-            for row in version_rows:
-                version_start = self._parse_lex_date(str(row[0] or ""))
-                if version_start is not None and (start is None or version_start > start):
-                    candidates.append(version_start)
-        for sibling in self._threshold_lineage_rows(threshold):
-            if sibling.threshold_id == threshold.threshold_id:
-                continue
-            sibling_start = self._threshold_effective_start(sibling)
-            if sibling_start is None:
-                continue
-            if start is None or sibling_start > start:
-                candidates.append(sibling_start)
-        return min(candidates) if candidates else None
-
-    def _threshold_temporal_status_from_row(
-        self,
-        *,
-        threshold: LegalRuleThresholdRow,
-        as_of: str,
-    ) -> LegalTemporalCompetence:
-        subject_ref = self._duckdb_ref(f"lex_rule_thresholds/{threshold.threshold_id}")
-        as_of_date = self._parse_lex_date(as_of)
-        if as_of_date is None:
-            return LegalTemporalCompetence(
-                status="blocked",
-                subject_ref=subject_ref,
-                as_of=as_of,
-                reason="as_of_unparseable",
-            )
-        effective_from = self._threshold_effective_start(threshold)
-        effective_to = self._parse_lex_date(threshold.effective_to)
-        next_start = self._threshold_next_start(threshold=threshold, start=effective_from)
-        stale_after = effective_to
-        if next_start is not None and (stale_after is None or next_start < stale_after):
-            stale_after = next_start
-        if effective_from is not None and as_of_date < effective_from:
-            return LegalTemporalCompetence(
-                status="not_yet_in_force",
-                subject_ref=subject_ref,
-                as_of=as_of,
-                effective_from=self._date_to_iso(effective_from),
-                effective_to=self._date_to_iso(stale_after),
-                reason="as_of_before_effective_from",
-            )
-        if stale_after is not None and as_of_date >= stale_after:
-            return LegalTemporalCompetence(
-                status="stale",
-                subject_ref=subject_ref,
-                as_of=as_of,
-                effective_from=self._date_to_iso(effective_from),
-                effective_to=self._date_to_iso(stale_after),
-                stale_after=self._date_to_iso(stale_after),
-                reason="superseded_by_later_threshold_version",
-            )
-        return LegalTemporalCompetence(
-            status="in_force",
-            subject_ref=subject_ref,
-            as_of=as_of,
-            effective_from=self._date_to_iso(effective_from),
-            effective_to=self._date_to_iso(stale_after),
-            reason="threshold_version_in_force",
-        )
-
     def resolve_threshold_temporal_competence(
         self,
         *,
         threshold_id: str,
         as_of: str,
     ) -> LegalTemporalCompetence:
-        """Resolve the as-of temporal window for a threshold-backed norm."""
+        """Return the legal window recomputed for the configured threshold selection."""
 
-        threshold = self.resolve_rule_threshold(threshold_id=threshold_id)
         subject_ref = self._duckdb_ref(f"lex_rule_thresholds/{threshold_id}")
+        threshold = self.resolve_rule_threshold(threshold_id=threshold_id, as_of=as_of)
         if threshold is None:
             return LegalTemporalCompetence(
                 status="blocked",
@@ -2503,7 +2365,15 @@ class LegalKnowledgeStore:
                 as_of=as_of,
                 reason="threshold_unresolved",
             )
-        return self._threshold_temporal_status_from_row(threshold=threshold, as_of=as_of)
+        return LegalTemporalCompetence(
+            status="in_force",
+            subject_ref=subject_ref,
+            as_of=as_of,
+            effective_from=threshold.effective_from,
+            effective_to=threshold.effective_to,
+            reason="reviewed_threshold_window_in_force",
+            review_basis=threshold.review_basis,
+        )
 
     def resolve_amendment_temporal_competence(
         self,

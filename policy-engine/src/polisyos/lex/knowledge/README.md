@@ -110,3 +110,26 @@ document identifier stays an identity token, not document content.
 Every `ArtifactRef` field in the typed amendment receipt is checked against its source-row role;
 the snapshot graph rejects unregistered ref paths. The document ref is still only an identity token,
 so this bridge establishes no document-byte evidence or legal authority.
+
+
+## Reviewed threshold conditions
+
+An application can configure `LegalKnowledgeStore(threshold_review=...)` when
+it has an independently selected legal corpus and an independently signed rule
+statement. `threshold_review.py` defines those inputs and persists each exact
+statement for signature. The rule reviewer is independent of the source holder,
+source verifier, and corpus inventory reviewer. Its statement identifies the
+act, version, provision, action, population, numeric operands, operator, unit,
+and interpretation of applicable exceptions. Signed numeric values are decimals.
+
+At each threshold lookup the store rechecks current access to the selected
+source rendition and its required action dependencies. It checks the signed
+review deadline, scope, legal date and knowledge cutoff, then reconciles
+its numeric and identity fields with the exact graph row. The resulting evidence
+is scoped to the named numeric condition. An unresolved condition, inconsistent
+row, expired edition, missing source or revoked grant stops admission. The
+original records and signed statements remain addressable for historical audit.
+For local fictional sources the store requires explicit fixture configuration
+and reports the fixture classification. Production needs its own independently
+selected corpus, signed rule statements and current grants. Those inputs
+remain distinct from general legal-effect and publication authority.

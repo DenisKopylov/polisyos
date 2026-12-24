@@ -20,7 +20,85 @@ def _method_or_skip(registry, fqn):
     return registry.get(fqn)
 
 
-def test_exponential_smoothing_emits_conformal_bundle(isolated_registry, tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("calibration_count", "raw_origin_count", "expected_rank", "expected_bound", "attainable"),
+    [
+        (8, 13, 9, 8 / 9, False),
+        (99, 149, 99, 99 / 100, True),
+    ],
+)
+def test_conformal_bundle_reports_finite_sample_rank_and_temporal_holdout(
+    calibration_count: int,
+    raw_origin_count: int,
+    expected_rank: int,
+    expected_bound: float,
+    attainable: bool,
+) -> None:
+    history = np.asarray([index % 2 for index in range(4 + raw_origin_count)], dtype=float)
+    bundle = build_residual_conformal_bundle(
+        method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+        target_id="finite-sample-rank",
+        history=history,
+        point_forecast=np.zeros(1),
+        forecast_fn=lambda _train, horizon: np.zeros(horizon),
+        nominal_coverage=0.99,
+    )
+
+    interval = bundle.prediction_interval[0]
+    rank = interval.diagnostics
+    split = bundle.metadata["temporal_holdout_by_horizon"]["1"]
+    assert rank["calibration_count"] == calibration_count
+    assert rank["calibration_required_rank"] == expected_rank
+    assert rank["calibration_used_rank"] == min(expected_rank, calibration_count)
+    assert rank["finite_sample_coverage_bound"] == pytest.approx(expected_bound)
+    assert rank["calibration_rank_attainable"] is attainable
+    assert rank["holdout_used_for_selection"] is False
+    assert split["calibration_count"] == calibration_count
+    assert split["holdout_count"] == raw_origin_count - calibration_count
+    assert max(split["calibration_origin_ends"]) < min(split["holdout_origin_ends"])
+    assert bundle.coverage_diagnostic.sample_count_by_horizon[1] == split["holdout_count"]
+    assert bundle.horizon_policy.gate_eligible is False
+    assert bundle.horizon_policy.rules[0].gate_eligible is False
+    assert "future coverage not established" in (bundle.horizon_policy.rules[0].note or "")
+    assert bundle.interval_semantics.value == (
+        "conformalized_prediction_interval" if attainable else "heuristic_range"
+    )
+    assert bundle.metadata["independent_history_count"] == 1
+    assert bundle.metadata["horizons_within_history_independent"] is False
+
+
+def test_temporal_holdout_changes_diagnostics_without_reselecting_interval() -> None:
+    history = np.zeros(40, dtype=float)
+    shifted_future = history.copy()
+    shifted_future[28:] = 1.0
+
+    def build(values: np.ndarray):
+        return build_residual_conformal_bundle(
+            method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+            target_id="temporal-holdout",
+            history=values,
+            point_forecast=np.zeros(1),
+            forecast_fn=lambda _train, horizon: np.zeros(horizon),
+            nominal_coverage=0.90,
+        )
+
+    stable = build(history)
+    shifted = build(shifted_future)
+    stable_interval = stable.prediction_interval[0]
+    shifted_interval = shifted.prediction_interval[0]
+    assert stable_interval.lower == shifted_interval.lower
+    assert stable_interval.upper == shifted_interval.upper
+    assert (
+        stable_interval.diagnostics["calibration_count"]
+        == (shifted_interval.diagnostics["calibration_count"])
+    )
+    assert stable.coverage_diagnostic.empirical_coverage_by_horizon[1] == 1.0
+    assert shifted.coverage_diagnostic.empirical_coverage_by_horizon[1] == 0.0
+    assert stable_interval.diagnostics["holdout_used_for_selection"] is False
+    assert shifted_interval.diagnostics["holdout_used_for_selection"] is False
+
+
+def test_exponential_smoothing_limits_short_history_bundle(isolated_registry, tmp_path) -> None:
     method = _method_or_skip(
         isolated_registry, "forecasting.univariate.exponential_smoothing@1.0.0"
     )
@@ -34,24 +112,26 @@ def test_exponential_smoothing_emits_conformal_bundle(isolated_registry, tmp_pat
     )
 
     bundle = result["forecasting_uncertainty_bundle"]
-    assert bundle.interval_semantics.value == "conformalized_prediction_interval"
+    assert bundle.interval_semantics.value == "heuristic_range"
     assert bundle.calibration_method.value == "conformal"
     assert bundle.target_id == "metric"
     assert len(bundle.prediction_interval) == 3
-    assert bundle.horizon_policy.gate_eligible is True
+    assert bundle.horizon_policy.gate_eligible is False
+    assert bundle.prediction_interval[0].diagnostics["calibration_rank_attainable"] is False
+    assert bundle.prediction_interval[0].diagnostics["holdout_count"] >= 1
     assert bundle.coverage_diagnostic.pit_summary_ref is not None
     pit_payload = get_json_artifact(
         _ensure_ir_artifact_store(store), bundle.coverage_diagnostic.pit_summary_ref.artifact_id
     )
     assert pit_payload["target_id"] == "metric"
     receipt = bundle.to_truthfulness_receipt()
-    assert receipt.truthfulness_scope == "marginal_coverage"
+    assert receipt.truthfulness_scope == "predictive_calibration"
     assert receipt.runtime_truthfulness_tier in {"approximate_calibrated", "unverified"}
 
 
 def test_rolling_hit_sidecar_persists_joint_statistic_and_its_exact_hit_sequence(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    history = np.asarray([0.0] * 4 + [0.0] * 238 + [2.0] * 24 + [0.0] * 238)
+    history = np.asarray([0.0] * 360 + [2.0] * 8 + [0.0] * 136)
     bundle = build_residual_conformal_bundle(
         method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
         target_id="coverage",
@@ -72,9 +152,11 @@ def test_rolling_hit_sidecar_persists_joint_statistic_and_its_exact_hit_sequence
     pit = get_json_artifact(fresh_reader, pit_ref)
     manifest = fresh_store.get_manifest(str(pit_ref.artifact_id))
     assert manifest.artifact_schema.version == "1.1"
-    assert pit["hit_sequences_by_horizon"]["1"] == [1] * 238 + [0] * 24 + [1] * 238
+    split = fresh_bundle.metadata["temporal_holdout_by_horizon"]["1"]
+    assert len(pit["hit_sequences_by_horizon"]["1"]) == split["holdout_count"]
+    assert 0 in pit["hit_sequences_by_horizon"]["1"]
     tests = pit["coverage_likelihood_tests_by_horizon"]["1"]
-    assert tests["transition_counts"] == {"00": 474, "01": 1, "10": 1, "11": 23}
+    assert tests["transition_counts"] == {"00": 157, "01": 1, "10": 1, "11": 7}
     assert tests["unconditional"]["pvalue"] > 0.05
     assert tests["conditional"]["pvalue"] < 0.05
     assert tests == fresh_bundle.metadata["coverage_likelihood_tests_by_horizon"]["1"]
@@ -107,7 +189,7 @@ def test_rolling_marginal_intervals_do_not_supply_a_multivariate_joint_nominal_r
 )
 def test_fresh_forecast_reader_refuses_wrong_hit_basis(tmp_path, mutation: str) -> None:
     store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
-    history = np.asarray([0.0] * 4 + [0.0] * 238 + [2.0] * 24 + [0.0] * 238)
+    history = np.asarray([0.0] * 360 + [2.0] * 8 + [0.0] * 136)
     bundle = build_residual_conformal_bundle(
         method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
         target_id="coverage",
@@ -123,7 +205,11 @@ def test_fresh_forecast_reader_refuses_wrong_hit_basis(tmp_path, mutation: str) 
     assert isinstance(sidecar, dict)
     if mutation == "peer_hits":
         altered = sidecar["hit_sequences_by_horizon"]["1"]
-        altered[238], altered[0] = altered[0], altered[238]
+        # Move a miss within the *held-out* sequence. Preserve both marginal counts.
+        miss, hit = altered.index(0), altered.index(1)
+        before = list(altered)
+        altered[miss], altered[hit] = altered[hit], altered[miss]
+        assert before != altered and sorted(before) == sorted(altered)
     if mutation == "peer_uc":
         uc = sidecar["coverage_likelihood_tests_by_horizon"]["1"]["unconditional"]
         sidecar["conditional_coverage_pvalue_by_horizon"]["1"] = uc["pvalue"]
@@ -232,7 +318,9 @@ def test_prophet_bundle_persists_predictive_refs_when_artifact_store_is_availabl
     assert bundle.posterior_predictive_ref is not None
     assert bundle.posterior_predictive_ref.kind == "ir.forecasting_posterior_predictive"
     assert bundle.coverage_diagnostic.pit_summary_ref is not None
-    assert bundle.to_truthfulness_receipt().truthfulness_scope.value == "marginal_coverage"
+    assert bundle.horizon_policy.gate_eligible is False
+    assert bundle.prediction_interval[0].diagnostics["calibration_rank_attainable"] is False
+    assert bundle.to_truthfulness_receipt().truthfulness_scope.value == "predictive_calibration"
 
 
 def test_ensemble_bundle_can_attach_member_path_ref(isolated_registry, tmp_path) -> None:
@@ -287,7 +375,7 @@ def test_bottom_up_bundle_certifies_reconciled_conformal_when_calibration_bank_i
     method = _method_or_skip(isolated_registry, "forecasting.reconciliation.bottom_up@1.0.0")
     aggregation_matrix = np.array([[1.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
     bottom_forecasts = np.array([[10.0, 11.0], [5.0, 5.5]])
-    calibration_bottom_forecasts = np.repeat(bottom_forecasts[None, :, :], 6, axis=0)
+    calibration_bottom_forecasts = np.repeat(bottom_forecasts[None, :, :], 9, axis=0)
     calibration_actuals = np.einsum(
         "ij,pjk->pik",
         aggregation_matrix,
@@ -354,7 +442,7 @@ def test_bottom_up_certified_bundle_records_tightening_and_coherent_path_fan_cha
     method = _method_or_skip(isolated_registry, "forecasting.reconciliation.bottom_up@1.0.0")
     aggregation_matrix = np.array([[1.0, 1.0], [1.0, 0.0], [0.0, 1.0]])
     bottom_forecasts = np.array([[10.0, 11.0], [5.0, 5.5]])
-    calibration_bottom_forecasts = np.repeat(bottom_forecasts[None, :, :], 6, axis=0)
+    calibration_bottom_forecasts = np.repeat(bottom_forecasts[None, :, :], 9, axis=0)
     calibration_actuals = np.einsum(
         "ij,pjk->pik",
         aggregation_matrix,
@@ -395,8 +483,11 @@ def test_bottom_up_certified_bundle_records_tightening_and_coherent_path_fan_cha
     )
 
 
+@pytest.mark.parametrize(("count", "attainable"), [(6, False), (40, True)])
 def test_general_linear_reconciliation_certifies_constraint_projection(
     isolated_registry,
+    count: int,
+    attainable: bool,
 ) -> None:
     method = _method_or_skip(
         isolated_registry,
@@ -407,7 +498,7 @@ def test_general_linear_reconciliation_certifies_constraint_projection(
     projection = (
         np.eye(3) - constraints.T @ np.linalg.pinv(constraints @ constraints.T) @ constraints
     )
-    calibration_base = np.repeat(base_forecasts[None, :, :], 6, axis=0)
+    calibration_base = np.repeat(base_forecasts[None, :, :], count, axis=0)
     calibration_actuals = np.einsum(
         "ij,pjk->pik",
         projection,
@@ -432,7 +523,11 @@ def test_general_linear_reconciliation_certifies_constraint_projection(
 
     assert np.max(np.abs(constraints @ reconciled)) < 1e-9
     assert bundle.schema_version == "2.0"
-    assert bundle.reconciliation_certificate.status.value == "certified"
+    certificate = bundle.reconciliation_certificate
+    assert certificate.preconditions["minimum_calibration_count"] is True
+    assert certificate.preconditions["finite_sample_rank_attainable"] is attainable
+    assert certificate.status.value == ("certified" if attainable else "fallback")
+    assert certificate.coverage_scope == ("per_series_marginal" if attainable else "uncertified")
     assert bundle.reconciliation_certificate.method.value == "general_linear_projection"
     assert bundle.reconciliation_certificate.constraints_kind == "grouped"
     assert diagnostics["max_point_constraint_error_by_horizon"][1] < 1e-9

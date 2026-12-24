@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,7 @@ from polisyos.foundry.methods.catalog.distributional.mobility_latent_adapter imp
 )
 from polisyos.foundry.methods.catalog.econometrics.mobility_latent import (
     LatentMobilityEstimator,
+    _future_state_variance,
 )
 from polisyos.ir.analytics.mobility import MobilityReport
 
@@ -80,6 +82,84 @@ def _fit_fast(state: dict[str, object], **overrides: object) -> dict[str, object
     }
     params.update(overrides)
     return LatentMobilityEstimator.pure_step(state, params)
+
+
+@pytest.mark.parametrize(
+    ("rho", "variance", "horizon"),
+    [
+        (0.0, 0.7, 10_000),
+        (-0.999, 0.7, 10_000),
+        (0.999, 0.7, 10_000),
+        (1.0, 0.7, 9),
+        (-1.0, 0.7, 9),
+    ],
+)
+def test_future_state_variance_matches_independent_geometric_sum(
+    rho: float, variance: float, horizon: int
+) -> None:
+    if abs(rho) == 1.0:
+        expected = horizon * variance
+    elif rho == 0.0:
+        expected = variance
+    else:
+        expected = variance * math.fsum(rho ** (2 * step) for step in range(horizon))
+
+    assert _future_state_variance(rho, variance, horizon) == pytest.approx(
+        expected, rel=1e-12, abs=1e-12
+    )
+    if rho == -0.999:
+        assert _future_state_variance(rho, variance, horizon) == pytest.approx(350.175, abs=0.001)
+
+
+def test_out_of_panel_horizons_use_terminal_distribution_without_observed_pairs() -> None:
+    dependent = np.asarray(
+        [[-1.0, 0.0, -1.0], [1.0, 0.0, 1.0]] * 6,
+        dtype=float,
+    )
+    n_entities, n_periods = dependent.shape
+    state = {
+        "dependent": dependent.reshape(-1),
+        "exog": np.zeros((n_entities * n_periods, 1), dtype=float),
+        "entity_ids": np.repeat(np.arange(n_entities), n_periods),
+        "time_ids": np.tile(np.arange(n_periods), n_entities),
+        "feature_names": ["zero"],
+        "class_edges": np.asarray([-np.inf, 0.0, np.inf]),
+        "observed_classes": np.digitize(dependent.reshape(-1), [0.0]),
+    }
+    output = LatentMobilityEstimator.pure_step(
+        state,
+        {
+            "n_types": 1,
+            "profile_order": 0,
+            "n_starts": 1,
+            "max_iter": 8,
+            "min_periods": 3,
+            "horizons": (1, 2, 3, 10),
+            "n_income_classes": 2,
+            "report_horizon": 3,
+        },
+    )
+
+    assert output["observed_pair_count_by_horizon"].tolist() == [24, 12, 0, 0]
+    assert output["horizon_scope_by_horizon"] == (
+        "observed_panel",
+        "observed_panel",
+        "out_of_panel_forecast",
+        "out_of_panel_forecast",
+    )
+    np.testing.assert_allclose(output["row_marginals"][2:], [[0.5, 0.5], [0.5, 0.5]])
+    np.testing.assert_allclose(
+        output["forecast_initial_distribution_by_horizon"][2:],
+        [[0.5, 0.5], [0.5, 0.5]],
+    )
+    assert any(
+        "Out-of-panel horizons" in warning for warning in output["result"].metadata["warnings"]
+    )
+    report = output["mobility_report"]
+    assert report.status == "warn"
+    assert report.summary_metrics["horizon_scope"] == "out_of_panel_forecast"
+    assert report.summary_metrics["observed_pair_count"] == 0
+    assert report.summary_metrics["forecast_initial_distribution"] == pytest.approx([0.5, 0.5])
 
 
 def test_recovers_two_types_basic_dgp() -> None:

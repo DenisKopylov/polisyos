@@ -125,6 +125,9 @@ class LatentMobilityFit:
     within_type_transition_tensor: np.ndarray
     row_marginals: np.ndarray
     horizons: tuple[int, ...]
+    observed_pair_count_by_horizon: tuple[int, ...]
+    horizon_scope_by_horizon: tuple[str, ...]
+    forecast_initial_distribution_by_horizon: np.ndarray
     class_edges: np.ndarray
     class_assignments: np.ndarray
     class_definition: dict[str, Any]
@@ -719,9 +722,15 @@ def _destination_probabilities(mean: float, variance: float, edges: np.ndarray) 
 def _future_state_variance(rho: float, sigma_eta2: float, horizon: int) -> float:
     if horizon <= 0:
         return 0.0
-    if abs(rho) >= 0.999:
+    absolute_rho = abs(float(rho))
+    if absolute_rho == 0.0:
+        return float(sigma_eta2)
+    if absolute_rho == 1.0:
         return float(horizon * sigma_eta2)
-    return float(sigma_eta2 * (1.0 - rho ** (2 * horizon)) / max(1.0 - rho * rho, _EPS))
+    log_rho = math.log(absolute_rho)
+    numerator = -math.expm1(2 * horizon * log_rho)
+    denominator = -math.expm1(2 * log_rho)
+    return float(sigma_eta2 * numerator / denominator)
 
 
 def _grouped_fixed_effects_robustness(
@@ -804,14 +813,24 @@ def build_h_step_transition_kernels(
         minlength=n_classes,
     ).astype(float)
     unconditional = unconditional / max(float(unconditional.sum()), _EPS)
+    terminal_distribution = np.bincount(
+        class_assignments[:, -1],
+        weights=panel.entity_weights,
+        minlength=n_classes,
+    ).astype(float)
+    terminal_distribution = terminal_distribution / max(float(terminal_distribution.sum()), _EPS)
 
     for h_idx, horizon in enumerate(clean_horizons):
         if horizon >= panel.n_periods:
-            active_times = range(panel.n_periods - 1)
-            effective_horizon = panel.n_periods - 1
+            # No observed pair exists at this horizon. Forecast once per entity
+            # from its terminal observed class and filtered state.
+            active_times = range(panel.n_periods - 1, panel.n_periods)
+            effective_horizon = horizon
+            fallback_distribution = terminal_distribution
         else:
             active_times = range(panel.n_periods - horizon)
             effective_horizon = horizon
+            fallback_distribution = unconditional
         aggregate_den = np.zeros(n_classes, dtype=float)
         within_den = np.zeros((k, n_classes), dtype=float)
 
@@ -846,7 +865,7 @@ def build_h_step_transition_kernels(
             if aggregate_den[row] > _EPS:
                 aggregate[h_idx, row, :] /= aggregate_den[row]
             else:
-                aggregate[h_idx, row, :] = unconditional
+                aggregate[h_idx, row, :] = fallback_distribution
         for cls_idx in range(k):
             for row in range(n_classes):
                 if within_den[cls_idx, row] > _EPS:
@@ -958,20 +977,39 @@ def fit_latent_mobility(
             n_params = _parameter_count(k, panel.n_features, measurement_fixed=measurement_fixed)
             bic = float(-2.0 * total_ll + n_params * math.log(panel.n_obs_input))
             icl = float(bic + 2.0 * entropy)
+            clean_horizons = tuple(int(h) for h in horizons if int(h) > 0)
             aggregate, within, row_marginals, edges, assignments = build_h_step_transition_kernels(
                 current,
                 panel,
                 posterior,
                 smooth_mean,
                 smooth_var,
-                horizons=horizons,
+                horizons=clean_horizons,
                 n_classes=n_classes,
             )
+            observed_pair_count_by_horizon = tuple(
+                panel.n_entities * max(panel.n_periods - horizon, 0) for horizon in clean_horizons
+            )
+            horizon_scope_by_horizon = tuple(
+                "observed_panel" if horizon < panel.n_periods else "out_of_panel_forecast"
+                for horizon in clean_horizons
+            )
+            forecast_initial_distribution_by_horizon = np.zeros_like(row_marginals)
+            for horizon_idx, horizon in enumerate(clean_horizons):
+                if horizon >= panel.n_periods:
+                    forecast_initial_distribution_by_horizon[horizon_idx] = row_marginals[
+                        horizon_idx
+                    ]
             warnings: list[str] = []
             if not converged:
                 warnings.append("EM did not reach the requested tolerance before max_iter")
             if np.min(current.pi) <= min_class_share + 1e-10 and k > 1:
                 warnings.append("At least one latent class is at the minimum class-share floor")
+            if any(scope == "out_of_panel_forecast" for scope in horizon_scope_by_horizon):
+                warnings.append(
+                    "Out-of-panel horizons are model-based forecasts from terminal states, "
+                    "not observed transitions"
+                )
             robustness = _grouped_fixed_effects_robustness(panel, current, posterior, pooled)
 
             candidate = LatentMobilityFit(
@@ -989,7 +1027,10 @@ def fit_latent_mobility(
                 transition_tensor=aggregate,
                 within_type_transition_tensor=within,
                 row_marginals=row_marginals,
-                horizons=tuple(int(h) for h in horizons if int(h) > 0),
+                horizons=clean_horizons,
+                observed_pair_count_by_horizon=observed_pair_count_by_horizon,
+                horizon_scope_by_horizon=horizon_scope_by_horizon,
+                forecast_initial_distribution_by_horizon=forecast_initial_distribution_by_horizon,
                 class_edges=edges,
                 class_assignments=assignments,
                 class_definition=dict(panel.class_definition),
@@ -1064,6 +1105,11 @@ def build_latent_mobility_report(
             "class_definition": dict(fit.class_definition),
             "within_type_transition_tensor": fit.within_type_transition_tensor.tolist(),
             "feature_names": list(fit.feature_names),
+            "observed_pair_count_by_horizon": list(fit.observed_pair_count_by_horizon),
+            "horizon_scope_by_horizon": list(fit.horizon_scope_by_horizon),
+            "forecast_initial_distribution_by_horizon": (
+                fit.forecast_initial_distribution_by_horizon.tolist()
+            ),
         }
         warnings = list(fit.warnings)
         n_entities = fit.n_entities
@@ -1093,6 +1139,20 @@ def build_latent_mobility_report(
     if selected_horizon not in horizons:
         raise ValueError("requested horizon is not present in the latent mobility payload")
     horizon_idx = horizons.index(selected_horizon)
+    horizon_scopes = metadata.get("horizon_scope_by_horizon", [])
+    observed_pair_counts = metadata.get("observed_pair_count_by_horizon", [])
+    initial_distributions = metadata.get("forecast_initial_distribution_by_horizon", [])
+    horizon_scope = (
+        str(horizon_scopes[horizon_idx]) if len(horizon_scopes) > horizon_idx else "not_established"
+    )
+    observed_pair_count = (
+        int(observed_pair_counts[horizon_idx]) if len(observed_pair_counts) > horizon_idx else None
+    )
+    forecast_initial_distribution = (
+        list(initial_distributions[horizon_idx])
+        if len(initial_distributions) > horizon_idx
+        else None
+    )
     transition = transition_tensor[horizon_idx]
     row_marginals = row_marginals_tensor[horizon_idx]
     row_total = float(row_marginals.sum())
@@ -1132,6 +1192,9 @@ def build_latent_mobility_report(
             sensitivity_grid={
                 "selected_horizon": selected_horizon,
                 "available_horizons": list(horizons),
+                "horizon_scope": horizon_scope,
+                "observed_pair_count": observed_pair_count,
+                "forecast_initial_distribution": forecast_initial_distribution,
                 "pooled_ar1": diagnostics.get("pooled_ar1"),
                 "measurement_error_variance": diagnostics.get("measurement_error_variance"),
                 "measurement_error_grid": diagnostics.get("measurement_error_grid"),
@@ -1142,6 +1205,14 @@ def build_latent_mobility_report(
             "Within-type transitory earnings follow a stationary Gaussian AR(1).",
             "Measurement error is separate from the transitory innovation.",
             "Latent class labels are ordered by fitted long-run mean earnings.",
+            *(
+                [
+                    "Out-of-panel transitions are model-based forecasts from the terminal "
+                    "observed class/state, carrying terminal covariates forward."
+                ]
+                if horizon_scope == "out_of_panel_forecast"
+                else []
+            ),
         ],
         summary_metrics={
             "transition_matrix": transition.tolist(),
@@ -1152,6 +1223,9 @@ def build_latent_mobility_report(
             "n_obs": n_entities,
             "selected_k": int(diagnostics.get("selected_k", params_dict.get("selected_k", 0))),
             "horizon": selected_horizon,
+            "horizon_scope": horizon_scope,
+            "observed_pair_count": observed_pair_count,
+            "forecast_initial_distribution": forecast_initial_distribution,
         },
         metadata={
             **metadata,
@@ -1205,6 +1279,11 @@ def _econometric_result_from_fit(
             "pooled_ar1": fit.pooled_ar1,
             "var_floor_hits": fit.var_floor_hits,
             "horizons": list(fit.horizons),
+            "observed_pair_count_by_horizon": list(fit.observed_pair_count_by_horizon),
+            "horizon_scope_by_horizon": list(fit.horizon_scope_by_horizon),
+            "forecast_initial_distribution_by_horizon": (
+                fit.forecast_initial_distribution_by_horizon.tolist()
+            ),
             "n_income_classes": int(fit.transition_tensor.shape[-1]),
             "measurement_error_mode": measurement_error_mode,
             "measurement_error_variance": fit.measurement_error_variance,
@@ -1228,6 +1307,11 @@ def _econometric_result_from_fit(
             "class_edges": fit.class_edges.tolist(),
             "class_definition": dict(fit.class_definition),
             "long_run_means": long_run,
+            "observed_pair_count_by_horizon": list(fit.observed_pair_count_by_horizon),
+            "horizon_scope_by_horizon": list(fit.horizon_scope_by_horizon),
+            "forecast_initial_distribution_by_horizon": (
+                fit.forecast_initial_distribution_by_horizon.tolist()
+            ),
         },
     )
 
@@ -1565,6 +1649,13 @@ class LatentMobilityEstimator:
             "class_assignments": fit.class_assignments,
             "robustness": fit.robustness,
             "horizons": np.asarray(fit.horizons, dtype=int),
+            "observed_pair_count_by_horizon": np.asarray(
+                fit.observed_pair_count_by_horizon, dtype=int
+            ),
+            "horizon_scope_by_horizon": fit.horizon_scope_by_horizon,
+            "forecast_initial_distribution_by_horizon": (
+                fit.forecast_initial_distribution_by_horizon
+            ),
             "mobility_report": report,
             "mobility_report_ref": None
             if report_ref is None

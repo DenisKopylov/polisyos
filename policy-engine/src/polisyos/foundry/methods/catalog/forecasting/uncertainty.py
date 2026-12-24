@@ -329,6 +329,24 @@ def _persist_json_ref(
     return ArtifactRefModel.model_validate(ref)
 
 
+def _conformal_rank_diagnostics(n_samples: int, coverage: float) -> dict[str, Any]:
+    """Return the finite-sample rank requested and the strongest rank available."""
+
+    if n_samples < 0:
+        raise ValueError("conformal sample count cannot be negative")
+    requested_coverage = float(np.clip(coverage, 0.0, 1.0))
+    required_rank = max(1, int(math.ceil((n_samples + 1) * requested_coverage)))
+    used_rank = min(required_rank, n_samples)
+    return {
+        "calibration_count": n_samples,
+        "requested_coverage": requested_coverage,
+        "required_rank": required_rank,
+        "used_rank": used_rank,
+        "rank_attainable": n_samples > 0 and required_rank <= n_samples,
+        "finite_sample_coverage_bound": used_rank / (n_samples + 1) if n_samples else None,
+    }
+
+
 def _conformal_radius(abs_errors: np.ndarray, coverage: float) -> np.ndarray:
     arr = np.asarray(abs_errors, dtype=float)
     if arr.ndim == 1:
@@ -336,8 +354,7 @@ def _conformal_radius(abs_errors: np.ndarray, coverage: float) -> np.ndarray:
     n_samples = arr.shape[0]
     if n_samples == 0:
         raise ValueError("conformal radius requires at least one calibration error")
-    rank = int(math.ceil((n_samples + 1) * float(np.clip(coverage, 0.0, 1.0)))) - 1
-    rank = max(0, min(rank, n_samples - 1))
+    rank = _conformal_rank_diagnostics(n_samples, coverage)["used_rank"] - 1
     sorted_errors = np.sort(arr, axis=0)
     radius = sorted_errors[rank]
     if radius.shape == (1,):
@@ -415,6 +432,9 @@ def build_residual_conformal_bundle(
 ) -> ForecastingUncertaintyBundle:
     """Build a horizon-wise residual bundle from rolling-origin calibration errors."""
 
+    if not 0.0 < nominal_coverage < 1.0:
+        raise ValueError("nominal_coverage must be between 0 and 1")
+
     observed = np.asarray(history, dtype=float)
     forecast = np.asarray(point_forecast, dtype=float)
     if forecast.ndim == 0:
@@ -435,6 +455,9 @@ def build_residual_conformal_bundle(
     coverage_observations_by_horizon: dict[str, dict[str, Any]] = {}
     wis_by_horizon: dict[int, float | None] = {}
     sample_count_by_horizon: dict[int, int] = {}
+    calibration_count_by_horizon: dict[int, int] = {}
+    conformal_ranks_by_horizon: dict[str, dict[str, Any]] = {}
+    temporal_split_by_horizon: dict[str, dict[str, Any]] = {}
     interval_hit_sequences: dict[int, list[int]] = {}
     states: list[HorizonDiagnosticState] = []
     generated_at = _utc_now()
@@ -442,25 +465,42 @@ def build_residual_conformal_bundle(
     insufficient_windows = False
     for horizon in range(1, horizon_count + 1):
         errors: list[np.ndarray] = []
+        origin_ends: list[int] = []
         for train_end in range(max(int(min_train_size), 2), observed.shape[0] - horizon + 1):
             train = observed[:train_end]
             predicted_path = np.asarray(forecast_fn(train, horizon), dtype=float)
             predicted = np.asarray(predicted_path[horizon - 1], dtype=float)
             actual = np.asarray(observed[train_end + horizon - 1], dtype=float)
             errors.append(actual - predicted)
+            origin_ends.append(train_end)
 
         if errors:
-            error_array = np.asarray(errors, dtype=float)
-            abs_errors = np.abs(error_array)
-            radius = np.asarray(_conformal_radius(abs_errors, nominal_coverage), dtype=float)
+            all_error_array = np.asarray(errors, dtype=float)
+            calibration_count = max(1, (len(errors) * 2) // 3)
+            calibration_error_array = all_error_array[:calibration_count]
+            holdout_error_array = all_error_array[calibration_count:]
+            calibration_origins = origin_ends[:calibration_count]
+            holdout_origins = origin_ends[calibration_count:]
+            calibration_abs_errors = np.abs(calibration_error_array)
+            rank_diagnostic = _conformal_rank_diagnostics(calibration_count, nominal_coverage)
+            radius = np.asarray(
+                _conformal_radius(calibration_abs_errors, nominal_coverage), dtype=float
+            )
             last_radius = radius
-            covered = abs_errors <= radius
-            empirical = float(np.mean(covered))
-            wis = _mean_prediction_interval_score(error_array, radius, alpha)
-            sample_count = int(error_array.shape[0])
+            covered = np.abs(holdout_error_array) <= radius
+            empirical = float(np.mean(covered)) if holdout_error_array.size else None
+            wis = (
+                _mean_prediction_interval_score(holdout_error_array, radius, alpha)
+                if holdout_error_array.size
+                else None
+            )
+            sample_count = int(holdout_error_array.shape[0])
+            calibration_count_by_horizon[horizon] = calibration_count
             if covered.size == sample_count:
-                coverage_tests = evaluate_interval_coverage_tests(
-                    covered.reshape(-1), nominal_coverage
+                coverage_tests = (
+                    evaluate_interval_coverage_tests(covered.reshape(-1), nominal_coverage)
+                    if sample_count
+                    else IntervalCoverageTests(0, 0, unavailable_reason="no_temporal_holdout")
                 )
             else:
                 # The conformal target is marginal for each series. The probability of
@@ -468,11 +508,31 @@ def build_residual_conformal_bundle(
                 coverage_tests = IntervalCoverageTests(
                     sample_count, 1, unavailable_reason="joint_nominal_coverage_not_established"
                 )
+            conformal_ranks_by_horizon[str(horizon)] = rank_diagnostic
+            temporal_split_by_horizon[str(horizon)] = {
+                "calibration_origin_ends": calibration_origins,
+                "holdout_origin_ends": holdout_origins,
+                "calibration_count": calibration_count,
+                "holdout_count": sample_count,
+                "holdout_used_for_selection": False,
+            }
+            abs_errors = calibration_abs_errors
         else:
-            error_array = np.empty((0,) + tuple(forecast.shape[1:]), dtype=float)
+            calibration_error_array = np.empty((0,) + tuple(forecast.shape[1:]), dtype=float)
             abs_errors = None
             insufficient_windows = True
+            calibration_count = 0
             sample_count = 0
+            rank_diagnostic = _conformal_rank_diagnostics(0, nominal_coverage)
+            calibration_count_by_horizon[horizon] = 0
+            conformal_ranks_by_horizon[str(horizon)] = rank_diagnostic
+            temporal_split_by_horizon[str(horizon)] = {
+                "calibration_origin_ends": [],
+                "holdout_origin_ends": [],
+                "calibration_count": 0,
+                "holdout_count": 0,
+                "holdout_used_for_selection": False,
+            }
             scale_multiplier = math.sqrt(float(horizon))
             base_radius = (
                 last_radius if last_radius is not None else np.asarray(fallback_scale, dtype=float)
@@ -505,7 +565,7 @@ def build_residual_conformal_bundle(
 
         interval_constructor = (
             ForecastCalibrationMethod.CONFORMAL
-            if sample_count > 0
+            if calibration_count > 0
             else ForecastCalibrationMethod.NONE
         )
         intervals.append(
@@ -519,7 +579,13 @@ def build_residual_conformal_bundle(
                 sample_count=sample_count if sample_count > 0 else None,
                 diagnostics={
                     "diagnostic_state": state.value,
-                    "rolling_windows": sample_count,
+                    "calibration_count": calibration_count,
+                    "holdout_count": sample_count,
+                    "calibration_required_rank": rank_diagnostic["required_rank"],
+                    "calibration_used_rank": rank_diagnostic["used_rank"],
+                    "finite_sample_coverage_bound": rank_diagnostic["finite_sample_coverage_bound"],
+                    "calibration_rank_attainable": rank_diagnostic["rank_attainable"],
+                    "holdout_used_for_selection": False,
                 },
             )
         )
@@ -541,7 +607,8 @@ def build_residual_conformal_bundle(
 
     interval_semantics = (
         ForecastIntervalSemantics.CONFORMALIZED_PREDICTION_INTERVAL
-        if sample_count_by_horizon and min(sample_count_by_horizon.values()) >= 5
+        if conformal_ranks_by_horizon
+        and all(item["rank_attainable"] for item in conformal_ranks_by_horizon.values())
         else ForecastIntervalSemantics.HEURISTIC_RANGE
     )
     regime_flags = [
@@ -553,6 +620,10 @@ def build_residual_conformal_bundle(
         regime_flags.append("multivariate_marginal_intervals")
     if insufficient_windows:
         regime_flags.append("insufficient_horizon_calibration")
+    if any(not item["rank_attainable"] for item in conformal_ranks_by_horizon.values()):
+        regime_flags.append("requested_finite_sample_rank_unattainable")
+    if any(item["holdout_count"] < 5 for item in temporal_split_by_horizon.values()):
+        regime_flags.append("insufficient_temporal_holdout")
 
     pit_summary_ref: ArtifactRefModel | None = None
     if artifact_store is not None and interval_hit_sequences:
@@ -617,9 +688,11 @@ def build_residual_conformal_bundle(
         )
         if method_note is None:
             note = long_horizon_note
-        gate_ok = interval_semantics == ForecastIntervalSemantics.CONFORMALIZED_PREDICTION_INTERVAL
-        if state is HorizonDiagnosticState.RED:
-            gate_ok = False
+        rank_diagnostic = conformal_ranks_by_horizon[str(horizon)]
+        if not rank_diagnostic["rank_attainable"]:
+            rank_note = "requested finite-sample rank is unattainable"
+            note = f"{note}; {rank_note}" if note else rank_note
+        gate_ok = False
         rules.append(
             HorizonPolicyRule(
                 horizon_start=horizon,
@@ -628,15 +701,15 @@ def build_residual_conformal_bundle(
                 allowed_methods=(ForecastCalibrationMethod.CONFORMAL,) if gate_ok else (),
                 gate_eligible=gate_ok,
                 fallback=ForecastCalibrationMethod.BOOTSTRAP if not gate_ok else None,
-                note=note,
+                note=(
+                    f"{note}; future coverage not established from one history"
+                    if note
+                    else "future coverage not established from one history"
+                ),
             )
         )
 
-    bundle_gate_eligible = (
-        interval_semantics == ForecastIntervalSemantics.CONFORMALIZED_PREDICTION_INTERVAL
-    )
-    if any(rule.diagnostic_state is HorizonDiagnosticState.RED for rule in rules):
-        bundle_gate_eligible = False
+    bundle_gate_eligible = False
 
     return ForecastingUncertaintyBundle(
         schema_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
@@ -681,12 +754,22 @@ def build_residual_conformal_bundle(
         nominal_coverage=nominal_coverage,
         sample_size_assumption="rolling-origin calibration residuals by horizon",
         regime_assumption=(
-            "Exact conditional coverage is not claimed; diagnostics are horizon-wise and marginal."
+            "Exact conditional or future temporal coverage is not claimed; diagnostics are "
+            "horizon-wise and marginal from one history."
         ),
         metadata={
             "phase": "phase0",
             "method_note": method_note,
             "history_observations": int(observed.shape[0]),
+            "conformal_ranks_by_horizon": conformal_ranks_by_horizon,
+            "calibration_count_by_horizon": calibration_count_by_horizon,
+            "temporal_holdout_by_horizon": temporal_split_by_horizon,
+            "temporal_validation_scope": "single_history_rolling_origin",
+            "independent_history_count": 1,
+            "horizons_within_history_independent": False,
+            "external_future_outcome_evidence": "not_supplied",
+            "holdout_used_for_selection": False,
+            "gate_limitation": "single_history_temporal_holdout_is_diagnostic_only",
             **dict(extra_metadata or {}),
             "coverage_likelihood_tests_by_horizon": coverage_tests_by_horizon,
             "coverage_test_observations_by_horizon": coverage_observations_by_horizon,
@@ -912,10 +995,13 @@ def build_reconciled_conformal_bundle(
     conditional_pvalues: dict[int, float | None] = {}
     independence_pvalues: dict[int, float | None] = {}
     node_diagnostics: dict[str, Any] = {}
+    conformal_ranks_by_horizon: dict[int, dict[str, Any]] = {}
     states: list[HorizonDiagnosticState] = []
 
     for horizon in range(1, horizon_count + 1):
         horizon_abs_errors = abs_errors[:, :, horizon - 1]
+        rank_diagnostic = _conformal_rank_diagnostics(n_calibration, nominal_coverage)
+        conformal_ranks_by_horizon[horizon] = rank_diagnostic
         radius = np.asarray(_conformal_radius(horizon_abs_errors, nominal_coverage), dtype=float)
         point = np.asarray(reconciled[:, horizon - 1], dtype=float)
         lower = point - radius
@@ -933,6 +1019,8 @@ def build_reconciled_conformal_bundle(
             None,
             None,
         )
+        if not rank_diagnostic["rank_attainable"]:
+            state = HorizonDiagnosticState.RED
         states.append(state)
 
         node_diagnostics[str(horizon)] = {
@@ -940,6 +1028,7 @@ def build_reconciled_conformal_bundle(
             "conformal_radius_by_node": radius.tolist(),
             "sample_count": n_calibration,
             "diagnostic_state": state.value,
+            "conformal_rank": rank_diagnostic,
         }
         intervals.append(
             HorizonInterval(
@@ -954,6 +1043,10 @@ def build_reconciled_conformal_bundle(
                     "diagnostic_state": state.value,
                     "rolling_windows": n_calibration,
                     "calibrated_after_reconciliation": True,
+                    "calibration_required_rank": rank_diagnostic["required_rank"],
+                    "calibration_used_rank": rank_diagnostic["used_rank"],
+                    "finite_sample_coverage_bound": rank_diagnostic["finite_sample_coverage_bound"],
+                    "calibration_rank_attainable": rank_diagnostic["rank_attainable"],
                 },
             )
         )
@@ -991,6 +1084,9 @@ def build_reconciled_conformal_bundle(
         "minimum_calibration_count": n_calibration >= min_calibration_count,
         "calibration_window_count": n_calibration,
         "min_calibration_count": int(min_calibration_count),
+        "finite_sample_rank_attainable": all(
+            rank["rank_attainable"] for rank in conformal_ranks_by_horizon.values()
+        ),
         "coherent_targets": max(target_aggregation_error, target_constraint_error) <= 1e-8,
         "max_target_aggregation_error": target_aggregation_error,
         "max_target_constraint_error": target_constraint_error,
@@ -1006,6 +1102,7 @@ def build_reconciled_conformal_bundle(
         for key in (
             "rolling_origin_residual_bank",
             "minimum_calibration_count",
+            "finite_sample_rank_attainable",
             "coherent_targets",
             "coherent_points",
             "reconciliation_map_fixed_before_test_time",
@@ -1102,6 +1199,7 @@ def build_reconciled_conformal_bundle(
             for horizon in mean_interval_width
         },
         "sample_count_by_horizon": sample_count_by_horizon,
+        "conformal_ranks_by_horizon": conformal_ranks_by_horizon,
         "diagnostic_state_by_horizon": diagnostic_state_by_horizon,
         "aggregation_group_count": len(aggregation_groups),
         "node_count": int(reconciled.shape[0]),
@@ -1199,6 +1297,7 @@ def build_reconciled_conformal_bundle(
             "phase": "phase4",
             "n_nodes": int(reconciled.shape[0]),
             "calibration_windows": n_calibration,
+            "conformal_ranks_by_horizon": conformal_ranks_by_horizon,
             "reconciliation": "reconcile_then_calibrate",
         },
         reconciliation_certificate=certificate,

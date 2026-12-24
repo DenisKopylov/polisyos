@@ -31,6 +31,12 @@ from polisyos.runtime.quality.diagnostic_events import (
 )
 
 from ._control_lease_pulse import _SQLiteLeasePulse, _SQLiteLeasePulseConfig
+from .control.dispatch_settlement import (
+    LLM_DISPATCH_SETTLEMENT_KEY,
+    ControlJobLLMDispatchSettlementReceipt,
+    llm_dispatch_settlement_from_error,
+    llm_dispatch_settlement_from_progress,
+)
 from .control_plane_store import ControlJobLeaseLostError, ControlJobRecord, ControlPlaneStore
 
 logger = get_logger(__name__)
@@ -256,6 +262,80 @@ class ControlWorker:
             # A closed guard leaves the original lease expiry in force.
             logger.debug("Control job dispatch withdrawal could not be confirmed: %s", exc)
 
+    def _finalize_llm_dispatch_settlement(
+        self,
+        *,
+        job: ControlJobRecord,
+        settlement: ControlJobLLMDispatchSettlementReceipt,
+    ) -> bool:
+        """Persist an LLM refusal/unknown outcome and fence automatic job replay."""
+        current = self._store.get_job(job.job_id)
+        if current is None:
+            raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_job_missing")
+        if current.state == "cancelled":
+            return True
+        if (
+            current.state != "running"
+            or current.lease_owner != self._worker_id
+            or current.attempt != job.attempt
+        ):
+            raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_attempt_changed")
+
+        progress = dict(current.progress) if isinstance(current.progress, dict) else {}
+        details = progress.get("details")
+        details = dict(details) if isinstance(details, dict) else {}
+        existing = llm_dispatch_settlement_from_progress(current.progress)
+        if existing is not None:
+            if (
+                existing.status != settlement.status
+                or existing.reason_code != settlement.reason_code
+            ):
+                raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_conflict")
+            receipt = existing
+        else:
+            receipt = settlement
+            details[LLM_DISPATCH_SETTLEMENT_KEY] = receipt.to_progress()
+            progress["details"] = details
+
+        error_message = receipt.error_message
+        try:
+            self._store.fail_job(
+                job_id=job.job_id,
+                error_message=error_message,
+                progress=progress,
+                expected_lease_owner=self._worker_id,
+                expected_attempt=job.attempt,
+            )
+        except (
+            ControlJobLeaseLostError,
+            RuntimeDependencyTimeoutError,
+            RuntimeDependencyUnavailableError,
+        ) as exc:
+            # Cancellation and a committed timeout are resolved only by durable readback.
+            current = self._store.get_job(job.job_id)
+            if current is None:
+                raise ControlJobLeaseLostError(
+                    "control_job_llm_dispatch_receipt_readback_missing"
+                ) from exc
+            if current.state == "cancelled":
+                return True
+            persisted = llm_dispatch_settlement_from_progress(current.progress)
+            if current.state == "failed" and persisted == receipt:
+                return True
+            raise
+
+        current = self._store.get_job(job.job_id)
+        if current is None:
+            raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_readback_missing")
+        if current.state == "cancelled":
+            return True
+        if (
+            current.state != "failed"
+            or llm_dispatch_settlement_from_progress(current.progress) != receipt
+        ):
+            raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_not_persisted")
+        return True
+
     def run_maintenance_once(self) -> bool:
         """Run one due maintenance callback without requiring a queued control request."""
 
@@ -433,6 +513,13 @@ class ControlWorker:
                 # handler admitted here is covered by the existing drain lock.
                 if self._stop.is_set():
                     return False
+                prior_settlement = llm_dispatch_settlement_from_progress(job.progress)
+                if prior_settlement is not None:
+                    admitted = True
+                    return self._finalize_llm_dispatch_settlement(
+                        job=job,
+                        settlement=prior_settlement,
+                    )
                 admitted = True
                 handler(job)
         except ControlJobLeaseLostError:
@@ -461,6 +548,15 @@ class ControlWorker:
                 job.job_id,
                 job.attempt,
             )
+        except Exception as exc:
+            settlement = llm_dispatch_settlement_from_error(
+                exc,
+                job_attempt=job.attempt,
+                worker_id=self._worker_id,
+            )
+            if settlement is None or not admitted:
+                raise
+            return self._finalize_llm_dispatch_settlement(job=job, settlement=settlement)
         finally:
             stop_heartbeat.set()
             if peer is not None:

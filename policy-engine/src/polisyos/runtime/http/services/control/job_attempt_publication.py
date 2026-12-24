@@ -28,6 +28,11 @@ from polisyos.runtime.http.services.adapters.core_run import (
     load_completed_control_job_core_run_source,
     load_terminal_core_run_source,
 )
+from polisyos.runtime.http.services.control.dispatch_settlement import (
+    LLM_DISPATCH_SETTLEMENT_KEY,
+    llm_dispatch_settlement_from_error,
+    llm_dispatch_settlement_from_progress,
+)
 from polisyos.runtime.http.services.control.workspace_loop_transition import (
     _WorkflowExecutionNonAuthorityError,
 )
@@ -1832,6 +1837,46 @@ class ControlJobAttemptPublicationMixin:
                     **failure_core_progress,
                 }
             )
+        dispatch_settlement = llm_dispatch_settlement_from_error(
+            exc,
+            job_attempt=job.attempt,
+            worker_id=job.lease_owner,
+        )
+        if dispatch_settlement is not None:
+            current = self._control_store.get_job(job.job_id)
+            if current is None:
+                raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_job_missing")
+            if current.state == "cancelled":
+                return
+            if (
+                current.state != "running"
+                or current.lease_owner != job.lease_owner
+                or current.attempt != job.attempt
+            ):
+                raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_attempt_changed")
+            existing_receipt = llm_dispatch_settlement_from_progress(current.progress)
+            if existing_receipt is not None:
+                if (
+                    existing_receipt.status != dispatch_settlement.status
+                    or existing_receipt.reason_code != dispatch_settlement.reason_code
+                ):
+                    raise ControlJobLeaseLostError("control_job_llm_dispatch_receipt_conflict")
+                dispatch_settlement = existing_receipt
+            current_progress = dict(current.progress) if isinstance(current.progress, dict) else {}
+            merged_progress = {**current_progress, **dict(progress or {})}
+            current_details = current_progress.get("details")
+            failure_details = (progress or {}).get("details")
+            if isinstance(current_details, dict) or isinstance(failure_details, dict):
+                merged_progress["details"] = {
+                    **(current_details if isinstance(current_details, dict) else {}),
+                    **(failure_details if isinstance(failure_details, dict) else {}),
+                }
+            merged_progress["state"] = "failed"
+            details = merged_progress.get("details")
+            details = dict(details) if isinstance(details, dict) else {}
+            details[LLM_DISPATCH_SETTLEMENT_KEY] = dispatch_settlement.to_progress()
+            merged_progress["details"] = details
+            progress = merged_progress
         self._emit_runtime_diagnostic_event(
             execution_scope=execution_scope,
             job_id=job.job_id,
@@ -1846,6 +1891,11 @@ class ControlJobAttemptPublicationMixin:
                 "job_kind": job.kind,
                 "error": str(exc)[:500],
                 **({"recovery_cause": recovery_cause} if recovery_cause is not None else {}),
+                **(
+                    {"llm_dispatch_settlement": dispatch_settlement.to_progress()}
+                    if dispatch_settlement is not None
+                    else {}
+                ),
                 "projection_authority": "runtime_event_only",
             },
             blocking_status="blocking",

@@ -368,6 +368,17 @@ def test_queued_response_checks_current_recipient_before_releasing_bytes(
     assert lower.json()["audience"] == "reader"
     _expect_hidden(lower, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT, str(brief.artifact_id))
 
+    # Revoking one recipient must not revoke or elevate a different member.
+    reviewer = client.get(url, params=_selection(edition.packet), headers=headers("reviewer"))
+    assert reviewer.status_code == 200, reviewer.text
+    assert reviewer.json()["audience"] == "reviewer"
+    assert reviewer.json()["constraint_notes"] == [REVIEWER_CONSTRAINT]
+    assert "assumptions" not in reviewer.json()
+    assert "selected_brief" not in reviewer.json()
+    assert reviewer.headers["cache-control"] == "no-store"
+    assert "etag" not in reviewer.headers
+    _expect_hidden(reviewer, EXPERT_ASSUMPTION, str(brief.artifact_id))
+
     for endpoint in ("", "/content", "/lineage", "/schema", "/download"):
         bypass = client.get(
             _artifact_url(brief, endpoint),

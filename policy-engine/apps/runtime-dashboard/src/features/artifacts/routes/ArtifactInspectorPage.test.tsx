@@ -1049,6 +1049,7 @@ describe("ArtifactInspectorPage", () => {
 
   const reopenExactPolicyEdition = async (
     manifestAccess: "allowed" | "denied",
+    onReaderResponse?: () => Promise<void>,
   ) => {
     const packet = {
       artifact_id: `sha256:${"a".repeat(64)}`,
@@ -1115,18 +1116,22 @@ describe("ArtifactInspectorPage", () => {
     const requestCheck = vi.fn();
     let audience: "expert" | "reader" = "expert";
     server.use(
-      http.get("*/api/v1/artifacts/:artifactId/policy-view", ({ request }) => {
-        requestCheck(
-          new URL(request.url).searchParams.get("manifest_profile_sha256"),
-        );
-        if (audience === "expert") return HttpResponse.json(body);
-        return HttpResponse.json({
-          ...body,
-          audience,
-          assumptions: undefined,
-          selected_brief: undefined,
-        });
-      }),
+      http.get(
+        "*/api/v1/artifacts/:artifactId/policy-view",
+        async ({ request }) => {
+          requestCheck(
+            new URL(request.url).searchParams.get("manifest_profile_sha256"),
+          );
+          if (audience === "expert") return HttpResponse.json(body);
+          await onReaderResponse?.();
+          return HttpResponse.json({
+            ...body,
+            audience,
+            assumptions: undefined,
+            selected_brief: undefined,
+          });
+        },
+      ),
     );
     const refKey = evidenceArtifactRefKey(packet);
     const selection =
@@ -1177,6 +1182,36 @@ describe("ArtifactInspectorPage", () => {
     ]);
     return reopened;
   };
+
+  it("withholds cached expert material while a current reader response is pending", async () => {
+    let releaseReader!: () => void;
+    let markReaderStarted!: () => void;
+    const readerHeld = new Promise<void>((resolve) => {
+      releaseReader = resolve;
+    });
+    const readerStarted = new Promise<void>((resolve) => {
+      markReaderStarted = resolve;
+    });
+    const transition = reopenExactPolicyEdition("allowed", async () => {
+      markReaderStarted();
+      await readerHeld;
+    });
+
+    await readerStarted;
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toBeVisible();
+    });
+    expect(
+      screen.queryByText("Expert-only elasticity assumption."),
+    ).not.toBeInTheDocument();
+
+    releaseReader();
+    const reopened = await transition;
+    expect(reopened).toHaveAttribute("data-audience", "reader");
+    expect(
+      within(reopened).queryByText("Expert-only elasticity assumption."),
+    ).not.toBeInTheDocument();
+  });
 
   it.each(["allowed", "denied"] as const)(
     "reopens the exact policy edition with current role when the generic manifest is %s",

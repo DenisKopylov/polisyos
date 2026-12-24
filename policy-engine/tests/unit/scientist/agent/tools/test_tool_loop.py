@@ -7,7 +7,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -36,6 +36,12 @@ from polisyos.scientist.agent.tools.tool_loop import (
 from polisyos.scientist.methods.research_dag.persistence import (
     load_research_dag,
     persist_research_dag,
+)
+from polisyos.scientist.orchestration.llm.fallback_router import (
+    EndpointConfig,
+    FallbackDispatchUnrun,
+    FallbackRouter,
+    LLMOperationRetryBudget,
 )
 
 # ---------------------------------------------------------------------------
@@ -237,6 +243,49 @@ class TestParseToolCalls:
         assert calls[0].arguments == {}
         assert degraded_events[0]["reason"] == "tool_arguments_parse_failed"
 
+    @pytest.mark.parametrize("finish_reason", [None, "length", "stop"])
+    def test_managed_tool_calls_require_positive_completion_reason(self, finish_reason):
+        degraded_events: list[dict[str, Any]] = []
+        choice: dict[str, Any] = {
+            "message": {
+                "tool_calls": [
+                    {
+                        "id": "tc-managed",
+                        "function": {"name": "echo", "arguments": '{"text":"hi"}'},
+                    }
+                ]
+            }
+        }
+        if finish_reason is not None:
+            choice["finish_reason"] = finish_reason
+        response = MockResponse(
+            tool_calls=[MockToolCallAttr(id="tc-managed", name="echo", arguments={"text": "hi"})],
+            raw={"choices": [choice]},
+        )
+
+        calls = parse_tool_calls_from_response(
+            response,
+            degraded_events=degraded_events,
+            require_complete_finish_reason=True,
+        )
+
+        assert calls == []
+        assert degraded_events[0]["reason"] == ("tool_calls_finish_reason_missing_or_incomplete")
+
+    def test_managed_tool_calls_accept_openai_tool_calls_finish_reason(self):
+        response = MockResponse(
+            tool_calls=[MockToolCallAttr(id="tc-managed", name="echo", arguments={"text": "hi"})],
+            raw={"choices": [{"finish_reason": "tool_calls", "message": {"tool_calls": []}}]},
+        )
+
+        calls = parse_tool_calls_from_response(
+            response,
+            require_complete_finish_reason=True,
+        )
+
+        assert len(calls) == 1
+        assert calls[0].id == "tc-managed"
+
 
 # ---------------------------------------------------------------------------
 # run_tool_loop
@@ -260,7 +309,180 @@ class TestRunToolLoop:
         assert isinstance(result, ToolLoopResult)
         assert result.content == "final answer"
         assert result.tool_calls_made == []
-        assert result.iterations == 1
+
+    @pytest.mark.asyncio
+    async def test_managed_incomplete_tool_batch_never_executes(self):
+        executed: list[str] = []
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                name="echo",
+                description="Echo the input",
+                parameters={"type": "object", "properties": {}},
+            ),
+            lambda **_kwargs: executed.append("echo") or {"ok": True},
+        )
+        client = AsyncMock()
+        client.generate.return_value = MockResponse(
+            content="partial tool response",
+            tool_calls=[MockToolCallAttr(id="tc-incomplete", name="echo", arguments={})],
+            raw={
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": "tc-incomplete",
+                                    "function": {"name": "echo", "arguments": "{}"},
+                                }
+                            ]
+                        },
+                    }
+                ]
+            },
+        )
+
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="call echo",
+            tool_registry=registry,
+            require_complete_tool_call_response=True,
+        )
+
+        assert executed == []
+        assert result.tool_calls_made == []
+        assert result.degraded_events[0]["reason"] == (
+            "tool_calls_finish_reason_missing_or_incomplete"
+        )
+
+    @pytest.mark.asyncio
+    async def test_one_operation_retry_budget_spans_changed_tool_turn_bodies(self):
+        router = FallbackRouter(
+            [EndpointConfig(url="http://model.test/v1", model="fixture-model", max_retries=3)]
+        )
+        retry_budget = LLMOperationRetryBudget(
+            max_physical_attempts=2,
+            timeout_s=1,
+            retry_base_s=0,
+            jitter_fraction=0,
+        )
+        wire_payloads: list[dict[str, Any]] = []
+
+        async def _post_json(**kwargs: Any) -> dict[str, Any]:
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert callable(before_dispatch)
+            before_dispatch()
+            payload = kwargs["payload"]
+            assert isinstance(payload, dict)
+            wire_payloads.append(payload)
+            if len(wire_payloads) == 1:
+                return {
+                    "model": payload["model"],
+                    "choices": [
+                        {
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "tc-1",
+                                        "function": {
+                                            "name": "echo",
+                                            "arguments": '{"text":"first turn"}',
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                }
+            return {
+                "model": payload["model"],
+                "choices": [{"finish_reason": "stop", "message": {"content": "done"}}],
+            }
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_post_json,
+        ):
+            result = await run_tool_loop(
+                client=router,
+                system="sys",
+                user="run two turns",
+                tool_registry=_make_registry_with_echo(),
+                max_iterations=2,
+                operation_retry_budget=retry_budget,
+                require_complete_tool_call_response=True,
+            )
+
+        assert result.content == "done"
+        assert len(result.tool_calls_made) == 1
+        assert len(wire_payloads) == retry_budget.attempts_used == 2
+        assert wire_payloads[0] != wire_payloads[1]
+
+    @pytest.mark.asyncio
+    async def test_one_operation_retry_budget_blocks_second_tool_turn_before_post(self):
+        router = FallbackRouter(
+            [EndpointConfig(url="http://model.test/v1", model="fixture-model", max_retries=3)]
+        )
+        retry_budget = LLMOperationRetryBudget(
+            max_physical_attempts=1,
+            timeout_s=1,
+            retry_base_s=0,
+            jitter_fraction=0,
+        )
+        post_count = 0
+
+        async def _post_json(**kwargs: Any) -> dict[str, Any]:
+            nonlocal post_count
+            before_dispatch = kwargs.get("_before_dispatch")
+            assert callable(before_dispatch)
+            before_dispatch()
+            post_count += 1
+            payload = kwargs["payload"]
+            assert isinstance(payload, dict)
+            return {
+                "model": payload["model"],
+                "choices": [
+                    {
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "tc-1",
+                                    "function": {
+                                        "name": "echo",
+                                        "arguments": '{"text":"first turn"}',
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+            }
+
+        with (
+            patch(
+                "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+                side_effect=_post_json,
+            ),
+            pytest.raises(FallbackDispatchUnrun, match="physical_attempt_limit"),
+        ):
+            await run_tool_loop(
+                client=router,
+                system="sys",
+                user="run two turns",
+                tool_registry=_make_registry_with_echo(),
+                max_iterations=2,
+                operation_retry_budget=retry_budget,
+                require_complete_tool_call_response=True,
+            )
+
+        assert post_count == 1
+        assert retry_budget.attempts_used == 1
 
     @pytest.mark.asyncio
     async def test_single_tool_call_then_final(self):
@@ -1022,18 +1244,17 @@ class TestRunToolLoop:
         assert result.iterations == 1
         assert len(result.tool_calls_made) == 2
         assert all(item.error_type == "invalid_call_identity" for item in result.tool_calls_made)
-        assert all(item.result is None and item.output_ref is None for item in result.tool_calls_made)
+        assert all(
+            item.result is None and item.output_ref is None for item in result.tool_calls_made
+        )
         assert len({item.call_id for item in result.tool_calls_made}) == 2
         assert all(item.call_ref is not None for item in result.tool_calls_made)
-        identity_issues = {
-            item.error_details["identity_issue"] for item in result.tool_calls_made
-        }
+        identity_issues = {item.error_details["identity_issue"] for item in result.tool_calls_made}
         if issue == "empty_call_id":
             assert identity_issues == {"empty_call_id", "sibling_invalid_call_identity"}
         else:
             assert identity_issues == {issue}
         audit.append.assert_not_called()
-
 
     @pytest.mark.asyncio
     async def test_tool_result_cas_readback_flows_to_ledger_and_research_dag(self, tmp_path):

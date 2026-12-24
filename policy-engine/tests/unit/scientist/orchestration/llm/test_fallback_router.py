@@ -23,6 +23,7 @@ from polisyos.scientist.orchestration.llm.fallback_router import (
     _current_recipient_controller,
     _recipient_endpoint_fingerprint,
 )
+from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
 
 
 def _ok_response(content: str = "ok") -> dict[str, object]:
@@ -58,6 +59,21 @@ def _operation_binding() -> LLMProducerOperationBinding:
         operation_id="fixture-operation-1",
         spend_identity="fixture-spend-1",
     )
+
+
+def _gateway_payload_digest(endpoint: EndpointConfig, *, user: str) -> str:
+    client = GatewayLLMClient(
+        base_url=endpoint.url,
+        api_key=endpoint.api_key,
+        model=endpoint.model,
+        timeout_s=endpoint.timeout_s,
+        provider_hint=endpoint.provider_hint,
+        preset=endpoint.preset,
+        default_plugins=[dict(plugin) for plugin in endpoint.default_plugins],
+    )
+    prepared = client.prepare_cache_request(user=user)
+    assert prepared.wire_payload is not None
+    return sha256(prepared.wire_payload).hexdigest()
 
 
 class _HTTPFailure(RuntimeError):
@@ -186,10 +202,13 @@ class TestFallbackRouter:
 
     @pytest.mark.asyncio
     async def test_exact_operation_uses_shared_loop_controller_and_binding_endpoint(self):
-        binding = _operation_binding()
         endpoint = EndpointConfig(
             url="http://primary.test",
             model="fixture-model",
+        )
+        payload_digest = _gateway_payload_digest(endpoint, user="bound operation")
+        binding = _operation_binding().model_copy(
+            update={"input_sha256": f"sha256:{payload_digest}"}
         )
         router = FallbackRouter(
             [endpoint],
@@ -232,6 +251,46 @@ class TestFallbackRouter:
             profile_id=binding.profile_id,
             endpoint_fingerprint=binding.endpoint_fingerprint,
         ) == {"limit": 1, "active": 0, "queued": 0}
+
+    @pytest.mark.asyncio
+    async def test_exact_operation_rejects_changed_body_before_new_admission(self):
+        endpoint = EndpointConfig(url="http://primary.test", model="fixture-model")
+        payload_digest = _gateway_payload_digest(endpoint, user="first body")
+        binding = _operation_binding().model_copy(
+            update={"input_sha256": f"sha256:{payload_digest}"}
+        )
+        admitted: list[object] = []
+
+        def _admit(dispatch):
+            admitted.append(dispatch)
+            return nullcontext()
+
+        router = FallbackRouter(
+            [endpoint],
+            operation_binding=binding,
+            dispatch_admission=_admit,
+        )
+
+        async def _post_after_fence(**kwargs):
+            fence = kwargs.get("_before_dispatch")
+            assert fence is not None
+            with fence():
+                pass
+            return _wire_response_for(kwargs)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_post_after_fence,
+        ):
+            await router.generate(user="first body")
+            assert len(admitted) == 1
+            with pytest.raises(
+                LLMSettlementOwnershipError,
+                match="gateway_operation_payload_binding_mismatch",
+            ):
+                await router.generate(user="changed tool-loop body")
+
+        assert len(admitted) == 1
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_recovery(self, two_endpoints):

@@ -790,6 +790,14 @@ class FallbackRouter:
                     and wire["response_format"].get("type") == "json_schema"
                 ),
             )
+            if (
+                self._operation_binding is not None
+                and self._operation_binding.input_sha256 != f"sha256:{dispatch.payload_sha256}"
+            ):
+                # The operation binding is a one-body admission. A later tool
+                # turn needs a new owner that pins its changed transcript before
+                # any budget reservation or route admission can occur.
+                raise LLMSettlementOwnershipError("gateway_operation_payload_binding_mismatch")
             reservation = (
                 operation_budget.reserve_attempt() if operation_budget is not None else None
             )

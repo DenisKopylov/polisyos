@@ -57,6 +57,7 @@ from polisyos.scientist.orchestration.llm.provider_verification import (
 if TYPE_CHECKING:
     from polisyos.core.llm import LLMProducerOperationBinding
     from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
+    from polisyos.scientist.orchestration.llm.fallback_router import LLMOperationRetryBudget
 
 __all__ = [
     "ScientistAgentFabric",
@@ -462,6 +463,10 @@ class ScientistAgentFabric:
             state.traces["tool_loop"] = {"used": False, "reason": denial_reason}
             return
 
+        retry_budget = _tool_loop_operation_retry_budget(
+            request.llm_client,
+            max_iterations=self._config.max_tool_loop_iterations,
+        )
         state.tool_loop_result = await run_tool_loop(
             client=request.llm_client,
             system=(
@@ -471,6 +476,10 @@ class ScientistAgentFabric:
             user=state.problem_frame.problem_statement,
             tool_registry=tool_registry,
             max_iterations=self._config.max_tool_loop_iterations,
+            operation_retry_budget=retry_budget,
+            require_complete_tool_call_response=(
+                request.tool_calling_operation_binding is not None
+            ),
             persistent_memory=state.memory_store if self._config.reflexion_enabled else None,
             reflexion_evaluator=state.evaluator if self._config.reflexion_enabled else None,
             compaction_config=ToolLoopCompactionConfig(),
@@ -482,6 +491,9 @@ class ScientistAgentFabric:
         state.traces["tool_loop"] = {
             "iterations": state.tool_loop_result.iterations,
             "tool_calls": len(state.tool_loop_result.tool_calls_made),
+            "physical_attempts_used": retry_budget.attempts_used,
+            "physical_attempt_limit": retry_budget.max_physical_attempts,
+            "deadline_remaining_s": retry_budget.remaining_s,
             "execution_refs": [
                 {
                     "tool_name": result.tool_name,
@@ -1156,6 +1168,31 @@ def _tool_calling_denial_reason(
     except Exception:
         verified = False
     return None if verified else "tool_calling_observation_not_reconciled"
+
+
+def _tool_loop_operation_retry_budget(
+    client: Any, *, max_iterations: int
+) -> LLMOperationRetryBudget:
+    """Create one finite physical-send budget for the complete Scholar tool loop."""
+    from polisyos.core.llm import TracedLLMClient
+    from polisyos.scientist.orchestration.llm.fallback_router import (
+        FallbackRouter,
+        LLMOperationRetryBudget,
+    )
+
+    endpoint_timeout_s = 60.0
+    routed_client = client.unwrap() if type(client) is TracedLLMClient else client
+    if type(routed_client) is FallbackRouter:
+        route_states = routed_client._states
+        if type(route_states) is list and route_states:
+            endpoint_timeout_s = max(
+                max(1.0, float(state.config.timeout_s)) for state in route_states
+            )
+    physical_attempt_limit = max(1, int(max_iterations))
+    return LLMOperationRetryBudget(
+        max_physical_attempts=physical_attempt_limit,
+        timeout_s=endpoint_timeout_s * physical_attempt_limit,
+    )
 
 
 def _tool_calling_allowed(

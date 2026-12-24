@@ -6,18 +6,34 @@ from contextlib import nullcontext
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from polisyos.core.artifacts import ArtifactID, FileSystemCAS
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.core.llm import LLMProducerOperationBinding, TracedLLMClient
+from polisyos.scholar.search.models import QueryGraph, ResearchBrief, WebEvidenceBundle
 from polisyos.scientist.agent import fabric as fabric_module
+from polisyos.scientist.agent.fabric import (
+    ScientistAgentFabric,
+    ScientistAgentFabricConfig,
+    ScientistAgentFabricRequest,
+)
+from polisyos.scientist.agent.protocols import ProblemFrame
+from polisyos.scientist.agent.tools.registry import ToolRegistry
+from polisyos.scientist.agent.tools.tool_loop import ToolLoopResult
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.llm.dispatch_budget import (
     GatewayRouteBudget,
     GatewayRouteTariff,
 )
-from polisyos.scientist.orchestration.llm.fallback_router import EndpointConfig, FallbackRouter
+from polisyos.scientist.orchestration.llm.fallback_router import (
+    EndpointConfig,
+    FallbackRouter,
+    LLMOperationRetryBudget,
+)
 from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
 from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
 from polisyos.scientist.orchestration.llm.provider_verification import (
@@ -149,6 +165,100 @@ def test_model_name_and_legacy_environment_flags_do_not_authorize_live_tools(
         )
         == "live_tool_calling_requires_traced_gateway_client"
     )
+
+
+def test_scholar_loop_gets_one_finite_budget_for_all_model_turns() -> None:
+    profile = _profile()
+    binding = _binding(profile)
+    client = _routed_client(profile, binding)
+
+    budget = fabric_module._tool_loop_operation_retry_budget(client, max_iterations=3)
+
+    assert budget.max_physical_attempts == 3
+    assert 0 < budget.remaining_s <= 180
+
+
+@pytest.mark.asyncio
+async def test_fabric_passes_budget_and_managed_completion_gate_to_scholar_loop(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    profile = _profile()
+    binding = _binding(profile)
+    client = _routed_client(profile, binding)
+    brief = ResearchBrief(question="Research policy effects")
+    bundle = WebEvidenceBundle(
+        bundle_id="test-web-evidence",
+        brief=brief,
+        query_graph=QueryGraph(brief=brief),
+    )
+
+    class _SearchService:
+        async def deep_search(self, **_kwargs):
+            return bundle
+
+    captured: dict[str, object] = {}
+
+    async def _capture_tool_loop(**kwargs):
+        captured.update(kwargs)
+        return ToolLoopResult(content="done")
+
+    monkeypatch.setattr(fabric_module, "_tool_calling_denial_reason", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        fabric_module,
+        "build_scholar_search_tool_registry",
+        lambda _service: ToolRegistry(),
+    )
+    monkeypatch.setattr(
+        fabric_module,
+        "_selected_scholar_tool_schema_sha256",
+        lambda *_args, **_kwargs: _TOOL_SCHEMA_SHA256,
+    )
+    monkeypatch.setattr(fabric_module, "run_tool_loop", _capture_tool_loop)
+
+    problem_frame = ProblemFrame(
+        frame_id="test-frame",
+        domain="economic",
+        problem_statement="Research policy effects",
+    )
+    search_service = _SearchService()
+    request = ScientistAgentFabricRequest(
+        run_id="test-run",
+        variant_id="test-variant",
+        model_name=profile.model_id,
+        llm_client=client,
+        problem_frame=problem_frame,
+        data_context={},
+        drafter=None,
+        formalizer=None,
+        critic=None,
+        artifact_store=FileSystemCAS(tmp_path / "cas"),
+        max_iterations=3,
+        search_service=search_service,
+        tool_calling_operation_binding=binding,
+    )
+    state = SimpleNamespace(
+        problem_frame=problem_frame,
+        data_context={},
+        traces={},
+        metrics={},
+        web_bundle=None,
+        tool_loop_result=None,
+    )
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(web_search_enabled=True, max_tool_loop_iterations=3)
+    )
+
+    await fabric._apply_grounding(
+        request=request,
+        state=state,
+        search_service=search_service,
+    )
+
+    retry_budget = captured["operation_retry_budget"]
+    assert isinstance(retry_budget, LLMOperationRetryBudget)
+    assert retry_budget.max_physical_attempts == 3
+    assert captured["require_complete_tool_call_response"] is True
 
 
 def test_explicit_simulation_requires_the_actual_simulator_client(monkeypatch) -> None:

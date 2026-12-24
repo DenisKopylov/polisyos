@@ -26,6 +26,7 @@ from .registry import (
 
 if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.convergence import ConvergenceConfig
+    from polisyos.scientist.orchestration.llm.fallback_router import LLMOperationRetryBudget
 
     from .dependency_graph import ToolDependencyGraph
 
@@ -113,13 +114,42 @@ def parse_tool_calls_from_response(
     response: Any,
     *,
     degraded_events: list[dict[str, Any]] | None = None,
+    require_complete_finish_reason: bool = False,
 ) -> list[ParsedToolCall]:
     """Extract tool calls from an OpenAI-format gateway response.
 
     Handles both the ``tool_calls`` attribute and the ``raw`` dict.
     """
-    # Try structured attribute first
     tool_calls_attr = getattr(response, "tool_calls", None)
+    raw = getattr(response, "raw", None)
+    choices = raw.get("choices", []) if isinstance(raw, dict) else []
+    first_choice = choices[0] if isinstance(choices, list) and choices else None
+    message = first_choice.get("message", {}) if isinstance(first_choice, dict) else {}
+    raw_tool_calls = message.get("tool_calls", []) if isinstance(message, dict) else []
+
+    if not tool_calls_attr and not raw_tool_calls:
+        return []
+
+    if require_complete_finish_reason:
+        finish_reason = (
+            first_choice.get("finish_reason") if isinstance(first_choice, dict) else None
+        )
+        if finish_reason != "tool_calls":
+            _tool_loop_degraded(
+                operation="parse_tool_calls",
+                reason="tool_calls_finish_reason_missing_or_incomplete",
+                exc=ValueError("managed tool calls require finish_reason=tool_calls"),
+                degraded_events=degraded_events,
+                details={
+                    "finish_reason": finish_reason if isinstance(finish_reason, str) else None,
+                    "call_count": len(tool_calls_attr or raw_tool_calls),
+                },
+            )
+            return []
+
+    # Managed provider responses use OpenAI chat completions, whose positive
+    # tool-batch terminator is finish_reason=tool_calls. Attribute-only doubles
+    # remain supported on the explicitly unmanaged local path.
     if tool_calls_attr:
         return [
             ParsedToolCall(
@@ -130,18 +160,7 @@ def parse_tool_calls_from_response(
             for tc in tool_calls_attr
         ]
 
-    # Fall back to raw dict
-    raw = getattr(response, "raw", None)
     if not raw or not isinstance(raw, dict):
-        return []
-
-    choices = raw.get("choices", [])
-    if not choices:
-        return []
-
-    message = choices[0].get("message", {})
-    raw_tool_calls = message.get("tool_calls", [])
-    if not raw_tool_calls:
         return []
 
     results: list[ParsedToolCall] = []
@@ -474,6 +493,8 @@ async def run_tool_loop(
     tool_registry: ToolRegistry,
     max_iterations: int = 10,
     budget_enforcer: Any | None = None,
+    operation_retry_budget: LLMOperationRetryBudget | None = None,
+    require_complete_tool_call_response: bool = False,
     audit_log: Any | None = None,
     convergence_config: ConvergenceConfig | None = None,
     persistent_memory: Any | None = None,
@@ -496,6 +517,8 @@ async def run_tool_loop(
 
     * **Adaptive max iterations** — when *budget_enforcer* is provided, the
       effective ceiling is reduced as the budget is consumed.
+    * **Operation retry budget** — when provided, all model turns share one
+      physical-send ceiling and monotonic deadline.
     * **Exponential backoff** — transient per-tool failures trigger increasing
       delays before the next attempt.
     * **Tool dependency ordering** — when *tool_dependencies* is provided,
@@ -630,10 +653,19 @@ async def run_tool_loop(
         }
 
         # Call LLM (through budget enforcer if provided)
-        if budget_enforcer is not None:
-            response = await budget_enforcer.generate(**generate_kwargs)
+        if operation_retry_budget is None:
+            if budget_enforcer is not None:
+                response = await budget_enforcer.generate(**generate_kwargs)
+            else:
+                response = await client.generate(**generate_kwargs)
         else:
-            response = await client.generate(**generate_kwargs)
+            # Rebind the same logical-operation budget around each freshly
+            # prepared request. The router owns the new body and physical ID.
+            with operation_retry_budget.scope():
+                if budget_enforcer is not None:
+                    response = await budget_enforcer.generate(**generate_kwargs)
+                else:
+                    response = await client.generate(**generate_kwargs)
 
         # Track tokens
         usage = getattr(response, "usage", None)
@@ -644,6 +676,7 @@ async def run_tool_loop(
         parsed_calls = parse_tool_calls_from_response(
             response,
             degraded_events=degraded_events,
+            require_complete_finish_reason=require_complete_tool_call_response,
         )
         content = getattr(response, "content", "") or ""
 

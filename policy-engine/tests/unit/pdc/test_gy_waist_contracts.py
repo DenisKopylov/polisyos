@@ -1044,6 +1044,30 @@ def test_gy_artifact_projection_is_shared_by_writer_draft_and_verifier() -> None
         gy_artifact_self_identity_projection({**artifact, "record_hash": "sha256:other"})
 
 
+def test_world_and_method_bindings_share_slot_grammar_without_imposing_abi_limits() -> None:
+    from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+
+    def bind(slot: str) -> pdc_module.PolicySlotBinding:
+        return pdc_module.PolicySlotBinding(
+            slot_id=slot,
+            state_path="ledger.balance",
+            entity_scope="firm",
+            temporal_granularity="annual",
+        )
+
+    for invalid in ("Credit.rate", "credit rate", "1credit", "credit/amount"):
+        with pytest.raises(ValidationError):
+            bind(invalid)
+        with pytest.raises(ValidationError):
+            RegistrySlotInputPortSource(source_kind="registry_slot", slot_id=invalid)
+    long_slot = "ledger." + "a" * 250
+    assert bind(long_slot).slot_id == long_slot
+    with pytest.raises(ValidationError):
+        RegistrySlotInputPortSource(source_kind="registry_slot", slot_id=long_slot)
+    with pytest.raises(ValueError, match="artifact_self_identity_missing"):
+        gy_artifact_self_identity_projection(bind("ledger.balance"))
+
+
 def test_gy_n11_projection_owner_retains_nulls_and_declares_exclusions() -> None:
     payload = {
         "required_nullable": None,

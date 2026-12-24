@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from polisyos.ir.kernel import SLOT_ID_PATTERN
 
+# The grammar is shared with world-state bindings. The ABI length and strict
+# input requirements below belong only to the method input port.
+RegistrySlotId = Annotated[str, Field(pattern=SLOT_ID_PATTERN)]
+
 
 def _validate_trimmed_name(value: str) -> str:
     """Require a bounded, nonempty name without surrounding whitespace."""
@@ -29,7 +33,7 @@ class RegistrySlotInputPortSource(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     source_kind: Literal["registry_slot"]
-    slot_id: StrictStr = Field(min_length=1, max_length=256, pattern=SLOT_ID_PATTERN)
+    slot_id: RegistrySlotId = Field(strict=True, min_length=1, max_length=256)
 
 
 class MethodOutputInputPortSource(BaseModel):

@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 # Pydantic resolves these selected CAS-view fields when it builds the schema.
 from polisyos.core.artifacts import ArtifactRef
-from polisyos.ir.kernel import SLOT_ID_PATTERN
+from polisyos.core.contracts.method_input import RegistrySlotId
 
 from .gy_waist import gy_artifact_self_identity_projection, gy_content_hash
 
@@ -219,7 +219,7 @@ class SubstrateRegistryRef(_StrictModel):
 class PolicySlotBinding(_StrictModel):
     """Bind a policy slot id to a concrete path in the bound Foundry state."""
 
-    slot_id: str = Field(..., pattern=SLOT_ID_PATTERN)
+    slot_id: RegistrySlotId
     state_path: str = Field(..., min_length=1)
     unit: str | None = None
     entity_scope: str = Field(..., min_length=1)

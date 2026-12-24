@@ -13,7 +13,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
-from polisyos.common import serialization
+from polisyos.core.canon.hashing import artifact_identity_input
 
 from .layer2_readiness import (
     ID_PATTERN,
@@ -1046,11 +1046,7 @@ def gy_artifact_self_identity_projection(value: object) -> dict[str, Any]:
     models and already-hashed mappings still require exactly one identity field.
     """
 
-    if isinstance(value, Mapping) and not {"content_hash", "record_hash"}.intersection(value):
-        payload = {str(key): item for key, item in value.items()}
-    else:
-        payload = serialization.artifact_self_identity_projection(value)
-    projected = strip_gy_volatile_fields(payload)
+    projected = strip_gy_volatile_fields(artifact_identity_input(value))
     if not isinstance(projected, dict):  # pragma: no cover - mapping input is normalized above
         raise ValueError("gy_artifact_identity_projection_mapping_required")
     return projected

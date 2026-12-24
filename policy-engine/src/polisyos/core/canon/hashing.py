@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
+from polisyos.common import serialization
 from polisyos.common.hashing import (
     DeprecatedHashAlgorithm,
     HashAlgorithm,
@@ -20,6 +21,18 @@ from polisyos.common.hashing import (
 )
 
 from .canon_json import CanonSpec, to_canonical_bytes
+
+
+def artifact_identity_input(value: object) -> dict[str, Any]:
+    """Project a draft mapping or a sealed artifact before domain-specific hashing.
+
+    Only an unsealed mapping may omit self-identity. A model or a mapping
+    declaring either identity field must satisfy the shared exactly-one rule.
+    This step preserves all domain fields and performs no volatile-field filtering.
+    """
+    if isinstance(value, Mapping) and not {"content_hash", "record_hash"}.intersection(value):
+        return {str(key): item for key, item in value.items()}
+    return serialization.artifact_self_identity_projection(value)
 
 
 def content_hash(
@@ -92,6 +105,7 @@ def streaming_hash(
 
 __all__ = [
     "DeprecatedHashAlgorithm",
+    "artifact_identity_input",
     "content_hash",
     "fingerprint",
     "streaming_hash",

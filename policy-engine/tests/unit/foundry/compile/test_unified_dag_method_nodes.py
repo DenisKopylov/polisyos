@@ -102,6 +102,58 @@ def test_build_program_graph_adapts_the_selected_execution_plan_method_dag():
     assert method.outputs == []
 
 
+@pytest.mark.parametrize(
+    ("field_name", "field_value"),
+    [
+        ("execution_strategy", "custom"),
+        ("backend_target", "econml"),
+        ("is_nuisance", True),
+        ("dataset_ref", "dataset:observations"),
+        ("skip_if_failed", ["nuisance"]),
+    ],
+)
+def test_build_program_graph_refuses_unrepresented_causal_compiler_controls(
+    field_name: str, field_value: object
+) -> None:
+    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.foundry import LoweredIRRef
+    from polisyos.foundry.compile._graph import build_program_graph
+
+    planned = MethodDagNode(
+        node_id="causal_method",
+        method_fqn="causal.method@1.0.0",
+        method_version="1.0.0",
+        backend="python",
+        params={},
+        reads_slots=[],
+        writes_slots=[],
+        **{field_name: field_value},
+    )
+    plan = ExecutionPlan(
+        plan_id="causal-controls-refusal",
+        schema_version="1.4",
+        method_dag=[planned],
+    )
+    lowered_ref = LoweredIRRef(
+        artifact_id="sha256:" + "b" * 64,
+        kind="foundry.lowered_ir",
+        media_type="application/json",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="execution_plan_method_compiler_controls_not_executable",
+    ):
+        build_program_graph(
+            None,
+            ir_ref=_dummy_ir_ref(),
+            lowered_ir_ref=lowered_ref,
+            mechanisms=[],
+            constraint_ids=[],
+            method_plan=plan,
+        )
+
+
 def _plan_for(nodes, edges=(), *, schema_version="1.0"):
     from polisyos.core.contracts.execution_plan import ExecutionPlan
 
@@ -650,7 +702,7 @@ def test_mixed_mapped_plan_does_not_fallback_for_unregistered_identity_inputs(tm
 
     with pytest.raises(
         ValueError,
-        match="execution_plan_method_input_slot_unregistered",
+        match="method_dataflow_registry_input_source_invalid:method_input_source_unregistered",
     ):
         _build_selected_plan(plan, store=store, lowered_ir_ref=lowered_ir_ref)
 
@@ -706,7 +758,7 @@ def test_mapped_plan_rejects_a_same_unit_slot_from_a_sibling_registry(tmp_path) 
 
     with pytest.raises(
         ValueError,
-        match="execution_plan_method_input_slot_unregistered",
+        match="method_dataflow_registry_input_source_invalid:method_input_source_unregistered",
     ):
         _build_selected_plan(plan, store=store, lowered_ir_ref=lowered_ir_ref)
 
@@ -903,7 +955,7 @@ def test_selected_method_plan_rejects_registered_return_slot_mismatch() -> None:
             _method_dag_node(signature, node_id="producer", writes=["not_the_registered_result"]),
         ]
     )
-    with pytest.raises(ValueError, match="execution_plan_method_slots_mismatch"):
+    with pytest.raises(ValueError, match="method_dataflow_plan_abi_slots_mismatch"):
         _build_selected_plan(plan)
 
 

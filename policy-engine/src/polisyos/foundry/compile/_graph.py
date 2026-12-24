@@ -102,6 +102,29 @@ def build_program_graph(
     normalized_method_plan = (
         None if method_plan is None else method_plan.with_normalized_method_edges()
     )
+    if normalized_method_plan is not None:
+        for source in normalized_method_plan.method_dag:
+            if (
+                source.execution_strategy is not None
+                or source.backend_target is not None
+                or source.is_nuisance
+                or source.dataset_ref is not None
+                or source.skip_if_failed
+            ):
+                # The current ProgramGraph ABI has no execution representation
+                # for these controls. Refuse before dataflow resolution or
+                # graph lowering so no v1.4 meaning can be silently discarded.
+                raise ValueError("execution_plan_method_compiler_controls_not_executable")
+            # Dataflow resolution also requires pure methods, but its generic
+            # signature-identity error obscures this specific lowerer boundary.
+            # Preserve the existing typed refusal before that earlier check.
+            entry = resolve_selected_method_entry(
+                source.method_fqn,
+                version=source.method_version,
+                registry=get_registry(),
+            )
+            if entry is not None and entry.signature.kind is not MethodKind.PURE:
+                raise ValueError("execution_plan_method_kind_unsupported")
     if uses_mapped_method_inputs:
         registry_content = _selected_registry_bundle_content(store, lowered_ir_ref)
         if method_plan is None:

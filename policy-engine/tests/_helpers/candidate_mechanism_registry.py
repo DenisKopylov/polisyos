@@ -220,9 +220,12 @@ def build_candidate_mechanism_case(
     additional_objectives: tuple[dict[str, object], ...] = (),
     channel: Literal["counter", "online"] | None = None,
     operator_kinds: tuple[str, ...] = ("tax_subsidy", "income_tax"),
+    unresolved_population_unknown: bool = False,
 ) -> CandidateMechanismCase:
-    """Create/reuse the world and submit a retained framed question to its owner."""
+    """Frame an exact synthetic roster, or retain the original unanswered fact."""
     from polisyos.runtime.quality.temporal_policy_baseline import read_temporal_policy_baseline
+    from polisyos.scientist.policy_design import load_policy_input
+    from polisyos.scientist.policy_design.current_policy_inputs import PolicyPopulation
 
     root.mkdir(parents=True, exist_ok=True)
     if retained_baseline is None:
@@ -242,6 +245,31 @@ def build_candidate_mechanism_case(
     baseline = read_temporal_policy_baseline(store, baseline_ref, trust=trust)
     if channel is not None and channel != baseline.request.scope.channel:
         raise ValueError("retained case does not contain the requested delivery channel")
+    selected_population_ref: str | None = None
+    if not unresolved_population_unknown:
+        population = load_policy_input(store, PolicyPopulation, baseline.population_ref)
+        scoped_population = tuple(
+            case
+            for case in population.cases
+            if (
+                case.scope.district == baseline.request.scope.district
+                and case.scope.group == baseline.request.scope.group
+                and case.scope.channel == baseline.request.scope.channel
+            )
+        )
+        if (
+            population.case_id != baseline.case_id
+            or not scoped_population
+            or not store.verify(baseline.population_ref).ok
+        ):
+            raise ValueError("candidate_fixture_selected_population_basis_mismatch")
+        selected_population_ref = (
+            f"cas://{baseline.population_ref.artifact_id}"
+            f"?manifest_profile_sha256={baseline.population_ref.manifest_profile_sha256}"
+            f"&district={baseline.request.scope.district}"
+            f"&group={baseline.request.scope.group}"
+            f"&channel={baseline.request.scope.channel}"
+        )
     question = (
         _QUESTION
         if baseline.request.scope.channel == "counter"
@@ -269,9 +297,21 @@ def build_candidate_mechanism_case(
             "target_population": [
                 {
                     "population_id": "resident",
+                    # Keep the population identity aligned with measured definitions; the exact
+                    # synthetic roster CAS ref is bound through the selected temporal baseline.
                     "population_ref": "resident",
-                    "name": f"Residents in the northern {baseline.request.scope.channel} channel",
-                    "eligibility": "Residents in the retained district access register.",
+                    "name": (
+                        f"Synthetic residents in the retained {baseline.request.scope.district} "
+                        f"{baseline.request.scope.channel} cohort"
+                        if not unresolved_population_unknown
+                        else f"Residents in the northern {baseline.request.scope.channel} channel"
+                    ),
+                    "eligibility": (
+                        f"Cases in {selected_population_ref} matching the exact district, group, "
+                        "and channel slice."
+                        if not unresolved_population_unknown
+                        else "Residents in the retained district access register."
+                    ),
                 }
             ],
             "jurisdiction_time": {
@@ -312,13 +352,17 @@ def build_candidate_mechanism_case(
                     "required_for": metric,
                 }
             ],
-            "unknowns": [
-                {
-                    "unknown_id": "residents_missing",
-                    "question": "Which eligible residents are not in the register?",
-                    "next_work": "Compare the roster to the reported completions.",
-                }
-            ],
+            "unknowns": (
+                [
+                    {
+                        "unknown_id": "residents_missing",
+                        "question": "Which eligible residents are not in the register?",
+                        "next_work": "Compare the roster to the reported completions.",
+                    }
+                ]
+                if unresolved_population_unknown
+                else []
+            ),
         }
 
     repository = ProblemFramingRepository(store)

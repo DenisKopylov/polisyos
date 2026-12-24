@@ -20,7 +20,9 @@ from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     CandidateMechanismRegistryRead,
     execute_candidate_mechanism_registry,
+    page_candidate_mechanism_registry,
     read_candidate_mechanism_registry,
+    read_candidate_mechanism_registry_page,
 )
 from polisyos.runtime.quality.generation_source import GenerationSourceRepository
 from polisyos.runtime.quality.temporal_policy_baseline import (
@@ -259,13 +261,45 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
     assert offline.provider.state == "disabled"
     assert offline.coverage == "selected_grammar_and_observed_proposals_only"
     assert mechanisms(offline) == expected
+    assert offline.candidate_count == len(offline.candidates)
+    assert offline.execution_key.startswith("sha256:")
+    assert offline.candidate_set_digest.startswith("sha256:")
+    first_page = read_candidate_mechanism_registry_page(
+        case.store, unmodeled, trust=case.trust, offset=0, page_size=1
+    )
+    second_page = read_candidate_mechanism_registry_page(
+        case.store, unmodeled, trust=case.trust, offset=1, page_size=1
+    )
+    assert first_page.registry_ref == second_page.registry_ref == unmodeled
+    assert first_page.candidate_set_digest == second_page.candidate_set_digest
+    assert first_page.candidate_count == second_page.candidate_count == len(offline.candidates)
+    assert first_page.next_offset == 1 and second_page.next_offset == 2
+    assert (
+        first_page.candidates[0].mechanism_key,
+        second_page.candidates[0].mechanism_key,
+    ) == tuple(row.mechanism_key for row in offline.candidates[:2])
+    with pytest.raises(ValueError, match="candidate_registry_page_offset_out_of_range"):
+        read_candidate_mechanism_registry_page(
+            case.store,
+            unmodeled,
+            trust=case.trust,
+            offset=len(offline.candidates) + 1,
+            page_size=1,
+        )
     same_subsidy = tuple(row for row in offline.excluded if row.policy_id.startswith("rewrite_"))
     assert len(same_subsidy) == 10
-    first_id = offline.candidates[0].candidate_id
+    base_subsidy = next(
+        row
+        for row in offline.candidates
+        if len(row.actions) == 1
+        and row.actions[0].operator == "tax_subsidy"
+        and row.actions[0].target_slot == "agents.income"
+        and str(row.actions[0].target["value"]) == "0"
+    )
     assert {(row.reason_code, row.equivalent_candidate_id) for row in same_subsidy} == {
-        ("candidate_same_mechanism", first_id)
+        ("candidate_same_mechanism", base_subsidy.candidate_id)
     }
-    forward = next(row for row in offline.candidates if row.policy.policy_id == "forward_order")
+    forward = next(row for row in offline.candidates if "forward_order" in row.source_policy_ids)
     reordered = next(row for row in offline.excluded if row.policy_id == "same_order_rearranged")
     assert reordered.equivalent_candidate_id == forward.candidate_id
 
@@ -329,7 +363,7 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
         canon_spec=canon.CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
-    with pytest.raises(ValueError, match="candidate_registry_semantic_replay_mismatch"):
+    with pytest.raises(ValueError, match="candidate_registry_denominator_binding_mismatch"):
         read_candidate_mechanism_registry(case.store, forged, trust=case.trust)
     if raw_baseline:
         old = TemporalPolicyBaselineRead.model_validate_json(
@@ -361,7 +395,7 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
     knob = ParameterSpec(
         param_id="funding_share",
         intervention_id="calibrated",
-        param_path="rate",
+        param_path="params.rate",
         default_value="0.25",
         min_value="0.125",
         max_value="0.5",
@@ -401,6 +435,79 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
     assert {artifacts.artifact_ref_identity_key(row.source_ref) for row in bounded.candidates} == {
         artifacts.artifact_ref_identity_key(bounded_source)
     }
+
+
+@pytest.mark.integration
+def test_candidate_registry_enumerates_full_ordered_pair_denominator(tmp_path: Path) -> None:
+    case = build_candidate_mechanism_case(
+        tmp_path,
+        operator_kinds=("tax_subsidy", "income_tax", "labor_market"),
+    )
+    grammar_refs = []
+    for index, operator in enumerate(("tax_subsidy", "income_tax", "labor_market")):
+        action = district_funding_action(f"atomic_{index}", operator=operator)
+        parameter_name = "employment_threshold" if operator == "labor_market" else "rate"
+        action = action.model_copy(
+            update={
+                "params": {
+                    parameter_name: "0.1",
+                    "target_world_slot": "agents.income",
+                }
+            }
+        )
+        parameter = ParameterSpec(
+            param_id=f"coordinate_{index}",
+            intervention_id=action.intervention_id,
+            param_path=parameter_name,
+            default_value="0.1",
+            min_value="0.1",
+            max_value="0.2",
+        )
+        grammar_refs.append(
+            case.persist_grammar(
+                district_funding_policy(f"operator_{index}", action).model_copy(
+                    update={"parameters": [parameter]}
+                )
+            )
+        )
+    request = case.request.model_copy(
+        update={"grammar_refs": tuple(grammar_refs), "composition_depth": 2}
+    )
+    ref = asyncio.run(execute_candidate_mechanism_registry(case.store, request, trust=case.trust))
+    registry = read_candidate_mechanism_registry(case.store, ref, trust=case.trust)
+
+    singles = tuple(candidate for candidate in registry.candidates if len(candidate.actions) == 1)
+    pairs = tuple(candidate for candidate in registry.candidates if len(candidate.actions) == 2)
+    assert len(singles) == 6
+    assert len(pairs) == 36
+    assert registry.candidate_count == 42
+    assert registry.candidate_set_digest.startswith("sha256:")
+    assert all(candidate.origin == "composition" for candidate in pairs)
+    assert all(candidate.derivation == "composition" for candidate in pairs)
+    assert all(candidate.actions[1].execution_prerequisites == (0,) for candidate in pairs)
+    assert all(candidate.source_refs for candidate in registry.candidates)
+    first_page = read_candidate_mechanism_registry_page(
+        case.store, ref, trust=case.trust, offset=0, page_size=10
+    )
+    next_page = page_candidate_mechanism_registry(registry, offset=10, page_size=10)
+    assert first_page.registry_ref == next_page.registry_ref == ref
+    assert first_page.candidate_set_digest == next_page.candidate_set_digest
+    assert first_page.candidate_count == next_page.candidate_count == 42
+    assert first_page.next_offset == next_page.offset == 10
+    assert next_page.next_offset == 20
+
+    shuffled = request.model_copy(update={"grammar_refs": tuple(reversed(grammar_refs))})
+    shuffled_ref = asyncio.run(
+        execute_candidate_mechanism_registry(case.store, shuffled, trust=case.trust)
+    )
+    shuffled_registry = read_candidate_mechanism_registry(
+        case.store, shuffled_ref, trust=case.trust
+    )
+    assert {row.mechanism_key for row in shuffled_registry.candidates} == {
+        row.mechanism_key for row in registry.candidates
+    }
+    assert shuffled_registry.execution_key == registry.execution_key
+    assert shuffled_registry.candidate_set_digest == registry.candidate_set_digest
 
 
 @pytest.mark.integration

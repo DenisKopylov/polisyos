@@ -286,6 +286,51 @@ def test_registry_reopens_conflicting_feasible_snapshot_without_losing_valid_can
     assert all(entry.candidate_hash != risk_hash for entry in bundle.entries)
 
 
+def test_registry_cold_read_keeps_unknown_hard_constraint_out_of_front_and_seeds(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "pareto"
+    context = TransferContext(task_family="policy", domain="fiscal", run_id="unknown-run")
+    registry = ParetoRegistry(root=root)
+    valid_hash = _write_diagnostic_candidate(registry, context, "valid-risk", 2.0)
+    unknown_hash, subject, evaluation = _evaluation_with_risk_constraint(
+        "unknown-risk",
+        risk=64.0,
+        threshold=65.0,
+        status=None,
+        claimed_feasible=True,
+    )
+    registry.update(
+        "unknown-run",
+        candidate_hash=unknown_hash,
+        evaluation=evaluation,
+        seed_payload=subject,
+        transfer_context=context,
+    )
+
+    path = registry._snapshot_path("unknown-run")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["frontiers"][ParetoView.GLOBAL_FEASIBLE.value] = [valid_hash, unknown_hash]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    reopened = ParetoRegistry(root=root).get_snapshot("unknown-run", transfer_context=context)
+    persisted = reopened.entries[unknown_hash].evaluation
+    assert persisted.hard_constraints["risk_limit"].status is None
+    assert not persisted.constraints_admissible
+    assert "hard_constraint_status_unestablished:risk_limit" in (
+        persisted.admission_blocking_reasons
+    )
+    assert reopened.frontiers[ParetoView.GLOBAL_FEASIBLE.value] == [valid_hash]
+    voi = ParetoRegistry(root=root).to_voi_snapshot("unknown-run", transfer_context=context)
+    assert unknown_hash not in voi.dominated_candidate_hashes
+    assert voi.position_for(unknown_hash) == "unknown"
+
+    target = TransferContext(task_family="policy", domain="fiscal", run_id="target-run")
+    bundle = ParetoRegistry(root=root).get_seed_bundle(target)
+    assert [entry.candidate_hash for entry in bundle.entries] == [valid_hash]
+    assert all(entry.candidate_hash != unknown_hash for entry in bundle.entries)
+
+
 def test_registry_recomputes_distinct_tied_entries_with_a_shared_ref(tmp_path: Path) -> None:
     """The diagnostic front uses entry identity even when evaluation refs tie."""
     root = tmp_path / "pareto"

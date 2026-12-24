@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from itertools import product
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -11,7 +12,12 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, mod
 from polisyos.core import artifacts, canon
 from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry import validate_mechanism_params
-from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION, PolicySpec, ProblemFrame
+from polisyos.ir.governance import (
+    ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+    ParameterSpec,
+    PolicySpec,
+    ProblemFrame,
+)
 from polisyos.ir.trinity import ModelSpec, load_trinity_bundle_artifact
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.design_generation import (
@@ -39,13 +45,15 @@ if TYPE_CHECKING:
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
 _KIND = "runtime.quality.candidate_mechanism_registry"
-_RULE = "n4.bounded_mechanism_identity.v1"
+_RULE = "n4.bounded_mechanism_identity.v2"
 _PRODUCER = artifacts.ProducerInfo(component=__name__, version=_RULE)
 _CANON = canon.CanonSpec(forbid_floats=False)
+_MAX_PARAMETER_COMBINATIONS = 4_096
+_MAX_REGISTRY_CANDIDATES = 20_000
 _SLOT_FIELDS = ("target_world_slot", "world_slot", "slot", "target_slot", "state_variable")
 _METRIC_FIELDS = ("metric_id", "outcome_metric_id", "expected_metric_id", "outcome_metric")
-type _Origin = Literal["grammar", "model"]
-type _Derivation = Literal["authored", "bounded_parameter", "model_proposal"]
+type _Origin = Literal["grammar", "model", "composition"]
+type _Derivation = Literal["authored", "bounded_parameter", "model_proposal", "composition"]
 type _ProviderState = Literal["disabled", "produced", "limited"]
 
 
@@ -64,6 +72,7 @@ class CandidateMechanismRegistryRequest(_Model):
     baseline_ref: artifacts.ArtifactRef
     grammar_refs: tuple[artifacts.ArtifactRef, ...] = Field(min_length=1, max_length=100)
     model_id: str | None = Field(default=None, min_length=1)
+    composition_depth: int = Field(default=1, ge=1, le=2)
 
     @model_validator(mode="after")
     def _selected_sources(self) -> Self:
@@ -85,6 +94,7 @@ class CandidateMechanismAction(_Model):
     writes_slots: tuple[str, ...]
     target: JsonValue
     direct_change: dict[str, JsonValue]
+    parameter_units: dict[str, str | None]
     schedule: dict[str, JsonValue]
     priority: int | None
     execution_prerequisites: tuple[int, ...]
@@ -105,6 +115,8 @@ class CandidateMechanism(_Model):
     policy: PolicySpec
     actions: tuple[CandidateMechanismAction, ...]
     source_ref: artifacts.ArtifactRef
+    source_refs: tuple[artifacts.ArtifactRef, ...] = ()
+    source_policy_ids: tuple[str, ...] = ()
     origin: _Origin
     derivation: _Derivation
     goal_metrics: tuple[str, ...]
@@ -117,6 +129,7 @@ class CandidateMechanismExclusion(_Model):
     policy_id: str
     intervention_ids: tuple[str, ...]
     source_ref: artifacts.ArtifactRef
+    source_refs: tuple[artifacts.ArtifactRef, ...] = ()
     origin: _Origin
     derivation: _Derivation
     reason_code: str
@@ -139,16 +152,16 @@ class _CandidateMechanismReceipt(_Model):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "policyos.runtime.quality.candidate_mechanism_registry"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
 
-    schema_version: Literal["1.0"] = "1.0"
-    rule_version: Literal["n4.bounded_mechanism_identity.v1"] = _RULE
+    schema_version: Literal["1.1"] = "1.1"
+    rule_version: Literal["n4.bounded_mechanism_identity.v2"] = _RULE
     authority_purpose: Literal["candidate_search_only"] = "candidate_search_only"
     coverage: Literal["selected_grammar_and_observed_proposals_only"] = (
         "selected_grammar_and_observed_proposals_only"
     )
-    grammar_expansion: Literal["authored_and_first_bounded_coordinate_endpoints"] = (
-        "authored_and_first_bounded_coordinate_endpoints"
+    grammar_expansion: Literal["authored_and_all_bounded_coordinate_combinations"] = (
+        "authored_and_all_bounded_coordinate_combinations"
     )
     request: CandidateMechanismRegistryRequest
     baseline_scope: PolicySlice
@@ -157,6 +170,24 @@ class _CandidateMechanismReceipt(_Model):
     provider: CandidateProviderObservation
     candidates: tuple[CandidateMechanism, ...]
     excluded: tuple[CandidateMechanismExclusion, ...]
+    execution_key: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    candidate_set_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    candidate_count: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _complete_candidate_set(self) -> Self:
+        keys = tuple(candidate.mechanism_key for candidate in self.candidates)
+        ids = tuple(candidate.candidate_id for candidate in self.candidates)
+        if (
+            self.candidate_count != len(self.candidates)
+            or keys != tuple(sorted(keys))
+            or len(keys) != len(set(keys))
+            or len(ids) != len(set(ids))
+            or self.candidate_set_digest
+            != _candidate_set_digest(self.candidates, self.excluded, self.provider)
+        ):
+            raise ValueError("candidate_registry_denominator_binding_mismatch")
+        return self
 
 
 class CandidateMechanismRegistryRead(_CandidateMechanismReceipt):
@@ -165,8 +196,123 @@ class CandidateMechanismRegistryRead(_CandidateMechanismReceipt):
     registry_ref: artifacts.ArtifactRef
 
 
+class CandidateMechanismRegistryPage(_Model):
+    """One read-only page bound to the exact complete candidate registry."""
+
+    registry_ref: artifacts.ArtifactRef
+    execution_key: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    candidate_set_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    candidate_count: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    page_size: int = Field(ge=1, le=256)
+    next_offset: int | None = Field(default=None, ge=0)
+    candidates: tuple[CandidateMechanism, ...]
+
+    @model_validator(mode="after")
+    def _page_boundary(self) -> Self:
+        expected_next = self.offset + len(self.candidates)
+        if (
+            self.offset > self.candidate_count
+            or len(self.candidates) > self.page_size
+            or expected_next > self.candidate_count
+            or self.next_offset != (expected_next if expected_next < self.candidate_count else None)
+        ):
+            raise ValueError("candidate_registry_page_boundary_mismatch")
+        return self
+
+
 def _hash(value: object) -> str:
     return canon.content_hash(canon.to_canonical_bytes(value, _CANON), prefix=True)
+
+
+def _candidate_set_digest(
+    candidates: tuple[CandidateMechanism, ...],
+    excluded: tuple[CandidateMechanismExclusion, ...],
+    provider: CandidateProviderObservation,
+) -> str:
+    """Bind the complete stable denominator, including rejected alternatives."""
+    excluded_rows = [
+        {
+            "policy_id": row.policy_id,
+            "intervention_ids": row.intervention_ids,
+            "source_refs": sorted(
+                artifacts.artifact_ref_identity_key(ref)
+                for ref in (row.source_refs or (row.source_ref,))
+            ),
+            "origin": row.origin,
+            "derivation": row.derivation,
+            "reason_code": row.reason_code,
+            "equivalent_candidate_id": row.equivalent_candidate_id,
+        }
+        for row in excluded
+    ]
+    excluded_rows.sort(key=_hash)
+    return _hash(
+        {
+            "candidate_mechanism_keys": sorted(row.mechanism_key for row in candidates),
+            "excluded": excluded_rows,
+            "provider": provider.model_dump(mode="json"),
+        }
+    )
+
+
+def _problem_goal_basis(problem: DesignProblem) -> dict[str, JsonValue]:
+    """Project the exact selected goals, units and feasibility boundaries."""
+    frame = ProblemFrame.model_validate(problem.to_ir_problem_frame())
+    return {
+        "objectives": sorted(
+            (item.model_dump(mode="json") for item in frame.objectives),
+            key=lambda item: str(item["objective_id"]),
+        ),
+        "kpis": sorted(
+            (item.model_dump(mode="json") for item in frame.kpis),
+            key=lambda item: str(item["kpi_id"]),
+        ),
+        "success_criteria": sorted(
+            (item.model_dump(mode="json", exclude={"notes"}) for item in frame.success_criteria),
+            key=lambda item: str(item["criterion_id"]),
+        ),
+        "hard_constraints": sorted(
+            (item.model_dump(mode="json", exclude={"notes"}) for item in frame.hard_constraints),
+            key=lambda item: str(item["constraint_id"]),
+        ),
+        "soft_constraints": sorted(
+            (item.model_dump(mode="json", exclude={"notes"}) for item in frame.soft_constraints),
+            key=lambda item: str(item["constraint_id"]),
+        ),
+        "normative_frame": (
+            frame.normative_frame.model_dump(mode="json", exclude={"notes"})
+            if frame.normative_frame is not None
+            else None
+        ),
+    }
+
+
+def _execution_key(
+    request: CandidateMechanismRegistryRequest,
+    problem: DesignProblem,
+    world: WorldModelRecord,
+    context: dict[str, JsonValue],
+    mechanism_registry: MechanismTypeRegistry,
+) -> str:
+    """Bind candidate evaluation to its exact pre-compile world and question basis."""
+    views = world_model_artifact_views(world)
+    return _hash(
+        {
+            "rule_version": _RULE,
+            "selection_ref": request.selection_ref.model_dump(mode="json"),
+            "baseline_ref": request.baseline_ref.model_dump(mode="json"),
+            "baseline_scope": context["baseline_scope"],
+            "baseline_knowledge_cutoff": context["baseline_knowledge_cutoff"],
+            "measurement_version": context["measurement_version"],
+            "jurisdiction_time": problem.jurisdiction_time.model_dump(mode="json"),
+            "selected_problem_goals_and_constraints": _problem_goal_basis(problem),
+            "candidate_lever_space": problem.candidate_lever_space.model_dump(mode="json"),
+            "world_model_record": world.model_dump(mode="json"),
+            "world_artifact_views": views.model_dump(mode="json"),
+            "mechanism_registry": mechanism_registry.model_dump(mode="json"),
+        }
+    )
 
 
 def _input_refs(
@@ -202,7 +348,10 @@ def _open_basis(
     view = problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
     as_of = datetime.fromisoformat(problem.jurisdiction_time.as_of)
     populations = {
-        entry["population_ref"] or entry["population_id"] for entry in view["target_population"]
+        value
+        for entry in view["target_population"]
+        for value in (entry["population_id"], entry["population_ref"])
+        if value is not None
     }
     if (
         problem.jurisdiction_time.region != baseline.request.scope.district
@@ -347,42 +496,120 @@ def _direct_params(action: InterventionSpec) -> dict[str, ParamValue]:
     }
 
 
+def _parameter_path_parts(path: str) -> tuple[str, ...]:
+    normalized = path.removeprefix("params.")
+    return tuple(part for part in normalized.split(".") if part)
+
+
+def _read_parameter_path(params: dict[str, ParamValue], path: str) -> tuple[bool, object]:
+    value: object = params
+    for part in _parameter_path_parts(path):
+        if not isinstance(value, dict) or part not in value:
+            return False, None
+        value = value[part]
+    return True, value
+
+
+def _write_parameter_path(
+    params: dict[str, ParamValue], path: str, value: str
+) -> dict[str, ParamValue]:
+    parts = _parameter_path_parts(path)
+    if not parts:
+        raise ValueError("candidate_parameter_path_empty")
+    updated: dict[str, ParamValue] = dict(params)
+    cursor = updated
+    for part in parts[:-1]:
+        child = cursor.get(part)
+        if not isinstance(child, dict):
+            raise ValueError("candidate_parameter_path_unresolved")
+        copied = dict(child)
+        cursor[part] = copied
+        cursor = copied
+    if parts[-1] not in cursor:
+        raise ValueError("candidate_parameter_path_unresolved")
+    cursor[parts[-1]] = value
+    return updated
+
+
 def _grammar_parameter_variants(policy: PolicySpec) -> tuple[PolicySpec, ...]:
-    """Expand at most one explicitly bounded, enabled coordinate in each seed."""
+    """Enumerate every bounded endpoint combination in the selected grammar seed."""
     actions = {action.intervention_id: action for action in policy.interventions if action.enabled}
+    domains: list[tuple[ParameterSpec, tuple[Decimal, ...]]] = []
+    seen_coordinates: set[tuple[str, str]] = set()
     for spec in sorted(
         policy.parameters, key=lambda item: (item.sensitivity_priority, item.param_id)
     ):
         action = actions.get(spec.intervention_id)
-        if not spec.tunable or action is None or spec.param_path not in _direct_params(action):
+        if not spec.tunable or action is None:
             continue
+        found, current_raw = _read_parameter_path(action.params, spec.param_path)
+        if not found:
+            continue
+        coordinate = (spec.intervention_id, spec.param_path)
+        if coordinate in seen_coordinates:
+            raise ValueError("candidate_registry_parameter_coordinate_ambiguous")
+        seen_coordinates.add(coordinate)
         try:
             lower, upper = Decimal(str(spec.min_value)), Decimal(str(spec.max_value))
-            current = Decimal(str(action.params[spec.param_path]))
-        except InvalidOperation:
+            current = Decimal(str(current_raw))
+        except (InvalidOperation, TypeError, ValueError):
             continue
         if (
             not all(value.is_finite() for value in (lower, current, upper))
             or not lower <= current <= upper
         ):
             continue
-        return tuple(
+        domain = tuple(dict.fromkeys((lower, current, upper)))
+        if len(domain) > 1:
+            domains.append((spec, domain))
+    if not domains:
+        return ()
+    combination_count = 1
+    for _, domain in domains:
+        combination_count *= len(domain)
+    if combination_count > _MAX_PARAMETER_COMBINATIONS:
+        raise ValueError("candidate_registry_parameter_space_exceeds_materialization_limit")
+
+    variants: list[PolicySpec] = []
+    for values in product(*(domain for _, domain in domains)):
+        selected = tuple((spec, value) for (spec, _), value in zip(domains, values, strict=True))
+        current_values = tuple(
+            Decimal(
+                str(
+                    _read_parameter_path(
+                        actions[spec.intervention_id].params,
+                        spec.param_path,
+                    )[1]
+                )
+            )
+            for spec, _ in domains
+        )
+        if values == current_values:
+            continue
+        params_by_action = {
+            spec.intervention_id: dict(actions[spec.intervention_id].params) for spec, _ in selected
+        }
+        for spec, value in selected:
+            params_by_action[spec.intervention_id] = _write_parameter_path(
+                params_by_action[spec.intervention_id],
+                spec.param_path,
+                "0" if value == 0 else format(value.normalize(), "f"),
+            )
+        variants.append(
             policy.model_copy(
                 update={
                     "interventions": [
                         item.model_copy(
-                            update={"params": {**item.params, spec.param_path: str(value)}}
+                            update={
+                                "params": params_by_action.get(item.intervention_id, item.params)
+                            }
                         )
-                        if item.intervention_id == spec.intervention_id
-                        else item
                         for item in policy.interventions
                     ]
                 }
             )
-            for value in dict.fromkeys((lower, upper))
-            if value != current
         )
-    return ()
+    return tuple(variants)
 
 
 def _resolve_action(
@@ -396,7 +623,10 @@ def _resolve_action(
 ) -> CandidateMechanismAction:
     framing = problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
     populations = {
-        entry["population_ref"] or entry["population_id"] for entry in framing["target_population"]
+        value
+        for entry in framing["target_population"]
+        for value in (entry["population_id"], entry["population_ref"])
+        if value is not None
     }
     if (
         action.target_population_type is not None
@@ -472,6 +702,15 @@ def _resolve_action(
             },
             "registered_mechanism": mechanism_id,
         },
+        parameter_units={
+            key: mechanism.params[key].unit_id if key in mechanism.params else None
+            for key in sorted(
+                {
+                    *(explicit.config_overrides if explicit else {}),
+                    *params,
+                }
+            )
+        },
         schedule=(policy.global_schedule or action.schedule).model_dump(mode="json"),
         priority=action.priority,
         execution_prerequisites=tuple(sorted(positions[parent] for parent in prerequisites)),
@@ -512,14 +751,44 @@ def _classify(
     )
     # Foundry lowers authored actions independently of their array order.
     # Preserve effective execution priorities and prerequisite relationships.
-    indices = sorted(
-        range(len(resolved)),
-        key=lambda index: (
-            resolved[index].priority is None,
-            resolved[index].priority or 0,
-            _hash(resolved[index].model_dump(mode="json", exclude={"execution_prerequisites"})),
-        ),
-    )
+    if all(action.priority is not None for action in resolved) and len(
+        {action.priority for action in resolved}
+    ) == len(resolved):
+        indices = sorted(range(len(resolved)), key=lambda index: resolved[index].priority or 0)
+        prior_positions = {prior: index for index, prior in enumerate(indices)}
+        if any(
+            prior_positions[parent] >= current
+            for current, prior in enumerate(indices)
+            for parent in resolved[prior].execution_prerequisites
+        ):
+            raise ValueError("candidate_priority_prerequisite_conflict")
+    elif (
+        not policy.temporal_constraints
+        and policy.composition is None
+        and policy.mechanism_design is None
+        and all(
+            not (
+                (set(left.writes_slots) & (set(right.reads_slots) | set(right.writes_slots)))
+                or (set(right.writes_slots) & (set(left.reads_slots) | set(left.writes_slots)))
+                or left.execution_prerequisites
+                or right.execution_prerequisites
+                or left.strategic_response_expected
+                or right.strategic_response_expected
+                or left.transmission_channels
+                or right.transmission_channels
+            )
+            for left_index, left in enumerate(resolved)
+            for right in resolved[left_index + 1 :]
+        )
+    ):
+        indices = sorted(
+            range(len(resolved)),
+            key=lambda index: _hash(
+                resolved[index].model_dump(mode="json", exclude={"execution_prerequisites"})
+            ),
+        )
+    else:
+        indices = list(range(len(resolved)))
     canonical_positions = {prior: current for current, prior in enumerate(indices)}
     actions = tuple(
         resolved[index].model_copy(
@@ -534,10 +803,11 @@ def _classify(
         )
         for index in indices
     )
+    goal_basis = _problem_goal_basis(problem)
     semantics = {
         "rule_version": _RULE,
         "policy_schema": policy.schema_version,
-        "goals": sorted((item.metric_id, item.direction) for item in problem.objectives),
+        "goals_and_constraints": goal_basis,
         "actions": [item.model_dump(mode="json") for item in actions],
         "conditions": [
             item.model_dump(mode="json", exclude={"constraint_id", "notes"})
@@ -547,8 +817,9 @@ def _classify(
         "strategic_mechanism": policy.model_dump(mode="json")["mechanism_design"],
     }
     key = _hash(semantics)
+    candidate_id = f"candidate_{key.removeprefix('sha256:')[:16]}"
     return CandidateMechanism(
-        candidate_id=f"candidate_{key.removeprefix('sha256:')[:16]}",
+        candidate_id=candidate_id,
         mechanism_key=key,
         policy=policy.model_copy(
             update={
@@ -563,6 +834,101 @@ def _classify(
         actions=actions,
         goal_metrics=metrics,
         source_ref=source_ref,
+        source_refs=(source_ref,),
+        source_policy_ids=(policy.policy_id,),
+    )
+
+
+def _unique_source_refs(
+    refs: tuple[artifacts.ArtifactRef, ...],
+) -> tuple[artifacts.ArtifactRef, ...]:
+    """Return exact source views in an order independent of input presentation."""
+    by_identity = {artifacts.artifact_ref_identity_key(ref): ref for ref in refs}
+    return tuple(by_identity[key] for key in sorted(by_identity))
+
+
+def _compose_policy_pair(first: CandidateMechanism, second: CandidateMechanism) -> PolicySpec:
+    """Compose two selected atomic candidates as an explicit ordered program."""
+    left, right = first.policy, second.policy
+    if (
+        len(left.interventions) != 1
+        or len(right.interventions) != 1
+        or not left.interventions[0].enabled
+        or not right.interventions[0].enabled
+    ):
+        raise ValueError("candidate_composition_requires_atomic_programs")
+    if (
+        left.temporal_constraints
+        or right.temporal_constraints
+        or left.composition is not None
+        or right.composition is not None
+        or left.mechanism_design is not None
+        or right.mechanism_design is not None
+    ):
+        raise ValueError("candidate_composition_policy_semantics_not_mergeable")
+    if left.problem_frame_ref != right.problem_frame_ref:
+        raise ValueError("candidate_composition_problem_frame_mismatch")
+    if left.global_schedule != right.global_schedule:
+        raise ValueError("candidate_composition_global_schedule_mismatch")
+
+    first_id, second_id = "step_0", "step_1"
+    first_action = left.interventions[0].model_copy(
+        update={"intervention_id": first_id, "priority": 1, "execution_prerequisites": []}
+    )
+    second_action = right.interventions[0].model_copy(
+        update={
+            "intervention_id": second_id,
+            "priority": 2,
+            "execution_prerequisites": [first_id],
+        }
+    )
+    bindings = []
+    for index, source_policy in enumerate((left, right)):
+        source_action_id = source_policy.interventions[0].intervention_id
+        target_action_id = first_id if index == 0 else second_id
+        for binding_index, binding in enumerate(source_policy.mechanism_bindings):
+            if set(binding.intervention_ids) != {source_action_id}:
+                raise ValueError("candidate_composition_mechanism_binding_not_atomic")
+            bindings.append(
+                binding.model_copy(
+                    update={
+                        "binding_id": f"step_{index}_binding_{binding_index}",
+                        "intervention_ids": [target_action_id],
+                    }
+                )
+            )
+    parameters = []
+    for index, source_policy in enumerate((left, right)):
+        source_action_id = source_policy.interventions[0].intervention_id
+        target_action_id = first_id if index == 0 else second_id
+        for parameter in source_policy.parameters:
+            if parameter.intervention_id != source_action_id:
+                raise ValueError("candidate_composition_parameter_not_atomic")
+            parameters.append(
+                parameter.model_copy(
+                    update={
+                        "param_id": f"step_{index}_{parameter.param_id}",
+                        "intervention_id": target_action_id,
+                    }
+                )
+            )
+    policy_id = (
+        "compose_" + _hash([first.mechanism_key, second.mechanism_key]).removeprefix("sha256:")[:16]
+    )
+    return left.model_copy(
+        update={
+            "schema_version": ORDERED_POLICY_SPEC_SCHEMA_VERSION,
+            "policy_id": policy_id,
+            "interventions": [first_action, second_action],
+            "mechanism_bindings": bindings,
+            "parameters": parameters,
+            "temporal_constraints": [],
+            "composition": None,
+            "mechanism_design": None,
+            "name": None,
+            "labels": sorted(set(left.labels) | set(right.labels)),
+            "notes": [],
+        }
     )
 
 
@@ -622,16 +988,129 @@ def _assemble(
                     equivalent_candidate_id=existing.candidate_id,
                 )
             )
+            refs = _unique_source_refs((*existing.source_refs, *candidate.source_refs))
+            accepted[candidate.mechanism_key] = existing.model_copy(
+                update={
+                    "source_ref": refs[0],
+                    "source_refs": refs,
+                    "source_policy_ids": tuple(
+                        sorted(set(existing.source_policy_ids) | set(candidate.source_policy_ids))
+                    ),
+                }
+            )
         else:
             accepted[candidate.mechanism_key] = candidate
+    if request.composition_depth == 2:
+        atomic = tuple(
+            sorted(
+                (
+                    candidate
+                    for candidate in accepted.values()
+                    if len(candidate.policy.interventions) == 1
+                    and candidate.policy.interventions[0].enabled
+                ),
+                key=lambda candidate: candidate.mechanism_key,
+            )
+        )
+        if len(atomic) ** 2 > _MAX_REGISTRY_CANDIDATES:
+            raise ValueError("candidate_registry_composition_space_exceeds_materialization_limit")
+        for first in atomic:
+            for second in atomic:
+                source_refs = _unique_source_refs((*first.source_refs, *second.source_refs))
+                source_policy_ids = tuple(
+                    sorted(set(first.source_policy_ids) | set(second.source_policy_ids))
+                )
+                try:
+                    policy = _compose_policy_pair(first, second)
+                    candidate = _classify(
+                        policy,
+                        problem,
+                        world,
+                        registry,
+                        "composition",
+                        "composition",
+                        source_refs[0],
+                    ).model_copy(
+                        update={
+                            "source_ref": source_refs[0],
+                            "source_refs": source_refs,
+                            "source_policy_ids": source_policy_ids,
+                        }
+                    )
+                except ValueError as exc:
+                    excluded.append(
+                        CandidateMechanismExclusion(
+                            policy_id=f"compose_{first.candidate_id}_{second.candidate_id}",
+                            intervention_ids=(
+                                *(action.intervention_id for action in first.policy.interventions),
+                                *(action.intervention_id for action in second.policy.interventions),
+                            ),
+                            source_ref=source_refs[0],
+                            source_refs=source_refs,
+                            origin="composition",
+                            derivation="composition",
+                            reason_code=str(exc),
+                        )
+                    )
+                    continue
+                existing = accepted.get(candidate.mechanism_key)
+                if existing is None:
+                    accepted[candidate.mechanism_key] = candidate
+                    continue
+                excluded.append(
+                    CandidateMechanismExclusion(
+                        policy_id=policy.policy_id,
+                        intervention_ids=tuple(
+                            action.intervention_id for action in policy.interventions
+                        ),
+                        source_ref=source_refs[0],
+                        source_refs=source_refs,
+                        origin="composition",
+                        derivation="composition",
+                        reason_code="candidate_same_mechanism",
+                        equivalent_candidate_id=existing.candidate_id,
+                    )
+                )
+                refs = _unique_source_refs((*existing.source_refs, *source_refs))
+                accepted[candidate.mechanism_key] = existing.model_copy(
+                    update={
+                        "source_ref": refs[0],
+                        "source_refs": refs,
+                        "source_policy_ids": tuple(
+                            sorted(set(existing.source_policy_ids) | set(source_policy_ids))
+                        ),
+                    }
+                )
+    if len(accepted) > _MAX_REGISTRY_CANDIDATES:
+        raise ValueError("candidate_registry_exceeds_materialization_limit")
+    candidates = tuple(accepted[key] for key in sorted(accepted))
+    excluded_rows = tuple(
+        sorted(
+            excluded,
+            key=lambda row: (
+                row.reason_code,
+                row.policy_id,
+                row.intervention_ids,
+                tuple(
+                    artifacts.artifact_ref_identity_key(ref)
+                    for ref in (row.source_refs or (row.source_ref,))
+                ),
+                row.equivalent_candidate_id or "",
+            ),
+        )
+    )
+    execution_key = _execution_key(request, problem, world, context, registry)
     return _CandidateMechanismReceipt(
         request=request,
         baseline_scope=PolicySlice.model_validate(context["baseline_scope"]),
         baseline_knowledge_cutoff=datetime.fromisoformat(str(context["baseline_knowledge_cutoff"])),
         measurement_version=str(context["measurement_version"]),
         provider=observation,
-        candidates=tuple(accepted.values()),
-        excluded=tuple(excluded),
+        candidates=candidates,
+        excluded=excluded_rows,
+        execution_key=execution_key,
+        candidate_set_digest=_candidate_set_digest(candidates, excluded_rows, observation),
+        candidate_count=len(candidates),
     )
 
 
@@ -710,3 +1189,59 @@ def read_candidate_mechanism_registry(
     if replay != receipt:
         raise ValueError("candidate_registry_semantic_replay_mismatch")
     return CandidateMechanismRegistryRead(**replay.model_dump(), registry_ref=ref)
+
+
+def read_candidate_mechanism_registry_page(
+    store: artifacts.FileSystemCAS,
+    ref: artifacts.ArtifactRef,
+    *,
+    trust: CurrentPolicyTrust,
+    offset: int,
+    page_size: int = 64,
+) -> CandidateMechanismRegistryPage:
+    """Reopen the complete denominator and return one exact read-only page."""
+    if (
+        isinstance(offset, bool)
+        or not isinstance(offset, int)
+        or offset < 0
+        or isinstance(page_size, bool)
+        or not isinstance(page_size, int)
+        or not 1 <= page_size <= 256
+    ):
+        raise ValueError("candidate_registry_page_request_invalid")
+    registry = read_candidate_mechanism_registry(store, ref, trust=trust)
+    return page_candidate_mechanism_registry(registry, offset=offset, page_size=page_size)
+
+
+def page_candidate_mechanism_registry(
+    registry: CandidateMechanismRegistryRead,
+    *,
+    offset: int,
+    page_size: int = 64,
+) -> CandidateMechanismRegistryPage:
+    """Return a page from one already verified full read without replaying CAS."""
+    if (
+        isinstance(offset, bool)
+        or not isinstance(offset, int)
+        or offset < 0
+        or isinstance(page_size, bool)
+        or not isinstance(page_size, int)
+        or not 1 <= page_size <= 256
+    ):
+        raise ValueError("candidate_registry_page_request_invalid")
+    if type(registry) is not CandidateMechanismRegistryRead:
+        raise ValueError("candidate_registry_exact_read_required")
+    if offset > registry.candidate_count:
+        raise ValueError("candidate_registry_page_offset_out_of_range")
+    candidates = registry.candidates[offset : offset + page_size]
+    next_offset = offset + len(candidates)
+    return CandidateMechanismRegistryPage(
+        registry_ref=registry.registry_ref,
+        execution_key=registry.execution_key,
+        candidate_set_digest=registry.candidate_set_digest,
+        candidate_count=registry.candidate_count,
+        offset=offset,
+        page_size=page_size,
+        next_offset=next_offset if next_offset < registry.candidate_count else None,
+        candidates=candidates,
+    )

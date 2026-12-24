@@ -6236,13 +6236,28 @@ def _position_option_summary(
     option_id: str,
     positions: Sequence[HumanDecisionPositionProjection],
 ) -> HumanDecisionPositionOptionSummary:
-    """Summarize one option without converting silence or support into consent."""
+    """Summarize each participant's latest submission for one option.
+
+    Custody is append-only, so one participant can have several valid position
+    events in the same framing scope. The event history remains visible, while
+    this projection uses only the latest unambiguous submission per actor. An
+    expired or revalidation-required latest submission does not revive an
+    earlier position.
+    """
 
     relevant = tuple(
-        row for row in positions if row.unknown_id == unknown_id and row.option_id == option_id
+        row
+        for row in positions
+        if row.unknown_id == unknown_id
+        and row.option_id == option_id
     )
+    latest_record_refs = _latest_position_record_refs(relevant)
+    relevant = tuple(row for row in relevant if row.record_ref in latest_record_refs)
     current = tuple(row for row in relevant if row.currentness == "current")
-    counts = Counter(row.position for row in current)
+    actors_by_position: dict[str, set[str]] = {}
+    for row in current:
+        actors_by_position.setdefault(row.position, set()).add(row.actor_ref)
+    counts = Counter({position: len(actors) for position, actors in actors_by_position.items()})
     return HumanDecisionPositionOptionSummary(
         unknown_id=unknown_id,
         option_id=option_id,
@@ -6253,6 +6268,38 @@ def _position_option_summary(
         current_recusal_count=counts["recusal"],
         stale_position_count=sum(row.currentness != "current" for row in relevant),
     )
+
+
+def _latest_position_record_refs(
+    target_positions: Sequence[HumanDecisionPositionProjection],
+) -> frozenset[str]:
+    """Select the latest record per actor for one already-filtered option target."""
+
+    by_actor: dict[str, dict[str, datetime]] = {}
+    inconsistent_actors: set[str] = set()
+    for row in target_positions:
+        records = by_actor.setdefault(row.actor_ref, {})
+        prior_time = records.setdefault(row.record_ref, row.recorded_at)
+        if prior_time != row.recorded_at:
+            # One immutable position record cannot have two custody timestamps.
+            inconsistent_actors.add(row.actor_ref)
+
+    latest: set[str] = set()
+    for actor_ref, records in by_actor.items():
+        if actor_ref in inconsistent_actors:
+            continue
+        latest_time = max(records.values())
+        candidates = [
+            record_ref
+            for record_ref, recorded_at in records.items()
+            if recorded_at == latest_time
+        ]
+        # Concurrent writes with the same custody timestamp have no proven
+        # precedence. Exclude that actor from the current summary until the
+        # ordering can be established by another source.
+        if len(candidates) == 1:
+            latest.add(candidates[0])
+    return frozenset(latest)
 
 
 def _participant_position_boundary(rule_version_ref: str) -> AuthorityBoundary:

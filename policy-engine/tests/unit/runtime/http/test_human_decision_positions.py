@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
 from polisyos.runtime.http.services.human_decision_contracts import (
+    HumanDecisionPositionEntry,
     HumanDecisionPositionProjection,
     HumanDecisionPositionRecord,
 )
@@ -188,6 +189,73 @@ def test_expired_objection_remains_visible_but_cannot_become_current_consensus()
     assert summary.participant_denominator_status == "not_established"
 
 
+def test_position_summary_applies_edits_per_actor_and_option_target() -> None:
+    prior_support = _position_projection(
+        actor_ref="agency:health", position="support", option_id="spending"
+    ).model_copy(update={"recorded_at": NOW})
+    later_other_target = _position_projection(
+        actor_ref="agency:health", position="objection", option_id="no_spending"
+    ).model_copy(update={"record_ref": "sha256:" + "d" * 64, "recorded_at": NOW + timedelta(seconds=1)})
+    latest_recusal = _position_projection(
+        actor_ref="agency:health", position="recusal", option_id="spending"
+    ).model_copy(update={"record_ref": "sha256:" + "1" * 64, "recorded_at": NOW + timedelta(seconds=2)})
+    other_support = _position_projection(
+        actor_ref="agency:transport", position="support", option_id="spending"
+    ).model_copy(update={"recorded_at": NOW + timedelta(seconds=1)})
+    expired_latest = _position_projection(
+        actor_ref="office:budget",
+        position="objection",
+        option_id="spending",
+        currentness="expired",
+    ).model_copy(update={"record_ref": "sha256:" + "e" * 64, "recorded_at": NOW + timedelta(seconds=2)})
+    prior_budget_support = _position_projection(
+        actor_ref="office:budget", position="support", option_id="spending"
+    ).model_copy(update={"recorded_at": NOW})
+
+    summary = _position_option_summary(
+        "allocation",
+        "spending",
+        (
+            prior_support,
+            later_other_target,
+            latest_recusal,
+            other_support,
+            prior_budget_support,
+            expired_latest,
+        ),
+    )
+
+    assert summary.current_support_count == 1
+    assert summary.current_objection_count == 0
+    assert summary.current_recusal_count == 1
+    assert summary.stale_position_count == 1
+    assert summary.status == "not_established"
+    assert summary.participant_denominator_status == "not_established"
+
+    other_target = _position_option_summary(
+        "allocation", "no_spending", (prior_support, later_other_target, latest_recusal)
+    )
+    assert other_target.current_objection_count == 1
+    assert other_target.current_recusal_count == 0
+    assert other_target.status == "contested"
+
+
+def test_position_summary_excludes_actor_with_ambiguous_latest_event_order() -> None:
+    first = _position_projection(
+        actor_ref="agency:health", position="support", option_id="spending"
+    ).model_copy(update={"recorded_at": NOW})
+    second = _position_projection(
+        actor_ref="agency:health", position="objection", option_id="spending"
+    ).model_copy(update={"record_ref": "sha256:" + "f" * 64, "recorded_at": NOW})
+
+    summary = _position_option_summary("allocation", "spending", (first, second))
+
+    assert summary.current_support_count == 0
+    assert summary.current_objection_count == 0
+    assert summary.status == "not_established"
+    assert summary.participant_denominator_status == "not_established"
+
+
 def test_position_custody_is_idempotent_scoped_and_separate_from_action(tmp_path: Path) -> None:
     import importlib
 
@@ -326,15 +394,23 @@ def test_position_custody_is_idempotent_scoped_and_separate_from_action(tmp_path
     assert receipt.record.operational_authority is False
     assert "protected_action_permission" in receipt.record.authority_boundary.may_not_use_for
     assert "publication_authority" in receipt.record.authority_boundary.may_not_use_for
-    for change in ("missing_prohibition", "expanded_purpose", "different_rule"):
+    for denied_use in (
+        "human_decision_act",
+        "protected_action_permission",
+        "monitoring_consent",
+        "publication_authority",
+    ):
         payload = receipt.record.model_dump(mode="json")
-        boundary = payload["authority_boundary"]
-        if change == "missing_prohibition":
-            boundary["may_not_use_for"].remove("publication_authority")
-        elif change == "expanded_purpose":
-            boundary["authoritative_for"].append("publication_authority")
+        payload["authority_boundary"]["may_not_use_for"].remove(denied_use)
+        with pytest.raises(ValidationError):
+            HumanDecisionPositionRecord.model_validate_json(json.dumps(payload))
+
+    for change in ("expanded_purpose", "different_rule"):
+        payload = receipt.record.model_dump(mode="json")
+        if change == "expanded_purpose":
+            payload["authority_boundary"]["authoritative_for"].append("publication_authority")
         else:
-            boundary["rule_version_refs"] = ["other.rule.v1"]
+            payload["authority_boundary"]["rule_version_refs"] = ["other.rule.v1"]
         with pytest.raises(ValidationError):
             HumanDecisionPositionRecord.model_validate_json(json.dumps(payload))
     assert len(readback.positions) == 2
@@ -344,6 +420,73 @@ def test_position_custody_is_idempotent_scoped_and_separate_from_action(tmp_path
     assert readback.options[0].status == "not_established"
     assert readback.options[1].status == "not_established"
     assert readback.participant_denominator_status == "not_established"
+
+    def submit_revision(
+        key: str,
+        positions: tuple[HumanDecisionPositionEntry, ...],
+    ) -> None:
+        revision_body = position_body.model_copy(
+            update={"idempotency_key": key, "ordered_positions": positions}
+        )
+        revision_permission = _bound_position_permission(
+            fixture.bound_permission,
+            revision_body,
+            tenant_id=gate_input.tenant_id,
+            run_id=gate_input.run_id,
+            exposure_ref=gate_input.exposure_session_ref,
+        )
+        fixture.service.create_position(
+            gate_input,
+            framing_readback=framing,
+            ordered_positions=positions,
+            idempotency_key=key,
+            bound_permission=revision_permission,
+            write_context=fixture.write_context,
+        )
+
+    submit_revision(
+        "participant-position-edit",
+        (
+            entry_type(
+                ordinal=1,
+                position="objection",
+                unknown_id="allocation",
+                option_id="no_spending",
+                statement="The no-spending route needs review.",
+            ),
+        ),
+    )
+    submit_revision(
+        "participant-position-retraction",
+        (
+            entry_type(
+                ordinal=1,
+                position="recusal",
+                unknown_id="allocation",
+                option_id="spending",
+            ),
+        ),
+    )
+    revised_readback = fixture.service.read_position_set(
+        tenant_id=fixture.adapter_input.tenant_id,
+        cell_id=fixture.write_context.cell_id,
+        run_id=fixture.adapter_input.run_id,
+        case_id=receipt.record.case_id,
+        framing_frame_id=frame.frame_id,
+        framing_scope_ref=framing.frame_scope_refs[frame.frame_id],
+        framing_readback=framing,
+    )
+    revised_options = {row.option_id: row for row in revised_readback.options}
+    spending = revised_options["spending"]
+    no_spending = revised_options["no_spending"]
+    assert len(revised_readback.positions) == 4
+    assert spending.current_support_count == 0
+    assert spending.current_objection_count == 0
+    assert spending.current_recusal_count == 1
+    assert no_spending.current_advice_count == 0
+    assert no_spending.current_objection_count == 1
+    assert no_spending.status == "contested"
+    assert revised_readback.participant_denominator_status == "not_established"
 
     changed_positions = (
         entry_type(

@@ -206,11 +206,15 @@ def test_native_source_claims_and_current_withdrawal(
         max_pii_tier=PIIAccessLevel.LOW,
         mfa_verified=True,
     )
+    holder_roles = {
+        role: role for role in ("factual", "causal", "legal", "participation", "preference")
+    }
+    holder_roles["causal-independent"] = "causal"
     source_keys = {
         SourceHolder(
-            issuer_id=f"origin-{role}", tenant_id="publisher", cell_id="source"
+            issuer_id=f"origin-{holder_id}", tenant_id="publisher", cell_id="source"
         ): Ed25519PrivateKey.generate()
-        for role in ("factual", "causal", "legal", "participation", "preference")
+        for holder_id in holder_roles
     }
     rights = SourceRightsJournal(
         tmp_path / "rights.sqlite3",
@@ -222,10 +226,11 @@ def test_native_source_claims_and_current_withdrawal(
     appointments = []
     signers = {}
     for holder in source_keys:
-        role = holder.issuer_id.removeprefix("origin-")
-        reviewer = f"reviewer-{role}"
+        holder_id = holder.issuer_id.removeprefix("origin-")
+        role = holder_roles[holder_id]
+        reviewer = f"reviewer-{holder_id}"
         key = Ed25519PrivateKey.generate()
-        signers[role] = Ed25519Signer(key)
+        signers[holder_id] = Ed25519Signer(key)
         verifier.add_trusted_key(key.public_key(), identity=reviewer)
         appointments.append(
             SourceClaimReviewAppointment(
@@ -241,8 +246,18 @@ def test_native_source_claims_and_current_withdrawal(
         )
     grants = {}
 
-    def produce(slug, text, source_type, assertion, observed, *, verdict="support"):
-        holder = next(item for item in source_keys if item.issuer_id == f"origin-{assertion.role}")
+    def produce(
+        slug,
+        text,
+        source_type,
+        assertion,
+        observed,
+        *,
+        verdict="support",
+        source_holder_id=None,
+    ):
+        holder_id = source_holder_id or assertion.role
+        holder = next(item for item in source_keys if item.issuer_id == f"origin-{holder_id}")
         url = f"https://custody.example/{slug}"
         data = f"<article><p>{text}</p></article>".encode()
         document = persist_http_document(
@@ -324,11 +339,11 @@ def test_native_source_claims_and_current_withdrawal(
                 store,
                 SourceClaimReview(
                     candidate_ref=candidate_ref,
-                    reviewer_id=f"reviewer-{assertion.role}",
+                    reviewer_id=f"reviewer-{holder_id}",
                     verdict=verdict,
                     observed=observed,
                 ),
-                signer=signers[assertion.role],
+                signer=signers[holder_id],
                 rights=rights,
                 scope=scope,
             )
@@ -352,6 +367,19 @@ def test_native_source_claims_and_current_withdrawal(
         )
 
     causal = produce("trial", effect_text, "peer_reviewed_study", effect, effect)
+    opposing_effect = effect.model_copy(update={"value": "0", "direction": "none"})
+    opposing_text = (
+        "2025 independent randomized trial of 400 rural homes, retrofit versus wait-list: "
+        "no change in adoption at 90 days under the same winter protocol."
+    )
+    opposing = produce(
+        "independent-trial",
+        opposing_text,
+        "peer_reviewed_study",
+        opposing_effect,
+        opposing_effect,
+        source_holder_id="causal-independent",
+    )
     law = produce("ordinance", _LAW_TEXT, "statute", _LAW, _LAW)
     participation = produce(
         "hearing", _PARTICIPATION_TEXT, "participation_record", _PARTICIPATION, _PARTICIPATION
@@ -436,6 +464,7 @@ def test_native_source_claims_and_current_withdrawal(
         return read_source_claim(reopened, item[0], review_ref=item[1], **opts)
 
     factual_record, causal_record, legal_record = (read(item) for item in (factual, causal, law))
+    opposing_record = read(opposing)
     assert [record.claim_type for record in (factual_record, causal_record, legal_record)] == [
         ClaimType.FACTUAL,
         ClaimType.CAUSAL,
@@ -471,6 +500,7 @@ def test_native_source_claims_and_current_withdrawal(
     assert load_core_json_artifact(reopened, open_law[1])["observed"]["excluded_group"] is None
     with pytest.raises(ValidationError, match="excluded_group"):
         read(old_open_ordinance)
+    assert opposing_record.support_status is ClaimSupportStatus.SUPPORTED
     assert read(adjacent).support_status is ClaimSupportStatus.REFUTED
     assert read(wrong_subject_same_quote).support_status is ClaimSupportStatus.REFUTED
     assert read((adjacent[0], causal[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
@@ -504,7 +534,11 @@ def test_native_source_claims_and_current_withdrawal(
         is_member_of_excluded_group=False,
     )
     assert result(factual, census).denominator == 200
-    assert result(causal, trial).value == "6"
+    assert result(causal, trial) == effect
+    assert result(opposing, trial) == opposing_effect
+    assert grants["trial"][0].holder.issuer_id != grants["independent-trial"][0].holder.issuer_id
+    assert causal[0].artifact_id != opposing[0].artifact_id
+    # Both persisted source claims cover the same scope and disagree on the measured result.
     # A candidate with exact source bytes and no appointed review has no usable effect.
     unreviewed_effect = read((causal[0], None))
     assert unreviewed_effect.support_status is ClaimSupportStatus.NOT_EVALUABLE
@@ -542,7 +576,12 @@ def test_native_source_claims_and_current_withdrawal(
         reopened, causal[0], review_ref=causal[1], **opts
     )
     historical_bytes = reopened.get_bytes(historical_ref)
+    opposing_historical_ref = persist_source_claim_projection(
+        reopened, opposing[0], review_ref=opposing[1], **opts
+    )
+    opposing_historical_bytes = reopened.get_bytes(opposing_historical_ref)
     assert _load_claim_ledger(reopened, historical_ref).claims[0] == causal_record
+    assert _load_claim_ledger(reopened, opposing_historical_ref).claims[0] == opposing_record
     profile = SourceClaimReadProfile(
         store=reopened,
         rights=rights,
@@ -562,6 +601,7 @@ def test_native_source_claims_and_current_withdrawal(
                 )
                 for claim_id, pair, target, previous in (
                     ("trial", causal, trial, historical_ref),
+                    ("independent-trial", opposing, trial, opposing_historical_ref),
                     ("census", factual, census, None),
                     ("ordinance", law, ordinance, None),
                     ("nearby-study", adjacent, trial, None),
@@ -601,7 +641,7 @@ def test_native_source_claims_and_current_withdrawal(
         )
     )
     prefix = "/api/v1/evidence/source-claims"
-    grant, grant_id, key = grants["trial"]
+    grant, grant_id, key = grants["independent-trial"]
     withdrawal = SourceUseRevocation(
         grant_id=grant.grant_id,
         grant_event_sha256=grant_id,
@@ -613,7 +653,9 @@ def test_native_source_claims_and_current_withdrawal(
     with client:
         listed = client.get(prefix, headers=headers)
         assert listed.status_code == 200, listed.text
-        assert listed.json() == {"claim_ids": ["census", "nearby-study", "ordinance", "trial"]}
+        assert listed.json() == {
+            "claim_ids": ["census", "independent-trial", "nearby-study", "ordinance", "trial"]
+        }
         assert listed.headers["cache-control"] == "no-store"
         unselected_list = client.get(
             prefix,
@@ -626,7 +668,15 @@ def test_native_source_claims_and_current_withdrawal(
         before = client.get(f"{prefix}/trial", headers=headers)
         assert before.status_code == 200, before.text
         before_body = before.json()
-        assert before_body["scoped_result"]["value"] == "6"
+        assert before_body["scoped_result"] == effect.model_dump(mode="json")
+        opposing_before = client.get(f"{prefix}/independent-trial", headers=headers)
+        assert opposing_before.status_code == 200, opposing_before.text
+        opposing_before_body = opposing_before.json()
+        assert opposing_before_body["claim"]["support_status"] == "supported"
+        assert opposing_before_body["scoped_result"] == opposing_effect.model_dump(mode="json")
+        assert opposing_before_body["historical_ledger_ref"] == opposing_historical_ref.model_dump(
+            mode="json"
+        )
         assert before_body["scoped_result"] == effect.model_dump(mode="json")
         assert before.headers["cache-control"] == "no-store"
 
@@ -727,20 +777,29 @@ def test_native_source_claims_and_current_withdrawal(
 
         with monkeypatch.context() as race:
             race.setattr(source_claim_routes, "hold_source_recipient", revoke_before_response)
-            withheld = client.get(f"{prefix}/trial", headers=headers)
+            withheld = client.get(f"{prefix}/independent-trial", headers=headers)
             assert withheld.status_code == 403, withheld.text
-            assert effect_text not in withheld.text
-        after = client.get(f"{prefix}/trial", headers=headers)
+            assert opposing_text not in withheld.text
+        after = client.get(f"{prefix}/independent-trial", headers=headers)
         assert after.status_code == 200, after.text
         after_body = after.json()
         assert after_body["claim"]["support_status"] == "not_evaluable"
         assert after_body["scoped_result"] is None
-        assert after_body["historical_ledger_ref"] == before_body["historical_ledger_ref"]
-        assert effect_text not in after.text
+        assert after_body["historical_ledger_ref"] == opposing_before_body["historical_ledger_ref"]
+        assert opposing_text not in after.text
+        still_current = client.get(f"{prefix}/trial", headers=headers)
+        assert still_current.status_code == 200, still_current.text
+        assert still_current.json()["claim"]["support_status"] == "supported"
+        assert still_current.json()["scoped_result"] == effect.model_dump(mode="json")
+        assert reopened.get_bytes(historical_ref) == historical_bytes
+        assert reopened.get_bytes(opposing_historical_ref) == opposing_historical_bytes
         independent_http = client.get(f"{prefix}/census", headers=headers)
         assert independent_http.status_code == 200, independent_http.text
         assert independent_http.json()["scoped_result"]["denominator"] == 200
-    assert result(causal, trial) is None
-    assert read(causal).support_status is ClaimSupportStatus.NOT_EVALUABLE
+    assert result(causal, trial) == effect
+    assert read(causal).support_status is ClaimSupportStatus.SUPPORTED
+    assert result(opposing, trial) is None
+    assert read(opposing).support_status is ClaimSupportStatus.NOT_EVALUABLE
     assert read(factual) == factual_record
     assert reopened.get_bytes(historical_ref) == historical_bytes
+    assert reopened.get_bytes(opposing_historical_ref) == opposing_historical_bytes

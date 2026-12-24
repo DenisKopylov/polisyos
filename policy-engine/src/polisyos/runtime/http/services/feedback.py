@@ -7,12 +7,19 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
-from polisyos.core.artifacts import read_core_json_artifact
+from polisyos.core.artifacts import (
+    artifact_manifest_profile_sha256,
+    artifact_ref_for_manifest,
+    read_core_json_artifact,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.contracts import DataSnapshot, DataSnapshotRef
 from polisyos.core.contracts.feedback import (
     DecisionCompareReport,
     DecisionMonitoringContract,
     DecisionMonitoringReport,
     DecisionReissuePlan,
+    MonitoringVerdict,
 )
 from polisyos.core.contracts.foundry import (
     EquilibriumMultiplicityReport,
@@ -21,13 +28,12 @@ from polisyos.core.contracts.foundry import (
 from polisyos.core.contracts.runtime import (
     RunCompareView,
     RunEquilibriaView,
+    RunFeedbackMetricCoverage,
+    RunFeedbackReadout,
     RunFeedbackView,
 )
 from polisyos.core.run.context import new_run_id
 from polisyos.scientist.feedback.core import DecisionFeedbackService
-from polisyos.scientist.nodes.builtins.state_keys import (
-    INPUT_PARAMETER_OVERRIDE_BUNDLE_REF,
-)
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -47,6 +53,7 @@ class PreparedReissue:
     monitoring_report_ref: str | None
     compare_report_ref: str | None
     reissue_plan_ref: str | None
+    basis_update_ref: DataSnapshotRef | None = None
 
 
 class FeedbackService:
@@ -89,33 +96,177 @@ class FeedbackService:
             packet_payload,
             "latest_reissue_plan_ref",
         )
+        monitoring_contract_ref_view, contract_ref_note = self._resolve_feedback_ref(
+            monitoring_contract_ref,
+            expected_kind="scientist.decision_monitoring_contract",
+            note_code="monitoring_contract_ref_unavailable",
+        )
+        monitoring_report_ref_view, report_ref_note = self._resolve_feedback_ref(
+            monitoring_report_ref,
+            expected_kind="scientist.decision_monitoring_report",
+            note_code="monitoring_report_ref_unavailable",
+        )
+        compare_report_ref_view, compare_ref_note = self._resolve_feedback_ref(
+            compare_report_ref,
+            expected_kind="scientist.decision_compare_report",
+            note_code="compare_report_ref_unavailable",
+        )
+        reissue_plan_ref_view, plan_ref_note = self._resolve_feedback_ref(
+            reissue_plan_ref,
+            expected_kind="scientist.decision_reissue_plan",
+            note_code="reissue_plan_ref_unavailable",
+        )
+        monitoring_contract = self._load_optional_model(
+            monitoring_contract_ref_view,
+            DecisionMonitoringContract,
+        )
+        monitoring_report = self._load_optional_model(
+            monitoring_report_ref_view,
+            DecisionMonitoringReport,
+        )
+        compare_report = self._load_optional_model(compare_report_ref_view, DecisionCompareReport)
+        reissue_plan = self._load_optional_model(reissue_plan_ref_view, DecisionReissuePlan)
+        monitoring_lineage_invalid = monitoring_report_ref is not None and (
+            monitoring_report_ref_view is None
+        )
+        if monitoring_report_ref_view is not None:
+            bound_monitoring_report = (
+                self._feedback._load_reusable_monitoring_report(
+                    str(monitoring_report_ref_view.artifact_id),
+                    run_id=run.run_id,
+                    packet_ref=packet_ref,
+                    contract_ref=(
+                        str(monitoring_contract_ref_view.artifact_id)
+                        if monitoring_contract_ref_view is not None
+                        else ""
+                    ),
+                )
+                if monitoring_contract_ref_view is not None and monitoring_contract is not None
+                else None
+            )
+            if bound_monitoring_report is None:
+                monitoring_lineage_invalid = True
+                monitoring_report_ref_view = None
+                monitoring_report = None
+                report_ref_note = "monitoring_report_lineage_not_established"
+            else:
+                monitoring_report = bound_monitoring_report
+
+        if monitoring_lineage_invalid:
+            compare_report_ref_view = None
+            compare_report = None
+            compare_ref_note = "compare_report_monitoring_lineage_not_established"
+            reissue_plan_ref_view = None
+            reissue_plan = None
+            plan_ref_note = "reissue_plan_monitoring_lineage_not_established"
+        elif compare_report_ref_view is not None:
+            bound_compare_report = self._feedback._load_reusable_compare_report(
+                str(compare_report_ref_view.artifact_id),
+                left_run_id=run.run_id,
+                left_packet_ref=packet_ref,
+                right_run_id=run.run_id,
+                right_packet_ref=packet_ref,
+                monitoring_report_ref=(
+                    str(monitoring_report_ref_view.artifact_id)
+                    if monitoring_report_ref_view is not None
+                    else None
+                ),
+            )
+            if bound_compare_report is None:
+                compare_report_ref_view = None
+                compare_report = None
+                compare_ref_note = "compare_report_lineage_not_established"
+            else:
+                compare_report = bound_compare_report
+
+        if not monitoring_lineage_invalid and reissue_plan_ref_view is not None:
+            bound_reissue_plan = (
+                self._feedback._load_reusable_reissue_plan(
+                    str(reissue_plan_ref_view.artifact_id),
+                    source_run_id=run.run_id,
+                    packet_ref=packet_ref,
+                    monitoring_report_ref=(
+                        str(monitoring_report_ref_view.artifact_id)
+                        if monitoring_report_ref_view is not None
+                        else None
+                    ),
+                    compare_report_ref=(
+                        str(compare_report_ref_view.artifact_id)
+                        if compare_report_ref_view is not None
+                        else None
+                    ),
+                )
+                if monitoring_report_ref_view is not None and compare_report_ref_view is not None
+                else None
+            )
+            if bound_reissue_plan is None:
+                reissue_plan_ref_view = None
+                reissue_plan = None
+                plan_ref_note = "reissue_plan_lineage_not_established"
+            else:
+                reissue_plan = bound_reissue_plan
+        decision_validity = self._feedback_state_summary(packet_ref, packet_payload)
+        readout = self._build_feedback_readout(
+            monitoring_contract=monitoring_contract,
+            monitoring_report=monitoring_report,
+            reissue_plan=reissue_plan,
+            decision_validity=decision_validity,
+        )
+        if monitoring_lineage_invalid:
+            readout = readout.model_copy(
+                update={
+                    "status": "unknown",
+                    "last_checked_at": None,
+                    "metric_observation_coverage": None,
+                    "affected_metric_ids": [],
+                    "next_actions": (
+                        ["evaluate_feedback"] if monitoring_contract is not None else []
+                    ),
+                    "limitations": [
+                        *readout.limitations,
+                        "monitoring_report_lineage_not_established",
+                    ],
+                }
+            )
         return RunFeedbackView(
             run_id=run.run_id,
             source_kind=run.source_kind,
             decision_packet_ref=run.decision_packet_ref,
+            monitoring_contract_ref=monitoring_contract_ref_view,
+            monitoring_report_ref=monitoring_report_ref_view,
+            compare_report_ref=compare_report_ref_view,
+            reissue_plan_ref=reissue_plan_ref_view,
             feedback_loop=(
                 packet_payload.get("feedback_loop")
                 if isinstance(packet_payload.get("feedback_loop"), Mapping)
                 else None
             ),
-            monitoring_contract=self._load_optional_model(
-                monitoring_contract_ref,
-                DecisionMonitoringContract,
+            monitoring_contract=monitoring_contract,
+            monitoring_report=monitoring_report,
+            compare_report=compare_report,
+            reissue_plan=reissue_plan,
+            decision_validity=decision_validity,
+            readout=readout,
+            notes=[
+                note
+                for note in (
+                    contract_ref_note,
+                    report_ref_note,
+                    compare_ref_note,
+                    plan_ref_note,
+                )
+                if note is not None
+            ]
+            + self._feedback_readout_notes(
+                monitoring_contract_ref=monitoring_contract_ref_view,
+                monitoring_contract=monitoring_contract,
+                monitoring_report_ref=monitoring_report_ref_view,
+                monitoring_report=monitoring_report,
+                compare_report_ref=compare_report_ref_view,
+                compare_report=compare_report,
+                reissue_plan_ref=reissue_plan_ref_view,
+                reissue_plan=reissue_plan,
             ),
-            monitoring_report=self._load_optional_model(
-                monitoring_report_ref,
-                DecisionMonitoringReport,
-            ),
-            compare_report=self._load_optional_model(
-                compare_report_ref,
-                DecisionCompareReport,
-            ),
-            reissue_plan=self._load_optional_model(
-                reissue_plan_ref,
-                DecisionReissuePlan,
-            ),
-            decision_validity=self._feedback_state_summary(packet_ref, packet_payload),
-            notes=[],
         )
 
     def get_run_equilibria(self, run: IndexedRunRecord) -> RunEquilibriaView:
@@ -212,7 +363,12 @@ class FeedbackService:
             report=report,
         )
 
-    def prepare_reissue(self, run: IndexedRunRecord) -> PreparedReissue:
+    def prepare_reissue(
+        self,
+        run: IndexedRunRecord,
+        *,
+        data_snapshot_ref: DataSnapshotRef | None = None,
+    ) -> PreparedReissue:
         """Prepare a new experiment-state payload based on the feedback reissue plan.
 
         Raises:
@@ -246,15 +402,19 @@ class FeedbackService:
             if isinstance(original_state, Mapping)
             else {}
         )
+        if data_snapshot_ref is not None:
+            current_ref = _existing_data_snapshot_ref(inputs.get("data_snapshot_ref"))
+            if current_ref is not None and str(current_ref.artifact_id) == str(
+                data_snapshot_ref.artifact_id
+            ):
+                raise ValueError("reissue_basis_unchanged")
+            self._validate_reissue_data_snapshot(run, data_snapshot_ref)
+            inputs["data_snapshot_ref"] = data_snapshot_ref.model_dump(mode="json")
         new_run = new_run_id()
-        if plan.parameter_override_bundle_ref is not None:
-            inputs[INPUT_PARAMETER_OVERRIDE_BUNDLE_REF] = {
-                "artifact_id": plan.parameter_override_bundle_ref,
-                "kind": "foundry.parameter_override_bundle",
-                "media_type": "application/json",
-            }
         params["reissued_from_run_id"] = run.run_id
         params["reissue_plan_ref"] = reissue_plan_ref
+        if data_snapshot_ref is not None:
+            params["reissue_basis_update_ref"] = data_snapshot_ref.model_dump(mode="json")
         if feedback_view.monitoring_report is not None:
             params["feedback_refuted_metric_ids"] = list(
                 feedback_view.monitoring_report.refuted_metric_ids
@@ -273,7 +433,50 @@ class FeedbackService:
             monitoring_report_ref=monitoring_report_ref,
             compare_report_ref=compare_report_ref,
             reissue_plan_ref=reissue_plan_ref,
+            basis_update_ref=data_snapshot_ref,
         )
+
+    def _validate_reissue_data_snapshot(
+        self,
+        run: IndexedRunRecord,
+        reference: DataSnapshotRef,
+    ) -> None:
+        """Resolve and reconcile one exact snapshot in the source run's owner scope."""
+        if type(reference) is not DataSnapshotRef or reference.manifest_profile_sha256 is None:
+            raise ValueError("reissue_basis_selected_profile_required")
+        if reference.kind != DataSnapshot.ARTIFACT_KIND:
+            raise ValueError("reissue_basis_kind_mismatch")
+        verification = self._store.verify(reference)
+        if not verification.ok:
+            raise ValueError("reissue_basis_profile_unverified")
+        manifest = self._store.get_manifest(reference)
+        if (
+            str(manifest.artifact_id) != str(reference.artifact_id)
+            or manifest.kind != reference.kind
+            or manifest.media_type != reference.media_type
+            or artifact_manifest_profile_sha256(manifest) != reference.manifest_profile_sha256
+        ):
+            raise ValueError("reissue_basis_profile_mismatch")
+        run_tenant_id = run.details.tenant_id
+        run_cell_id = run.details.cell_id
+        tenant_context = manifest.tenant_context
+        if (
+            not run_tenant_id
+            or tenant_context is None
+            or tenant_context.tenant_id != run_tenant_id
+            or tenant_context.cell_id != run_cell_id
+        ):
+            raise ValueError("reissue_basis_owner_scope_mismatch")
+        snapshot = validate_core_model_json_artifact(DataSnapshot, self._store, reference)
+        if snapshot.data_ref.manifest_profile_sha256 is None:
+            raise ValueError("reissue_basis_data_profile_unselected")
+        from polisyos.runtime.quality.data_snapshot_lineage import (
+            validate_data_snapshot_owner_lineage,
+        )
+
+        lineage = validate_data_snapshot_owner_lineage(self._store, reference, snapshot)
+        if lineage.required_admissibility_blockers:
+            raise ValueError("reissue_basis_lineage_not_established")
 
     def _feedback_state_summary(
         self,
@@ -284,6 +487,166 @@ class FeedbackService:
             packet_ref,
             packet_payload=dict(packet_payload),
         )
+
+    @staticmethod
+    def _build_feedback_readout(
+        *,
+        monitoring_contract: DecisionMonitoringContract | None,
+        monitoring_report: DecisionMonitoringReport | None,
+        reissue_plan: DecisionReissuePlan | None,
+        decision_validity: Mapping[str, Any],
+    ) -> RunFeedbackReadout:
+        """Project measured monitoring facts without inventing subscription or cost state."""
+        status = "unknown"
+        validity_status = decision_validity.get("status")
+        validity_status = getattr(validity_status, "value", validity_status)
+        if decision_validity.get("review_required") is True or validity_status in {
+            "review_required",
+            "requires_human_review",
+        }:
+            status = "review_required"
+        elif validity_status in {"stale", "superseded", "reissued", "withdrawn", "revoked"}:
+            status = validity_status
+        elif validity_status == "warning":
+            status = "degraded"
+        elif monitoring_report is not None:
+            if monitoring_report.degraded_reasons or (
+                monitoring_report.overall_verdict == MonitoringVerdict.DEGRADED
+            ):
+                status = "degraded"
+            elif monitoring_report.overall_verdict in {
+                MonitoringVerdict.PENDING,
+                MonitoringVerdict.INSUFFICIENT_DATA,
+            }:
+                status = "stale"
+
+        metric_coverage = None
+        if monitoring_report is not None:
+            contract_metrics = (
+                {item.metric_id: item for item in monitoring_contract.metrics}
+                if monitoring_contract is not None
+                else {}
+            )
+            expected_metric_ids = (
+                list(contract_metrics)
+                if contract_metrics
+                else [item.metric_id for item in monitoring_report.metrics]
+            )
+            results_by_id = {item.metric_id: item for item in monitoring_report.metrics}
+            if contract_metrics:
+                insufficient_metric_ids = [
+                    metric_id
+                    for metric_id in expected_metric_ids
+                    if metric_id not in results_by_id
+                    or results_by_id[metric_id].actual_value is None
+                    or results_by_id[metric_id].observed_count
+                    < contract_metrics[metric_id].min_observations
+                    or results_by_id[metric_id].verdict == MonitoringVerdict.INSUFFICIENT_DATA
+                ]
+            else:
+                insufficient_metric_ids = [
+                    item.metric_id
+                    for item in monitoring_report.metrics
+                    if item.actual_value is None
+                    or item.verdict == MonitoringVerdict.INSUFFICIENT_DATA
+                ]
+            expected_count = len(expected_metric_ids)
+            sufficient_count = max(expected_count - len(insufficient_metric_ids), 0)
+            metric_coverage = RunFeedbackMetricCoverage(
+                expected_metric_count=expected_count,
+                sufficient_observation_metric_count=sufficient_count,
+                insufficient_metric_ids=insufficient_metric_ids,
+                ratio=(sufficient_count / expected_count if expected_count else None),
+            )
+
+        affected_metric_ids = list(
+            dict.fromkeys(
+                (
+                    *(monitoring_report.refuted_metric_ids if monitoring_report else ()),
+                    *(reissue_plan.refuted_metric_ids if reissue_plan else ()),
+                    *(reissue_plan.revised_metric_ids if reissue_plan else ()),
+                )
+            )
+        )
+        next_actions: list[str] = []
+        if monitoring_report is None and monitoring_contract is not None:
+            next_actions.append("evaluate_feedback")
+        elif status == "review_required" or affected_metric_ids:
+            if reissue_plan is not None:
+                next_actions.extend(("review_reissue_plan", "authorize_reissue"))
+            else:
+                next_actions.append("evaluate_feedback")
+        elif status in {"stale", "degraded"}:
+            next_actions.extend(("review_source_basis", "evaluate_feedback"))
+        return RunFeedbackReadout(
+            status=status,
+            last_checked_at=(monitoring_report.evaluated_at if monitoring_report else None),
+            metric_observation_coverage=metric_coverage,
+            affected_metric_ids=affected_metric_ids,
+            next_actions=next_actions,
+            limitations=[
+                "monitoring_subscription_state_not_persisted",
+                "next_review_schedule_not_established",
+                "actual_cost_not_metered",
+                "claim_level_impact_not_available",
+                "metric_coverage_counts_observation_thresholds_only",
+            ],
+        )
+
+    @staticmethod
+    def _feedback_readout_notes(
+        *,
+        monitoring_contract_ref: ArtifactRef | str | None,
+        monitoring_contract: DecisionMonitoringContract | None,
+        monitoring_report_ref: ArtifactRef | str | None,
+        monitoring_report: DecisionMonitoringReport | None,
+        compare_report_ref: ArtifactRef | str | None,
+        compare_report: DecisionCompareReport | None,
+        reissue_plan_ref: ArtifactRef | str | None,
+        reissue_plan: DecisionReissuePlan | None,
+    ) -> list[str]:
+        """Return an exact readback failure note for any selected unresolved feedback ref."""
+        notes: list[str] = []
+        for ref, value, reason in (
+            (monitoring_contract_ref, monitoring_contract, "monitoring_contract_unavailable"),
+            (monitoring_report_ref, monitoring_report, "monitoring_report_unavailable"),
+            (compare_report_ref, compare_report, "compare_report_unavailable"),
+            (reissue_plan_ref, reissue_plan, "reissue_plan_unavailable"),
+        ):
+            if ref is not None and value is None:
+                notes.append(reason)
+        return notes
+
+    def _resolve_feedback_ref(
+        self,
+        ref: ArtifactRef | str | None,
+        *,
+        expected_kind: str,
+        note_code: str,
+    ) -> tuple[ArtifactRef | None, str | None]:
+        """Resolve a feedback pointer to its selected manifest before exposing it."""
+        if ref is None:
+            return None, None
+        try:
+            manifest = self._store.get_manifest(ref)
+        except CanonicalProfileRefusalError:
+            raise
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None, note_code
+        selected_ref = artifact_ref_for_manifest(manifest)
+        submitted_kind = getattr(ref, "kind", expected_kind)
+        submitted_profile = getattr(ref, "manifest_profile_sha256", None)
+        if (
+            manifest.kind != expected_kind
+            or selected_ref.kind != expected_kind
+            or submitted_kind != expected_kind
+            or (
+                submitted_profile is not None
+                and selected_ref.manifest_profile_sha256 != submitted_profile
+            )
+        ):
+            return None, note_code
+        return selected_ref, None
 
     def _load_optional_model(
         self, ref: ArtifactRef | str | None, model_cls: type[BaseModel]
@@ -342,6 +705,21 @@ def _mapping_dict(value: object) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         return {}
     return {str(key): item for key, item in value.items()}
+
+
+def _existing_data_snapshot_ref(value: object) -> DataSnapshotRef | None:
+    """Read the source state's selected snapshot identity without inferring one."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = {"artifact_id": value}
+    try:
+        reference = DataSnapshotRef.model_validate(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("reissue_existing_data_snapshot_ref_invalid") from exc
+    if type(reference) is not DataSnapshotRef:
+        raise ValueError("reissue_existing_data_snapshot_ref_untyped")
+    return reference
 
 
 __all__ = ["FeedbackService", "PreparedReissue"]

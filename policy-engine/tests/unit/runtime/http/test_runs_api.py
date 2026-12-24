@@ -48,7 +48,6 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
     _claims,
-    _create_authorized_matrix_run,
     _fixture_bearer,
     _install_bound_test_step_up,
 )
@@ -2564,7 +2563,7 @@ def test_evaluate_feedback_endpoint_persists_monitoring_report(runtime_api_env) 
     assert payload["reissue_plan_ref"] is not None
 
 
-def test_reissue_endpoint_fails_closed_without_durable_control_plane(
+def test_reissue_endpoint_fails_closed_without_source_execution_profile(
     runtime_api_env,
     monkeypatch,
 ) -> None:
@@ -2584,12 +2583,33 @@ def test_reissue_endpoint_fails_closed_without_durable_control_plane(
             roles=frozenset({PolicyOSRole.ADMIN}),
         ),
     )
-    run_id = _create_authorized_matrix_run(
-        runtime_api_env,
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    run_id = "R_reissue_requires_source_profile"
+    with tenant_scope(
+        None,
+        tenant_id=runtime_api_env["tenant_a"],
         cell_id=cell.cell_id,
-        run_id="R_reissue_requires_durable_control_plane",
-        execution_profile="governed",
-    )
+    ):
+        registry_bundle_ref = context.store.put_json(
+            {"registry": {}, "purpose": "reissue-profile-admission"},
+            PutOptions(kind="core.registry_bundle", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        run = RunContext.start(
+            store=context.store,
+            registry_bundle=registry_bundle_ref,
+            run_id=run_id,
+            run_dir=context.core_runs_root / run_id,
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+        )
+        run.finalize(status="completed")
+        source_run = RunIndexService(
+            store=context.run_index.store,
+            core_runs_root=context.core_runs_root,
+        ).get_run(run_id)
+    assert source_run.details.manifest_ref is not None
+    assert source_run.details.execution_profile is None
     feedback_calls: list[str] = []
 
     def _unexpected_feedback_prepare(*args: object, **kwargs: object) -> None:
@@ -2602,7 +2622,7 @@ def test_reissue_endpoint_fails_closed_without_durable_control_plane(
         _unexpected_feedback_prepare,
     )
 
-    store = runtime_api_env["app"].state.runtime_api_ctx.store
+    store = context.store
     packet_ref = runtime_api_env["decision_packet_artifact_id"]
     validity_state = DecisionValidityService(store)._state
     # A fresh run index materializes read-derived validity evaluations. Exclude
@@ -2643,5 +2663,79 @@ def test_reissue_endpoint_fails_closed_without_durable_control_plane(
     assert response.status_code == 422, response.text
 
     payload = response.json()
-    assert payload["code"] == "durable_worker_required"
+    assert payload["code"] == "reissue_source_execution_profile_unavailable"
+    assert feedback_calls == []
+
+
+def test_reissue_endpoint_requires_durable_control_plane_for_governed_source(
+    runtime_api_env,
+    monkeypatch,
+) -> None:
+    bearer = _fixture_bearer("reissue-governed-source-control-plane")
+    client, cell, provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=_AllowOPA(),
+        claims_by_token={},
+        raise_server_exceptions=False,
+    )
+    provider.put_claim(
+        bearer,
+        _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-reissue-governed-source-control-plane",
+            roles=frozenset({PolicyOSRole.ADMIN}),
+        ),
+    )
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    run_id = "R_reissue_governed_requires_durable_control_plane"
+    with tenant_scope(
+        None,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=cell.cell_id,
+    ):
+        registry_bundle_ref = context.store.put_json(
+            {"registry": {}, "purpose": "reissue-profile-admission"},
+            PutOptions(kind="core.registry_bundle", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        run = RunContext.start(
+            store=context.store,
+            registry_bundle=registry_bundle_ref,
+            run_id=run_id,
+            run_dir=context.core_runs_root / run_id,
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+        )
+        run.run_manifest.execution_profile = "governed"
+        run.finalize(status="completed")
+        source_run = RunIndexService(
+            store=context.run_index.store,
+            core_runs_root=context.core_runs_root,
+        ).get_run(run_id)
+    assert source_run.details.execution_profile == "governed"
+
+    feedback_calls: list[str] = []
+
+    def _unexpected_feedback_prepare(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        feedback_calls.append("prepare_reissue")
+        raise AssertionError("feedback_prepared_before_execution_policy_admission")
+
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.feedback.FeedbackService.prepare_reissue",
+        _unexpected_feedback_prepare,
+    )
+
+    with client:
+        response = client.post(
+            f"/api/v1/control/runs/{run_id}/reissue",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
+            },
+        )
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "durable_worker_required"
     assert feedback_calls == []

@@ -22,7 +22,11 @@ from polisyos.core.artifacts import (
     with_ambient_ownership_enforcement_if_supported,
 )
 from polisyos.core.contracts.runtime import CursorPage, RunDetails, RunSummary, SourceKind
-from polisyos.scientist.validation.decision_validity import DecisionValidityService
+from polisyos.scientist.validation.decision_validity import (
+    DecisionMonitoringCostAssessmentReader,
+    DecisionValidityService,
+    MonitoringConsentRecordReader,
+)
 
 from .adapters.core_run import CoreRunAdapterResult, load_core_run
 
@@ -144,6 +148,18 @@ class RunIndexService:
             decision_validity_generation_ref=(
                 self._decision_validity_service.current_projection_generation_ref()
             ),
+        )
+
+    def bind_monitoring_consent_authorities(
+        self,
+        *,
+        record_reader: MonitoringConsentRecordReader,
+        cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
+    ) -> None:
+        """Bind exact consent and cost readers before the runtime begins serving."""
+        self._decision_validity_service.bind_monitoring_consent_authorities(
+            record_reader=record_reader,
+            cost_assessment_reader=cost_assessment_reader,
         )
 
     @property

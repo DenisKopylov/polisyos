@@ -109,7 +109,7 @@ def test_compare_runs_refuses_incompatible_selected_causal_units(runtime_api_env
 
     tenant = runtime_api_env["tenant_a"]
     cell = runtime_api_env["cell_a"]
-    store = FileSystemCAS(runtime_api_env["cas_root"])
+    store = FileSystemCAS(runtime_api_env["cas_root"]).with_ambient_ownership_enforcement()
     client = runtime_api_env["client"]
     registry = runtime_api_env["registry_bundle_ref"]
     method = StandardDifferenceInDifferences
@@ -321,7 +321,7 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
         if run_id == run_a_id:
             return replace(run, details=run.details.model_copy(update={"cell_id": "cell-a"}))
         if run_id == run_b_id:
-            return replace(run, details=run.details.model_copy(update={"cell_id": "cell-b"}))
+            return replace(run, details=run.details.model_copy(update={"cell_id": "cell-a"}))
         return run
 
     def fake_inventory(run):
@@ -406,7 +406,6 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
         "measurement_period_not_established",
         "measurement_method_not_established",
         "desired_direction_not_established",
-        "different_cell_scope",
         "incompatible_units:incompatible_metric",
     } <= warnings
 
@@ -424,6 +423,35 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
         assert delta["dominance"] == "none"
     assert by_metric["unemployment_rate"]["delta_distribution"]["ci_overlap"] is False
     assert by_metric["overlapping_measurements"]["delta_distribution"]["ci_overlap"] is True
+
+    cross_cell_a = replace(
+        original_get_run(run_a_id),
+        details=original_get_run(run_a_id).details.model_copy(update={"cell_id": "cell-a"}),
+    )
+    cross_cell_b = replace(
+        original_get_run(run_b_id),
+        details=original_get_run(run_b_id).details.model_copy(update={"cell_id": "cell-b"}),
+    )
+    _, cross_cell_comparability, _ = ctx.compare.build_compare(
+        run_a=cross_cell_a,
+        run_b=cross_cell_b,
+        temporal_scope=None,
+    )
+    assert "different_cell_scope" in cross_cell_comparability.warnings
+
+    def get_cross_cell_run(run_id):
+        run = original_get_run(run_id)
+        if run_id == run_b_id:
+            return replace(run, details=run.details.model_copy(update={"cell_id": "cell-b"}))
+        return run
+
+    monkeypatch.setattr(ctx.run_index, "get_run", get_cross_cell_run)
+    cross_cell_response = client.get(
+        "/api/v1/runs/compare",
+        params={"a": run_a_id, "b": run_b_id},
+    )
+    assert cross_cell_response.status_code == 403
+    assert cross_cell_response.json()["code"] == "run_cell_mismatch"
 
 
 def test_compare_runs_denies_cross_tenant_run(runtime_api_env) -> None:

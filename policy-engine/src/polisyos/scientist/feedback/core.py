@@ -8,9 +8,9 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from polisyos.core.artifacts import read_core_json_artifact
+from polisyos.core.artifacts import artifact_ref_for_manifest, read_core_json_artifact
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactManifest, InputRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.protocol import ArtifactStore
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
@@ -59,6 +59,15 @@ from polisyos.scientist.orchestration.engine.operational_monitoring import (
     get_operational_monitor,
 )
 from polisyos.scientist.validation.decision_validity import DecisionValidityService
+
+_COMPARE_REPORT_PRODUCER = ProducerInfo(
+    component="polisyos.scientist.feedback.core",
+    version="1.0.0",
+)
+_MONITORING_REPORT_PRODUCER = ProducerInfo(
+    component="polisyos.scientist.feedback.core",
+    version="1.0.0",
+)
 
 
 @dataclass(frozen=True)
@@ -257,6 +266,77 @@ class DecisionFeedbackService:
             raise ValueError("feedback monitoring contract is missing")
         contract = self._load_model(contract_ref, DecisionMonitoringContract)
 
+        cached_report_ref = refs.monitoring_report_ref
+        cached_report = self._load_reusable_monitoring_report(
+            cached_report_ref,
+            run_id=run_id,
+            packet_ref=packet_ref,
+            contract_ref=contract_ref,
+        )
+        if cached_report is not None:
+            assert cached_report_ref is not None
+            compare_report_ref = refs.compare_report_ref
+            compare_report = self._load_reusable_compare_report(
+                compare_report_ref,
+                left_run_id=run_id,
+                left_packet_ref=packet_ref,
+                right_run_id=run_id,
+                right_packet_ref=packet_ref,
+                monitoring_report_ref=cached_report_ref,
+            )
+            reissue_plan_ref = refs.reissue_plan_ref
+            reusable_plan = (
+                self._load_reusable_reissue_plan(
+                    reissue_plan_ref,
+                    source_run_id=run_id,
+                    packet_ref=packet_ref,
+                    monitoring_report_ref=cached_report_ref,
+                    compare_report_ref=compare_report_ref,
+                )
+                if compare_report is not None
+                else None
+            )
+            if cached_report.refuted_metric_ids and compare_report is None:
+                compare_report, compare_report_ref = self.compare_packets(
+                    left_run_id=run_id,
+                    left_packet_ref=packet_ref,
+                    left_packet_payload=packet_payload,
+                    right_run_id=run_id,
+                    right_packet_ref=packet_ref,
+                    right_packet_payload=packet_payload,
+                    monitoring_report=cached_report,
+                    monitoring_report_ref=cached_report_ref,
+                )
+                reusable_plan = None
+            if cached_report.refuted_metric_ids and reusable_plan is None:
+                if compare_report is None or compare_report_ref is None:
+                    raise ValueError("feedback_compare_report_unavailable")
+                _, reissue_plan_ref = self.build_reissue_plan(
+                    source_run_id=run_id,
+                    source_packet_ref=packet_ref,
+                    source_packet_payload=packet_payload,
+                    monitoring_report=cached_report,
+                    monitoring_report_ref=cached_report_ref,
+                    compare_report=compare_report,
+                    compare_report_ref=compare_report_ref,
+                )
+            self._decision_validity.update_feedback_refs(
+                packet_ref,
+                monitoring_contract_ref=contract_ref,
+                monitoring_report_ref=cached_report_ref,
+                compare_report_ref=compare_report_ref,
+                reissue_plan_ref=reissue_plan_ref,
+            )
+            return (
+                cached_report,
+                FeedbackArtifacts(
+                    monitoring_contract_ref=contract_ref,
+                    monitoring_report_ref=cached_report_ref,
+                    compare_report_ref=compare_report_ref,
+                    reissue_plan_ref=reissue_plan_ref,
+                ),
+            )
+
         actuals_payload = self._load_actuals_payload(packet_payload)
         degraded_reasons: list[str] = []
         metric_results: list[MonitoringMetricResult] = []
@@ -328,6 +408,7 @@ class DecisionFeedbackService:
                     role="monitoring_contract",
                 ),
             ],
+            producer=_MONITORING_REPORT_PRODUCER,
         )
 
         compare_report_ref: str | None = None
@@ -388,6 +469,167 @@ class DecisionFeedbackService:
             ),
         )
 
+    def _load_reusable_monitoring_report(
+        self,
+        ref: str | None,
+        *,
+        run_id: str,
+        packet_ref: str,
+        contract_ref: str,
+    ) -> DecisionMonitoringReport | None:
+        """Reuse only a fresh persisted report bound to this packet and contract."""
+        if ref is None:
+            return None
+        try:
+            manifest = self._store.get_manifest(ArtifactID.model_validate(ref))
+            selected_ref = artifact_ref_for_manifest(manifest)
+            if (
+                manifest.kind != "scientist.decision_monitoring_report"
+                or manifest.producer != _MONITORING_REPORT_PRODUCER
+                or not self._store.verify(selected_ref).ok
+            ):
+                return None
+            report = DecisionMonitoringReport.model_validate(
+                read_core_json_artifact(self._store, selected_ref).value
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        if (
+            manifest.kind != "scientist.decision_monitoring_report"
+            or report.run_id != run_id
+            or report.decision_packet_ref != packet_ref
+            or report.monitoring_contract_ref != contract_ref
+            or not self._manifest_inputs_equal(
+                manifest,
+                (
+                    ("decision_packet", packet_ref, None),
+                    ("monitoring_contract", contract_ref, None),
+                ),
+            )
+        ):
+            return None
+        return report
+
+    def _load_reusable_compare_report(
+        self,
+        ref: str | None,
+        *,
+        left_run_id: str,
+        left_packet_ref: str,
+        right_run_id: str,
+        right_packet_ref: str,
+        monitoring_report_ref: str | None,
+    ) -> DecisionCompareReport | None:
+        """Reuse a verified comparison only when typed producer and parent refs agree."""
+        if ref is None:
+            return None
+        try:
+            manifest = self._store.get_manifest(ArtifactID.model_validate(ref))
+            selected_ref = artifact_ref_for_manifest(manifest)
+            if (
+                manifest.kind != "scientist.decision_compare_report"
+                or manifest.producer != _COMPARE_REPORT_PRODUCER
+                or not self._store.verify(selected_ref).ok
+            ):
+                return None
+            report = DecisionCompareReport.model_validate(
+                read_core_json_artifact(self._store, selected_ref).value
+            )
+            expected_inputs: list[tuple[str, str, str | None]] = [
+                ("left_decision_packet", left_packet_ref, None),
+                ("right_decision_packet", right_packet_ref, None),
+            ]
+            if monitoring_report_ref is not None:
+                monitoring_manifest = self._store.get_manifest(
+                    ArtifactID.model_validate(monitoring_report_ref)
+                )
+                monitoring_selected_ref = artifact_ref_for_manifest(monitoring_manifest)
+                if (
+                    monitoring_manifest.kind != "scientist.decision_monitoring_report"
+                    or not self._store.verify(monitoring_selected_ref).ok
+                ):
+                    return None
+                monitoring_report = DecisionMonitoringReport.model_validate(
+                    read_core_json_artifact(self._store, monitoring_selected_ref).value
+                )
+                if (
+                    monitoring_report.run_id != left_run_id
+                    or monitoring_report.decision_packet_ref != left_packet_ref
+                ):
+                    return None
+                expected_inputs.append(
+                    (
+                        "monitoring_report",
+                        monitoring_report_ref,
+                        monitoring_selected_ref.manifest_profile_sha256,
+                    )
+                )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        if (
+            report.left_run_id != left_run_id
+            or report.right_run_id != right_run_id
+            or report.left_decision_packet_ref != left_packet_ref
+            or report.right_decision_packet_ref != right_packet_ref
+            or not self._manifest_inputs_equal(manifest, tuple(expected_inputs))
+        ):
+            return None
+        return report
+
+    def _load_reusable_reissue_plan(
+        self,
+        ref: str | None,
+        *,
+        source_run_id: str,
+        packet_ref: str,
+        monitoring_report_ref: str | None,
+        compare_report_ref: str | None,
+    ) -> DecisionReissuePlan | None:
+        """Reuse a reissue plan only when its three immutable parents still match."""
+        if ref is None or monitoring_report_ref is None or compare_report_ref is None:
+            return None
+        try:
+            manifest = self._store.get_manifest(ArtifactID.model_validate(ref))
+            selected_ref = artifact_ref_for_manifest(manifest)
+            if (
+                manifest.kind != "scientist.decision_reissue_plan"
+                or not self._store.verify(selected_ref).ok
+            ):
+                return None
+            plan = DecisionReissuePlan.model_validate(
+                read_core_json_artifact(self._store, selected_ref).value
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        if (
+            plan.source_run_id != source_run_id
+            or plan.source_decision_packet_ref != packet_ref
+            or plan.monitoring_report_ref != monitoring_report_ref
+            or plan.compare_report_ref != compare_report_ref
+            or not self._manifest_inputs_equal(
+                manifest,
+                (
+                    ("decision_packet", packet_ref, None),
+                    ("monitoring_report", monitoring_report_ref, None),
+                    ("compare_report", compare_report_ref, None),
+                ),
+            )
+        ):
+            return None
+        return plan
+
+    @staticmethod
+    def _manifest_inputs_equal(
+        manifest: ArtifactManifest,
+        expected: tuple[tuple[str, str, str | None], ...],
+    ) -> bool:
+        """Require exact parent roles and artifact IDs for persisted feedback reuse."""
+        actual = tuple(
+            (item.role, str(item.artifact_id), item.manifest_profile_sha256)
+            for item in manifest.inputs
+        )
+        return len(actual) == len(expected) and set(actual) == set(expected)
+
     def compare_packets(
         self,
         *,
@@ -400,6 +642,25 @@ class DecisionFeedbackService:
         monitoring_report: DecisionMonitoringReport | None = None,
         monitoring_report_ref: str | None = None,
     ) -> tuple[DecisionCompareReport, str]:
+        monitoring_parent = None
+        if monitoring_report_ref is not None:
+            try:
+                monitoring_manifest = self._store.get_manifest(
+                    ArtifactID.model_validate(monitoring_report_ref)
+                )
+                monitoring_parent = artifact_ref_for_manifest(monitoring_manifest)
+                if (
+                    monitoring_manifest.kind != "scientist.decision_monitoring_report"
+                    or not self._store.verify(monitoring_parent).ok
+                ):
+                    raise ValueError("feedback_monitoring_report_invalid")
+                stored_monitoring_report = DecisionMonitoringReport.model_validate(
+                    read_core_json_artifact(self._store, monitoring_parent).value
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise ValueError("feedback_monitoring_report_invalid") from exc
+            if stored_monitoring_report != monitoring_report:
+                raise ValueError("feedback_monitoring_report_mismatch")
         deltas = {
             "law": self._law_delta(left_packet_payload, right_packet_payload),
             "data": self._data_delta(left_packet_payload, right_packet_payload),
@@ -437,21 +698,32 @@ class DecisionFeedbackService:
                 else []
             ),
         )
+        compare_inputs = [
+            InputRef(
+                artifact_id=ArtifactID.model_validate(left_packet_ref),
+                role="left_decision_packet",
+            ),
+            InputRef(
+                artifact_id=ArtifactID.model_validate(right_packet_ref),
+                role="right_decision_packet",
+            ),
+        ]
+        if monitoring_report_ref is not None:
+            assert monitoring_parent is not None
+            compare_inputs.append(
+                InputRef(
+                    artifact_id=ArtifactID.model_validate(monitoring_report_ref),
+                    role="monitoring_report",
+                    manifest_profile_sha256=monitoring_parent.manifest_profile_sha256,
+                )
+            )
         report_ref = self._put_model(
             report,
             kind="scientist.decision_compare_report",
             schema_name="polisyos.scientist.DecisionCompareReport",
             schema_version=report.schema_version,
-            inputs=[
-                InputRef(
-                    artifact_id=ArtifactID.model_validate(left_packet_ref),
-                    role="left_decision_packet",
-                ),
-                InputRef(
-                    artifact_id=ArtifactID.model_validate(right_packet_ref),
-                    role="right_decision_packet",
-                ),
-            ],
+            inputs=compare_inputs,
+            producer=_COMPARE_REPORT_PRODUCER,
         )
         return report, str(report_ref.artifact_id)
 
@@ -510,31 +782,6 @@ class DecisionFeedbackService:
             )
             calibration_config_ref = str(config_ref.artifact_id)
 
-        calibration_report_ref = _path_get(
-            source_packet_payload,
-            ("inputs", "calibration_report_ref"),
-        )
-        if isinstance(calibration_report_ref, str):
-            try:
-                calibration_report = self._load_model(calibration_report_ref, CalibrationReport)
-                override_bundle = build_parameter_override_bundle(calibration_report)
-                if override_bundle is not None:
-                    override_ref = self._put_model(
-                        override_bundle,
-                        kind="foundry.parameter_override_bundle",
-                        schema_name="polisyos.foundry.ParameterOverrideBundle",
-                        schema_version=override_bundle.schema_version,
-                        inputs=[
-                            InputRef(
-                                artifact_id=ArtifactID.model_validate(calibration_report_ref),
-                                role="calibration_report",
-                            )
-                        ],
-                    )
-                    parameter_override_bundle_ref = str(override_ref.artifact_id)
-            except Exception:
-                parameter_override_bundle_ref = None
-
         plan = DecisionReissuePlan(
             source_run_id=source_run_id,
             source_decision_packet_ref=source_packet_ref,
@@ -544,7 +791,14 @@ class DecisionFeedbackService:
             parameter_override_bundle_ref=parameter_override_bundle_ref,
             refuted_metric_ids=list(monitoring_report.refuted_metric_ids),
             revised_metric_ids=_extract_revised_metric_ids(compare_report),
-            notes=[],
+            notes=(
+                [
+                    "calibration_config_is_a_candidate_until_separately_verified",
+                    "no_existing_calibration_result_was_transferred_to_the_reissue",
+                ]
+                if calibration_config_ref is not None
+                else []
+            ),
         )
         plan_ref = self._put_model(
             plan,
@@ -856,6 +1110,7 @@ class DecisionFeedbackService:
         schema_name: str,
         schema_version: str,
         inputs: list[InputRef] | None = None,
+        producer: ProducerInfo | None = None,
     ):
         return self._store.put_json(
             model,
@@ -864,6 +1119,7 @@ class DecisionFeedbackService:
                 media_type="application/json",
                 schema=SchemaInfo(name=schema_name, version=schema_version),
                 inputs=inputs,
+                producer=producer,
             ),
             canon_spec=CanonSpec(forbid_floats=False),
         )

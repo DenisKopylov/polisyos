@@ -11,6 +11,7 @@ from polisyos.core.contracts import (
     CapabilityDiscoveryRequest,
     CapabilityDiscoveryResponse,
     ControlPreAdmissionAttemptResponse,
+    DataSnapshotRef,
 )
 from polisyos.core.contracts.control import (
     BindingProfilesListResponse,
@@ -53,7 +54,7 @@ from polisyos.core.contracts.control import (
     SourceProfilesListResponse,
     WorkflowRunRequest,
 )
-from polisyos.core.contracts.runtime import FeedbackActionResponse
+from polisyos.core.contracts.runtime import FeedbackActionResponse, ReissueRunRequest
 from polisyos.runtime.http.authorization import (
     CANONICAL_ROLE_AUTHORIZATION_SOURCE,
     BoundActionPermissionVerification,
@@ -869,6 +870,7 @@ def get_nl_problem_framing(
 def reissue_run(
     run_id: str,
     request: Request,
+    body: ReissueRunRequest | None = None,
     ctx: RuntimeApiContext = Depends(get_runtime_api_context),
 ) -> FeedbackActionResponse:
     run = ctx.run_index.get_run(run_id)
@@ -879,12 +881,22 @@ def reissue_run(
         kind="control.reissue_run",
     )
     control = _get_control_service(request)
-    payload = control.reissue_run(
-        run_id,
-        request_id=ensure_request_id(request),
-        principal=_get_principal(request),
-        authorization_proof=getattr(request.state, "action_permission_verification", None),
-    )
+    try:
+        payload = control.reissue_run(
+            run_id,
+            request_id=ensure_request_id(request),
+            principal=_get_principal(request),
+            authorization_proof=getattr(request.state, "action_permission_verification", None),
+            data_snapshot_ref=body.data_snapshot_ref if body is not None else None,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if not code.startswith("reissue_"):
+            code = "reissue_not_prepared"
+        raise unprocessable_entity(
+            "The selected reissue basis or source plan could not be verified.",
+            code=code,
+        ) from exc
     return FeedbackActionResponse(
         meta=build_meta(request, source_kinds=[run.source_kind]),
         run_id=run_id,
@@ -904,6 +916,11 @@ def reissue_run(
             payload.get("reissue_plan_ref"),
             kind="scientist.decision_reissue_plan",
             media_type="application/json",
+        ),
+        basis_update_ref=(
+            DataSnapshotRef.model_validate(payload["basis_update_ref"])
+            if payload.get("basis_update_ref") is not None
+            else None
         ),
         reissued_run_id=payload.get("run_id"),
         message=str(payload.get("message") or f"Reissue for run {run_id} accepted."),

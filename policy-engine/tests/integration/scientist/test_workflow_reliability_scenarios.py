@@ -249,6 +249,9 @@ def test_linear_scientist_workflow_post_deploy_regression_triggers_alerts_and_re
     assert refs.reissue_plan_ref is not None
     plan = DecisionReissuePlan.model_validate(load_json_artifact(store, refs.reissue_plan_ref))
     assert plan.calibration_config_ref is not None
+    assert plan.parameter_override_bundle_ref is None
+    assert "calibration_config_is_a_candidate_until_separately_verified" in plan.notes
+    assert "no_existing_calibration_result_was_transferred_to_the_reissue" in plan.notes
     config = CalibrationConfig.model_validate(
         load_json_artifact(store, plan.calibration_config_ref)
     )

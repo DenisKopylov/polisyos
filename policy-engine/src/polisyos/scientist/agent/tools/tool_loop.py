@@ -17,7 +17,12 @@ from polisyos.scientist.agent.reflexion_evaluator import (
 )
 from polisyos.scientist.orchestration.engine.error_semantics import emit_degraded_path
 
-from .registry import ToolCallResult, ToolRegistry, load_tool_execution_artifact
+from .registry import (
+    ToolCallResult,
+    ToolRegistry,
+    _json_sha256,
+    load_tool_execution_artifact,
+)
 
 if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.convergence import ConvergenceConfig
@@ -71,6 +76,28 @@ class ParsedToolCall:
     arguments: dict[str, Any]
 
 
+def _tool_call_id(value: Any) -> str:
+    """Return a model-supplied string call ID, preserving missing values as invalid."""
+    return value if isinstance(value, str) else ""
+
+
+def _tool_call_identity_issues(calls: list[ParsedToolCall]) -> dict[int, str]:
+    """Find empty and colliding model call IDs before the batch can execute."""
+    issues: dict[int, str] = {}
+    first_index_by_id: dict[str, int] = {}
+    for index, call in enumerate(calls):
+        if not call.id.strip():
+            issues[index] = "empty_call_id"
+            continue
+        first_index = first_index_by_id.get(call.id)
+        if first_index is not None:
+            issues[first_index] = "duplicate_call_id"
+            issues[index] = "duplicate_call_id"
+            continue
+        first_index_by_id[call.id] = index
+    return issues
+
+
 @dataclass(frozen=True)
 class ToolLoopCompactionConfig:
     """Transcript compaction policy for long-running tool loops."""
@@ -96,11 +123,11 @@ def parse_tool_calls_from_response(
     if tool_calls_attr:
         return [
             ParsedToolCall(
-                id=getattr(tc, "id", str(i)),
+                id=_tool_call_id(getattr(tc, "id", None)),
                 name=getattr(tc, "name", ""),
                 arguments=getattr(tc, "arguments", {}),
             )
-            for i, tc in enumerate(tool_calls_attr)
+            for tc in tool_calls_attr
         ]
 
     # Fall back to raw dict
@@ -137,7 +164,7 @@ def parse_tool_calls_from_response(
             args = {}
         results.append(
             ParsedToolCall(
-                id=tc.get("id", ""),
+                id=_tool_call_id(tc.get("id")),
                 name=fn.get("name", ""),
                 arguments=args,
             )
@@ -274,6 +301,7 @@ async def _execute_tool_call(
             or artifact.call_id != execution_id
             or artifact.tool_name != tool_call.name
             or artifact.definition_sha256 != result.definition_sha256
+            or artifact.arguments_sha256 != _json_sha256(tool_call.arguments)
         ):
             raise ValueError("tool_execution_readback_identity_mismatch")
         if result.error is None:
@@ -284,7 +312,11 @@ async def _execute_tool_call(
             ):
                 raise ValueError("tool_execution_output_ref_mismatch")
             return result.model_copy(update={"result": artifact.result})
-        if result.output_ref is not None or artifact.error_type != result.error_type:
+        if (
+            result.output_ref is not None
+            or artifact.error_type != result.error_type
+            or artifact.result is not None
+        ):
             raise ValueError("tool_execution_refusal_readback_mismatch")
     except Exception as exc:
         return result.model_copy(
@@ -684,9 +716,38 @@ async def run_tool_loop(
                 degraded_events=degraded_events,
             )
 
-        for call_index, tc in enumerate(parsed_calls):
-            if not tc.id:
-                tc.id = f"tool-call-{iteration + 1}-{call_index + 1}"
+        identity_issues = _tool_call_identity_issues(parsed_calls)
+        if identity_issues:
+            for call_index, tc in enumerate(parsed_calls):
+                refusal = tool_registry.record_refusal(
+                    tc.name,
+                    tc.arguments,
+                    error_type="invalid_call_identity",
+                    result_store=result_store,
+                    run_id=run_id,
+                    call_id=f"{iteration + 1}:invalid-tool-call-{call_index + 1}",
+                )
+                all_tool_calls.append(
+                    refusal.model_copy(
+                        update={
+                            "error_details": {
+                                "batch_rejected": True,
+                                "call_index": call_index,
+                                "identity_issue": identity_issues.get(
+                                    call_index, "sibling_invalid_call_identity"
+                                ),
+                            }
+                        }
+                    )
+                )
+            return ToolLoopResult(
+                content=content,
+                tool_calls_made=all_tool_calls,
+                iterations=iteration + 1,
+                total_tokens=total_tokens,
+                retrieved_memories=retrieved_memories,
+                degraded_events=degraded_events,
+            )
 
         _append_assistant_tool_call_message(
             messages=messages,

@@ -82,8 +82,12 @@ class ToolExecutionArtifact(BaseModel):
                 raise ValueError("tool result digest mismatch")
             if _is_empty_tool_result(self.result) != (self.status == "empty"):
                 raise ValueError("tool empty-result status mismatch")
-        elif self.error_type is None or self.result_sha256 is not None:
-            raise ValueError("failed tool execution requires only an error type")
+        elif (
+            self.result is not None
+            or self.error_type is None
+            or self.result_sha256 is not None
+        ):
+            raise ValueError("failed tool execution requires no result and only an error type")
         return self
 
 
@@ -121,6 +125,7 @@ def _tool_status(result: ToolCallResult) -> Literal["completed", "empty", "block
             "circuit_breaker_open",
             "unmet_dependency",
             "tool_not_admitted",
+            "invalid_call_identity",
         }:
             return "blocked"
         return "failed"
@@ -144,6 +149,7 @@ def _record_tool_execution(
     updated = result.model_copy(
         update={
             "call_id": call_id,
+            "result": result.result if result.error is None else None,
             "definition_sha256": (
                 _tool_definition_sha256(definition) if definition is not None else None
             ),

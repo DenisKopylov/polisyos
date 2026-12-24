@@ -7,6 +7,7 @@ import pytest
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.agent.tools.registry import (
     ToolCallResult,
+    ToolExecutionArtifact,
     ToolRegistry,
     load_tool_execution_artifact,
 )
@@ -296,6 +297,23 @@ class TestToolRegistry:
         assert empty.result_status == "empty"
         assert zero.error is None
         assert zero.result_status == "available"
+
+
+@pytest.mark.parametrize("status", ["blocked", "failed"])
+def test_failed_tool_execution_artifact_rejects_result_payload(status: str) -> None:
+    error_type = "tool_not_admitted" if status == "blocked" else "handler_error"
+
+    with pytest.raises(ValueError, match="failed tool execution requires no result"):
+        ToolExecutionArtifact(
+            run_id="run-refusal",
+            call_id="1:refused-call",
+            tool_name="echo_tool",
+            arguments_sha256="a" * 64,
+            status=status,
+            result={"stale": "result"},
+            error_type=error_type,
+            duration_ms=1,
+        )
 
 
 class TestToolCallResult:

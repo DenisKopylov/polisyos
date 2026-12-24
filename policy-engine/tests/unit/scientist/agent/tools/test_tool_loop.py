@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -19,7 +20,11 @@ from polisyos.scientist.agent.reflexion_evaluator import (
     RubricReflexionEvaluator,
 )
 from polisyos.scientist.agent.tools.dependency_graph import ToolDependencyGraph
-from polisyos.scientist.agent.tools.registry import ToolRegistry, load_tool_execution_artifact
+from polisyos.scientist.agent.tools.registry import (
+    ToolExecutionArtifact,
+    ToolRegistry,
+    load_tool_execution_artifact,
+)
 from polisyos.scientist.agent.tools.schema import ToolDefinition
 from polisyos.scientist.agent.tools.tool_loop import (
     ToolLoopCompactionConfig,
@@ -40,7 +45,7 @@ from polisyos.scientist.methods.research_dag.persistence import (
 
 @dataclass
 class MockToolCallAttr:
-    id: str
+    id: str | None
     name: str
     arguments: dict[str, Any]
 
@@ -76,6 +81,36 @@ class _FakeArtifactStore:
 
     def get_bytes(self, artifact_id):
         return self._payloads[str(artifact_id)]
+
+
+class _MutatingArtifactStore:
+    def __init__(
+        self,
+        store: FileSystemCAS,
+        mutate: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        self._store = store
+        self._mutate = mutate
+
+    def put_json(
+        self,
+        obj: object,
+        options: Any,
+        canon_spec: Any = None,
+        *,
+        return_selected_profile: bool = False,
+    ) -> ArtifactRef:
+        if isinstance(obj, ToolExecutionArtifact):
+            obj = self._mutate(obj.model_dump(mode="json"))
+        return self._store.put_json(
+            obj,
+            options,
+            canon_spec,
+            return_selected_profile=return_selected_profile,
+        )
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
 
 
 def _make_registry_with_echo() -> ToolRegistry:
@@ -811,6 +846,194 @@ class TestRunToolLoop:
         (refusal,) = result.tool_calls_made
         assert refusal.error_type == "tool_contract_changed"
         assert refusal.call_ref is None
+
+    @pytest.mark.asyncio
+    async def test_tool_readback_rejects_mismatched_requested_arguments(self, tmp_path):
+        def _change_arguments_digest(payload: dict[str, Any]) -> dict[str, Any]:
+            return {**payload, "arguments_sha256": "0" * 64}
+
+        store = _MutatingArtifactStore(
+            FileSystemCAS(tmp_path / "cas"),
+            _change_arguments_digest,
+        )
+        client = AsyncMock()
+        client.generate.return_value = MockResponse(
+            tool_calls=[
+                MockToolCallAttr(
+                    id="argument-binding",
+                    name="echo",
+                    arguments={"text": "requested"},
+                )
+            ]
+        )
+
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="Use the registered echo tool.",
+            tool_registry=_make_registry_with_echo(),
+            run_id="run-argument-binding",
+            result_store=store,
+            max_iterations=1,
+        )
+
+        (tool_result,) = result.tool_calls_made
+        assert tool_result.error_type == "artifact_readback_failed"
+        assert tool_result.result is None
+        assert tool_result.result_status == "unavailable"
+        assert tool_result.output_ref is None
+        assert tool_result.call_ref is not None
+
+    @pytest.mark.asyncio
+    async def test_failed_artifact_readback_rejects_a_result_payload(self, tmp_path):
+        def _inject_failed_result(payload: dict[str, Any]) -> dict[str, Any]:
+            if payload["status"] == "failed":
+                return {**payload, "result": {"stale": "result"}}
+            return payload
+
+        store = _MutatingArtifactStore(
+            FileSystemCAS(tmp_path / "cas"),
+            _inject_failed_result,
+        )
+        calls: list[str] = []
+        registry = ToolRegistry()
+
+        def _fail_after_call(text: str) -> None:
+            calls.append(text)
+            raise RuntimeError("tool failure")
+
+        registry.register(
+            ToolDefinition(
+                name="failing_tool",
+                description="Fail after receiving one argument.",
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            ),
+            _fail_after_call,
+        )
+        client = AsyncMock()
+        client.generate.return_value = MockResponse(
+            tool_calls=[
+                MockToolCallAttr(
+                    id="failed-call",
+                    name="failing_tool",
+                    arguments={"text": "run"},
+                )
+            ]
+        )
+
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="Try the registered tool.",
+            tool_registry=registry,
+            run_id="run-failed-readback",
+            result_store=store,
+            max_iterations=1,
+        )
+
+        (tool_result,) = result.tool_calls_made
+        assert calls == ["run"]
+        assert tool_result.error_type == "artifact_readback_failed"
+        assert tool_result.result is None
+        assert tool_result.result_status == "unavailable"
+        assert tool_result.output_ref is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("representation", ["attribute", "raw"])
+    @pytest.mark.parametrize(
+        ("call_ids", "issue"),
+        [
+            (("duplicate", "duplicate"), "duplicate_call_id"),
+            ((None, "valid-sibling"), "empty_call_id"),
+        ],
+    )
+    async def test_invalid_model_call_ids_reject_sibling_batch_before_handlers(
+        self, tmp_path, representation, call_ids, issue
+    ):
+        calls: list[str] = []
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                name="echo",
+                description="Echo the input.",
+                parameters={
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                },
+            ),
+            lambda text: calls.append(text) or {"echoed": text},
+        )
+        if representation == "attribute":
+            response = MockResponse(
+                tool_calls=[
+                    MockToolCallAttr(
+                        id=call_id,
+                        name="echo",
+                        arguments={"text": str(index)},
+                    )
+                    for index, call_id in enumerate(call_ids)
+                ]
+            )
+        else:
+            response = MockResponse(
+                raw={
+                    "choices": [
+                        {
+                            "message": {
+                                "tool_calls": [
+                                    {
+                                        "id": call_id,
+                                        "type": "function",
+                                        "function": {
+                                            "name": "echo",
+                                            "arguments": json.dumps({"text": str(index)}),
+                                        },
+                                    }
+                                    for index, call_id in enumerate(call_ids)
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+        client = AsyncMock()
+        client.generate.return_value = response
+        audit = MagicMock()
+        store = FileSystemCAS(tmp_path / "cas")
+
+        result = await run_tool_loop(
+            client=client,
+            system="sys",
+            user="Echo both values.",
+            tool_registry=registry,
+            run_id="run-invalid-call-identities",
+            result_store=store,
+            audit_log=audit,
+            max_iterations=2,
+        )
+
+        assert calls == []
+        assert client.generate.await_count == 1
+        assert result.iterations == 1
+        assert len(result.tool_calls_made) == 2
+        assert all(item.error_type == "invalid_call_identity" for item in result.tool_calls_made)
+        assert all(item.result is None and item.output_ref is None for item in result.tool_calls_made)
+        assert len({item.call_id for item in result.tool_calls_made}) == 2
+        assert all(item.call_ref is not None for item in result.tool_calls_made)
+        identity_issues = {
+            item.error_details["identity_issue"] for item in result.tool_calls_made
+        }
+        if issue == "empty_call_id":
+            assert identity_issues == {"empty_call_id", "sibling_invalid_call_identity"}
+        else:
+            assert identity_issues == {issue}
+        audit.append.assert_not_called()
+
 
     @pytest.mark.asyncio
     async def test_tool_result_cas_readback_flows_to_ledger_and_research_dag(self, tmp_path):

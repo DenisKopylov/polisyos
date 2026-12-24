@@ -290,9 +290,12 @@ def test_runner_persists_observed_ledger_and_cold_read_rejects_substitution(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from polisyos.scientist.methods.autotune import runtime as runtime_module
+    from polisyos.scientist.methods.research_dag.models import ResearchDAGArtifact
     from polisyos.scientist.methods.research_dag.persistence import (
         load_execution_plan_search_ledger,
+        load_research_dag,
         persist_execution_plan_search_ledger,
+        persist_research_dag,
     )
 
     observed_errors: list[Exception] = []
@@ -337,6 +340,29 @@ def test_runner_persists_observed_ledger_and_cold_read_rejects_substitution(
     assert projection["status"] == "cold_read_verified", [str(error) for error in observed_errors]
     ledger_ref = ArtifactRef.model_validate(projection["ref"])
     ledger = load_execution_plan_search_ledger(store, ledger_ref)
+    audit_projection = result.telemetry["execution_plan_search_audit"]
+    assert audit_projection["status"] == "cold_read_verified", [
+        str(error) for error in observed_errors
+    ]
+    audit_ref = ArtifactRef.model_validate(audit_projection["ref"])
+    research_dag = load_research_dag(store, audit_ref)
+    assert research_dag.schema_version == "1.2"
+    assert research_dag.run_id == result.search_id
+    assert len(research_dag.search_ledger_audits) == 1
+    search_audit = research_dag.search_ledger_audits[0]
+    assert search_audit.search_ledger_ref == ledger_ref
+    assert tuple(row.candidate_id for row in search_audit.candidate_rows) == ledger.candidate_ids
+    assert list(search_audit.frontier_candidate_ids) == list(ledger.frontier_candidate_ids)
+    assert audit_projection["frontier_candidate_ids"] == list(ledger.frontier_candidate_ids)
+
+    tampered_payload = research_dag.model_dump(mode="json")
+    tampered_audit = tampered_payload["search_ledger_audits"][0]
+    tampered_audit["candidate_rows"] = tampered_audit["candidate_rows"][:1]
+    tampered_audit["frontier_candidate_ids"] = []
+    tampered_dag = ResearchDAGArtifact.model_validate(tampered_payload)
+    tampered_ref = persist_research_dag(store, tampered_dag)
+    with pytest.raises(ValueError, match="research_dag_search_ledger_projection_mismatch"):
+        load_research_dag(store, tampered_ref)
     assert ledger.candidate_denominator_scope == "observed_only"
     assert ledger.finite_space_declared is False
     assert ledger.completion_status == "not_established"

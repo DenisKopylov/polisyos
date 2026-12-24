@@ -2071,6 +2071,60 @@ def _persist_execution_plan_search_ledger(
     return ledger_ref, ledger
 
 
+def _persist_execution_plan_search_audit(
+    store: CoreJSONArtifactStore,
+    search_ledger_ref: ArtifactRef,
+    expected_ledger: Any,
+) -> tuple[ArtifactRef, Any]:
+    """Project the persisted search ledger into a ResearchDAG sidecar and cold-read it."""
+    from polisyos.scientist.methods.research_dag import (
+        ResearchDAGArtifact,
+        ResearchDAGBuilder,
+        ResearchNodeType,
+        load_execution_plan_search_ledger,
+        load_research_dag,
+        persist_research_dag,
+        project_execution_plan_search_ledger_to_research_audit,
+    )
+
+    ledger = load_execution_plan_search_ledger(store, search_ledger_ref)
+    if ledger != expected_ledger:
+        raise ValueError("execution_plan_search_audit_source_changed_after_ledger_readback")
+
+    workflow_id = "autotune.execution_plan_search"
+    audit = project_execution_plan_search_ledger_to_research_audit(
+        ledger,
+        search_ledger_ref=search_ledger_ref,
+        workflow_id=workflow_id,
+    )
+    builder = ResearchDAGBuilder(run_id=ledger.run_id, workflow_id=workflow_id)
+    builder.add_node(
+        node_type=ResearchNodeType.PLAN,
+        node_id=f"search-ledger:{ledger.ledger_id}",
+        producer="polisyos.scientist.methods.autotune.runtime",
+        summary="Record the bounded execution-plan search and its observed frontier.",
+        artifact_refs=[search_ledger_ref],
+        safety_labels=["candidate_only"],
+        metadata={
+            "authority_purpose": ledger.authority_purpose,
+            "completion_status": ledger.completion_status,
+            "selection_status": ledger.selection_status,
+        },
+    )
+    base_dag = builder.artifact()
+    dag_payload = base_dag.model_dump(mode="json")
+    dag_payload["search_ledger_audits"] = [audit.model_dump(mode="json")]
+    research_dag = ResearchDAGArtifact.model_validate(dag_payload)
+
+    research_dag_ref = persist_research_dag(store, research_dag)
+    if research_dag_ref.manifest_profile_sha256 is None:
+        raise ValueError("execution_plan_search_audit_profile_not_established")
+    readback = load_research_dag(store, research_dag_ref)
+    if readback != research_dag or readback.search_ledger_audits != [audit]:
+        raise ValueError("execution_plan_search_audit_cold_readback_mismatch")
+    return research_dag_ref, audit
+
+
 def _is_method_job_benchmark_evaluator(
     evaluator: BenchmarkedEvaluator,
 ) -> TypeGuard[MethodJobBenchmarkEvaluator]:
@@ -2744,6 +2798,29 @@ class SearchLoopRunner:
                     "authority_purpose": search_ledger.authority_purpose,
                     "may_not_use_for": list(search_ledger.may_not_use_for),
                 }
+                try:
+                    audit_ref, audit = _persist_execution_plan_search_audit(
+                        self._store,
+                        search_ledger_ref,
+                        search_ledger,
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError, ValidationError) as exc:
+                    result.telemetry["execution_plan_search_audit"] = {
+                        "status": "not_confirmed",
+                        "reason": type(exc).__name__,
+                    }
+                else:
+                    result.telemetry["execution_plan_search_audit"] = {
+                        "status": "cold_read_verified",
+                        "ref": audit_ref.model_dump(mode="json"),
+                        "ledger_ref": search_ledger_ref.model_dump(mode="json"),
+                        "ledger_id": audit.ledger_id,
+                        "completion_status": audit.completion_status,
+                        "selection_status": audit.selection_status,
+                        "frontier_candidate_ids": list(audit.frontier_candidate_ids),
+                        "authority_purpose": audit.authority_purpose,
+                        "may_not_use_for": list(audit.may_not_use_for),
+                    }
         return result
 
     def _evaluate_candidate(

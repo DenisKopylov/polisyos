@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 SCHEMA_VERSION = "policyos.lex.policy_conflict_check.v1"
@@ -485,6 +486,141 @@ def _budget_conflicts(
     ]
 
 
+def _aggregate_budget_conflicts(
+    policy_claims: list[dict[str, Any]],
+    *,
+    constraint: dict[str, Any],
+    constraint_id: str,
+) -> list[dict[str, Any]]:
+    """Check one explicit whole-policy cap against distinct, unit-bound resources."""
+    if constraint.get("aggregate_scope") != "whole_policy":
+        return []
+
+    severity = _severity(constraint.get("severity"), default="high")
+    unit_id = _text(constraint.get("unit_id"))
+    raw_cap = next(
+        (
+            constraint[key]
+            for key in ("max_budget_usd", "budget_cap_usd", "max_budget")
+            if key in constraint
+        ),
+        None,
+    )
+    cap = _to_float(raw_cap)
+    resources: dict[str, tuple[float, str]] = {}
+    unresolved: list[str] = []
+    claims_by_id: dict[str, dict[str, Any]] = {}
+    ordered_claims = sorted(
+        enumerate(policy_claims),
+        key=lambda pair: _claim_id(pair[1], pair[0]) if isinstance(pair[1], dict) else "",
+    )
+    for index, claim in ordered_claims:
+        if not isinstance(claim, dict):
+            unresolved.append(f"claim_{index + 1}")
+            continue
+        claim_id = _claim_id(claim, index)
+        claims_by_id[claim_id] = claim
+        claim_unit = _text(claim.get("budget_unit_id"))
+        resource_id = _text(claim.get("budget_resource_ref"))
+        value = _claim_budget(claim)
+        if (
+            not unit_id
+            or claim_unit != unit_id
+            or not resource_id
+            or value is None
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            unresolved.append(claim_id)
+            continue
+        existing = resources.get(resource_id)
+        if existing is not None and existing[0] != value:
+            unresolved.append(claim_id)
+            continue
+        if existing is None or claim_id < existing[1]:
+            resources[resource_id] = (value, claim_id)
+
+    if cap is None or not math.isfinite(cap) or cap < 0:
+        unresolved.append("constraint_cap")
+    if unresolved:
+        return [
+            _conflict(
+                code="aggregate_budget_basis_not_established",
+                conflict_type="aggregate_budget_rule",
+                severity=severity,
+                claim_id=None,
+                claim_text=None,
+                constraint_id=constraint_id,
+                norm_refs=_constraint_norm_refs(constraint),
+                message=(
+                    "The whole-policy budget cannot be compared because its cap, units, "
+                    "resource identity, or one or more amounts are unresolved."
+                ),
+                blocking=False,
+                review_required=True,
+                unestablished_claim_ids=sorted(set(unresolved)),
+                unit_id=unit_id or None,
+            )
+        ]
+
+    assert cap is not None
+    total = sum(value for value, _claim_id_value in resources.values())
+    if total <= cap:
+        return []
+
+    # With nonnegative values, descending amounts yield the smallest number of
+    # distinct resources whose sum exceeds the cap. Resource ID breaks ties.
+    ordered = sorted(
+        ((value, resource_id, claim_id) for resource_id, (value, claim_id) in resources.items()),
+        key=lambda row: (-row[0], row[1]),
+    )
+    witness: list[tuple[float, str, str]] = []
+    witness_total = 0.0
+    for row in ordered:
+        witness.append(row)
+        witness_total += row[0]
+        if witness_total > cap:
+            break
+    witness_claim_ids = [claim_id for _, _, claim_id in witness]
+    witness_norm_refs = sorted(
+        set(_constraint_norm_refs(constraint)).union(
+            *(set(_claim_norm_refs(claims_by_id[claim_id])) for claim_id in witness_claim_ids)
+        )
+    )
+    witness_resources = [
+        {
+            "resource_ref": resource_id,
+            "claim_id": claim_id,
+            "amount": value,
+            "unit_id": unit_id,
+        }
+        for value, resource_id, claim_id in witness
+    ]
+
+    return [
+        _conflict(
+            code="aggregate_budget_rule_mismatch",
+            conflict_type="aggregate_budget_rule",
+            severity=severity,
+            claim_id=None,
+            claim_text=None,
+            constraint_id=constraint_id,
+            norm_refs=_constraint_norm_refs(constraint),
+            message=f"The distinct resource total {total:g} {unit_id} exceeds cap {cap:g}.",
+            blocking=constraint.get("blocking"),
+            aggregate_scope="whole_policy",
+            unit_id=unit_id,
+            aggregate_total=total,
+            max_budget=cap,
+            resource_refs=[resource_id for _, resource_id, _ in witness],
+            witness_claim_ids=witness_claim_ids,
+            witness_norm_refs=witness_norm_refs,
+            witness_resources=witness_resources,
+            witness_total=witness_total,
+        )
+    ]
+
+
 def _equity_conflicts(
     claim: dict[str, Any],
     *,
@@ -818,6 +954,17 @@ def build_policy_conflict_check_report(
                 else:
                     conflicts.append(finding)
 
+    for constraint_index, constraint in enumerate(expanded_constraints):
+        if not isinstance(constraint, dict):
+            continue
+        aggregate_findings = _aggregate_budget_conflicts(
+            policy_claims,
+            constraint=constraint,
+            constraint_id=_constraint_id(constraint, constraint_index),
+        )
+        findings.extend(aggregate_findings)
+        conflicts.extend(aggregate_findings)
+
     status = _status_from_conflicts(conflicts)
     blocking_conflict_count = sum(1 for conflict in conflicts if conflict.get("blocking") is True)
     reviewable_conflict_count = sum(
@@ -827,6 +974,9 @@ def build_policy_conflict_check_report(
     )
     operator_action_required_count = sum(
         1 for conflict in conflicts if conflict.get("requires_operator_action") is True
+    )
+    review_required = reviewable_conflict_count > 0 or any(
+        conflict.get("review_required") is True for conflict in conflicts
     )
     return {
         "schema_version": SCHEMA_VERSION,
@@ -842,7 +992,7 @@ def build_policy_conflict_check_report(
         "informational_overlap_count": len(informational_overlaps),
         "operator_action_required": operator_action_required_count > 0,
         "operator_action_required_count": operator_action_required_count,
-        "review_required": reviewable_conflict_count > 0,
+        "review_required": review_required,
         "summary": {
             "policy_claim_count": len(policy_claims),
             "corpus_constraint_count": len(expanded_constraints),
@@ -850,6 +1000,7 @@ def build_policy_conflict_check_report(
             "blocking_conflict_count": blocking_conflict_count,
             "reviewable_conflict_count": reviewable_conflict_count,
             "informational_overlap_count": len(informational_overlaps),
+            "review_required": review_required,
         },
     }
 

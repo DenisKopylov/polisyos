@@ -94,6 +94,7 @@ def _merge_lex_props(
         lex_props["effective_from"] = source.effective_from_iso
     if source.effective_to_iso is not None:
         lex_props["effective_to"] = source.effective_to_iso
+    lex_props["effective_to_status"] = source.effective_to_status
     if source.jurisdiction is not None:
         lex_props["jurisdiction"] = source.jurisdiction
     if source.language is not None:

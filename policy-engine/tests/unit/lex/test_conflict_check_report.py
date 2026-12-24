@@ -142,6 +142,155 @@ def test_conflict_check_blocks_budget_rule_mismatch() -> None:
     assert "budget_rule_mismatch" in issue_codes
 
 
+def _aggregate_budget_claim(
+    claim_id: str, value: int, *, resource: str | None = None
+) -> dict[str, object]:
+    return {
+        "claim_id": claim_id,
+        "budget_usd": value,
+        "budget_unit_id": "usd",
+        "budget_resource_ref": resource or claim_id,
+        "norm_refs": [f"norm:{claim_id}"],
+    }
+
+
+def _aggregate_budget_constraint() -> dict[str, object]:
+    return {
+        "constraint_id": "whole_policy_cap",
+        "constraint_type": "budget_rule",
+        "aggregate_scope": "whole_policy",
+        "unit_id": "usd",
+        "max_budget_usd": 100,
+        "severity": "high",
+        "norm_refs": ["norm:whole_policy_cap"],
+    }
+
+
+def test_aggregate_budget_finds_three_way_conflict_with_minimal_witness() -> None:
+    claims = [
+        _aggregate_budget_claim("payout_a", 40),
+        _aggregate_budget_claim("payout_b", 40),
+        _aggregate_budget_claim("payout_c", 40),
+    ]
+    report = build_policy_conflict_check_report(
+        policy_claims=claims,
+        corpus_constraints=[_aggregate_budget_constraint()],
+    )
+
+    [conflict] = [
+        item for item in report["conflicts"] if item["code"] == "aggregate_budget_rule_mismatch"
+    ]
+    assert report["status"] == "fail"
+    assert conflict["aggregate_total"] == 120
+    assert conflict["max_budget"] == 100
+    assert conflict["unit_id"] == "usd"
+    assert conflict["witness_claim_ids"] == ["payout_a", "payout_b", "payout_c"]
+    assert conflict["witness_norm_refs"] == [
+        "norm:payout_a",
+        "norm:payout_b",
+        "norm:payout_c",
+        "norm:whole_policy_cap",
+    ]
+    assert conflict["witness_resources"] == [
+        {
+            "resource_ref": "payout_a",
+            "claim_id": "payout_a",
+            "amount": 40.0,
+            "unit_id": "usd",
+        },
+        {
+            "resource_ref": "payout_b",
+            "claim_id": "payout_b",
+            "amount": 40.0,
+            "unit_id": "usd",
+        },
+        {
+            "resource_ref": "payout_c",
+            "claim_id": "payout_c",
+            "amount": 40.0,
+            "unit_id": "usd",
+        },
+    ]
+    assert conflict["witness_total"] == 120
+
+    # Pairwise checks all pass; changing only one payment brings the set under cap.
+    for first, second in ((0, 1), (0, 2), (1, 2)):
+        pair = build_policy_conflict_check_report(
+            policy_claims=[claims[first], claims[second]],
+            corpus_constraints=[_aggregate_budget_constraint()],
+        )
+        assert not any(
+            item["code"] == "aggregate_budget_rule_mismatch" for item in pair["conflicts"]
+        )
+    reduced = build_policy_conflict_check_report(
+        policy_claims=[claims[0], claims[1], _aggregate_budget_claim("payout_c", 20)],
+        corpus_constraints=[_aggregate_budget_constraint()],
+    )
+    assert not any(
+        item["code"] == "aggregate_budget_rule_mismatch" for item in reduced["conflicts"]
+    )
+
+
+def test_aggregate_budget_is_order_independent_and_counts_shared_resource_once() -> None:
+    claims = [
+        _aggregate_budget_claim("first_reference", 60, resource="resource-a"),
+        _aggregate_budget_claim("duplicate_reference", 60, resource="resource-a"),
+        _aggregate_budget_claim("second_resource", 50, resource="resource-b"),
+    ]
+    reports = [
+        build_policy_conflict_check_report(
+            policy_claims=ordered,
+            corpus_constraints=[_aggregate_budget_constraint()],
+        )
+        for ordered in (claims, list(reversed(claims)))
+    ]
+    conflicts = [
+        next(
+            item for item in report["conflicts"] if item["code"] == "aggregate_budget_rule_mismatch"
+        )
+        for report in reports
+    ]
+    assert conflicts[0]["aggregate_total"] == conflicts[1]["aggregate_total"] == 110
+    assert (
+        conflicts[0]["resource_refs"]
+        == conflicts[1]["resource_refs"]
+        == [
+            "resource-a",
+            "resource-b",
+        ]
+    )
+    assert (
+        conflicts[0]["witness_claim_ids"]
+        == conflicts[1]["witness_claim_ids"]
+        == [
+            "duplicate_reference",
+            "second_resource",
+        ]
+    )
+
+
+def test_aggregate_budget_with_missing_value_or_unit_requires_review() -> None:
+    claims = [
+        _aggregate_budget_claim("known", 40),
+        {"claim_id": "missing_amount", "budget_unit_id": "usd", "budget_resource_ref": "p-2"},
+        _aggregate_budget_claim("wrong_unit", 10),
+    ]
+    claims[-1]["budget_unit_id"] = "households"
+    report = build_policy_conflict_check_report(
+        policy_claims=claims,
+        corpus_constraints=[_aggregate_budget_constraint()],
+    )
+
+    [conflict] = report["conflicts"]
+    assert conflict["code"] == "aggregate_budget_basis_not_established"
+    assert conflict["blocking"] is False
+    assert conflict["review_required"] is True
+    assert conflict["unestablished_claim_ids"] == ["missing_amount", "wrong_unit"]
+    assert report["status"] == "warn"
+    assert report["review_required"] is True
+    assert report["summary"]["review_required"] is True
+
+
 def test_conflict_check_warns_for_reviewable_indirect_conflict() -> None:
     report = build_policy_conflict_check_report(
         policy_claims=[

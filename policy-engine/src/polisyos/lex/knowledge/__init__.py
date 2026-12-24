@@ -13,6 +13,9 @@ __all__ = [
     "LegalKnowledgeStore",
     "LegalProvision",
     "LegalProvisionResult",
+    "LegalProvisionSearchFilters",
+    "LegalProvisionSearchMode",
+    "LegalProvisionSearchTrace",
     "LegalQueryInput",
     "LegalQueryProfile",
     "LegalQueryProfileError",
@@ -34,6 +37,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "LegalFactResult": ("polisyos.lex.knowledge.types", "LegalFactResult"),
     "LegalProvision": ("polisyos.lex.knowledge.types", "LegalProvision"),
     "LegalProvisionResult": ("polisyos.lex.knowledge.types", "LegalProvisionResult"),
+    "LegalProvisionSearchFilters": (
+        "polisyos.lex.knowledge.types",
+        "LegalProvisionSearchFilters",
+    ),
+    "LegalProvisionSearchMode": (
+        "polisyos.lex.knowledge.types",
+        "LegalProvisionSearchMode",
+    ),
+    "LegalProvisionSearchTrace": (
+        "polisyos.lex.knowledge.types",
+        "LegalProvisionSearchTrace",
+    ),
     "LegalRuleThresholdRow": ("polisyos.lex.knowledge.types", "LegalRuleThresholdRow"),
     "LegalSearchResult": ("polisyos.lex.knowledge.types", "LegalSearchResult"),
     "LegalTemporalCompetence": ("polisyos.lex.knowledge.types", "LegalTemporalCompetence"),

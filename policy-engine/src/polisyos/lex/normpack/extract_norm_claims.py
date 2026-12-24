@@ -74,7 +74,7 @@ class ProvisionSelection:
 
 @dataclass(frozen=True)
 class NormClaimExtractResult:
-    """Norm claim extract result data model."""
+    """Norm claim extraction and its exact pre-budget candidate partition."""
 
     raw_claim_set_artifact_ids: list[str]
     raw_claim_ids: list[str]
@@ -86,6 +86,8 @@ class NormClaimExtractResult:
     world_event_artifact_ids: list[str]
     world_segment_manifest: FactSegmentManifest | None
     warnings: list[str] = field(default_factory=list)
+    candidate_claim_ids: list[str] = field(default_factory=list)
+    omitted_claim_ids: list[str] = field(default_factory=list)
 
 
 def _to_datetime_utc(value: str | None) -> datetime | None:
@@ -347,9 +349,12 @@ def extract_norm_claims(
     if duplicates > 0:
         warnings.append(f"warning:deduped_claims:{duplicates}")
 
+    candidate_claim_ids = [claim.claim_id for claim in deduped_claims]
     if max_claims is not None and len(deduped_claims) > max_claims:
         warnings.append(f"warning:max_claims_truncated:{max_claims}/{len(deduped_claims)}")
         deduped_claims = deduped_claims[:max_claims]
+    selected_candidate_claim_ids = [claim.claim_id for claim in deduped_claims]
+    omitted_claim_ids = sorted(set(candidate_claim_ids) - set(selected_candidate_claim_ids))
 
     stable_prov = stable_world_provenance_v1()
     facts = []
@@ -494,6 +499,8 @@ def extract_norm_claims(
         world_event_artifact_ids=sorted(set(world_event_artifact_ids)),
         world_segment_manifest=manifest,
         warnings=sorted(set(warnings)),
+        candidate_claim_ids=candidate_claim_ids,
+        omitted_claim_ids=omitted_claim_ids,
     )
 
 

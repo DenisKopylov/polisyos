@@ -29,7 +29,12 @@ def test_source_selection_uses_lex_active_version_boundary(
     monkeypatch.setattr(
         select_sources,
         "load_doc_meta_artifact",
-        lambda *_args, **_kwargs: SimpleNamespace(jurisdiction="UA", props={}),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            doc_source_id="ua:law:123",
+            doc_version_id="ua:law:123:v2",
+            jurisdiction="UA",
+            props={},
+        ),
     )
     monkeypatch.setattr(
         api,
@@ -42,6 +47,10 @@ def test_source_selection_uses_lex_active_version_boundary(
             selection_policy_id="lex.versioning_v1.effective_range_then_published_at",
             used_version_index_artifact_id="b" * 64,
             explanation=["selected_via=version_index"],
+            resolution_status="selected",
+            effective_from="2026-01-01",
+            effective_to=None,
+            effective_to_status="open",
         ),
     )
 
@@ -63,6 +72,9 @@ def test_source_selection_uses_lex_active_version_boundary(
             selection_policy_id="lex.versioning_v1.effective_range_then_published_at",
             used_version_index_artifact_id="b" * 64,
             explanation=["selected_via=version_index"],
+            effective_from="2026-01-01",
+            effective_to=None,
+            effective_to_status="open",
         )
     ]
 

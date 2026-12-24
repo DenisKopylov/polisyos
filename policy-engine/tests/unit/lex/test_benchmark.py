@@ -14,6 +14,30 @@ from polisyos.lex import run_legal_benchmark
 from polisyos.lex.knowledge import benchmark as benchmark_module
 
 
+def test_search_strategy_comparison_refuses_unverified_closed_profile() -> None:
+    comparison = benchmark_module._strategy_comparison_payload(
+        cases=(
+            SimpleNamespace(case_id="case-decisive"),
+            SimpleNamespace(case_id="case-exception"),
+        ),
+        search_payload={
+            "cases": [{"matched": True}, {"matched": False}],
+            "metrics": {"benchmark_search_cases_total": 2},
+        },
+        normpack_payload={"cases": [{"ready": True}], "status": "ok"},
+    )
+
+    assert comparison["status"] == "limited"
+    assert comparison["comparison_status"] == "not_comparable"
+    assert comparison["denominator"]["case_ids"] == ["case-decisive", "case-exception"]
+    assert comparison["denominator"]["closed_profile_expected_positions"] is None
+    assert comparison["paths"]["query_search"]["matched_cases"] == 1
+    assert comparison["paths"]["closed_profile_map"]["status"] == "verification_missing"
+    assert comparison["paths"]["closed_profile_map"]["expected_positions"] is None
+    assert comparison["paths"]["hybrid_version_index_search_normpack"]["same_denominator"] is False
+    assert "no_full_corpus_completeness_claim" in comparison["prohibitions"]
+
+
 def _seed_benchmark_db(db_path) -> None:
     with duckdb.connect(str(db_path)) as con:
         for table_name in (

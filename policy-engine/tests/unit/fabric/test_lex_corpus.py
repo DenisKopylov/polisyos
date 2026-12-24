@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.data_forge.domains.legal.contracts import LegalDocSource
@@ -28,6 +30,7 @@ def _ua_source(
     official_id: str,
     effective_from: str | None = None,
     effective_to: str | None = None,
+    effective_to_status: str = "unknown",
 ) -> LegalDocSource:
     return LegalDocSource(
         official_id=official_id,
@@ -40,6 +43,7 @@ def _ua_source(
         published_at_iso=effective_from,
         effective_from_iso=effective_from,
         effective_to_iso=effective_to,
+        effective_to_status=effective_to_status,
     )
 
 
@@ -140,6 +144,7 @@ def test_lex_resolve_active_version_is_deterministic(tmp_path: Path) -> None:
         official_id="UA:LAW-VERSION",
         effective_from="2025-01-01",
         effective_to=None,
+        effective_to_status="open",
     )
 
     v1 = ingest_legal_doc_bytes(
@@ -184,6 +189,204 @@ def test_lex_resolve_active_version_is_deterministic(tmp_path: Path) -> None:
     assert active_2024.selected_doc_version_id == v1.doc_version_id
     assert active_2025.selected_doc_version_id == v2.doc_version_id
     assert active_2025.selected_doc_version_id == active_2025_repeat.selected_doc_version_id
+    assert active_2025.effective_from == "2025-01-01"
+    assert active_2025.effective_to is None
+    assert active_2025.effective_to_status == "open"
+
+
+def test_lex_resolve_active_version_rejects_stale_candidate_census(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    first = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-STALE",
+            effective_from="2024-01-01",
+            effective_to_status="open",
+        ),
+        raw_bytes=b"first revision",
+        mime="text/plain",
+    )
+    build_version_index(
+        cas=cas,
+        fact_log_root=tmp_path,
+        doc_source_id=first.doc_source_id,
+    )
+    ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-STALE",
+            effective_from="2025-01-01",
+            effective_to_status="open",
+        ),
+        raw_bytes=b"second revision after index",
+        mime="text/plain",
+    )
+
+    resolved = legal_read_api.resolve_active_version(
+        cas=cas,
+        doc_source_id=first.doc_source_id,
+        as_of_iso="2025-06-01",
+    )
+
+    assert resolved.resolution_status == "unresolved"
+    assert resolved.selected_doc_version_id is None
+    assert len(resolved.candidates) == 1
+    assert "unresolved:version_index_candidate_census_mismatch" in resolved.explanation
+
+
+def test_lex_resolve_active_version_rejects_malformed_nonempty_end_date(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    ingest = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-BAD-END",
+            effective_from="2024-01-01",
+            effective_to="not-a-date",
+        ),
+        raw_bytes=b"bad end must not become open",
+        mime="text/plain",
+    )
+    build_version_index(
+        cas=cas,
+        fact_log_root=tmp_path,
+        doc_source_id=ingest.doc_source_id,
+    )
+
+    resolved = legal_read_api.resolve_active_version(
+        cas=cas,
+        doc_source_id=ingest.doc_source_id,
+        as_of_iso="2024-06-01",
+    )
+
+    assert resolved.resolution_status == "unresolved"
+    assert resolved.selected_doc_version_id is None
+    assert len(resolved.candidates) == 1
+    assert any(
+        item.startswith("unresolved:invalid_iso:effective_to:") for item in resolved.explanation
+    )
+
+
+def test_lex_resolve_active_version_rejects_overlapping_ranges_with_all_candidates(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    first = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-OVERLAP",
+            effective_from="2024-01-01",
+            effective_to="2025-12-31",
+        ),
+        raw_bytes=b"first text",
+        mime="text/plain",
+    )
+    second = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-OVERLAP",
+            effective_from="2025-01-01",
+            effective_to_status="open",
+        ),
+        raw_bytes=b"second text",
+        mime="text/plain",
+    )
+    build_version_index(
+        cas=cas,
+        fact_log_root=tmp_path,
+        doc_source_id=first.doc_source_id,
+    )
+
+    resolved = legal_read_api.resolve_active_version(
+        cas=cas,
+        doc_source_id=first.doc_source_id,
+        as_of_iso="2025-06-01",
+    )
+
+    assert resolved.resolution_status == "unresolved"
+    assert resolved.selected_doc_version_id is None
+    assert {item["doc_version_id"] for item in resolved.candidates} == {
+        first.doc_version_id,
+        second.doc_version_id,
+    }
+    assert "unresolved:overlapping_effective_ranges" in resolved.explanation
+
+
+def test_lex_resolve_same_bytes_from_distinct_acts_keeps_identity_separate(tmp_path: Path) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    raw = b"same official bytes, separate source acts"
+    first = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-SAME-BYTES-A",
+            effective_from="2024-01-01",
+            effective_to_status="open",
+        ),
+        raw_bytes=raw,
+        mime="text/plain",
+    )
+    second = ingest_legal_doc_bytes(
+        cas=cas,
+        fact_log_root=tmp_path,
+        source=_ua_source(
+            official_id="UA:LAW-SAME-BYTES-B",
+            effective_from="2024-01-01",
+            effective_to_status="open",
+        ),
+        raw_bytes=raw,
+        mime="text/plain",
+    )
+    assert first.raw_ref == second.raw_ref
+    assert first.doc_source_id != second.doc_source_id
+    assert first.doc_version_id == second.doc_version_id
+    assert first.doc_meta_artifact_id != second.doc_meta_artifact_id
+    structured = [
+        build_legal_structure(
+            cas=cas,
+            fact_log_root=tmp_path,
+            doc_meta_artifact_id=result.doc_meta_artifact_id,
+        )
+        for result in (first, second)
+    ]
+    for result in (first, second):
+        build_version_index(
+            cas=cas,
+            fact_log_root=tmp_path,
+            doc_source_id=result.doc_source_id,
+        )
+    resolved = [
+        legal_read_api.resolve_active_version(
+            cas=cas,
+            doc_source_id=result.doc_source_id,
+            as_of_iso="2024-06-01",
+        )
+        for result in (first, second)
+    ]
+
+    assert [item.selected_doc_version_id for item in resolved] == [
+        first.doc_version_id,
+        second.doc_version_id,
+    ]
+    assert [item.selected_doc_meta_artifact_id for item in resolved] == [
+        item.doc_meta_artifact_id for item in structured
+    ]
+
+
+def test_lex_doc_source_rejects_non_string_temporal_status() -> None:
+    from polisyos.data_forge.domains.legal.contracts import LexValidationError
+
+    with pytest.raises(LexValidationError, match="effective_to_status_invalid"):
+        LegalDocSource(
+            official_id="UA:LAW-BAD-STATUS",
+            canonical_url=None,
+            license="public",
+            effective_to_status=[],
+        )
 
 
 def test_lex_resolve_active_version_does_not_fallback_to_published_at_only(tmp_path: Path) -> None:
@@ -224,7 +427,11 @@ def test_lex_resolve_active_version_does_not_fallback_to_published_at_only(tmp_p
     )
 
     assert resolved.selected_doc_version_id is None
-    assert "no_resolved_temporal_candidate" in resolved.explanation
+    assert resolved.resolution_status == "unresolved"
+    assert any(
+        item.startswith("unresolved:missing_effective_from:") for item in resolved.explanation
+    )
+    assert any(item.startswith("unresolved:unknown_effective_to:") for item in resolved.explanation)
 
 
 def test_lex_phase16_end_to_end_with_duckdb(tmp_path: Path) -> None:
@@ -244,7 +451,11 @@ def test_lex_phase16_end_to_end_with_duckdb(tmp_path: Path) -> None:
     ingest = ingest_legal_doc_bytes(
         cas=cas,
         fact_log_root=tmp_path,
-        source=_ua_source(official_id="UA:LAW-INTEG", effective_from="2024-01-01"),
+        source=_ua_source(
+            official_id="UA:LAW-INTEG",
+            effective_from="2024-01-01",
+            effective_to_status="open",
+        ),
         raw_bytes=text.encode("utf-8"),
         mime="text/plain",
     )

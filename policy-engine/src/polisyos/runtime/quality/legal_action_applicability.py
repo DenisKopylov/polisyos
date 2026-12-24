@@ -1334,6 +1334,7 @@ def _verify_check_source_basis(
 ) -> None:
     """Bind the exact numeric interpretation to current source use and its reviewer."""
     from polisyos.lex import project_claim_norm_rule
+    from polisyos.lex.normpack.applicability import applies_to_context
 
     source_ref = selection.lex_relation_ref
     claim_ref = selection.threshold_claim_ref
@@ -1440,6 +1441,12 @@ def _verify_check_source_basis(
         or expected.backend_metadata["operator"] not in {"<=", ">=", "=", "<", ">"}
     ):
         raise ValueError("legal_check_threshold_numeric_shape_invalid")
+    if not applies_to_context(
+        applicability=expected.applicability,
+        jurisdiction_norm=jurisdiction,
+        as_of_iso=selection.as_of.isoformat(),
+    ):
+        raise ValueError("legal_check_threshold_claim_not_effective_at_as_of")
     value_fields = (
         "source_claim_id",
         "predicate_id",

@@ -95,7 +95,13 @@ if TYPE_CHECKING:
         VersionEntryV1 as VersionEntryV1,
     )
     from polisyos.data_forge.domains.legal.corpus.index import (
+        VersionEntryV2 as VersionEntryV2,
+    )
+    from polisyos.data_forge.domains.legal.corpus.index import (
         VersionIndexV1 as VersionIndexV1,
+    )
+    from polisyos.data_forge.domains.legal.corpus.index import (
+        VersionIndexV2 as VersionIndexV2,
     )
     from polisyos.data_forge.domains.legal.corpus.index import (
         load_doc_source_props as load_doc_source_props,
@@ -105,6 +111,9 @@ if TYPE_CHECKING:
     )
     from polisyos.data_forge.domains.legal.corpus.index import (
         load_version_index as load_version_index,
+    )
+    from polisyos.data_forge.domains.legal.corpus.versioning import (
+        parse_version_date as parse_version_date,
     )
     from polisyos.data_forge.domains.legal.corpus.versioning import (
         resolve_active_version as resolve_active_version,

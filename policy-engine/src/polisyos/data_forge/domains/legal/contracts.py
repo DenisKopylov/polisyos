@@ -112,6 +112,7 @@ class LegalDocSource:
     published_at_iso: str | None = None
     effective_from_iso: str | None = None
     effective_to_iso: str | None = None
+    effective_to_status: Literal["open", "bounded", "unknown"] = "unknown"
 
     def __post_init__(self) -> None:
         provided = [value for value in (self.canonical_url, self.official_id) if value]
@@ -119,6 +120,21 @@ class LegalDocSource:
             raise LexValidationError("exactly one of canonical_url or official_id is required")
         if not self.license.strip():
             raise LexValidationError("license is required")
+        if not isinstance(self.effective_to_status, str) or self.effective_to_status not in {
+            "open",
+            "bounded",
+            "unknown",
+        }:
+            raise LexValidationError("effective_to_status_invalid")
+        has_effective_to = isinstance(self.effective_to_iso, str) and bool(
+            self.effective_to_iso.strip()
+        )
+        if has_effective_to and self.effective_to_status == "open":
+            raise LexValidationError("effective_to_status_conflicts_with_date")
+        if self.effective_to_status == "bounded" and not has_effective_to:
+            raise LexValidationError("bounded_effective_to_requires_date")
+        if has_effective_to and self.effective_to_status == "unknown":
+            object.__setattr__(self, "effective_to_status", "bounded")
         if (
             self.official_id
             and self.jurisdiction
@@ -252,6 +268,10 @@ class ActiveVersionResult:
     used_version_index_artifact_id: str
     explanation: list[str]
     candidates: list[dict[str, str | None]] = field(default_factory=list)
+    resolution_status: Literal["selected", "not_effective", "unresolved"] = "unresolved"
+    effective_from: str | None = None
+    effective_to: str | None = None
+    effective_to_status: Literal["open", "bounded", "unknown"] | None = None
 
 
 # ---------------------------------------------------------------------------

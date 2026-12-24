@@ -13,11 +13,14 @@ from polisyos.fabric.world import (
     SEGMENTS_INDEX_NAME,
     append_world_segment_index,
     emit_doc_meta_facts,
+    emit_world_node_facts,
     load_world_facts,
     persist_doc_meta,
+    stable_world_provenance_v1,
     write_world_fact_segment,
 )
 from polisyos.ir.loading.fact_log import FactProvenance, FactSegmentManifest
+from polisyos.ir.world.abi import NodeKind
 from polisyos.ir.world.doc import DocMeta
 from polisyos.ir.world.ids import doc_source_id, doc_version_id_from_raw_artifact
 
@@ -64,6 +67,25 @@ def test_normpack_reads_fabric_owner_and_retired_lex_factlog_is_not_importable(
         sha256=manifest.sha256,
     )
     append_world_segment_index(missing, fact_log_root=root)
+    unclassified_root = tmp_path / "unclassified"
+    unclassified_source_id = doc_source_id(
+        canonical_url="https://example.test/unclassified",
+        official_id=None,
+    )
+    unclassified_facts = emit_world_node_facts(
+        node_id=unclassified_source_id,
+        kind=NodeKind.DOC_SOURCE,
+        label=None,
+        artifact_id=None,
+        props_ref=None,
+        provenance=stable_world_provenance_v1(),
+    )
+    unclassified_manifest = write_world_fact_segment(
+        unclassified_facts,
+        fact_log_root=unclassified_root,
+        segment_name="unclassified_source",
+    )
+    append_world_segment_index(unclassified_manifest, fact_log_root=unclassified_root)
     source_paths = (Path(manifest.path), root / "world" / SEGMENTS_INDEX_NAME)
     source_bytes = tuple(member.read_bytes() for member in source_paths)
 
@@ -81,7 +103,7 @@ from pathlib import Path
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.fabric.world import WorldSegmentError, load_world_fact_manifests, load_world_facts
 from polisyos.lex.normpack import select_sources
-from polisyos.lex.normpack.types import NormPackBuildRequest
+from polisyos.lex.normpack.types import NormPackBudgets, NormPackBuildRequest
 
 root = Path(sys.argv[1])
 cas = FileSystemCAS(root / "cas")
@@ -91,6 +113,18 @@ selected_root = root / "selected"
 empty_root = root / "empty"
 selected = select_sources.select_doc_sources(cas=cas, fact_log_root=selected_root, request=request)
 empty_selection = select_sources.select_doc_sources(cas=cas, fact_log_root=empty_root, request=request)
+ledger = select_sources.select_doc_sources(
+    cas=cas, fact_log_root=selected_root, request=request, selection_ledger=True
+)
+zero_request = NormPackBuildRequest(
+    jurisdiction="UA", as_of="2026-01-01", budgets=NormPackBudgets(max_docs=0)
+)
+zero_ledger = select_sources.select_doc_sources(
+    cas=cas, fact_log_root=selected_root, request=zero_request, selection_ledger=True
+)
+unclassified_ledger = select_sources.select_doc_sources(
+    cas=cas, fact_log_root=root / "unclassified", request=request, selection_ledger=True
+)
 facts = load_world_facts(selected_root, columns=columns)
 empty = load_world_facts(empty_root, columns=columns)
 
@@ -120,6 +154,37 @@ print(json.dumps({
     "fact_count": len(facts),
     "provenance": [json.loads(item) for item in facts["provenance"]],
     "empty_selection": empty_selection,
+    "ledger": {
+        "selected": list(ledger.selected),
+        "candidate_ids": list(ledger.candidate_ids),
+        "candidate_total": ledger.candidate_total,
+        "omitted_ids": list(ledger.omitted_ids),
+        "rejection_reasons": [
+            {
+                "doc_source_id": item.doc_source_id,
+                "doc_version_id": item.doc_version_id,
+                "reason_code": item.reason_code,
+            }
+            for item in ledger.rejection_reasons
+        ],
+        "census_status": ledger.census_status,
+        "census_basis": ledger.census_basis,
+    },
+    "zero_ledger": {
+        "selected": list(zero_ledger.selected),
+        "candidate_ids": list(zero_ledger.candidate_ids),
+        "candidate_total": zero_ledger.candidate_total,
+        "omitted_ids": list(zero_ledger.omitted_ids),
+        "census_status": zero_ledger.census_status,
+    },
+    "unclassified_ledger": {
+        "selected": list(unclassified_ledger.selected),
+        "candidate_ids": list(unclassified_ledger.candidate_ids),
+        "candidate_total": unclassified_ledger.candidate_total,
+        "omitted_ids": list(unclassified_ledger.omitted_ids),
+        "rejection_reasons": [item.reason_code for item in unclassified_ledger.rejection_reasons],
+        "census_status": unclassified_ledger.census_status,
+    },
     "empty_columns": list(empty.columns),
     "empty": empty.empty,
     "malformed_refused": malformed_refused,
@@ -151,6 +216,30 @@ print(json.dumps({
         ]
         * len(facts),
         "empty_selection": [],
+        "ledger": {
+            "selected": [meta.doc_source_id],
+            "candidate_ids": [meta.doc_source_id],
+            "candidate_total": 1,
+            "omitted_ids": [],
+            "rejection_reasons": [],
+            "census_status": "complete",
+            "census_basis": "world_fact_log",
+        },
+        "zero_ledger": {
+            "selected": [],
+            "candidate_ids": [meta.doc_source_id],
+            "candidate_total": 1,
+            "omitted_ids": [meta.doc_source_id],
+            "census_status": "complete",
+        },
+        "unclassified_ledger": {
+            "selected": [],
+            "candidate_ids": [],
+            "candidate_total": 0,
+            "omitted_ids": [],
+            "rejection_reasons": ["missing_doc_versions"],
+            "census_status": "not_established",
+        },
         "empty_columns": ["subject_id", "provenance"],
         "empty": True,
         "malformed_refused": True,

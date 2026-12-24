@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 import numpy as np
@@ -193,7 +193,30 @@ _PROVISION_SELECT_FIELDS: tuple[tuple[str, str], ...] = (
     ("reference_bearing", "FALSE"),
     ("threshold_bearing", "FALSE"),
     ("fallback_allowed_for_reasoning", "FALSE"),
+    ("jurisdiction", "''"),
+    ("effective_from", "''"),
+    ("effective_to", "''"),
+    ("effective_to_status", "'unknown'"),
+    ("temporal_resolution_status", "'unknown'"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class LegalProvisionSearchPage:
+    """One bounded store page and the provenance needed to describe its residual."""
+
+    results: tuple[LegalProvisionResult, ...]
+    candidate_total: int | None
+    snapshot_id: str | None
+    snapshot_binding: Literal["content_bound", "generation_bound", "not_established"]
+    candidate_count_basis: Literal["query_match_set", "filtered_provision_universe", "unknown"] = (
+        "unknown"
+    )
+    generation_id: str | None = None
+    encoder_version: str | None = None
+    remainder_status: Literal["exact", "approximate", "unknown"] = "unknown"
+    status: Literal["complete", "limited", "unavailable"] = "unavailable"
+    limitations: tuple[str, ...] = ()
 
 
 class LegalKnowledgeStore:
@@ -232,6 +255,9 @@ class LegalKnowledgeStore:
         self._provision_ids: list[str] | None = None
         self._provision_generation: legal_read_api.EmbeddingGenerationRef | None = None
         self._provision_generation_lock = Lock()
+        self._provision_snapshot_lock = Lock()
+        self._provision_snapshot_cache: str | None = None
+        self._provision_snapshot_loaded = False
         self._table_exists_cache: dict[str, bool] = {}
         self._table_columns_cache: dict[str, set[str]] = {}
         self._unit_registry_cache: dict[str, tuple[str, float, str]] | None = None
@@ -1488,6 +1514,439 @@ class LegalKnowledgeStore:
                 results.append(self._to_fact_result(row, similarity=similarity))
         return results
 
+    def _provision_filter_clauses(
+        self,
+        *,
+        jurisdiction: str | None = None,
+        as_of: str | None = None,
+        provision_type: str | None = None,
+        legal_unit_subtype: str | None = None,
+        route_class: str | None = None,
+        include_as_of: bool = True,
+    ) -> tuple[list[str], list[Any]]:
+        if not self._table_exists("lex_provisions"):
+            raise LegalQueryProfileError("provision_table_not_established")
+        available_columns = self._table_columns("lex_provisions")
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        for value, column, code, transform in (
+            (jurisdiction, "jurisdiction", "jurisdiction", str.upper),
+            (provision_type, "kind", "provision_type", str.casefold),
+            (legal_unit_subtype, "legal_unit_subtype", "legal_unit_subtype", str.casefold),
+            (route_class, "route_class", "route_class", str.casefold),
+        ):
+            if value is None:
+                continue
+            if column not in available_columns:
+                raise LegalQueryProfileError(f"provision_filter_unavailable:{code}")
+            normalized = transform(value.strip())
+            if not normalized:
+                raise LegalQueryProfileError(f"provision_filter_empty:{code}")
+            clauses.append(f"LOWER(COALESCE({column}, '')) = ?")
+            params.append(normalized.casefold())
+
+        if include_as_of and as_of is not None:
+            try:
+                as_of_date = date.fromisoformat(as_of).isoformat()
+            except ValueError as exc:
+                raise LegalQueryProfileError("provision_as_of_invalid") from exc
+            required = {"effective_from", "effective_to", "effective_to_status"}
+            missing = sorted(required - available_columns)
+            if missing:
+                raise LegalQueryProfileError(
+                    "provision_filter_unavailable:as_of:" + ",".join(missing)
+                )
+            clauses.extend(
+                [
+                    "TRY_CAST(effective_from AS DATE) IS NOT NULL",
+                    "TRY_CAST(effective_from AS DATE) <= ?",
+                    "("
+                    "(LOWER(COALESCE(effective_to_status, 'unknown')) = 'open' "
+                    "AND COALESCE(CAST(effective_to AS VARCHAR), '') = '') "
+                    "OR "
+                    "(LOWER(COALESCE(effective_to_status, 'unknown')) = 'bounded' "
+                    "AND TRY_CAST(effective_to AS DATE) IS NOT NULL "
+                    "AND TRY_CAST(effective_to AS DATE) >= ?)"
+                    ")",
+                ]
+            )
+            params.extend((as_of_date, as_of_date))
+            if "temporal_resolution_status" in available_columns:
+                clauses.append(
+                    "LOWER(COALESCE(temporal_resolution_status, 'unknown')) = 'resolved'"
+                )
+
+        return clauses, params
+
+    def _provision_temporal_unresolved_count(
+        self,
+        *,
+        jurisdiction: str | None,
+        provision_type: str | None,
+        legal_unit_subtype: str | None,
+        route_class: str | None,
+        mode: Literal["exact_reference", "literal_text", "explicit_pattern"] | None = None,
+        query: str | None = None,
+    ) -> int:
+        available_columns = self._table_columns("lex_provisions")
+        if not {"effective_from", "effective_to", "effective_to_status"} <= available_columns:
+            return 0
+        clauses, params = self._provision_filter_clauses(
+            jurisdiction=jurisdiction,
+            provision_type=provision_type,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+            include_as_of=False,
+        )
+        if mode is not None and query is not None:
+            if mode == "exact_reference":
+                clauses.insert(0, "provision_id = ?")
+                params.insert(0, query.strip())
+            elif mode == "literal_text":
+                clauses.insert(0, "INSTR(LOWER(COALESCE(provision_text, '')), ?) > 0")
+                params.insert(0, " ".join(query.split()).lower())
+            elif mode == "explicit_pattern":
+                import re
+
+                pattern = (
+                    "^"
+                    + "".join(
+                        ".*" if char == "%" else "." if char == "_" else re.escape(char)
+                        for char in query.strip().lower()
+                    )
+                    + "$"
+                )
+                clauses.insert(0, "REGEXP_MATCHES(LOWER(COALESCE(provision_text, '')), ?)")
+                params.insert(0, pattern)
+        status_expr = "LOWER(COALESCE(effective_to_status, 'unknown'))"
+        unresolved = [
+            "TRY_CAST(effective_from AS DATE) IS NULL",
+            f"{status_expr} NOT IN ('open', 'bounded')",
+            f"({status_expr} = 'bounded' AND TRY_CAST(effective_to AS DATE) IS NULL)",
+            f"({status_expr} = 'open' AND COALESCE(CAST(effective_to AS VARCHAR), '') <> '')",
+        ]
+        if "temporal_resolution_status" in available_columns:
+            unresolved.append(
+                "LOWER(COALESCE(temporal_resolution_status, 'unknown')) <> 'resolved'"
+            )
+        row = self._con.execute(
+            "SELECT COUNT(*) FROM lex_provisions"
+            + self._to_where_sql([*clauses, "(" + " OR ".join(unresolved) + ")"]),
+            params,
+        ).fetchone()
+        return int(row[0] or 0) if row else 0
+
+    def _to_provision_result(
+        self,
+        row: tuple[Any, ...],
+        *,
+        similarity: float,
+    ) -> LegalProvisionResult:
+        effective_to_status = str(row[21] or "unknown").strip().lower()
+        if effective_to_status not in {"open", "bounded", "unknown"}:
+            effective_to_status = "unknown"
+        quote_source = (
+            "lex_provisions.provision_text"
+            if "provision_text" in self._table_columns("lex_provisions")
+            else "unavailable"
+        )
+        return LegalProvisionResult(
+            provision_id=str(row[0] or ""),
+            doc_id=str(row[1] or ""),
+            version_id=str(row[2] or ""),
+            doc_name=str(row[3] or ""),
+            doc_reestr_code=str(row[4] or ""),
+            anchor_path=str(row[5] or ""),
+            citation_label=str(row[6] or ""),
+            kind=str(row[7] or ""),
+            provision_text_preview=str(row[8] or "")[:300],
+            source_quote=str(row[8] or ""),
+            quote_source=quote_source,
+            struct_kind=str(row[9] or ""),
+            section_role=str(row[10] or ""),
+            legal_unit_subtype=str(row[11] or ""),
+            route_class=str(row[12] or ""),
+            empty_spo_retry_eligible=bool(row[13]),
+            audit_miss_prone=bool(row[14]),
+            reference_bearing=bool(row[15]),
+            threshold_bearing=bool(row[16]),
+            fallback_allowed_for_reasoning=bool(row[17]),
+            jurisdiction=str(row[18] or ""),
+            effective_from=str(row[19] or ""),
+            effective_to=str(row[20] or ""),
+            effective_to_status=effective_to_status,
+            similarity=similarity,
+        )
+
+    def provision_snapshot_id(self) -> str | None:
+        """Hash the complete ordered provision projection used by deterministic searches."""
+        with self._provision_snapshot_lock:
+            if self._provision_snapshot_loaded:
+                return self._provision_snapshot_cache
+            if not self._table_exists("lex_provisions"):
+                self._provision_snapshot_loaded = True
+                return None
+            digest = hashlib.sha256(b"legal-provision-source-snapshot-v1\\0")
+            digest.update(
+                json.dumps(
+                    sorted(self._table_columns("lex_provisions")),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+            provision_select = self._select_sql(
+                table_name="lex_provisions",
+                fields=_PROVISION_SELECT_FIELDS,
+            )
+            order_columns = [
+                name
+                for name in ("provision_id", "doc_id", "version_id", "anchor_path")
+                if name in self._table_columns("lex_provisions")
+            ]
+            if not order_columns:
+                self._provision_snapshot_loaded = True
+                return None
+            order_sql = ", ".join(order_columns)
+            cursor = self._con.execute(
+                f"SELECT {provision_select} FROM lex_provisions ORDER BY {order_sql}"
+            )
+            while rows := cursor.fetchmany(512):
+                for row in rows:
+                    digest.update(
+                        json.dumps(
+                            row,
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                            default=str,
+                        ).encode("utf-8")
+                    )
+                    digest.update(b"\\n")
+            self._provision_snapshot_cache = "sha256:" + digest.hexdigest()
+            self._provision_snapshot_loaded = True
+            return self._provision_snapshot_cache
+
+    def search_provisions_by_text(
+        self,
+        query: str,
+        *,
+        mode: Literal["exact_reference", "literal_text", "explicit_pattern"],
+        top_k: int,
+        jurisdiction: str | None = None,
+        as_of: str | None = None,
+        provision_type: str | None = None,
+        legal_unit_subtype: str | None = None,
+        route_class: str | None = None,
+    ) -> LegalProvisionSearchPage:
+        """Search source provision rows deterministically and count the exact residual."""
+        if type(top_k) is not int or top_k < 0:
+            raise LegalQueryProfileError("provision_top_k_invalid")
+        if type(query) is not str or not query.strip():
+            raise LegalQueryProfileError("provision_query_empty")
+        available_columns = self._table_columns("lex_provisions")
+        if "provision_id" not in available_columns:
+            raise LegalQueryProfileError("provision_search_unavailable:provision_id")
+        if mode in {
+            "literal_text",
+            "explicit_pattern",
+        } and "provision_text" not in self._table_columns("lex_provisions"):
+            raise LegalQueryProfileError("provision_search_unavailable:provision_text")
+        normalized = query.strip() if mode == "exact_reference" else " ".join(query.split()).lower()
+        clauses, params = self._provision_filter_clauses(
+            jurisdiction=jurisdiction,
+            as_of=as_of,
+            provision_type=provision_type,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+        )
+        if mode == "exact_reference":
+            clauses.insert(0, "provision_id = ?")
+            params.insert(0, query.strip())
+        elif mode == "literal_text":
+            clauses.insert(0, "INSTR(LOWER(COALESCE(provision_text, '')), ?) > 0")
+            params.insert(0, normalized)
+        elif mode == "explicit_pattern":
+            import re
+
+            pattern = (
+                "^"
+                + "".join(
+                    ".*" if char == "%" else "." if char == "_" else re.escape(char)
+                    for char in query.strip().lower()
+                )
+                + "$"
+            )
+            clauses.insert(0, "REGEXP_MATCHES(LOWER(COALESCE(provision_text, '')), ?)")
+            params.insert(0, pattern)
+        else:
+            raise LegalQueryProfileError("provision_search_mode_invalid")
+
+        where_sql = self._to_where_sql(clauses)
+        count_row = self._con.execute(
+            f"SELECT COUNT(*) FROM lex_provisions{where_sql}",
+            params,
+        ).fetchone()
+        candidate_total = int(count_row[0] or 0) if count_row else 0
+        provision_select = self._select_sql(
+            table_name="lex_provisions",
+            fields=_PROVISION_SELECT_FIELDS,
+        )
+        rows = self._con.execute(
+            f"SELECT {provision_select} FROM lex_provisions{where_sql} "
+            "ORDER BY provision_id LIMIT ?",
+            [*params, top_k],
+        ).fetchall()
+        results = tuple(self._to_provision_result(row, similarity=1.0) for row in rows)
+        limitations: list[str] = []
+        if any(
+            not result.doc_id
+            or not result.version_id
+            or not result.anchor_path
+            or not result.citation_label
+            or not result.source_quote
+            or result.quote_source == "unavailable"
+            for result in results
+        ):
+            limitations.append("source_identity_or_quote_incomplete")
+        if as_of is not None and self._provision_temporal_unresolved_count(
+            jurisdiction=jurisdiction,
+            provision_type=provision_type,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+            mode=mode,
+            query=query,
+        ):
+            limitations.append("unresolved_temporal_candidates_excluded")
+        remaining = max(0, candidate_total - len(results))
+        status: Literal["complete", "limited", "unavailable"] = (
+            "limited" if remaining or limitations else "complete"
+        )
+        return LegalProvisionSearchPage(
+            results=results,
+            candidate_total=candidate_total,
+            candidate_count_basis="query_match_set",
+            snapshot_id=self.provision_snapshot_id(),
+            snapshot_binding="content_bound",
+            remainder_status="exact",
+            status=status,
+            limitations=tuple(limitations),
+        )
+
+    def search_provisions_by_vector_page(
+        self,
+        query: LegalQueryInput,
+        *,
+        top_k: int,
+        min_similarity: float,
+        jurisdiction: str | None = None,
+        as_of: str | None = None,
+        provision_type: str | None = None,
+        legal_unit_subtype: str | None = None,
+        route_class: str | None = None,
+    ) -> LegalProvisionSearchPage:
+        """Run semantic retrieval with its current generation and source limitations."""
+        if not isinstance(query, LegalQueryInput):
+            raise LegalQueryProfileError("unbound_query_vector")
+        if type(top_k) is not int or top_k < 0:
+            raise LegalQueryProfileError("provision_top_k_invalid")
+        try:
+            threshold = float(min_similarity)
+        except (TypeError, ValueError) as exc:
+            raise LegalQueryProfileError("provision_similarity_threshold_invalid") from exc
+        if not 0.0 <= threshold <= 1.0:
+            raise LegalQueryProfileError("provision_similarity_threshold_invalid")
+        index, provision_ids, generation = self._load_provision_index()
+        query_vector = self._query_vector_for_generation(
+            query,
+            generation,
+            table_name="lex_provisions",
+        )
+        clauses, params = self._provision_filter_clauses(
+            jurisdiction=jurisdiction,
+            as_of=as_of,
+            provision_type=provision_type,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+        )
+        count_row = self._con.execute(
+            "SELECT COUNT(*) FROM lex_provisions" + self._to_where_sql(clauses),
+            params,
+        ).fetchone()
+        candidate_total = int(count_row[0] or 0) if count_row else 0
+        provision_select = self._select_sql(
+            table_name="lex_provisions",
+            fields=_PROVISION_SELECT_FIELDS,
+        )
+        results: list[LegalProvisionResult] = []
+        nearest_count = min(len(provision_ids), max(top_k, top_k * 4))
+        if nearest_count:
+            labels, distances = index.knn_query(
+                query_vector.reshape(1, -1),
+                k=nearest_count,
+            )
+            for label, dist in zip(labels[0], distances[0], strict=False):
+                similarity = 1.0 - float(dist)
+                if similarity < threshold:
+                    continue
+                pid = provision_ids[int(label)]
+                row_clauses = ["provision_id = ?", *clauses]
+                row_params = [pid, *params]
+                row = self._con.execute(
+                    f"SELECT {provision_select} FROM lex_provisions"
+                    f"{self._to_where_sql(row_clauses)}",
+                    row_params,
+                ).fetchone()
+                if row is not None:
+                    results.append(self._to_provision_result(row, similarity=similarity))
+                if len(results) >= top_k:
+                    break
+        limitations: list[str] = []
+        if any(
+            not result.doc_id
+            or not result.version_id
+            or not result.anchor_path
+            or not result.citation_label
+            or not result.source_quote
+            or result.quote_source == "unavailable"
+            for result in results
+        ):
+            limitations.append("source_identity_or_quote_incomplete")
+        if as_of is not None and self._provision_temporal_unresolved_count(
+            jurisdiction=jurisdiction,
+            provision_type=provision_type,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+        ):
+            limitations.append("unresolved_temporal_candidates_excluded")
+        basis = generation.inventory.get("basis")
+        encoder_version = (
+            str(basis.get("generator_rule_version"))
+            if isinstance(basis, dict) and basis.get("generator_rule_version")
+            else None
+        )
+        try:
+            inventory_bytes = json.dumps(
+                generation.inventory,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise LegalQueryProfileError("generation_profile_unavailable") from exc
+        return LegalProvisionSearchPage(
+            results=tuple(results),
+            candidate_total=candidate_total,
+            candidate_count_basis="filtered_provision_universe",
+            snapshot_id="sha256:" + hashlib.sha256(inventory_bytes).hexdigest(),
+            snapshot_binding="generation_bound",
+            generation_id=generation.generation_id,
+            encoder_version=encoder_version,
+            remainder_status="approximate",
+            status="limited",
+            limitations=tuple(dict.fromkeys([*limitations, "semantic_ranked_candidates"])),
+        )
+
     def search_provisions_by_vector(
         self,
         query: LegalQueryInput,
@@ -1497,68 +1956,17 @@ class LegalKnowledgeStore:
         legal_unit_subtype: str | None = None,
         route_class: str | None = None,
     ) -> list[LegalProvisionResult]:
-        if not isinstance(query, LegalQueryInput):
-            raise LegalQueryProfileError("unbound_query_vector")
-        index, provision_ids, generation = self._load_provision_index()
-        query_vector = self._query_vector_for_generation(
-            query,
-            generation,
-            table_name="lex_provisions",
+        """Compatibility wrapper for the legacy semantic provision search."""
+        return list(
+            self.search_provisions_by_vector_page(
+                query,
+                top_k=top_k,
+                min_similarity=min_similarity,
+                legal_unit_subtype=legal_unit_subtype,
+                route_class=route_class,
+            ).results
         )
 
-        labels, distances = index.knn_query(
-            query_vector.reshape(1, -1), k=min(top_k, len(provision_ids))
-        )
-        results: list[LegalProvisionResult] = []
-        for label, dist in zip(labels[0], distances[0], strict=False):
-            similarity = 1.0 - float(dist)
-            if similarity < min_similarity:
-                continue
-            pid = provision_ids[int(label)]
-            clauses = ["provision_id = ?"]
-            params: list[Any] = [pid]
-            available_columns = self._table_columns("lex_provisions")
-            if legal_unit_subtype and "legal_unit_subtype" in available_columns:
-                clauses.append("LOWER(COALESCE(legal_unit_subtype, '')) = ?")
-                params.append(legal_unit_subtype.strip().lower())
-            if route_class and "route_class" in available_columns:
-                clauses.append("LOWER(COALESCE(route_class, '')) = ?")
-                params.append(route_class.strip().lower())
-            provision_select = self._select_sql(
-                table_name="lex_provisions",
-                fields=_PROVISION_SELECT_FIELDS,
-            )
-            row = self._con.execute(
-                f"SELECT {provision_select} FROM lex_provisions{self._to_where_sql(clauses)}",
-                params,
-            ).fetchone()
-            if row:
-                results.append(
-                    LegalProvisionResult(
-                        provision_id=row[0],
-                        doc_id=row[1] or "",
-                        version_id=row[2] or "",
-                        doc_name=row[3] or "",
-                        doc_reestr_code=row[4] or "",
-                        anchor_path=row[5] or "",
-                        citation_label=row[6],
-                        kind=row[7],
-                        provision_text_preview=row[8][:300] if row[8] else "",
-                        struct_kind=row[9] or "",
-                        section_role=row[10] or "",
-                        legal_unit_subtype=row[11] or "",
-                        route_class=row[12] or "",
-                        empty_spo_retry_eligible=bool(row[13]),
-                        audit_miss_prone=bool(row[14]),
-                        reference_bearing=bool(row[15]),
-                        threshold_bearing=bool(row[16]),
-                        fallback_allowed_for_reasoning=bool(row[17]),
-                        similarity=similarity,
-                    )
-                )
-        return results
-
-    # ------------------------------------------------------------------
     # Text and structured retrieval
     # ------------------------------------------------------------------
 

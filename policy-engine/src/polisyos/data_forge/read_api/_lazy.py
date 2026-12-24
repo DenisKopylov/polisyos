@@ -521,6 +521,8 @@ LEGAL_EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "VersionEntryV1": ("polisyos.data_forge.domains.legal.corpus.index", "VersionEntryV1"),
     "VersionIndexV1": ("polisyos.data_forge.domains.legal.corpus.index", "VersionIndexV1"),
+    "VersionEntryV2": ("polisyos.data_forge.domains.legal.corpus.index", "VersionEntryV2"),
+    "VersionIndexV2": ("polisyos.data_forge.domains.legal.corpus.index", "VersionIndexV2"),
     "_group_items_by_request_budget": (
         "polisyos.data_forge.domains.legal.batch.spo_utils",
         "_group_items_by_request_budget",
@@ -592,6 +594,10 @@ LEGAL_EXPORTS: dict[str, tuple[str, str]] = {
     "resolve_embedding_generation": (
         "polisyos.data_forge.kernel.embeddings",
         "resolve_embedding_generation",
+    ),
+    "parse_version_date": (
+        "polisyos.data_forge.domains.legal.corpus.versioning",
+        "parse_version_date",
     ),
     "resolve_active_version": (
         "polisyos.data_forge.domains.legal.corpus.versioning",

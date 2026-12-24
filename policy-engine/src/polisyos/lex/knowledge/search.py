@@ -17,11 +17,16 @@ from polisyos.common.logger import get_logger
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+from datetime import date
 from typing import TYPE_CHECKING
 
 from polisyos.common.logger import get_logger
 from polisyos.lex.knowledge.store import (
     LegalKnowledgeStore,
+    LegalProvisionSearchPage,
     LegalQueryInput,
     LegalQueryProfile,
     LegalQueryProfileError,
@@ -30,6 +35,9 @@ from polisyos.lex.knowledge.types import (
     LegalDocVersionResult,
     LegalFactResult,
     LegalProvisionResult,
+    LegalProvisionSearchFilters,
+    LegalProvisionSearchMode,
+    LegalProvisionSearchTrace,
     LegalReferenceEdgeResult,
     LegalSearchResult,
     LegalSourceAnchor,
@@ -212,18 +220,185 @@ class LegalKnowledgeGraph:
         legal_unit_subtype: str | None = None,
         route_class: str | None = None,
     ) -> list[LegalProvisionResult]:
-        """Vector similarity search on provisions."""
-        try:
-            return self._store.search_provisions_by_vector(
-                self._get_query_input(query),
-                top_k=top_k,
-                min_similarity=min_similarity,
-                legal_unit_subtype=legal_unit_subtype,
-                route_class=route_class,
+        """Keep the legacy semantic list surface for existing callers."""
+        trace = self.search_provisions_trace(
+            query,
+            mode="semantic",
+            top_k=top_k,
+            min_similarity=min_similarity,
+            legal_unit_subtype=legal_unit_subtype,
+            route_class=route_class,
+        )
+        if trace.status == "unavailable":
+            error = self.query_profile_error
+            if error is not None:
+                raise error
+            raise LegalQueryProfileError(
+                trace.limitations[0] if trace.limitations else "provision_search_unavailable"
             )
-        except LegalQueryProfileError as exc:
-            self._record_query_profile_error(exc)
-            raise
+        return list(trace.results)
+
+    def search_provisions_trace(
+        self,
+        query: str,
+        *,
+        mode: LegalProvisionSearchMode = "semantic",
+        top_k: int = 10,
+        min_similarity: float = 0.3,
+        jurisdiction: str | None = None,
+        as_of: str | None = None,
+        provision_type: str | None = None,
+        legal_unit_subtype: str | None = None,
+        route_class: str | None = None,
+    ) -> LegalProvisionSearchTrace:
+        """Return provision candidates with a bounded replay trace and explicit residual.
+
+        Search results are candidates only. This API never establishes that a provision is
+        current, applicable, authoritative, or absent from the corpus.
+        """
+        raw_query = query if isinstance(query, str) else str(query)
+        if mode == "exact_reference":
+            normalized_query = raw_query.strip()
+        else:
+            normalized_query = " ".join(raw_query.split()).lower()
+        normalized_as_of = as_of
+        if as_of is not None:
+            try:
+                normalized_as_of = date.fromisoformat(as_of).isoformat()
+            except (TypeError, ValueError):
+                normalized_as_of = as_of
+        filters = LegalProvisionSearchFilters(
+            jurisdiction=jurisdiction.strip().upper() if jurisdiction is not None else None,
+            as_of=normalized_as_of,
+            provision_type=provision_type.strip().lower() if provision_type is not None else None,
+            legal_unit_subtype=legal_unit_subtype.strip().lower()
+            if legal_unit_subtype is not None
+            else None,
+            route_class=route_class.strip().lower() if route_class is not None else None,
+        )
+        if type(top_k) is not int or top_k < 0:
+            raise LegalQueryProfileError("provision_top_k_invalid")
+        if mode not in {"exact_reference", "literal_text", "explicit_pattern", "semantic"}:
+            raise LegalQueryProfileError("provision_search_mode_invalid")
+        try:
+            threshold = float(min_similarity)
+        except (TypeError, ValueError) as exc:
+            if mode == "semantic":
+                raise LegalQueryProfileError("provision_similarity_threshold_invalid") from exc
+            threshold = 0.3
+        if mode == "semantic" and (not math.isfinite(threshold) or not 0.0 <= threshold <= 1.0):
+            raise LegalQueryProfileError("provision_similarity_threshold_invalid")
+        encoder_version: str | None = None
+        generation_id: str | None = None
+        page: LegalProvisionSearchPage | None = None
+        limitation: str | None = None
+        if mode == "semantic":
+            try:
+                query_input = self._get_query_input(raw_query)
+                page = self._store.search_provisions_by_vector_page(
+                    query_input,
+                    top_k=top_k,
+                    min_similarity=threshold,
+                    jurisdiction=jurisdiction,
+                    as_of=normalized_as_of,
+                    provision_type=provision_type,
+                    legal_unit_subtype=legal_unit_subtype,
+                    route_class=route_class,
+                )
+            except LegalQueryProfileError as exc:
+                self._record_query_profile_error(exc)
+                limitation = exc.code
+        elif mode in {"exact_reference", "literal_text", "explicit_pattern"}:
+            try:
+                page = self._store.search_provisions_by_text(
+                    raw_query,
+                    mode=mode,
+                    top_k=top_k,
+                    jurisdiction=jurisdiction,
+                    as_of=normalized_as_of,
+                    provision_type=provision_type,
+                    legal_unit_subtype=legal_unit_subtype,
+                    route_class=route_class,
+                )
+            except LegalQueryProfileError as exc:
+                limitation = exc.code
+        else:
+            limitation = "provision_search_mode_invalid"
+
+        if page is not None:
+            encoder_version = page.encoder_version
+            generation_id = page.generation_id
+            index_snapshot_id = page.snapshot_id
+            snapshot_binding = page.snapshot_binding
+            candidate_total = page.candidate_total
+            candidate_count_basis = page.candidate_count_basis
+            results = page.results
+            remainder_status = page.remainder_status
+            status = page.status
+            limitations = page.limitations
+            remaining_candidates = (
+                max(0, candidate_total - len(results))
+                if candidate_total is not None and page.remainder_status == "exact"
+                else (None if candidate_total is None else max(0, candidate_total - len(results)))
+            )
+        else:
+            index_snapshot_id = None
+            snapshot_binding = "not_established"
+            candidate_total = None
+            candidate_count_basis = "unknown"
+            results = ()
+            remainder_status = "unknown"
+            status = "unavailable"
+            limitations = (limitation or "provision_search_unavailable",)
+            remaining_candidates = None
+
+        rule_version = "lex.provision_search.v1"
+        replay_payload = {
+            "mode": mode,
+            "normalized_query": normalized_query,
+            "filters": filters.model_dump(mode="json"),
+            "index_snapshot_id": index_snapshot_id,
+            "snapshot_binding": snapshot_binding,
+            "generation_id": generation_id,
+            "encoder_version": encoder_version,
+            "rule_version": rule_version,
+            "min_similarity": threshold if mode == "semantic" else None,
+            "top_k": top_k,
+            "candidate_count_basis": candidate_count_basis,
+            "status": status,
+            "limitations": limitations,
+        }
+        replay_key = hashlib.sha256(
+            json.dumps(
+                replay_payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        return LegalProvisionSearchTrace(
+            mode=mode,
+            query=raw_query,
+            normalized_query=normalized_query,
+            filters=filters,
+            index_snapshot_id=index_snapshot_id,
+            snapshot_binding=snapshot_binding,
+            generation_id=generation_id,
+            rule_version=rule_version,
+            encoder_version=encoder_version,
+            min_similarity=threshold if mode == "semantic" else None,
+            top_k=top_k,
+            candidate_total=candidate_total,
+            candidate_count_basis=candidate_count_basis,
+            returned_total=len(results),
+            remaining_candidates=remaining_candidates,
+            remainder_status=remainder_status,
+            status=status,
+            limitations=tuple(limitations),
+            replay_key=replay_key,
+            results=tuple(results),
+        )
 
     def text_search(
         self,

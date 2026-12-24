@@ -295,6 +295,59 @@ def _run_search_benchmark(
     return {"cases": rows, "metrics": metrics}, metrics
 
 
+def _strategy_comparison_payload(
+    *,
+    cases: tuple[Any, ...],
+    search_payload: dict[str, Any],
+    normpack_payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Report the three search strategies without inventing a corpus denominator."""
+    search_rows = search_payload.get("cases")
+    search_rows = search_rows if isinstance(search_rows, list) else []
+    normpack_rows = normpack_payload.get("cases")
+    normpack_rows = normpack_rows if isinstance(normpack_rows, list) else []
+    return {
+        "status": "limited",
+        "comparison_status": "not_comparable",
+        "denominator": {
+            "case_ids": [str(getattr(case, "case_id", "")) for case in cases],
+            "source": "lex_search_benchmark_cases",
+            "closed_profile_expected_positions": None,
+            "same_denominator_reconciliation": "not_established",
+        },
+        "paths": {
+            "query_search": {
+                "status": "candidate_only",
+                "cases_observed": len(search_rows),
+                "matched_cases": sum(bool(row.get("matched")) for row in search_rows),
+                "source_section": "search",
+            },
+            "closed_profile_map": {
+                "status": "verification_missing",
+                "profile_ref": None,
+                "expected_positions": None,
+            },
+            "hybrid_version_index_search_normpack": {
+                "status": "limited",
+                "claim_set_cases_observed": len(normpack_rows),
+                "same_denominator": False,
+            },
+        },
+        "missing_controls": [
+            "verified_local_legal_corpus_profile",
+            "same_denominator_case_to_provision_oracle",
+            "decisive_norm_and_exception_fixture",
+            "missing_or_stale_index_probe",
+            "holdout_for_false_completeness",
+        ],
+        "prohibitions": [
+            "no_absence_of_norm_inference",
+            "no_full_corpus_completeness_claim",
+            "no_extrapolation_to_large_corpora",
+        ],
+    }
+
+
 def _run_constraints_benchmark(
     graph: LegalKnowledgeGraph, *, domains: list[str]
 ) -> tuple[dict[str, Any], dict[str, float | int]]:
@@ -999,6 +1052,11 @@ def run_legal_benchmark(config: LexBenchmarkConfig) -> LexBenchmarkOutcome:
         },
         "sections": {
             "search": search_payload,
+            "strategy_comparison": _strategy_comparison_payload(
+                cases=cases,
+                search_payload=search_payload,
+                normpack_payload=normpack_payload,
+            ),
             "constraints": constraint_payload,
             "cross_graph": cross_graph_payload,
             "normpack": normpack_payload,

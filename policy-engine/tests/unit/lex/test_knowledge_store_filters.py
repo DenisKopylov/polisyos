@@ -19,6 +19,259 @@ from polisyos.lex.knowledge.store import LegalKnowledgeStore
 from polisyos.runtime.quality import semantic_epoch
 
 
+def _seed_provision_search_db(db_path: Path) -> None:
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            """
+            CREATE TABLE lex_provisions (
+                provision_id VARCHAR,
+                doc_id VARCHAR,
+                version_id VARCHAR,
+                doc_name VARCHAR,
+                doc_reestr_code VARCHAR,
+                anchor_path VARCHAR,
+                citation_label VARCHAR,
+                kind VARCHAR,
+                provision_text VARCHAR,
+                struct_kind VARCHAR,
+                section_role VARCHAR,
+                legal_unit_subtype VARCHAR,
+                route_class VARCHAR,
+                empty_spo_retry_eligible BOOLEAN,
+                audit_miss_prone BOOLEAN,
+                reference_bearing BOOLEAN,
+                threshold_bearing BOOLEAN,
+                fallback_allowed_for_reasoning BOOLEAN,
+                jurisdiction VARCHAR,
+                effective_from VARCHAR,
+                effective_to VARCHAR,
+                effective_to_status VARCHAR,
+                temporal_resolution_status VARCHAR
+            )
+            """
+        )
+        rows = [
+            (
+                "p1",
+                "act-1",
+                "v1",
+                "Budget law",
+                "UA-BUDGET",
+                "art:1/pt:1",
+                "Article 1, point 1",
+                "article",
+                "Budget rate is 50%_target. The authority must publish reports.",
+                "point",
+                "obligation",
+                "budget",
+                "reporting",
+                False,
+                False,
+                False,
+                False,
+                False,
+                "UA",
+                "2024-01-01",
+                "2025-12-31",
+                "bounded",
+                "resolved",
+            ),
+            (
+                "p2",
+                "act-1",
+                "v2",
+                "Budget law",
+                "UA-BUDGET",
+                "art:1/pt:2",
+                "Article 1, point 2",
+                "article",
+                "Budget rate is 50X_target. The authority may publish reports.",
+                "point",
+                "permission",
+                "budget",
+                "reporting",
+                False,
+                False,
+                False,
+                False,
+                False,
+                "UA",
+                "2025-01-01",
+                "",
+                "open",
+                "resolved",
+            ),
+            (
+                "p3",
+                "act-1",
+                "v2",
+                "Budget law",
+                "UA-BUDGET",
+                "art:2/pt:1",
+                "Article 2, point 1",
+                "exception",
+                "Exception: the first point does not apply to emergency funds.",
+                "point",
+                "exception",
+                "budget",
+                "reporting",
+                False,
+                False,
+                False,
+                False,
+                False,
+                "UA",
+                "2025-01-01",
+                "",
+                "unknown",
+                "unresolved",
+            ),
+        ]
+        con.executemany(
+            "INSERT INTO lex_provisions VALUES (" + ",".join("?" for _ in rows[0]) + ")", rows
+        )
+
+
+def test_provision_search_modes_keep_exact_quotes_filters_and_residuals(tmp_path: Path) -> None:
+    from polisyos.lex.knowledge.search import LegalKnowledgeGraph
+
+    db_path = tmp_path / "provisions.duckdb"
+    _seed_provision_search_db(db_path)
+    graph = LegalKnowledgeGraph(db_path=db_path, index_dir=tmp_path / "no-index")
+    try:
+        exact = graph.search_provisions_trace(
+            "p1",
+            mode="exact_reference",
+            top_k=1,
+            jurisdiction="ua",
+            as_of="2025-06-01",
+            provision_type="article",
+            legal_unit_subtype="budget",
+        )
+        assert exact.status == "complete"
+        assert exact.candidate_count_basis == "query_match_set"
+        assert exact.candidate_total == 1 and exact.remaining_candidates == 0
+        assert exact.filters.jurisdiction == "UA"
+        assert exact.filters.as_of == "2025-06-01"
+        assert exact.results[0].doc_id == "act-1"
+        assert exact.results[0].version_id == "v1"
+        assert exact.results[0].anchor_path == "art:1/pt:1"
+        assert exact.results[0].citation_label == "Article 1, point 1"
+        assert exact.results[0].source_quote == (
+            "Budget rate is 50%_target. The authority must publish reports."
+        )
+        assert exact.results[0].quote_source == "lex_provisions.provision_text"
+
+        literal = graph.search_provisions_trace(
+            "50%_",
+            mode="literal_text",
+            top_k=10,
+            jurisdiction="UA",
+            as_of="2025-06-01",
+        )
+        assert [row.provision_id for row in literal.results] == ["p1"]
+        assert literal.status == "complete"
+        assert literal.limitations == ()
+
+        unresolved = graph.search_provisions_trace(
+            "Exception",
+            mode="literal_text",
+            top_k=10,
+            jurisdiction="UA",
+            as_of="2025-06-01",
+        )
+        assert unresolved.results == ()
+        assert unresolved.candidate_total == 0
+        assert unresolved.status == "limited"
+        assert "unresolved_temporal_candidates_excluded" in unresolved.limitations
+
+        pattern = graph.search_provisions_trace(
+            "%50%_%",
+            mode="explicit_pattern",
+            top_k=10,
+            jurisdiction="UA",
+            as_of="2025-06-01",
+        )
+        assert {row.provision_id for row in pattern.results} == {"p1", "p2"}
+        assert pattern.mode == "explicit_pattern"
+        assert pattern.index_snapshot_id == exact.index_snapshot_id
+        assert pattern.replay_key != literal.replay_key
+
+        truncated = graph.search_provisions_trace(
+            "p1",
+            mode="exact_reference",
+            top_k=0,
+            jurisdiction="UA",
+            as_of="2025-06-01",
+            provision_type="article",
+            legal_unit_subtype="budget",
+        )
+        assert truncated.candidate_total == 1
+        assert truncated.returned_total == 0
+        assert truncated.remaining_candidates == 1
+        assert truncated.status == "limited"
+        assert truncated.replay_key != exact.replay_key
+
+        changed_date = graph.search_provisions_trace(
+            "p1",
+            mode="exact_reference",
+            top_k=1,
+            jurisdiction="UA",
+            as_of="2026-06-01",
+            provision_type="article",
+            legal_unit_subtype="budget",
+        )
+        assert changed_date.candidate_total == 0
+        assert changed_date.replay_key != exact.replay_key
+    finally:
+        graph.close()
+
+
+def test_provision_search_replay_key_changes_when_source_snapshot_changes(tmp_path: Path) -> None:
+    from polisyos.lex.knowledge.search import LegalKnowledgeGraph
+
+    db_path = tmp_path / "provisions.duckdb"
+    _seed_provision_search_db(db_path)
+    first_graph = LegalKnowledgeGraph(db_path=db_path, index_dir=tmp_path / "no-index")
+    first = first_graph.search_provisions_trace("p1", mode="exact_reference", top_k=1)
+    first_graph.close()
+
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            "UPDATE lex_provisions SET effective_from = '2024-01-02' WHERE provision_id = 'p1'"
+        )
+
+    second_graph = LegalKnowledgeGraph(db_path=db_path, index_dir=tmp_path / "no-index")
+    try:
+        second = second_graph.search_provisions_trace("p1", mode="exact_reference", top_k=1)
+    finally:
+        second_graph.close()
+
+    assert first.results[0].provision_id == second.results[0].provision_id == "p1"
+    assert first.index_snapshot_id != second.index_snapshot_id
+    assert first.replay_key != second.replay_key
+
+
+def test_provision_semantic_search_without_encoder_is_an_explicit_limitation(
+    tmp_path: Path,
+) -> None:
+    from polisyos.lex.knowledge.search import LegalKnowledgeGraph
+
+    db_path = tmp_path / "provisions.duckdb"
+    _seed_provision_search_db(db_path)
+    graph = LegalKnowledgeGraph(db_path=db_path, index_dir=tmp_path / "no-index")
+    try:
+        trace = graph.search_provisions_trace("budget reports", mode="semantic", top_k=5)
+        assert trace.status == "unavailable"
+        assert trace.results == ()
+        assert trace.candidate_total is None
+        assert trace.candidate_count_basis == "unknown"
+        assert trace.snapshot_binding == "not_established"
+        assert "query_encoder_assets_unavailable" in trace.limitations
+    finally:
+        graph.close()
+
+
 def _amendment_query(
     *,
     knowledge_cutoff: bytes,

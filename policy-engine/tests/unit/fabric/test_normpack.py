@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -29,12 +30,13 @@ from polisyos.ir.loading.norm_pack import NormPack
 from polisyos.ir.world.claim import Claim, ClaimSourceKind
 from polisyos.lex.api import assemble_norm_pack
 from polisyos.lex.normpack.assemble_pack import (
+    _claim_set_matches_request,
     claims_to_norm_rules,
 )
 from polisyos.lex.normpack.assemble_pack import (
     project_claim_norm_rule as project_claim_norm_rule_owner,
 )
-from polisyos.lex.normpack.types import NormPackBuildRequest
+from polisyos.lex.normpack.types import NormPackBudgets, NormPackBuildRequest
 
 
 def _ua_source(*, official_id: str, effective_from: str) -> LegalDocSource:
@@ -49,6 +51,7 @@ def _ua_source(*, official_id: str, effective_from: str) -> LegalDocSource:
         published_at_iso=effective_from,
         effective_from_iso=effective_from,
         effective_to_iso=None,
+        effective_to_status="open",
         retrieved_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
 
@@ -89,6 +92,41 @@ def _claim(
 def _load_norm_pack(cas: FileSystemCAS, artifact_id: str) -> NormPack:
     payload = json.loads(cas.get_bytes(ArtifactID.model_validate(artifact_id)))
     return NormPack.model_validate(payload)
+
+
+def test_claim_set_replay_refuses_unknown_end_but_recomputes_open_and_bounded_dates() -> None:
+    unknown_end = SimpleNamespace(
+        jurisdiction="UA",
+        props={"lex": {"effective_from": "2025-01-01"}},
+    )
+    open_end = SimpleNamespace(
+        jurisdiction="UA",
+        props={"lex": {"effective_from": "2025-01-01", "effective_to_is_open": True}},
+    )
+    bounded_end = SimpleNamespace(
+        jurisdiction="UA",
+        props={
+            "lex": {
+                "effective_from": "2025-01-01",
+                "effective_to": "2025-12-31",
+                "effective_to_is_open": False,
+            }
+        },
+    )
+
+    def matches(meta: object, as_of: str) -> bool:
+        return _claim_set_matches_request(
+            claim_set_payload={},
+            meta=meta,
+            jurisdiction_norm="ua",
+            domain_norm=None,
+            as_of_norm=as_of,
+        )
+
+    assert not matches(unknown_end, "2025-06-01")
+    assert matches(open_end, "2025-06-01")
+    assert matches(bounded_end, "2025-06-01")
+    assert not matches(bounded_end, "2026-01-01")
 
 
 def _seed_bridge_db(db_path: Path) -> None:
@@ -418,11 +456,113 @@ norm: roads.max_speed_kmh <= 60 [km]
         load_doc_meta(cas, row.doc_meta_artifact_id).props.get("source_type") == "legal_manual_seed"
         for row in result_1.selected_doc_versions
     )
+    assert {row.effective_to_status for row in result_1.selected_doc_versions} == {"open"}
+    assert {row.effective_from for row in result_1.selected_doc_versions} == {"2025-01-01"}
     assert result_1.norm_pack_artifact_id == result_2.norm_pack_artifact_id
     assert cas.has(ArtifactID.model_validate(result_1.norm_pack_artifact_id))
 
     norm_pack = _load_norm_pack(cas, result_1.norm_pack_artifact_id)
     assert norm_pack.norms
+    assert result_1.selection_coverage.status == "not_established"
+    assert norm_pack.metadata["selection_coverage_status"] == "not_established"
+    selected_rows = norm_pack.metadata["selected_doc_versions"]
+    assert len(selected_rows) == len(result_1.selected_doc_versions)
+    assert {row["doc_meta_artifact_id"] for row in selected_rows} == {
+        row.doc_meta_artifact_id for row in result_1.selected_doc_versions
+    }
+    assert all(
+        row["effective_to_status"] in {"open", "bounded", "unknown"} for row in selected_rows
+    )
+    pack_manifest = cas.get_manifest(ArtifactID.model_validate(result_1.norm_pack_artifact_id))
+    assert {
+        str(input_ref.artifact_id)
+        for input_ref in pack_manifest.inputs
+        if input_ref.role == "selected_doc_meta"
+    } == {row.doc_meta_artifact_id for row in result_1.selected_doc_versions}
+    assert norm_pack.metadata["selection_coverage"]["full_applicable_legal_corpus"] == (
+        "not_established"
+    )
+    assemble_event = load_json_artifact(cas, result_1.world_event_artifact_id)
+    assert assemble_event["props"]["selected_doc_versions"] == selected_rows
+
+    limited_request = NormPackBuildRequest(
+        jurisdiction="ua",
+        as_of="2025-06-01",
+        domain="roads",
+        budgets=NormPackBudgets(max_provisions=1),
+    )
+    limited_result = assemble_norm_pack(
+        cas=cas,
+        fact_log_root=tmp_path,
+        request=limited_request,
+        db=None,
+        segment_name="normpack_limited_provision_coverage",
+    )
+    assert limited_result.selection_coverage.status == "limited"
+    assert (limited_result.selection_coverage.provisions.candidate_count or 0) > 1
+    assert len(limited_result.selection_coverage.provisions.selected_ids) == 1
+    assert len(limited_result.selection_coverage.provisions.omitted_ids or ()) == (
+        (limited_result.selection_coverage.provisions.candidate_count or 0) - 1
+    )
+    limited_pack = _load_norm_pack(cas, limited_result.norm_pack_artifact_id)
+    assert limited_pack.metadata["selection_coverage_status"] == "limited"
+    assert len(limited_pack.metadata["selection_coverage"]["provisions"]["omitted_ids"]) == (
+        limited_result.selection_coverage.provisions.candidate_count - 1
+    )
+    limited_event = load_json_artifact(cas, limited_result.world_event_artifact_id)
+    assert limited_event["props"]["selection_coverage"]["provisions"]["status"] == "limited"
+    assert cas.has(ArtifactID.model_validate(limited_result.world_event_artifact_id))
+
+    limited_doc_result = assemble_norm_pack(
+        cas=cas,
+        fact_log_root=tmp_path,
+        request=NormPackBuildRequest(
+            jurisdiction="ua",
+            as_of="2025-06-01",
+            domain="roads",
+            budgets=NormPackBudgets(max_docs=1),
+        ),
+        db=None,
+        segment_name="normpack_limited_document_coverage",
+    )
+    document_coverage = limited_doc_result.selection_coverage.documents
+    assert document_coverage.status == "limited"
+    assert document_coverage.candidate_count == 2
+    assert len(document_coverage.selected_ids) == 1
+    assert len(document_coverage.omitted_ids or ()) == 1
+    assert "max_docs_truncated" in document_coverage.reason_codes
+    limited_doc_pack = _load_norm_pack(cas, limited_doc_result.norm_pack_artifact_id)
+    assert limited_doc_pack.metadata["selection_coverage_status"] == "limited"
+    limited_doc_event = load_json_artifact(cas, limited_doc_result.world_event_artifact_id)
+    assert limited_doc_event["props"]["selection_coverage"]["documents"]["status"] == "limited"
+
+    limited_claim_result = assemble_norm_pack(
+        cas=cas,
+        fact_log_root=tmp_path,
+        request=NormPackBuildRequest(
+            jurisdiction="ua",
+            as_of="2025-06-01",
+            domain="roads",
+            budgets=NormPackBudgets(max_claims=1),
+        ),
+        db=None,
+        segment_name="normpack_limited_claim_coverage",
+    )
+    claim_coverage = limited_claim_result.selection_coverage.claims
+    assert claim_coverage.status == "limited"
+    assert claim_coverage.candidate_ids is not None
+    assert claim_coverage.candidate_count == len(claim_coverage.candidate_ids) > 1
+    assert len(claim_coverage.selected_ids) == 1
+    assert len(claim_coverage.omitted_ids or ()) == claim_coverage.candidate_count - 1
+    assert set(claim_coverage.selected_ids).isdisjoint(claim_coverage.omitted_ids or ())
+    assert set(claim_coverage.selected_ids).union(claim_coverage.omitted_ids or ()) == set(
+        claim_coverage.candidate_ids
+    )
+    assert "max_claims_truncated" in claim_coverage.reason_codes
+    limited_claim_pack = _load_norm_pack(cas, limited_claim_result.norm_pack_artifact_id)
+    assert limited_claim_pack.metadata["selection_coverage"]["claims"]["omitted_ids"] == list(
+        claim_coverage.omitted_ids or ()
+    )
 
     claim_set_payloads = [
         load_json_artifact(cas, artifact_id) for artifact_id in result_1.claim_set_artifact_ids

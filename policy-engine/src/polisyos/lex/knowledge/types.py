@@ -249,7 +249,7 @@ class LegalFactResult(BaseModel):
 
 
 class LegalProvisionResult(BaseModel):
-    """Provision found by vector search (fallback when SPO is empty)."""
+    """One legal-provision candidate with its source location and exact stored text."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -262,6 +262,12 @@ class LegalProvisionResult(BaseModel):
     citation_label: str
     kind: str
     provision_text_preview: str
+    source_quote: str = ""
+    quote_source: Literal["lex_provisions.provision_text", "unavailable"] = "unavailable"
+    jurisdiction: str = ""
+    effective_from: str = ""
+    effective_to: str = ""
+    effective_to_status: Literal["open", "bounded", "unknown"] = "unknown"
     struct_kind: str = ""
     section_role: str = ""
     legal_unit_subtype: str = ""
@@ -272,6 +278,59 @@ class LegalProvisionResult(BaseModel):
     threshold_bearing: bool = False
     fallback_allowed_for_reasoning: bool = False
     similarity: float
+
+
+LegalProvisionSearchMode = Literal[
+    "exact_reference", "literal_text", "explicit_pattern", "semantic"
+]
+LegalProvisionSearchStatus = Literal["complete", "limited", "unavailable"]
+
+
+class LegalProvisionSearchFilters(BaseModel):
+    """Filters actually applied to one provision search."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    jurisdiction: str | None = None
+    as_of: str | None = None
+    provision_type: str | None = None
+    legal_unit_subtype: str | None = None
+    route_class: str | None = None
+
+
+class LegalProvisionSearchTrace(BaseModel):
+    """Replayable candidate-search output, explicitly separate from legal authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: LegalProvisionSearchMode
+    query: str
+    normalized_query: str
+    filters: LegalProvisionSearchFilters
+    index_snapshot_id: str | None = None
+    snapshot_binding: Literal["content_bound", "generation_bound", "not_established"]
+    generation_id: str | None = None
+    rule_version: str
+    encoder_version: str | None = None
+    min_similarity: float | None = None
+    top_k: int = Field(ge=0)
+    candidate_total: int | None = Field(default=None, ge=0)
+    candidate_count_basis: Literal["query_match_set", "filtered_provision_universe", "unknown"]
+    returned_total: int = Field(ge=0)
+    remaining_candidates: int | None = Field(default=None, ge=0)
+    remainder_status: Literal["exact", "approximate", "unknown"]
+    status: LegalProvisionSearchStatus
+    limitations: tuple[str, ...] = ()
+    replay_key: str
+    results: tuple[LegalProvisionResult, ...] = ()
+    authoritative_for: Literal["candidate_retrieval"] = "candidate_retrieval"
+    may_not_use_for: tuple[str, ...] = (
+        "absence_of_norm",
+        "current_law",
+        "legal_effect",
+        "institutional_authority",
+        "publication",
+    )
 
 
 class LegalReferenceEdgeResult(BaseModel):

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.fabric.io.db import SimulationDB
+    from polisyos.lex.normpack.corpus_review import LegalCorpusTrust
 
 
 def resolve_active_version(
@@ -93,6 +94,10 @@ def resolve_active_version(
         used_version_index_artifact_id=data_forge_result.used_version_index_artifact_id,
         explanation=list(data_forge_result.explanation),
         candidates=[dict(candidate) for candidate in data_forge_result.candidates],
+        resolution_status=data_forge_result.resolution_status,
+        effective_from=data_forge_result.effective_from,
+        effective_to=data_forge_result.effective_to,
+        effective_to_status=data_forge_result.effective_to_status,
     )
 
 
@@ -103,6 +108,7 @@ def assemble_norm_pack(
     request: NormPackBuildRequest,
     db: SimulationDB | None = None,
     segment_name: str | None = None,
+    legal_corpus_trust: LegalCorpusTrust | None = None,
 ) -> NormPackBuildResult:
     """Assemble a jurisdiction/date-specific ``NormPack`` from corpus and claim artifacts.
 
@@ -117,6 +123,7 @@ def assemble_norm_pack(
         request: NormPack scope, temporal selector, conflict/trust policy ids, and soft budgets.
         db: Optional world materialization used by conflict resolution.
         segment_name: Optional world segment name prefix.
+        legal_corpus_trust: Trust material required to replay a referenced LegalCorpusRead.
 
     Returns:
         Materialized NormPack artifact/world ids, selected source/claim references, conflict and
@@ -133,6 +140,7 @@ def assemble_norm_pack(
         request=request,
         db=db,
         segment_name=segment_name,
+        legal_corpus_trust=legal_corpus_trust,
     )
 
 

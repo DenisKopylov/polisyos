@@ -113,6 +113,7 @@ if TYPE_CHECKING:
         GovernedPublicRecordOwner,
         GovernedPublicSignatureObservation,
     )
+    from polisyos.scientist.validation.decision_validity import InstitutionalEventIntakeReader
 
 LifecycleStatus = Literal["created", "starting", "ready", "stopping", "stopped", "failed"]
 
@@ -235,6 +236,7 @@ class RuntimeContainerOverrides:
     runtime_review_opa_guard: Any | None = None
     control_registry_providers: ControlRegistryProviders | None = None
     decision_validity_service: Any | None = None
+    institutional_event_intake_reader: InstitutionalEventIntakeReader | None = None
     claim_ledger_owner: Any | None = None
     epoch_claim_lifecycle_bridge: Any | None = None
     acquisition_authority_provider: Any | None = None
@@ -652,6 +654,16 @@ class RuntimeServiceContainer:
         ) is DecisionValidityService and _has_runtime_filesystem_guard(runtime_api_context.store):
             _bind_registered_source_owner(
                 owner=decision_validity_service, guarded_store=runtime_api_context.store
+            )
+        if overrides.institutional_event_intake_reader is not None:
+            if type(decision_validity_service) is not DecisionValidityService:
+                raise ValueError("decision_institutional_intake_owner_not_supported")
+            if not callable(
+                getattr(overrides.institutional_event_intake_reader, "read_verified_intake", None)
+            ):
+                raise ValueError("decision_institutional_intake_reader_invalid")
+            decision_validity_service.bind_institutional_event_intake_reader(
+                overrides.institutional_event_intake_reader
             )
         runtime_api_context.debug.bind_decision_validity_owner(decision_validity_service)
         if overrides.control_service is not None and not isinstance(

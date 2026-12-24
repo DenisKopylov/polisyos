@@ -61,6 +61,9 @@ from polisyos.runtime.http.routes.context_candidates import ContextCandidateProf
 from polisyos.runtime.http.routes.context_candidates import router as context_candidates_router
 from polisyos.runtime.http.routes.control import router as control_router
 from polisyos.runtime.http.routes.debug import router as debug_router
+from polisyos.runtime.http.routes.decision_validity_institutional_intake import (
+    router as decision_validity_institutional_intake_router,
+)
 from polisyos.runtime.http.routes.fabric import router as fabric_router
 from polisyos.runtime.http.routes.governed_projections import (
     router as governed_projections_router,
@@ -758,6 +761,7 @@ def create_runtime_api_app(
         app.include_router(control_router)
         app.include_router(observation_lifecycle_router)
         app.include_router(policy_revision_router)
+        app.include_router(decision_validity_institutional_intake_router)
     if registered_sql_router is not None:
         app.include_router(registered_sql_router)
     if review_router is not None:

@@ -1428,6 +1428,257 @@ class TestDecisionValidity:
         assert body["lifecycle"]["events"][0]["trigger_type"] == "source_invalidation"
         assert body["lifecycle"]["transitions"][-1]["current_status"] == "stale"
 
+    def test_verified_institutional_intake_route_applies_signed_harm(
+        self, tmp_path, pytestconfig, monkeypatch
+    ):
+        from datetime import timedelta
+        from pathlib import Path
+
+        from polisyos.core.artifacts.manifest import (
+            ArtifactTenantContextInfo,
+            SchemaInfo,
+        )
+        from polisyos.core.artifacts.store import PutOptions
+        from polisyos.core.run.context import RunContext
+        from polisyos.core.security.tenant_context import tenant_scope
+        from polisyos.runtime.http.container import RuntimeContainerOverrides
+        from polisyos.runtime.quality.institutional_event_intake import (
+            InstitutionalEventScope,
+            InstitutionalHarmSignal,
+            read_institutional_event_intake,
+        )
+        from tests._helpers.institutional_event_intake import (
+            EVENT_FIXTURE_START,
+            InstitutionalIntakeFixture,
+        )
+        from tests._helpers.runtime_http import (
+            _finalize_fixture_run,
+            build_runtime_api_env_with_fixture_catalog,
+            close_runtime_api_env,
+        )
+
+        class _TestTrustedReader:
+            def __init__(self):
+                self.store = None
+                self.bound_ref = None
+                self.trust = None
+
+            def read_verified_intake(self, result_ref):
+                if self.store is None or self.bound_ref != result_ref or self.trust is None:
+                    raise ValueError("fixture_intake_trust_not_bound")
+                return read_institutional_event_intake(self.store, result_ref, trust=self.trust)
+
+        reader = _TestTrustedReader()
+        env = build_runtime_api_env_with_fixture_catalog(
+            tmp_path / "signed-institutional-intake",
+            app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+            monkeypatch=monkeypatch,
+            include_test_client=True,
+        )
+        try:
+            tenant_id = env["tenant_a"]
+            runtime_config = env["app"].state.runtime_container.config
+            client, cell, provider = _build_secure_client(
+                env,
+                opa_client=_AllowOPA(),
+                claims_by_token={},
+                raise_server_exceptions=False,
+                repo_root=runtime_config.repo_root,
+                catalog_source_selection=runtime_config.catalog_source_selection,
+                container_overrides=RuntimeContainerOverrides(
+                    institutional_event_intake_reader=reader
+                ),
+            )
+            cell_id = cell.cell_id
+            bearer = _fixture_bearer("control-institutional-intake-http")
+            provider.put_claim(
+                bearer,
+                _claims(
+                    tenant_id=env["tenant_a"],
+                    cell_id=cell_id,
+                    jti="jwt-control-institutional-intake-http",
+                    roles=frozenset({PolicyOSRole.ADMIN}),
+                ),
+            )
+            headers = {
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": env["tenant_a"],
+            }
+            container = client.app.state.runtime_container
+            store = container.runtime_api_context.store
+            tenant_store = store.for_tenant(tenant_id, cell_id)
+            policy_ref = tenant_store.put_json(
+                {"policy_id": "institutional-intake-policy"},
+                PutOptions(
+                    kind="ir.policy_spec",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.ir.PolicySpec", version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    ),
+                ),
+                return_selected_profile=True,
+            )
+            dependency_key = f"policy_spec:{policy_ref.artifact_id}"
+            envelope = DecisionValidityEnvelope(
+                schema_version="1.2",
+                decision_lineage_key="lineage::institutional-intake-http",
+                policy_fingerprint="institutional-intake-http-fingerprint",
+                policy_ref=policy_ref,
+                normative_basis=DecisionBasisSection(
+                    dependencies=[
+                        DecisionDependencyRef(
+                            kind=DecisionDependencyKind.POLICY_SPEC,
+                            key=dependency_key,
+                            artifact_id=str(policy_ref.artifact_id),
+                        )
+                    ]
+                ),
+            )
+            packet_ref = tenant_store.put_json(
+                {
+                    "run_id": "run_institutional_intake_http",
+                    "policy_id": "institutional-intake-policy",
+                    "decision_validity_envelope": envelope.model_dump(mode="json"),
+                },
+                PutOptions(
+                    kind="scientist.decision_packet",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    ),
+                ),
+                return_selected_profile=True,
+            )
+            scope = InstitutionalEventScope(
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                case_id="district-access",
+                policy_ref=policy_ref,
+                action_id="serve-residents",
+                jurisdiction="test-jurisdiction",
+                territory="north",
+                population="residents",
+                purpose="institutional-evidence",
+                recipient="district-reviewer",
+            )
+            fixture = InstitutionalIntakeFixture(tenant_store, scope)
+            source = fixture.add_source(
+                "health-authority-http",
+                permissions=("harm_signal",),
+                harm_review_owner_id="district-safety-reviewer",
+            )
+            source.record(
+                InstitutionalHarmSignal(
+                    signal_id="signal-http",
+                    severity="serious",
+                    concern_code="adverse-event-cluster",
+                    response_owner_id="district-safety-reviewer",
+                    review_by=EVENT_FIXTURE_START + timedelta(days=1),
+                ),
+                received_at=EVENT_FIXTURE_START + timedelta(hours=1),
+            )
+            known_at = EVENT_FIXTURE_START + timedelta(hours=8)
+            source.seal(known_at)
+            intake_ref, reader.trust = fixture.publish(known_at)
+            reader.store = tenant_store
+            reader.bound_ref = intake_ref
+
+            run_id = "run_institutional_intake_http"
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                run = RunContext.start(
+                    store=store,
+                    registry_bundle=env["registry_bundle_ref"],
+                    run_id=run_id,
+                    run_dir=Path(env["cas_root"]) / "runs" / run_id,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                )
+                run.add_output(packet_ref)
+                _finalize_fixture_run(
+                    run,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                    status="completed",
+                )
+                container.runtime_api_context.run_index.refresh(force=True)
+                container.decision_validity_service.register_decision_packet(
+                    packet_ref=str(packet_ref.artifact_id),
+                    envelope=envelope,
+                    baseline=DecisionValidityEvaluation(
+                        decision_lineage_key=envelope.decision_lineage_key,
+                        status=DecisionValidityStatus.ACTIVE,
+                        dependency_keys=envelope.dependency_keys(),
+                    ),
+                    selected_packet_ref=packet_ref,
+                )
+            assert container.runtime_api_context.run_index.get_artifact_tenants(
+                str(packet_ref.artifact_id)
+            ) == frozenset({tenant_id})
+
+            path = (
+                "/api/v1/control/decision-validity/packets/"
+                f"{packet_ref.artifact_id}/institutional-intakes"
+            )
+            payload = {
+                "packet_ref": str(packet_ref.artifact_id),
+                "intake_result_ref": intake_ref.model_dump(mode="json"),
+            }
+            with client:
+                assert (
+                    container.decision_validity_service._institutional_event_intake_reader is reader
+                )
+                first = client.post(
+                    path,
+                    headers=_with_fresh_step_up(client, headers),
+                    json=payload,
+                )
+                second = client.post(
+                    path,
+                    headers=_with_fresh_step_up(client, headers),
+                    json=payload,
+                )
+                with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                    summary = container.decision_validity_service.get_summary(
+                        str(packet_ref.artifact_id), force=True
+                    )
+            assert first.status_code == 200, first.text
+            assert second.status_code == 200, second.text
+            assert first.json()[0]["status"] == "requires_human_review"
+            events = summary["lifecycle"]["events"]
+            assert summary["status"] == "requires_human_review"
+            assert len(events) == 1
+            assert len({event["event_id"] for event in events}) == len(events)
+        finally:
+            close_runtime_api_env(env)
+
+    def test_institutional_intake_route_refuses_unindexed_packet(self, runtime_api_env):
+        client, _, headers = _secure_control_client(
+            runtime_api_env,
+            role=PolicyOSRole.ADMIN,
+            case_id="institutional-intake-unindexed",
+        )
+        packet_ref = "sha256:" + "a" * 64
+        intake_ref = {
+            "artifact_id": "sha256:" + "b" * 64,
+            "kind": "runtime.quality.institutional_event_intake",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:" + "c" * 64,
+        }
+
+        with client:
+            response = client.post(
+                f"/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                headers=_with_fresh_step_up(client, headers),
+                json={"packet_ref": packet_ref, "intake_result_ref": intake_ref},
+            )
+
+        assert response.status_code == 403
+        assert response.json()["code"] == "artifact_tenant_unscoped"
+
     def test_norm_invalidation_can_withdraw_published_decision(self, runtime_api_env):
         client, cell_id, headers = _secure_control_client(
             runtime_api_env,

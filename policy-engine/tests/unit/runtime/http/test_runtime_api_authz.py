@@ -387,6 +387,10 @@ _EXPECTED_MUTATING_OPERATIONS = (
     ("POST", "/api/v1/control/data/resolve"),
     ("POST", "/api/v1/control/decision-validity/epoch-batches"),
     ("POST", "/api/v1/control/decision-validity/events"),
+    (
+        "POST",
+        "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+    ),
     ("POST", "/api/v1/control/jobs/{job_id}/cancel"),
     ("POST", "/api/v1/control/lex/search"),
     ("POST", "/api/v1/control/lex/trigger"),
@@ -461,6 +465,10 @@ _EXPECTED_MUTATING_PERMISSIONS = {
     (
         "POST",
         "/api/v1/control/decision-validity/epoch-batches",
+    ): RuntimePermission.DECISIONS_VALIDITY_PUBLISH,
+    (
+        "POST",
+        "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
     ): RuntimePermission.DECISIONS_VALIDITY_PUBLISH,
     ("POST", "/api/v1/control/jobs/{job_id}/cancel"): RuntimePermission.JOBS_CANCEL,
     ("POST", "/api/v1/control/lex/search"): RuntimePermission.KNOWLEDGE_SEARCH,
@@ -559,6 +567,10 @@ _MUTATING_OPERATION_CASE_IDS = {
     ("POST", "/api/v1/control/data/resolve"): "resolve-data-needs",
     ("POST", "/api/v1/control/decision-validity/events"): ("publish-decision-validity-event"),
     ("POST", "/api/v1/control/decision-validity/epoch-batches"): ("admit-epoch-validity-batch"),
+    (
+        "POST",
+        "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+    ): "apply-institutional-event-intake",
     ("POST", "/api/v1/control/jobs/{job_id}/cancel"): "cancel-control-job",
     ("POST", "/api/v1/control/lex/search"): "search-lex-graph",
     ("POST", "/api/v1/control/lex/trigger"): "trigger-lex-pipeline",
@@ -627,6 +639,10 @@ _HIGH_STAKES_MUTATING_OPERATIONS = (
     ("POST", "/api/v1/control/data/promotion/{promotion_id}/reject"),
     ("POST", "/api/v1/control/decision-validity/events"),
     ("POST", "/api/v1/control/decision-validity/epoch-batches"),
+    (
+        "POST",
+        "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+    ),
     ("POST", "/api/v1/control/runs/{run_id}/reissue"),
     ("POST", "/api/v1/runs/{run_id}/acquisition-routes/{route_id}/decision-request"),
     ("POST", "/api/v1/runs/{run_id}/acquisition-routes/{route_id}/execute"),
@@ -773,6 +789,7 @@ def _action_permission_dependencies(route: RuntimeAPIRoute) -> tuple[Callable[..
 def _operation_path(path: str, runtime_api_env) -> str:
     values = {
         "packet_id": runtime_api_env["workflow_report_artifact_id"],
+        "packet_ref": runtime_api_env["decision_packet_artifact_id"],
         "promotion_id": "promotion-ds20-authz-probe",
         "run_id": runtime_api_env["core_run_id"],
         "route_id": "sha256:" + "a" * 64,
@@ -824,9 +841,7 @@ def _read_policy_cost_quantity(
     response = client.get(f"/api/v1/runs/{run_id}/quantities", headers=headers)
     assert response.status_code == 200, response.text
     return next(
-        item
-        for item in response.json()["quantities"]
-        if item["metric_id"] == "policy_cost"
+        item for item in response.json()["quantities"] if item["metric_id"] == "policy_cost"
     )
 
 
@@ -1195,6 +1210,16 @@ def _authorized_mutation_request(
                 "media_type": "application/vnd.polisyos.chronology+json",
             },
             "requested_query_context_ref": "sha256:" + "d" * 64,
+        }
+    if case_id == "apply-institutional-event-intake":
+        return default_path, {
+            "packet_ref": packet_id,
+            "intake_result_ref": {
+                "artifact_id": "sha256:" + "a" * 64,
+                "kind": "runtime.quality.institutional_event_intake",
+                "media_type": "application/json",
+                "manifest_profile_sha256": "sha256:" + "b" * 64,
+            },
         }
     if case_id == "cancel-control-job":
         from polisyos.core.contracts.control import ControlJobCancellationRequest
@@ -2341,6 +2366,10 @@ def test_mutating_operation_authorized_request_reaches_handler(
         "answer-nl-problem-framing": (404, "nl_framing_unavailable"),
         "submit-normative-evidence": (400, "normative_evidence_binding_invalid"),
         "admit-epoch-validity-batch": (422, "verifier_not_configured"),
+        "apply-institutional-event-intake": (
+            409,
+            "decision_institutional_packet_owner_not_established",
+        ),
         "admit-registered-sql-materialization": (
             503,
             "registered_sql_source_owner_verification_missing",

@@ -1,0 +1,25 @@
+id = "2026-12-24-decision-validity-institutional-intake"
+title = "Bridge authenticated institutional intake to decision validity"
+type = "added"
+component = "runtime-http"
+owner = "team-policyos-runtime"
+summary = "Add an authenticated, packet-bound route that replays an exact institutional intake through the configured trust reader before changing decision validity."
+evidence = [
+  "tests/unit/scientist/validation/test_decision_validity_service.py",
+  "tests/unit/runtime/http/routes/test_decision_validity_institutional_intake.py",
+  "tests/unit/runtime/http/test_control_api.py",
+  "schemas/runtime_api_v1.openapi.json",
+  "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+]
+compatibility = "Additive runtime HTTP surface; requests fail closed until deployment composition supplies an institutional intake reader."
+change_class = "runtime-http-api"
+surface_classification = "public_experimental: POST /api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes"
+migration = "Configure an institutional intake reader in RuntimeContainerOverrides before using the new route. Use the regenerated OpenAPI contract and client types for this new route."
+api = "Adds POST /api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes with exact packet and intake profile selection, tenant/cell binding, publication permission, and step-up."
+limitations = "No production institutional reader or issuer is supplied by this change; the route remains unavailable until an embedding provides a trusted reader."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+migration_docs = [
+  "src/polisyos/runtime/http/routes/README.md",
+]
+runbook_docs = []

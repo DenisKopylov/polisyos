@@ -7,6 +7,7 @@ do not establish a production appointment or real human approval.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -196,7 +197,15 @@ def _monitoring_case(tmp_path: Path, *, principal_role: str) -> dict[str, Any]:
             "required_role": request.required_role,
             "offered_actions": tuple(request.available_actions),
             "valid_from": hds_fixtures.NOW,
-            "valid_until": terms.expires_at,
+            "valid_until": min(
+                value
+                for value in (
+                    terms.expires_at,
+                    request.decision_due_at,
+                    request.decidable_until,
+                )
+                if value is not None
+            ),
             "authority_boundary": request.authority_boundary,
             "rule_version_ref": request.rule_version_ref,
             "issued_at": hds_fixtures.NOW,
@@ -250,6 +259,8 @@ def _monitoring_case(tmp_path: Path, *, principal_role: str) -> dict[str, Any]:
     )
     return {
         "base": base,
+        "production_fixture": production_fixture,
+        "delegation": delegation,
         "request": request,
         "gate_input": gate_input,
         "terms": terms,
@@ -259,6 +270,82 @@ def _monitoring_case(tmp_path: Path, *, principal_role: str) -> dict[str, Any]:
         "tenant_id": tenant_id,
         "run_id": run_id,
     }
+
+
+def _issue_distinct_revocation_request(case: dict[str, Any]) -> None:
+    """Build a new exact request so HDS records revocation as a distinct action."""
+    request = build_monitoring_consent_request(
+        case["terms"],
+        case["delegation"],
+        s6_mandate_record_ref=_MANDATE_REF,
+        s6_mandate_firewall_disposition="pass",
+        rule_version_ref=_RULE_VERSION,
+        requested_at=hds_fixtures.NOW,
+    )
+    source_id = case["request"].disconfirming_evidence_refs[0]
+    request = request.model_copy(
+        update={
+            "disconfirming_evidence_refs": [source_id],
+            "five_rights_binding": request.five_rights_binding.model_copy(
+                update={"required_information_refs": (source_id,)}
+            ),
+        }
+    )
+    request = type(request).model_validate(request.model_dump(mode="json"))
+    from polisyos.runtime.quality.agent_action_authority import agent_action_content_hash
+
+    request_digest = agent_action_content_hash(request)
+    base = case["base"]
+    terms = case["terms"]
+    basis = case["production_fixture"].basis.model_copy(
+        update={
+            "basis_id": "monitoring-consent-revocation-test-basis",
+            "basis_ref": "test://production-basis/monitoring-consent-revocation",
+            "decision_request": request,
+            "case_id": request.case_id,
+            "decision_request_ref": request.request_ref,
+            "decision_request_digest": request_digest,
+            "governed_action_key": "sha256:" + hashlib.sha256(request_digest.encode()).hexdigest(),
+            "requester_actor_ref": "user:agent-operator",
+            "mandate_record_ref": request.s6_mandate_record_ref,
+            "mandate_owner_ref": str(base.principal_payload["actor_ref"]),
+            "decision_rights_matrix_ref": request.decision_rights_matrix_ref,
+            "valid_from": request.requested_at,
+            "issued_at": request.requested_at,
+            "rule_version_ref": request.rule_version_ref,
+            "required_role": request.required_role,
+            "offered_actions": tuple(request.available_actions),
+            "valid_until": terms.expires_at,
+            "authority_boundary": request.authority_boundary,
+        }
+    )
+    basis_ref = base.sign_production_basis(basis, True)
+    principal_ref = base.sign_principal(
+        {
+            **base.principal_payload,
+            "decision_roles": ["budget_owner"],
+        }
+    )
+    bundle = base.resign_request_bundle(
+        request,
+        basis_ref=basis_ref,
+        principal_ref_override=principal_ref,
+    )
+    case["request"] = request
+    case["gate_input"] = contracts.HumanDecisionProductionGateInput(
+        tenant_id=case["tenant_id"],
+        run_id=case["run_id"],
+        source_kind="production_approval",
+        source_ref=basis_ref,
+        basis_ref=basis_ref,
+        basis_digest=basis_ref,
+        decision_request_ref=request.request_ref,
+        decision_request_digest=request_digest,
+        principal_binding_ref=bundle["principal_binding_ref"],
+        reviewer_separation_ref=bundle["reviewer_separation_ref"],
+        presentation_contract_ref=bundle["presentation_contract_ref"],
+        exposure_session_ref=bundle["exposure_session_ref"],
+    )
 
 
 def _create_decision(case: dict[str, Any], *, action: str) -> Any:
@@ -700,5 +787,125 @@ def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
                 and str(edge.artifact_id) == lifecycle.payload["source_read_ref"]
                 for edge in report_manifest.inputs
             )
+    finally:
+        control.close()
+
+
+def test_monitoring_consent_revocation_cancels_before_control_reconciliation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revoked consent cannot enqueue or dispatch its pending monitoring read."""
+    from polisyos.scientist.validation import decision_validity
+
+    case = _monitoring_case(tmp_path, principal_role="budget_owner")
+    monkeypatch.setattr(decision_validity, "utc_now", lambda: hds_fixtures.NOW)
+    approve = _create_decision(case, action="approve")
+    consent_ref = artifact_ref_for_manifest(case["base"].store.get_manifest(approve.record_ref))
+    validity: DecisionValidityService = case["decision_validity"]
+    packet_id = str(case["packet_ref"].artifact_id)
+    validity.record_monitoring_consent(
+        packet_id,
+        request=case["request"],
+        consent_record_ref=consent_ref,
+        tenant_id=case["tenant_id"],
+        run_id=case["run_id"],
+    )
+    contract_ref = validity.persist_consented_monitoring_contract(
+        packet_id,
+        contract=case["monitoring_contract"],
+        tenant_id=case["tenant_id"],
+        run_id=case["run_id"],
+    )
+    pricing_basis_ref = _put_profiled_json(
+        case["base"].store,
+        {"test_only": True, "basis": "fixture-only"},
+        tenant_id=case["tenant_id"],
+        cell_id=case["base"].write_context.cell_id,
+        kind="test.monitoring_pricing_basis",
+    )
+    assessment = DecisionMonitoringCostAssessment(
+        decision_packet_ref=case["packet_ref"],
+        monitoring_contract_ref=contract_ref,
+        consent_record_ref=consent_ref,
+        consent_terms_digest=decision_validity._canonical_sha256(
+            case["terms"].model_dump(mode="json")
+        ),
+        pricing_basis_ref=pricing_basis_ref,
+        estimated_cost_micro_usd=0,
+        budget_limit_micro_usd=case["terms"].budget_limit_micro_usd,
+        checked_at=hds_fixtures.NOW,
+        valid_until=case["terms"].expires_at,
+    )
+    cost_ref = _put_profiled_json(
+        case["base"].store,
+        assessment.model_dump(mode="json"),
+        tenant_id=case["tenant_id"],
+        cell_id=case["base"].write_context.cell_id,
+        kind="scientist.decision_monitoring_cost_assessment",
+    )
+    validity.bind_monitoring_consent_authorities(
+        record_reader=case["base"].service,
+        cost_assessment_reader=_FixtureMonitoringCostReader(
+            assessment=assessment,
+            assessment_ref=cost_ref,
+            tenant_id=case["tenant_id"],
+            run_id=case["run_id"],
+        ),
+    )
+    lifecycle_job = validity.bind_monitoring_cost_assessment(
+        packet_id,
+        monitoring_contract_ref=contract_ref,
+        cost_assessment_ref=cost_ref,
+    )
+    assert lifecycle_job.state == "pending"
+
+    control = _build_control_service(tmp_path, artifact_store=case["base"].store)
+    control._decision_validity_service = validity
+    source_dispatcher = _FixtureMonitoringSourceDispatcher(case["base"].store)
+    control._registry_providers = replace(
+        control._registry_providers,
+        decision_monitoring_source_dispatcher=source_dispatcher,
+    )
+    try:
+        assert control.reconcile_pending_decision_monitoring_jobs() == 1
+        queued = control._control_store.get_job(lifecycle_job.job_id)
+        assert queued is not None
+        assert queued.state == "pending"
+
+        _issue_distinct_revocation_request(case)
+        rejection = _create_decision(case, action="reject")
+        revocation_ref = artifact_ref_for_manifest(
+            case["base"].store.get_manifest(rejection.record_ref)
+        )
+        validity.revoke_monitoring_consent(
+            packet_id,
+            request=case["request"],
+            revocation_record_ref=revocation_ref,
+            tenant_id=case["tenant_id"],
+            run_id=case["run_id"],
+        )
+        stored = validity._state.load_packet(packet_id)
+        assert stored is not None
+        cancelled = next(job for job in stored.lifecycle_jobs if job.job_id == lifecycle_job.job_id)
+        assert cancelled.state == "cancelled"
+        assert cancelled.reason == "monitoring_consent_revoked"
+        assert cancelled.completed_at is None
+        assert validity.list_pending_monitoring_jobs() == ()
+        assert control.reconcile_pending_decision_monitoring_jobs() == 0
+
+        assert (
+            dispatch_one_control_job(
+                store=control._control_store,
+                handler=control._process_control_job,
+                expected_job_id=lifecycle_job.job_id,
+            )
+            == lifecycle_job.job_id
+        )
+        rejected = control._control_store.get_job(lifecycle_job.job_id)
+        assert rejected is not None
+        assert rejected.state == "failed"
+        assert rejected.error_message == "decision_monitoring_job_not_pending"
+        assert source_dispatcher.calls == 0
     finally:
         control.close()

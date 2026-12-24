@@ -131,6 +131,17 @@ def test_policy_dependency_requires_exact_profiled_policy_ref(tmp_path: Path) ->
 
 def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Path) -> None:
     """Replay trusted intake and reject a signal scoped to another policy spec."""
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.runtime.http.routes.decision_validity_institutional_intake import (
+        InstitutionalIntakeApplyRequest,
+        InstitutionalIntakeSelection,
+        apply_institutional_event_intake,
+    )
+
     store = FileSystemCAS(tmp_path / "cas")
     tenant_store = store.for_tenant("tenant-a", "cell-a")
     policy_ref = tenant_store.put_json(
@@ -346,8 +357,69 @@ def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Pa
         service.apply_institutional_event_intake(str(packet_ref.artifact_id), wrong_ref)
     assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
 
-    service.apply_institutional_event_intake(str(packet_ref.artifact_id), first_ref)
-    service.apply_institutional_event_intake(str(packet_ref.artifact_id), first_ref)
+    with pytest.raises(ValueError, match="authenticated_tenant_mismatch"):
+        service.apply_institutional_event_intake(
+            str(packet_ref.artifact_id),
+            first_ref,
+            expected_tenant_id="tenant-b",
+            expected_cell_id="cell-a",
+        )
+    with pytest.raises(ValueError, match="authenticated_cell_mismatch"):
+        service.apply_institutional_event_intake(
+            str(packet_ref.artifact_id),
+            first_ref,
+            expected_tenant_id="tenant-a",
+            expected_cell_id="cell-b",
+        )
+    assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
+
+    class _RunIndex:
+        def get_artifact_tenants(self, artifact_id: str) -> frozenset[str]:
+            assert artifact_id == str(packet_ref.artifact_id)
+            return frozenset({"tenant-a"})
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/v1/control/decision-validity/packets/{packet_ref.artifact_id}/institutional-intakes",
+            "headers": [],
+            "state": {
+                "access_scope": AccessScope.for_service(
+                    tenant_id="tenant-a",
+                    cell_id="cell-a",
+                    spiffe_id="spiffe://test/institutional-intake",
+                ),
+                "cell_id": "cell-a",
+            },
+            "app": SimpleNamespace(
+                state=SimpleNamespace(
+                    runtime_container=SimpleNamespace(decision_validity_service=service)
+                )
+            ),
+        }
+    )
+    route_body = InstitutionalIntakeApplyRequest(
+        packet_ref=packet_ref.artifact_id,
+        intake_result_ref=InstitutionalIntakeSelection.model_validate(
+            first_ref.model_dump(mode="json")
+        ),
+    )
+    route_context = SimpleNamespace(run_index=_RunIndex())
+    first_route_result = apply_institutional_event_intake(
+        packet_ref=str(packet_ref.artifact_id),
+        body=route_body,
+        request=request,
+        ctx=route_context,
+    )
+    second_route_result = apply_institutional_event_intake(
+        packet_ref=str(packet_ref.artifact_id),
+        body=route_body,
+        request=request,
+        ctx=route_context,
+    )
+    assert first_route_result
+    assert isinstance(second_route_result, list)
     summary = service.get_summary(str(packet_ref.artifact_id), force=True)
     assert summary["status"] == "requires_human_review"
     events = summary["lifecycle"]["events"]

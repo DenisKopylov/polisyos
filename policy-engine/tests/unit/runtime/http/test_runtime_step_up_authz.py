@@ -32,6 +32,10 @@ _HIGH_STAKES_OPERATIONS = {
     ): "promotion",
     ("POST", "/api/v1/control/decision-validity/events"): "publication",
     ("POST", "/api/v1/control/decision-validity/epoch-batches"): "publication",
+    (
+        "POST",
+        "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+    ): "publication",
     ("POST", "/api/v1/control/runs/{run_id}/reissue"): "revocation",
     (
         "POST",
@@ -76,6 +80,7 @@ _HIGH_STAKES_OPERATIONS = {
         "/api/v1/runs/{run_id}/production-approval",
     ): "production_approval",
     ("POST", "/api/v1/runs/{run_id}/human-decisions"): "human_decision",
+    ("POST", "/api/v1/runs/{run_id}/human-decision-positions"): "human_decision",
     ("POST", "/api/v1/fabric/private-sources/materialize"): "acquisition_approval",
 }
 

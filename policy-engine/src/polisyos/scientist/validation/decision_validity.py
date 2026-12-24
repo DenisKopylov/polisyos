@@ -3746,8 +3746,11 @@ class DecisionValidityService:
         self,
         packet_ref: str,
         intake_result_ref: ArtifactRef,
+        *,
+        expected_tenant_id: str | None = None,
+        expected_cell_id: str | None = None,
     ) -> tuple[DecisionValidityEvaluation, ...]:
-        """Apply only freshly replayed institutional facts bound to exact policy scope."""
+        """Apply replayed facts only when packet, authenticated caller, and policy scopes bind."""
         state = self._state.load_packet(packet_ref)
         if state is None or state.owner is None:
             raise ValueError("decision_institutional_packet_owner_not_established")
@@ -3756,6 +3759,10 @@ class DecisionValidityService:
         if not isinstance(run_id, str) or not run_id:
             raise ValueError("decision_institutional_packet_run_not_established")
         tenant_id = state.owner.scope[0]
+        if expected_tenant_id is not None and state.owner.scope[0] != expected_tenant_id:
+            raise ValueError("decision_institutional_authenticated_tenant_mismatch")
+        if expected_cell_id is not None and state.owner.scope[1] != expected_cell_id:
+            raise ValueError("decision_institutional_authenticated_cell_mismatch")
         state = self._require_current_packet_head(
             packet_ref,
             tenant_id=tenant_id,

@@ -114,6 +114,7 @@ class _CapturedPrompts(list[dict[str, Any]]):
         super().__init__()
         self.probes: list[bytes] = []
         self.include_usage = False
+        self.bound_explanation = "The selected records differ under the stated condition."
         self.request_paths: list[str] = []
         self.request_bodies: list[bytes] = []
 
@@ -317,9 +318,7 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                                     "message": {
                                         "content": json.dumps(
                                             {
-                                                "explanation": (
-                                                    "The selected records differ under the stated condition."
-                                                ),
+                                                "explanation": received.bound_explanation,
                                                 "citation_ids": [
                                                     source["id"] for source in prompt["sources"]
                                                 ],
@@ -553,9 +552,21 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
     assert not received
 
 
-@pytest.mark.parametrize("include_usage", [False, True])
+@pytest.mark.parametrize(
+    ("include_usage", "explanation", "blocked_reason"),
+    [
+        (False, None, None),
+        (True, None, None),
+        (True, "λ" * 500, None),
+        (True, "λ" * 501, "model_candidate_explanation_too_long"),
+        (True, " " * 20, "model_candidate_explanation_empty"),
+    ],
+    ids=["unreported", "reported", "boundary", "overflow", "blank"],
+)
 def test_bound_context_candidate_reads_live_source_event_and_independent_receipt(
     include_usage: bool,
+    explanation: str | None,
+    blocked_reason: str | None,
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
     tmp_path: Path,
@@ -566,6 +577,8 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     origin, received = context_origin
     model_url = origin + "/v1"
     received.include_usage = include_usage
+    if explanation is not None:
+        received.bound_explanation = explanation
     library = tmp_path / "bound-context-library"
     cas = FileSystemCAS(library)
     model = _BOUND_MODEL
@@ -705,9 +718,18 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
         record_ref=record_ref,
         expected_operation_binding=binding,
     )
-    assert reading.status == "candidate_unverified"
     assert reading.independent_calculation is not None
     assert reading.independent_calculation.difference == "7"
+    if blocked_reason is not None:
+        assert reading.status == "blocked" and reading.reason == blocked_reason
+        assert reading.explanation is None and reading.authoritative_for == ()
+        assert (
+            reading.audit is not None and reading.audit.physical_attempt_id == request["attempt_id"]
+        )
+        assert reading.citations
+        return
+    assert reading.status == "candidate_unverified"
+    assert reading.explanation == received.bound_explanation
     without_expected_binding = read_context_candidate(
         cas=FileSystemCAS(library),
         rights=reader,

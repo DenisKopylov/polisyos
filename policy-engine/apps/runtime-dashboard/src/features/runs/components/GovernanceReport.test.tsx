@@ -130,7 +130,7 @@ describe("GovernanceReport", () => {
   ) {
     return {
       schema_version: "policyos.lex.normative_applicability_report.v1",
-      retrieval_status: "retrieved",
+      retrieval_status: "completed",
       target_context: { jurisdiction: "US-CA", as_of: "2026-01-01" },
       legal_corpus_snapshot: {},
       legal_source_coverage: {
@@ -285,6 +285,27 @@ describe("GovernanceReport", () => {
           schema_version: "policyos.lex.selected_legal_source_coverage.v1",
           status: "verified_within_declared_scope",
         },
+      }),
+      "Not established",
+    ],
+    [
+      "failed retrieval",
+      normativePreview("verified_within_declared_scope", {
+        retrieval_status: "retrieval_failed",
+      }),
+      "Not established",
+    ],
+    [
+      "unrecognized retrieval result",
+      normativePreview("verified_within_declared_scope", {
+        retrieval_status: "future_status",
+      }),
+      "Not established",
+    ],
+    [
+      "no relevant norm found",
+      normativePreview("verified_within_declared_scope", {
+        retrieval_status: "no_relevant_norm_found",
       }),
       "Not established",
     ],

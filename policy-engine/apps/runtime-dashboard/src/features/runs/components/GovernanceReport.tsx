@@ -24,7 +24,6 @@ type NormativeReportView = {
   status: "reviewed" | "limited" | "contested" | "missing" | "not_established";
   jurisdiction: string | null;
   asOf: string | null;
-  retrievalStatus: string | null;
   candidateCount: number | null;
   issueCount: number | null;
 };
@@ -180,8 +179,7 @@ function projectNormativeReport(
     target.jurisdiction.length > 0 &&
     typeof target.as_of === "string" &&
     target.as_of.length > 0 &&
-    typeof report.retrieval_status === "string" &&
-    report.retrieval_status !== "missing_store" &&
+    report.retrieval_status === "completed" &&
     report.legal_corpus_snapshot &&
     typeof report.legal_corpus_snapshot === "object" &&
     !Array.isArray(report.legal_corpus_snapshot) &&
@@ -210,10 +208,6 @@ function projectNormativeReport(
     jurisdiction:
       typeof target.jurisdiction === "string" ? target.jurisdiction : null,
     asOf: typeof target.as_of === "string" ? target.as_of : null,
-    retrievalStatus:
-      typeof report.retrieval_status === "string"
-        ? report.retrieval_status
-        : null,
     candidateCount: count("candidate_norm_count"),
     issueCount: issues?.length ?? null,
   };

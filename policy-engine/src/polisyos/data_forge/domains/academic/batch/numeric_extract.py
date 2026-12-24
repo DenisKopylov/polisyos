@@ -58,6 +58,10 @@ def _raw_numeric_rows(
     result: ArticleExtractionResult, source_context: dict[str, Any]
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    raw_locale = source_context.get("locale")
+    candidate_locale = raw_locale.strip() if isinstance(raw_locale, str) else ""
+    locale_is_supplied = bool(candidate_locale and candidate_locale.casefold() != "not_established")
+    locale = candidate_locale if locale_is_supplied else "not_established"
     for parameter in result.empirical_parameters:
         if parameter.parameter_type != ParameterType.QUANTITATIVE:
             continue
@@ -81,6 +85,19 @@ def _raw_numeric_rows(
                 else None,
                 "std_error": parameter.std_error,
                 "unit": parameter.unit,
+                "unit_status": "reported" if parameter.unit else "not_established",
+                "locale": locale,
+                "locale_status": "candidate_unverified"
+                if locale_is_supplied
+                else "not_established",
+                "scale": "as_reported",
+                "conversion_rule": "not_applied",
+                "source_locator": source_context.get("numeric_source_locator"),
+                "source_locator_status": "candidate_unverified"
+                if isinstance(source_context.get("numeric_source_locator"), dict)
+                else "not_established",
+                "source_binding_status": "not_established",
+                "extraction_authority": "candidate_unverified",
                 "evidence_strength": parameter.evidence_strength.value,
                 "evidence_strength_origin": parameter.evidence_strength_origin.value,
                 "source_layer": "raw_numeric",

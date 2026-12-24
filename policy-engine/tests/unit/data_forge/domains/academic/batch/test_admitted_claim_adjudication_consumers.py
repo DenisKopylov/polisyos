@@ -19,6 +19,7 @@ from polisyos.data_forge.domains.academic.batch.claim_adjudicator import (
     _input_items,
     materialize_claim_adjudication_result,
     produce_claim_adjudication_input,
+    validate_claim_adjudication_input_batch,
 )
 from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
 from polisyos.data_forge.domains.academic.batch.conflict_resolve import run_conflict_resolve
@@ -99,6 +100,7 @@ def _receipt(
         article.model_dump_json() + "\n",
         encoding="utf-8",
     )
+    _write_jsonl(config.merged_records_path, [{"id": article.openalex_id, "is_retracted": False}])
     store = FileSystemCAS(config.claim_adjudication_cas_root)
     raw_ref = produce_claim_adjudication_input(config, store=store)
     registry = ChampionRegistry(root=config.claim_adjudication_registry_root, store=store)
@@ -240,6 +242,7 @@ def test_fresh_consumer_rejects_same_id_candidate_with_other_selected_profile(tm
     config.article_extraction_results_path.write_text(
         article.model_dump_json() + "\n", encoding="utf-8"
     )
+    _write_jsonl(config.merged_records_path, [{"id": article.openalex_id, "is_retracted": False}])
     raw_ref = produce_claim_adjudication_input(config, store=store)
     evidence = evidence_fixture(store, registry, config.claim_adjudication_registry_root, raw_ref)
     good = persist_batch(evidence)
@@ -254,3 +257,104 @@ def test_fresh_consumer_rejects_same_id_candidate_with_other_selected_profile(tm
     with pytest.raises(ValueError, match=r"execution_receipt_binding_mismatch"):
         materialize_claim_adjudication_result(config, bad, store=store, verifier=evidence.verifier)
     assert not config.claim_adjudication_result_ref_path.exists()
+
+
+def test_claim_adjudication_refuses_missing_publication_status(tmp_path) -> None:
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snap")
+    article = _fixture_article()
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        article.model_dump_json() + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="publication status unavailable"):
+        produce_claim_adjudication_input(config)
+
+    assert not config.claim_adjudication_input_ref_path.exists()
+
+
+def test_claim_adjudication_replay_keeps_review_status_unknown_until_reinstatement(
+    tmp_path,
+) -> None:
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snap")
+    article = _fixture_article()
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        article.model_dump_json() + "\n", encoding="utf-8"
+    )
+    store = FileSystemCAS(config.claim_adjudication_cas_root)
+    status_events = [
+        {
+            "event_id": "status-retraction-1",
+            "event_type": "retraction",
+            "effective_at": "2025-01-01T00:00:00Z",
+            "source_ref": "sha256:" + "a" * 64,
+        },
+        {
+            "event_id": "status-concern-1",
+            "event_type": "expression_of_concern",
+            "effective_at": "2025-02-01T00:00:00Z",
+            "source_ref": "sha256:" + "b" * 64,
+        },
+    ]
+    _write_jsonl(
+        config.merged_records_path,
+        [{"id": article.openalex_id, "publication_status_events": status_events}],
+    )
+    uncertain_ref = produce_claim_adjudication_input(config, store=store)
+    uncertain = validate_claim_adjudication_input_batch(store, uncertain_ref)
+    assert uncertain.items == []
+
+    status_events.append(
+        {
+            "event_id": "status-reinstatement-1",
+            "event_type": "reinstatement",
+            "effective_at": "2025-03-01T00:00:00Z",
+            "source_ref": "sha256:" + "c" * 64,
+        }
+    )
+    _write_jsonl(
+        config.merged_records_path,
+        [{"id": article.openalex_id, "publication_status_events": status_events}],
+    )
+    reinstated_ref = produce_claim_adjudication_input(config, store=store)
+    reinstated = validate_claim_adjudication_input_batch(store, reinstated_ref)
+    assert [item.openalex_id for item in reinstated.items] == [article.openalex_id]
+    assert uncertain_ref.artifact_id != reinstated_ref.artifact_id
+
+
+def test_claim_adjudication_same_time_conflicting_statuses_persist_as_unknown(tmp_path) -> None:
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snap")
+    article = _fixture_article()
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        article.model_dump_json() + "\n", encoding="utf-8"
+    )
+    store = FileSystemCAS(config.claim_adjudication_cas_root)
+    events = [
+        {
+            "event_id": "status-retraction",
+            "event_type": "retraction",
+            "effective_at": "2025-06-01T12:00:00Z",
+            "source_ref": "sha256:" + "a" * 64,
+        },
+        {
+            "event_id": "status-reinstatement",
+            "event_type": "reinstatement",
+            "effective_at": "2025-06-01T12:00:00Z",
+            "source_ref": "sha256:" + "z" * 64,
+        },
+    ]
+
+    persisted_refs = []
+    for ordered_events in (events, list(reversed(events))):
+        _write_jsonl(
+            config.merged_records_path,
+            [{"id": article.openalex_id, "publication_status_events": ordered_events}],
+        )
+        input_ref = produce_claim_adjudication_input(config, store=store)
+        persisted_refs.append(input_ref)
+        batch = validate_claim_adjudication_input_batch(store, input_ref)
+        assert batch.items == []
+
+    assert persisted_refs[0].artifact_id != persisted_refs[1].artifact_id

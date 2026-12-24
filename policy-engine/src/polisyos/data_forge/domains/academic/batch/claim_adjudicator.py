@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -51,6 +51,16 @@ _RESULT_KIND = "scientist.claim_adjudication.admitted_batch"
 _RESULT_SCHEMA = "polisyos.ir.analytics.literature.AdmittedClaimAdjudicationBatch"
 _INPUT_PRODUCER = "polisyos.data_forge.domains.academic.batch.claim_adjudicator"
 _RESULT_PRODUCER = "polisyos.scientist.methods.autotune.claim_adjudication_runtime"
+_PublicationStatus = Literal["active", "retracted", "unknown"]
+_STATUS_EVENT_OUTCOME: dict[str, _PublicationStatus] = {
+    "active": "active",
+    "reinstatement": "active",
+    "retracted": "retracted",
+    "retraction": "retracted",
+    "correction": "unknown",
+    "expression_of_concern": "unknown",
+    "unknown": "unknown",
+}
 
 
 def _active_store(
@@ -98,8 +108,84 @@ def _parse_article_results(data: bytes) -> list[ArticleExtractionResult]:
     return rows
 
 
-def _parse_retracted_ids(data: bytes) -> set[str]:
-    retracted: set[str] = set()
+def _publication_status_from_row(row: dict[str, Any], *, line_number: int) -> _PublicationStatus:
+    """Return a conservative current status from one merged work record."""
+    event_payloads = row.get("publication_status_events")
+    if event_payloads is not None:
+        if not isinstance(event_payloads, list) or not event_payloads:
+            raise ValueError(f"publication status events at line {line_number} must be nonempty")
+        by_event_id: dict[str, tuple[datetime, str, _PublicationStatus, str]] = {}
+        for event in event_payloads:
+            if not isinstance(event, dict):
+                raise ValueError(
+                    f"publication status event at line {line_number} must be an object"
+                )
+            event_id = event.get("event_id")
+            event_type = event.get("event_type")
+            effective_at = event.get("effective_at")
+            source_ref = event.get("source_ref")
+            if not all(
+                isinstance(value, str) and value.strip() for value in (event_id, event_type)
+            ):
+                raise ValueError(f"publication status event identity missing at line {line_number}")
+            if not isinstance(effective_at, str) or not effective_at.strip():
+                raise ValueError(f"publication status event time missing at line {line_number}")
+            try:
+                occurred_at = datetime.fromisoformat(effective_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(
+                    f"publication status event time invalid at line {line_number}"
+                ) from exc
+            if occurred_at.tzinfo is None:
+                raise ValueError(
+                    f"publication status event time must be timezone-aware at line {line_number}"
+                )
+            normalized_type = event_type.strip().casefold().replace("-", "_").replace(" ", "_")
+            event_status = _STATUS_EVENT_OUTCOME.get(normalized_type, "unknown")
+            basis_ref = source_ref.strip() if isinstance(source_ref, str) else ""
+            if not basis_ref:
+                event_status = "unknown"
+            payload_identity = (occurred_at, normalized_type, event_status, basis_ref)
+            prior = by_event_id.get(event_id.strip())
+            if prior is not None and prior != payload_identity:
+                raise ValueError(f"publication status event id conflict at line {line_number}")
+            by_event_id[event_id.strip()] = payload_identity
+        latest_time = max(event[0] for event in by_event_id.values())
+        latest_outcomes = {
+            status
+            for occurred_at, _kind, status, _basis in by_event_id.values()
+            if occurred_at == latest_time
+        }
+        if len(latest_outcomes) != 1:
+            return "unknown"
+        return next(iter(latest_outcomes))
+
+    metadata = row.get("metadata")
+    metadata_status = metadata.get("is_retracted") if isinstance(metadata, dict) else None
+    flags = [value for value in (row.get("is_retracted"), metadata_status) if value is not None]
+    if flags and any(type(value) is not bool for value in flags):
+        return "unknown"
+    if flags and len(set(flags)) > 1:
+        return "unknown"
+    retracted_status: _PublicationStatus | None = None
+    if flags:
+        retracted_status = "retracted" if flags[0] else "active"
+
+    declared_status = row.get("publication_status")
+    if declared_status is None:
+        return retracted_status or "unknown"
+    if not isinstance(declared_status, str):
+        return "unknown"
+    normalized = declared_status.strip().casefold().replace("-", "_").replace(" ", "_")
+    explicit_status = _STATUS_EVENT_OUTCOME.get(normalized, "unknown")
+    if retracted_status is not None and explicit_status != retracted_status:
+        return "unknown"
+    return explicit_status
+
+
+def _parse_publication_statuses(data: bytes) -> dict[str, _PublicationStatus]:
+    """Parse explicit work status; missing, conflicting, and review states stay unknown."""
+    statuses: dict[str, _PublicationStatus] = {}
     for line_number, raw_line in enumerate(data.decode("utf-8").splitlines(), start=1):
         if not raw_line.strip():
             continue
@@ -109,13 +195,14 @@ def _parse_retracted_ids(data: bytes) -> set[str]:
             raise ValueError(f"invalid merged record at line {line_number}") from exc
         if not isinstance(row, dict):
             raise ValueError(f"merged record at line {line_number} must be an object")
-        metadata = row.get("metadata")
-        metadata_retracted = isinstance(metadata, dict) and bool(metadata.get("is_retracted"))
-        if bool(row.get("is_retracted")) or metadata_retracted:
-            work_id = str(row.get("id") or row.get("openalex_id") or "").strip()
-            if work_id:
-                retracted.add(work_id)
-    return retracted
+        work_id = row.get("id") or row.get("openalex_id")
+        if not isinstance(work_id, str) or not work_id.strip():
+            continue
+        normalized_id = work_id.strip()
+        status = _publication_status_from_row(row, line_number=line_number)
+        prior_status = statuses.get(normalized_id)
+        statuses[normalized_id] = status if prior_status in {None, status} else "unknown"
+    return statuses
 
 
 def _claim_id(result: ArticleExtractionResult, claim: CausalClaim) -> str:
@@ -133,11 +220,13 @@ def _input_items(
     rows: list[ArticleExtractionResult],
     *,
     retracted_ids: set[str],
+    unknown_status_ids: set[str] | None = None,
 ) -> list[ClaimAdjudicationInputItem]:
+    unknown_ids = unknown_status_ids or set()
     claims: list[tuple[ArticleExtractionResult, CausalClaim, str]] = []
     directions: dict[tuple[str, str, str], set[str]] = defaultdict(set)
     for result in rows:
-        if result.openalex_id in retracted_ids:
+        if result.openalex_id in retracted_ids or result.openalex_id in unknown_ids:
             continue
         for claim in result.causal_claims:
             claim_id = _claim_id(result, claim)
@@ -230,6 +319,7 @@ def _to_claim_row(
         ),
     }
 
+
 def _write_ref(path: Path, ref: ArtifactRef) -> None:
     atomic_write_json(path, ref.model_dump(mode="json"))
 
@@ -267,6 +357,7 @@ def produce_claim_adjudication_input(
     active_store = _active_store(config, store)
     source_path = _source_path(config)
     source_bytes = source_path.read_bytes() if source_path.exists() else b""
+    article_results = _parse_article_results(source_bytes)
     source_ref = _put_bytes(
         active_store,
         source_bytes,
@@ -276,6 +367,7 @@ def produce_claim_adjudication_input(
 
     retraction_ref: ArtifactRef | None = None
     retraction_bytes = b""
+    publication_statuses: dict[str, _PublicationStatus] = {}
     if config.merged_records_path.exists():
         retraction_bytes = config.merged_records_path.read_bytes()
         retraction_ref = _put_bytes(
@@ -284,6 +376,20 @@ def produce_claim_adjudication_input(
             kind=_RETRACTION_KIND,
             schema_name="polisyos.data_forge.academic.MergedRecord.ndjson",
         )
+        publication_statuses = _parse_publication_statuses(retraction_bytes)
+    elif article_results:
+        raise ValueError("claim-adjudication publication status unavailable")
+
+    extracted_work_ids = {result.openalex_id for result in article_results}
+    missing_status_ids = extracted_work_ids - set(publication_statuses)
+    if missing_status_ids:
+        raise ValueError("claim-adjudication publication status missing for extracted works")
+    retracted_ids = {
+        work_id for work_id, status in publication_statuses.items() if status == "retracted"
+    }
+    unknown_status_ids = {
+        work_id for work_id, status in publication_statuses.items() if status == "unknown"
+    }
 
     input_batch = ClaimAdjudicationInputBatch(
         source_artifact_ref=str(source_ref.artifact_id),
@@ -291,8 +397,9 @@ def produce_claim_adjudication_input(
             str(retraction_ref.artifact_id) if retraction_ref is not None else None
         ),
         items=_input_items(
-            _parse_article_results(source_bytes),
-            retracted_ids=_parse_retracted_ids(retraction_bytes),
+            article_results,
+            retracted_ids=retracted_ids,
+            unknown_status_ids=unknown_status_ids,
         ),
     )
     inputs = [input_ref_from_artifact_ref(source_ref, role="extraction_source")]

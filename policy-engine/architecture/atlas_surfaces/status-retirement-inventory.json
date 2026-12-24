@@ -2,7 +2,7 @@
   "$schema": "./status-retirement-inventory.schema.json",
   "schema_version": "1.5",
   "inventory_id": "atlas-ds4-status-retirement",
-  "as_of": "2026-12-24T13:01:22+02:00",
+  "as_of": "2026-12-24T20:28:19+00:00",
   "authority": {
     "authoritative_for": [
       "DS1 status-definition retirement accounting and assigned successor ownership.",
@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:6517aa27281a01a79ae61c0f1bff6f415150a6f009f4b26a1b62a2cade895a71",
+      "canonical_sha256": "sha256:9f39f5d45eb6a1fcbdb2c552e1f8493f880be84912a9ea49056d17caf4aa1dc5",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:da71d16115ab66875b9a8ee94ebddf9b3e636a430ebc5f3c217fb7c7da5aaf81"
+      "types_sha256": "sha256:48e5d96895cdbe994ce16f8bf0b23129dceb7200955a751095adf6985b6c3d24"
     }
   },
   "denominators": {
@@ -1399,7 +1399,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/artifacts/routes/ArtifactInspectorPage.tsx",
-          "line": 234,
+          "line": 235,
           "kind": "prop"
         },
         {
@@ -1409,7 +1409,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/clerk/hooks/useClerkNlRun.ts",
-          "line": 31,
+          "line": 32,
           "kind": "prop"
         },
         {
@@ -1424,27 +1424,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1968,
+          "line": 2005,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 1973,
+          "line": 2010,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2615,
+          "line": 2652,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2620,
+          "line": 2657,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2640,
+          "line": 2677,
           "kind": "prop"
         },
         {
@@ -3798,8 +3798,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 217,
-        "end_line": 217,
+        "start_line": 218,
+        "end_line": 218,
         "field_name": "tone"
       },
       "literal_members": [
@@ -6095,8 +6095,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 99,
-        "end_line": 99,
+        "start_line": 100,
+        "end_line": 100,
         "field_name": "status"
       },
       "literal_members": [
@@ -6122,8 +6122,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 105,
-        "end_line": 105,
+        "start_line": 106,
+        "end_line": 106,
         "field_name": "status"
       },
       "literal_members": [
@@ -6149,8 +6149,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 1285,
-        "end_line": 1285,
+        "start_line": 1322,
+        "end_line": 1322,
         "field_name": "status"
       },
       "literal_members": [
@@ -7561,6 +7561,36 @@
       "verification_refs": [
         "architecture/atlas_surfaces/test_status_retirement_inventory.py",
         "apps/runtime-dashboard/src/features/runs/domain/runPaperPresentation.test.ts"
+      ],
+      "does_not_change_ds1_denominator": true
+    },
+    {
+      "definition_kind": "inline",
+      "current_definition_state": "present",
+      "source_span": {
+        "path": "apps/runtime-dashboard/src/features/runs/components/GovernanceReport.tsx",
+        "start_line": 24,
+        "end_line": 24,
+        "field_name": "status"
+      },
+      "literal_members": [
+        "contested",
+        "limited",
+        "missing",
+        "not_established",
+        "reviewed"
+      ],
+      "type_expression": "\"reviewed\" | \"limited\" | \"contested\" | \"missing\" | \"not_established\"",
+      "owner": {
+        "kind": "presentation_projection",
+        "module_path": "apps/runtime-dashboard/src/features/runs/components/GovernanceReport.tsx",
+        "symbol": "NormativeReportView"
+      },
+      "classification": "status_projection",
+      "rationale": "The governance summary projects reviewed, limited, contested, missing, or unestablished source coverage for display after exact artifact and manifest-profile checks. This local label does not certify policy authority.",
+      "verification_refs": [
+        "architecture/atlas_surfaces/test_status_retirement_inventory.py",
+        "apps/runtime-dashboard/src/features/runs/components/GovernanceReport.test.tsx"
       ],
       "does_not_change_ds1_denominator": true
     }

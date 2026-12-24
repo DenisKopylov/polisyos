@@ -455,6 +455,87 @@ def test_preflight_blocks_changed_catalog_or_explicit_method_version() -> None:
 
 
 @pytest.mark.parametrize(
+    ("node_updates", "expected_code"),
+    [
+        ({"backend": "unsupported-backend"}, "method_plan.backend_mismatch"),
+        ({"reads_slots": ["invented-input"]}, "method_plan.input_slots_mismatch"),
+        ({"writes_slots": ["invented-output"]}, "method_plan.output_slots_mismatch"),
+    ],
+)
+def test_preflight_blocks_plan_contract_fields_that_disagree_with_method(
+    node_updates: dict[str, object], expected_code: str
+) -> None:
+    ensure_causal_methods_registered()
+    registry = MethodRegistry.get_instance()
+    snapshot = build_method_catalog_snapshot(run_id="R_preflight_plan_contract", registry=registry)
+    plan = ExecutionPlan(
+        plan_id="plan_preflight_plan_contract_mismatch",
+        run_id="R_preflight_plan_contract",
+        method_dag=[
+            MethodDagNode(
+                node_id="node_aipw",
+                method_fqn=AIPWEstimator.signature.fqn,
+                method_version=AIPWEstimator.signature.version,
+            ).model_copy(update=node_updates)
+        ],
+    )
+
+    report = preflight_execution_plan(plan, snapshot, registry=registry)
+
+    mismatch = next(item for item in report.diagnostics if item.code == expected_code)
+    assert mismatch.severity == "blocker"
+    assert report.ready_to_run is False
+    assert report.normalized_method_dependencies is None
+
+
+def test_preflight_blocks_catalog_projection_with_changed_method_unit() -> None:
+    ensure_causal_methods_registered()
+    registry = MethodRegistry.get_instance()
+    snapshot = build_method_catalog_snapshot(
+        run_id="R_preflight_catalog_projection", registry=registry
+    )
+    selected = next(entry for entry in snapshot.entries if entry.fqn == AIPWEstimator.signature.fqn)
+    slot_field = "input_slots" if selected.input_slots else "output_slots"
+    slot_rows = [dict(item) for item in getattr(selected, slot_field)]
+    assert slot_rows
+    slot_rows[0]["unit"] = f"{slot_rows[0]['unit']}:changed"
+    changed_entry = selected.model_copy(update={slot_field: slot_rows})
+    changed_snapshot = snapshot.model_copy(
+        update={
+            "entries": [
+                changed_entry if entry.fqn == selected.fqn else entry for entry in snapshot.entries
+            ]
+        }
+    )
+    plan = ExecutionPlan(
+        plan_id="plan_preflight_changed_catalog_unit",
+        run_id="R_preflight_catalog_projection",
+        method_dag=[
+            MethodDagNode(
+                node_id="node_aipw",
+                method_fqn=AIPWEstimator.signature.fqn,
+                method_version=AIPWEstimator.signature.version,
+            )
+        ],
+    )
+
+    baseline = preflight_execution_plan(plan, snapshot, registry=registry)
+    changed = preflight_execution_plan(plan, changed_snapshot, registry=registry)
+
+    assert not any(
+        item.code == "method_catalog.signature_projection_mismatch" for item in baseline.diagnostics
+    )
+    mismatch = next(
+        item
+        for item in changed.diagnostics
+        if item.code == "method_catalog.signature_projection_mismatch"
+    )
+    assert mismatch.severity == "blocker"
+    assert changed.ready_to_run is False
+    assert changed.normalized_method_dependencies is None
+
+
+@pytest.mark.parametrize(
     ("issue_count", "verdict", "retrieval_quality", "budget_remaining_ratio", "expected"),
     [
         (0, "APPROVE", 1.0, 1.0, "APPROVE"),

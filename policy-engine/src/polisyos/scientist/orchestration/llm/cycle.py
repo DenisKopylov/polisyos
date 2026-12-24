@@ -285,6 +285,62 @@ def preflight_execution_plan(
             can_resolve_method_dataflow = False
             continue
         signature = selected_method.signature
+        if node.backend is not None and node.backend != signature.execution_backend.value:
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_plan.backend_mismatch",
+                    severity="blocker",
+                    message="The planned backend does not match the registered method signature",
+                    path=["method_dag", node.node_id, "backend"],
+                    data={
+                        "planned_backend": node.backend,
+                        "registered_backend": signature.execution_backend.value,
+                    },
+                )
+            )
+        if node.reads_slots and set(node.reads_slots) != set(signature.input_slot_names):
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_plan.input_slots_mismatch",
+                    severity="blocker",
+                    message="The planned input ports do not match the registered method signature",
+                    path=["method_dag", node.node_id, "reads_slots"],
+                    data={
+                        "planned_slots": sorted(node.reads_slots),
+                        "registered_slots": sorted(signature.input_slot_names),
+                    },
+                )
+            )
+        if node.writes_slots and set(node.writes_slots) != set(signature.output_slot_names):
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_plan.output_slots_mismatch",
+                    severity="blocker",
+                    message="The planned output ports do not match the registered method signature",
+                    path=["method_dag", node.node_id, "writes_slots"],
+                    data={
+                        "planned_slots": sorted(node.writes_slots),
+                        "registered_slots": sorted(signature.output_slot_names),
+                    },
+                )
+            )
+        if not _catalog_entry_matches_method_signature(entry, signature):
+            can_resolve_method_dataflow = False
+            diagnostics.append(
+                PreflightDiagnostic(
+                    code="method_catalog.signature_projection_mismatch",
+                    severity="blocker",
+                    message=(
+                        "The bound catalog's typed method ports, parameters, or execution "
+                        "identity do not match the registered signature"
+                    ),
+                    path=["method_dag", node.node_id, "method_fqn"],
+                    data={"catalog_snapshot_id": catalog.snapshot_id},
+                )
+            )
         if entry.method_preconditions != list(signature.preconditions):
             diagnostics.append(
                 PreflightDiagnostic(
@@ -598,6 +654,67 @@ def persist_execution_plan(
     ):
         raise ValueError("execution_plan_selected_write_ref_incomplete")
     return ExecutionPlanRef.model_validate(payload_ref.model_dump(mode="python"))
+
+
+def _catalog_entry_matches_method_signature(entry: MethodCatalogEntry, signature) -> bool:
+    """Check that the catalog exposes the registered method's typed execution contract."""
+
+    def slot_projection(slots) -> list[dict[str, Any]]:
+        projected = []
+        for slot in sorted(slots, key=lambda item: item.name):
+            row = {
+                "name": slot.name,
+                "slot_type": slot.slot_type.name.lower(),
+                "unit": slot.unit.symbol,
+                "dimension": slot.unit.dimension,
+                "contract_id": slot.contract_id,
+                "shape": list(slot.shape),
+            }
+            if slot.contract_capabilities:
+                row["contract_capabilities"] = sorted(
+                    item.value for item in slot.contract_capabilities
+                )
+                row["contract_owner"] = slot.contract_owner
+            projected.append(row)
+        return projected
+
+    def jsonable(value: Any) -> Any:
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        if isinstance(value, (list, tuple)):
+            return [jsonable(item) for item in value]
+        if isinstance(value, dict):
+            return {str(key): jsonable(item) for key, item in value.items()}
+        return str(value)
+
+    expected_parameters = [
+        {
+            "name": parameter.name,
+            "default": jsonable(parameter.default),
+            "is_static": bool(parameter.is_static),
+            "bounds": list(parameter.bounds),
+            "effect_on_target": parameter.effect_on_target.value,
+        }
+        for parameter in signature.parameters
+    ]
+    return (
+        entry.fqn == signature.fqn
+        and entry.namespace == signature.namespace
+        and entry.name == signature.name
+        and entry.version == signature.version
+        and entry.backend == signature.backend.value
+        and entry.execution_backend == signature.execution_backend.value
+        and entry.kind == signature.kind.value
+        and entry.family == signature.family
+        and entry.variant == signature.variant
+        and entry.fidelity_tier == signature.fidelity_tier.name.lower()
+        and entry.data_modalities == sorted(signature.data_modalities)
+        and entry.input_slots == slot_projection(signature.input_slots)
+        and entry.output_slots == slot_projection(signature.output_slots)
+        and entry.parameters == expected_parameters
+        and entry.requires == sorted(str(item) for item in signature.requires)
+        and entry.conflicts_with == sorted(str(item) for item in signature.conflicts_with)
+    )
 
 
 def persist_candidate_execution_plan(

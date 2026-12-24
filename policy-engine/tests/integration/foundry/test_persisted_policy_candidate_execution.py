@@ -126,6 +126,81 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
     world = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
     assert float(world.government_balance) == pytest.approx(20.0)
 
+    # Keep the data, registry, horizon, and input bindings fixed while removing
+    # the candidate action. The ordinary compiler and Foundry executor must
+    # return a different world outcome for this semantic removal control.
+    no_action_bundle = authored_bundle.model_copy(
+        update={
+            "policy_spec": authored_bundle.policy_spec.model_copy(
+                update={"interventions": []}
+            )
+        }
+    )
+    no_action_candidate = PolicyCandidateSchema.from_trinity_bundle(
+        no_action_bundle,
+        candidate_id="candidate_no_action",
+        metadata={"fixture_id": "persisted-policy-candidate-foundry-integration"},
+    )
+    no_action_candidate_ref = persist_policy_candidate_schema(
+        store,
+        no_action_candidate,
+        inputs=[
+            input_ref_from_artifact_ref(
+                bindings.data_snapshot_ref,
+                role="world_model_data_snapshot",
+            ),
+            input_ref_from_artifact_ref(
+                registry.bundle_ref,
+                role="world_model_registry",
+            ),
+        ],
+        return_selected_profile=True,
+    )
+    no_action_trinity_ref = persist_policy_candidate_trinity_bundle(
+        store,
+        no_action_candidate_ref,
+    )
+    no_action_compiled = compile_foundry(
+        store,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=ArtifactRef.model_validate(
+                no_action_trinity_ref.model_dump(mode="python")
+            ),
+            registry_bundle_ref=registry.bundle_ref,
+            compile_config=FoundryCompileConfig(
+                jit=False,
+                estimate_n_agents=2,
+                estimate_time_steps=1,
+            ),
+            return_selected_profile=True,
+        ),
+    )
+    assert no_action_compiled.ok and no_action_compiled.exec_plan_ref is not None
+    no_action_executed = execute_foundry(
+        store,
+        ExecuteRequest(
+            exec_plan_ref=no_action_compiled.exec_plan_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=bindings_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert (
+        no_action_executed.ok and no_action_executed.simulation_result_ref is not None
+    ), no_action_executed.notes
+    no_action_simulation = validate_core_model_json_artifact(
+        SimulationResult,
+        store,
+        no_action_executed.simulation_result_ref,
+    )
+    assert no_action_simulation.state_snapshot_ref is not None
+    no_action_world = load_state_snapshot(
+        store,
+        snapshot_ref=no_action_simulation.state_snapshot_ref,
+    )
+    assert float(no_action_world.government_balance) != float(world.government_balance)
+
     missing_candidate_ref = ArtifactRef.model_validate(
         {
             **candidate_ref.model_dump(mode="python"),

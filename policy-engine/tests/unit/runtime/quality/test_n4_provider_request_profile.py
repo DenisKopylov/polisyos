@@ -19,9 +19,7 @@ from polisyos.runtime.quality.design_generation import (
 )
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
 from tests._helpers.acquisition_chain import (
-    SERVED_WDI_FISCAL_REQUEST,
     controlled_served_wdi_generation_recording,
-    controlled_served_wdi_problem,
     load_served_wdi_generation_recording,
     synthetic_served_wdi_provider_profile,
 )
@@ -29,6 +27,11 @@ from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
     SyntheticCandidateProviderProfile,
     _current_compiler_problem,
+    synthetic_controlled_candidate_provider_profile,
+)
+from tests._helpers.generic_n4_served_replay import (
+    _declared_fiscal_tax_problem,
+    _n7_project_source_action_recording,
 )
 
 
@@ -56,11 +59,12 @@ def test_controlled_gateway_environment_is_admitted_without_external_fallbacks(m
 
 def _inputs(tmp_path):
     recording = load_served_wdi_generation_recording()
-    problem = controlled_served_wdi_problem(
-        _current_compiler_problem(recording), raw_request=SERVED_WDI_FISCAL_REQUEST
-    )
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
     profile = synthetic_served_wdi_provider_profile(
-        recording, problem=problem, evidence_root=tmp_path / "exchanges"
+        recording,
+        problem=problem,
+        evidence_root=tmp_path / "exchanges",
+        preserve_captured_actions=True,
     )
     return recording, problem, profile
 
@@ -86,13 +90,50 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
         gateway.admit_compiled_problem(problem)
         with capture_call_usage() as captured:
             result = asyncio.run(_run(gateway, problem, profile.model_id))
-    assert isinstance(result, N4CandidateScenarioProposalRun)
+    assert isinstance(result, N4CandidateScenarioProposalRun), (
+        (
+            result.result.status,
+            [(item.organ, item.reason) for item in result.result.degraded_artifacts],
+        )
+        if hasattr(result, "result")
+        else ("unexpected N4 result type", type(result).__name__)
+    )
     proposal = result.proposal
     assert {"draft", "formalizer", "critic"} <= {call.role_hint for call in proposal.llm_calls}
     assert all(call.status == "success" for call in proposal.llm_calls)
     assert len(captured.evidence) == len(proposal.llm_calls)
     assert all(row.observation.provider_usage_status == "known" for row in captured.evidence)
     assert proposal.formalizer_path == "model_generated"
+    declared_levers = problem.candidate_lever_space.candidate_levers
+    interventions = proposal.trinity_bundle.policy_spec.interventions
+    assert problem.outcome_of_interest.target_variable == "government.balance"
+    assert len(declared_levers) == 1
+    declared = declared_levers[0]
+    assert declared.operator_kind == "tax_relief_rate"
+    assert declared.target_slot == "global.tax_rate"
+    assert len(interventions) == 3
+    by_kind = {action.kind: action for action in interventions}
+    assert set(by_kind) == {
+        "tax_relief_rate",
+        "procurement_shock_intensity",
+        "credit_guarantee",
+    }
+    tax = by_kind["tax_relief_rate"]
+    assert tax.params["target_world_slot"] == declared.target_slot
+    assert tax.params["outcome_slots"] == [problem.outcome_of_interest.target_variable]
+    assert tax.params["effect_path"][:2] == ["global.tax_rate", "government.balance"]
+    assert tax.params["effect_path"][-1] == "tax_relief_rate"
+    assert tax.params["sign"] == "decrease"
+    parameters = proposal.trinity_bundle.policy_spec.parameters
+    assert {parameter.intervention_id for parameter in parameters} == {
+        action.intervention_id for action in interventions
+    }
+    tax_parameter = next(
+        parameter for parameter in parameters if parameter.intervention_id == tax.intervention_id
+    )
+    assert tax_parameter.param_path == "rate"
+    assert tax_parameter.param_id == "tax_credit_rate"
+    assert profile.controlled_recording_content_hash == recording["recording_content_hash"]
     assert recording == original
     receipts = sorted(profile.evidence_root.glob("*/receipt.json"))
     assert len(receipts) == len(proposal.llm_calls)
@@ -109,6 +150,180 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
             receipt["profile"]["cost_scope"]
             == "current_configured_model_estimate_not_historical_billing"
         )
+
+
+def test_n7_source_action_projection_is_declared_and_keeps_capture_lineage(tmp_path):
+    from tools.quality.validation import (
+        check_layer3_gy_design_generation_contract as n4_contract,
+    )
+
+    recording = load_served_wdi_generation_recording()
+    original_bytes = json.dumps(recording, sort_keys=True).encode()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+
+    with pytest.raises(ValueError, match="n7_source_action_projection_undeclared_lever"):
+        _n7_project_source_action_recording(
+            recording,
+            problem=problem,
+            operator_kind="procurement_shock_intensity",
+            target_world_slot="cells.distress_score",
+        )
+
+    projected = _n7_project_source_action_recording(
+        recording,
+        problem=problem,
+        operator_kind="tax_relief_rate",
+        target_world_slot="global.tax_rate",
+    )
+    assert json.dumps(recording, sort_keys=True).encode() == original_bytes
+    assert projected["recording_source"] == (
+        "synthetic_source_action_projection_of_recorded_capture"
+    )
+    assert projected["derived_from_recording_id"] == recording["recording_id"]
+    assert projected["derived_from_content_hash"] == recording["recording_content_hash"]
+    assert projected["recording_id"] != recording["recording_id"]
+    projected_formalizers = [
+        row
+        for row in projected["responses"]
+        if row.get("role") == "formalizer"
+        and row.get("status") == "success"
+        and row.get("source_action_intervention_id")
+    ]
+    assert len(projected_formalizers) >= 2
+    for projected_response in projected_formalizers:
+        projected_payload = json.loads(projected_response["raw_response"])
+        projected_actions = projected_payload["policy_spec"]["interventions"]
+        assert len(projected_actions) == 1
+        assert projected_actions[0]["kind"] == "tax_relief_rate"
+        assert projected_actions[0]["params"]["target_world_slot"] == "global.tax_rate"
+        assert len(projected_payload["policy_spec"]["parameters"]) == 1
+        assert projected_response["derived_from_response_hash"]
+
+    result = asyncio.run(
+        generate_design_candidate_scenario_proposal_under_a(
+            problem,
+            model_id=str(recording["model_id"]),
+            llm_client=n4_contract.RecordedGenerationReplayClient(projected),
+            repo_root=Path(__file__).resolve().parents[4],
+        )
+    )
+    assert isinstance(result, N4CandidateScenarioProposalRun)
+    actions = result.proposal.trinity_bundle.policy_spec.interventions
+    assert len(actions) == 1
+    assert actions[0].kind == "tax_relief_rate"
+    assert actions[0].params["target_world_slot"] == "global.tax_rate"
+
+
+def test_n7_sensitivity_replay_varies_only_the_captured_declared_rate() -> None:
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+    recording = load_served_wdi_generation_recording()
+    original = json.dumps(recording, sort_keys=True)
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    replay = _n7_project_source_action_recording(
+        recording,
+        problem=problem,
+        operator_kind="tax_relief_rate",
+        target_world_slot="global.tax_rate",
+        include_declared_bounds=True,
+    )
+    assert replay["derived_from_content_hash"] == recording["recording_content_hash"]
+    assert replay["source_action_projection"]["rate_fields"] == [
+        "default_value",
+        "min_value",
+        "max_value",
+    ]
+    result = asyncio.run(
+        generate_design_candidate_scenario_proposal_under_a(
+            problem,
+            model_id=str(recording["model_id"]),
+            llm_client=n4_contract.RecordedGenerationReplayClient(replay),
+            repo_root=Path(__file__).resolve().parents[4],
+        )
+    )
+    assert isinstance(result, N4CandidateScenarioProposalRun)
+    original_hashes = {
+        gy_content_hash(row["raw_response"])
+        for row in recording["responses"]
+        if row.get("role") == "formalizer" and row.get("status") == "success"
+    }
+    derived = {
+        gy_content_hash(row["raw_response"]): row["derived_from_response_hash"]
+        for row in replay["responses"]
+        if row.get("role") == "formalizer" and row.get("derived_from_response_hash")
+    }
+    used = {
+        gy_content_hash(call.raw_llm_response)
+        for call in result.proposal.llm_calls
+        if call.role_hint == "formalizer" and call.status == "success"
+    }
+    # Intermediate problem frames also use the formalizer role. Only
+    # complete policy bundles may be transformed by this fixture.
+    from polisyos.common.serialization import extract_llm_json_object
+
+    unchanged_frames = set()
+    for row in recording["responses"]:
+        if row.get("role") != "formalizer" or row.get("status") != "success":
+            continue
+        body = extract_llm_json_object(row["raw_response"])
+        if "policy_spec" not in body:
+            assert body.get("problem_id") and body.get("domain")
+            unchanged_frames.add(gy_content_hash(row["raw_response"]))
+    assert used <= derived.keys() | unchanged_frames
+    used_bundles = used - unchanged_frames
+    assert used_bundles and used_bundles.isdisjoint(original_hashes)
+    assert set(derived.values()) == original_hashes - unchanged_frames
+    policy = result.proposal.trinity_bundle.policy_spec
+    actions = {item.intervention_id: item for item in policy.interventions}
+    assert len(actions) == len(policy.parameters) == 3
+    assert {str(a.params["rate"]) for a in actions.values()} == {"0.1", "0.25", "0.3"}
+    for parameter in policy.parameters:
+        action = actions[parameter.intervention_id]
+        assert action.kind == "tax_relief_rate"
+        assert action.params["target_world_slot"] == "global.tax_rate"
+        assert parameter.param_path == "rate"
+        assert str(parameter.default_value) == str(action.params["rate"])
+    assert original == json.dumps(recording, sort_keys=True)
+
+
+def test_n7_sensitivity_gateway_retains_synthetic_lineage_in_served_receipts(tmp_path):
+    recording = load_served_wdi_generation_recording()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    projected = _n7_project_source_action_recording(
+        recording,
+        problem=problem,
+        operator_kind="tax_relief_rate",
+        target_world_slot="global.tax_rate",
+        include_declared_bounds=True,
+    )
+    profile = synthetic_controlled_candidate_provider_profile(
+        recording, projected, problem=problem, evidence_root=tmp_path / "exchanges"
+    )
+    with ControlledCandidateGateway() as gateway:
+        gateway.set_fixture(recording, problem=problem, provider_profile=profile)
+        gateway.admit_compiled_problem(problem)
+        result = asyncio.run(_run(gateway, problem, profile.model_id))
+    assert isinstance(result, N4CandidateScenarioProposalRun)
+    assert len(result.proposal.trinity_bundle.policy_spec.interventions) == 3
+    receipts = sorted(profile.evidence_root.glob("*/receipt.json"))
+    assert len(receipts) == len(result.proposal.llm_calls) > 0
+    pairs = {
+        (row["derived_from_response_hash"], row["raw_response_hash"])
+        for row in projected["responses"]
+        if row.get("role") == "formalizer" and row.get("derived_from_response_hash")
+    }
+    observed = set()
+    for path in receipts:
+        receipt = json.loads(path.read_text())
+        identity = receipt["profile"]
+        assert identity["authority"] == "candidate_only_not_external_evidence"
+        assert identity["source_recording_content_hash"] == recording["recording_content_hash"]
+        assert identity["controlled_recording_content_hash"] == projected["recording_content_hash"]
+        source = receipt["source_response"]
+        before, after = source["parent_response_hash"], source["controlled_response_hash"]
+        if before != after:
+            observed.add((before, after))
+    assert observed and observed <= pairs
 
 
 def test_same_stage_marker_with_wrong_semantic_body_cannot_become_formalizer_provenance(tmp_path):

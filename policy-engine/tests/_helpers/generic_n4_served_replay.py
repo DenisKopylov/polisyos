@@ -2548,6 +2548,182 @@ def _declared_fiscal_tax_problem(
     return type(problem).model_validate(payload)
 
 
+def _n7_project_source_action_recording(
+    recording: dict[str, Any],
+    *,
+    problem: Any,
+    operator_kind: str,
+    target_world_slot: str,
+    include_declared_bounds: bool = False,
+) -> dict[str, Any]:
+    """Derive a synthetic single-lever replay input, optionally varying its rate.
+
+    The source recording and response bytes remain untouched. Every valid
+    captured formalizer response is projected to the exact declared action so
+    the recorded replay client cannot reintroduce an undeclared sibling.
+    """
+    from tools.quality.validation import (
+        check_layer3_gy_design_generation_contract as n4_contract,
+    )
+
+    if (
+        type(operator_kind) is not str
+        or not operator_kind
+        or type(target_world_slot) is not str
+        or not target_world_slot
+    ):
+        raise TypeError("n7_source_action_projection_selector_invalid")
+    declared = [
+        lever
+        for lever in problem.candidate_lever_space.candidate_levers
+        if lever.operator_kind == operator_kind and lever.target_slot == target_world_slot
+    ]
+    if len(declared) != 1:
+        raise ValueError("n7_source_action_projection_undeclared_lever")
+    n4_contract._validate_recording_fixture(recording)
+    source_rows = recording.get("responses")
+    if not isinstance(source_rows, list):
+        raise ValueError("n7_source_action_projection_source_responses_missing")
+    selected_rows: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for index, row in enumerate(source_rows):
+        if (
+            not isinstance(row, dict)
+            or row.get("role") != "formalizer"
+            or row.get("status") != "success"
+        ):
+            continue
+        raw = row.get("raw_response")
+        if not isinstance(raw, str) or row.get("raw_response_hash") != gy_content_hash(raw):
+            raise ValueError("n7_source_action_projection_source_response_unbound")
+        try:
+            payload = extract_llm_json_object(raw)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload.get("policy_spec"), dict):
+            selected_rows.append((index, row, payload))
+    if not selected_rows:
+        raise ValueError("n7_source_action_projection_formalizer_missing")
+
+    projected = copy.deepcopy(recording)
+    projected_response_lineage: list[dict[str, str]] = []
+    for response_index, source_response, source_payload in selected_rows:
+        policy_spec = source_payload["policy_spec"]
+        interventions = policy_spec.get("interventions")
+        parameters = policy_spec.get("parameters")
+        if not isinstance(interventions, list) or not isinstance(parameters, list):
+            raise ValueError("n7_source_action_projection_policy_spec_invalid")
+        matching_actions = [
+            action
+            for action in interventions
+            if isinstance(action, dict)
+            and action.get("kind") == operator_kind
+            and isinstance(action.get("params"), dict)
+            and action["params"].get("target_world_slot") == target_world_slot
+        ]
+        if len(matching_actions) != 1:
+            raise ValueError("n7_source_action_projection_action_not_unique")
+        selected_action = matching_actions[0]
+        intervention_id = selected_action.get("intervention_id")
+        if not isinstance(intervention_id, str) or not intervention_id:
+            raise ValueError("n7_source_action_projection_intervention_id_missing")
+        matching_parameters = [
+            row
+            for row in parameters
+            if isinstance(row, dict) and row.get("intervention_id") == intervention_id
+        ]
+        if len(matching_parameters) != 1:
+            raise ValueError("n7_source_action_projection_parameter_not_unique")
+
+        projected_payload = copy.deepcopy(source_payload)
+        projected_policy = copy.deepcopy(policy_spec)
+        projected_policy["interventions"] = [copy.deepcopy(selected_action)]
+        projected_policy["parameters"] = [copy.deepcopy(matching_parameters[0])]
+        if include_declared_bounds:
+            # N4 evaluates each action as a separate shadow candidate. This
+            # local sensitivity fixture is not a combined executable policy
+            # or a claim of three independently observed model proposals.
+            parameter = matching_parameters[0]
+            if (
+                parameter.get("param_path") != "rate"
+                or selected_action["params"].get("rate") != parameter.get("default_value")
+                or not all(
+                    isinstance(parameter.get(field), str) and Decimal(parameter[field]).is_finite()
+                    for field in ("min_value", "default_value", "max_value")
+                )
+                or not (
+                    Decimal(0)
+                    <= Decimal(parameter["min_value"])
+                    < Decimal(parameter["default_value"])
+                    < Decimal(parameter["max_value"])
+                    <= Decimal(1)
+                )
+            ):
+                raise ValueError("n7_declared_rate_bounds_invalid")
+            for field in ("min_value", "max_value"):
+                action = copy.deepcopy(selected_action)
+                variant = copy.deepcopy(parameter)
+                action_id = f"{intervention_id}_{field}"
+                action["intervention_id"] = action_id
+                action["params"]["rate"] = parameter[field]
+                variant["intervention_id"] = action_id
+                variant["param_id"] = f"{parameter['param_id']}_{field}"
+                variant["default_value"] = parameter[field]
+                projected_policy["interventions"].append(action)
+                projected_policy["parameters"].append(variant)
+        projected_payload["policy_spec"] = projected_policy
+        projected_raw = json.dumps(projected_payload, sort_keys=True, separators=(",", ":"))
+        projected_response = projected["responses"][response_index]
+        if not isinstance(projected_response, dict):
+            raise ValueError("n7_source_action_projection_selected_response_invalid")
+        source_response_hash = str(source_response["raw_response_hash"])
+        projected_response["derived_from_response_hash"] = source_response_hash
+        projected_response["source_action_intervention_id"] = intervention_id
+        projected_response["raw_response"] = projected_raw
+        projected_response["raw_response_hash"] = gy_content_hash(projected_raw)
+        projected_response_lineage.append(
+            {
+                "source_response_hash": source_response_hash,
+                "source_intervention_id": intervention_id,
+            }
+        )
+
+    source_recording_id = str(recording["recording_id"])
+    source_recording_hash = str(recording["recording_content_hash"])
+    projection_basis = {
+        "schema_version": "policyos.test.n7_source_action_projection.v1",
+        "source_recording_id": source_recording_id,
+        "source_recording_content_hash": source_recording_hash,
+        "source_formalizer_responses": projected_response_lineage,
+        "rate_fields": (
+            ["default_value", "min_value", "max_value"]
+            if include_declared_bounds
+            else ["default_value"]
+        ),
+        "operator_kind": operator_kind,
+        "target_world_slot": target_world_slot,
+    }
+    projection_ref = gy_content_hash(projection_basis)
+    fixture_id = "synthetic_n7_action_projection_" + projection_ref.removeprefix("sha256:")[:20]
+    projected.update(
+        {
+            "fixture_id": fixture_id,
+            "recording_id": fixture_id,
+            "recording_source": "synthetic_source_action_projection_of_recorded_capture",
+            "derived_from_recording_id": source_recording_id,
+            "derived_from_content_hash": source_recording_hash,
+            "source_action_projection": {
+                **projection_basis,
+                "projection_ref": projection_ref,
+            },
+        }
+    )
+    projected["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in projected.items() if key != "recording_content_hash"}
+    )
+    n4_contract._validate_recording_fixture(projected)
+    return projected
+
+
 async def prepare_generic_n4_served_replay(
     *,
     tmp_path: Path,
@@ -2580,6 +2756,7 @@ async def prepare_generic_n4_served_replay(
     materialize_source_parameters: bool = False,
     joint_numeric_model: Literal["additive", "cubic_binary64"] = "additive",
     synthetic_settled_provider: bool = False,
+    source_action_projection: Literal["declared_tax_rate_action"] | None = None,
     condition_synthetic_provider_on_child_sources: bool = False,
     raw_request_override: str | None = None,
     wdi_candidate_only_source_text_override: str | None = None,
@@ -2650,6 +2827,18 @@ async def prepare_generic_n4_served_replay(
         )
     ):
         raise TypeError("controlled_generic_ncm_profile_selector_invalid")
+    if source_action_projection is not None and (
+        type(source_action_projection) is not str
+        or source_action_projection != "declared_tax_rate_action"
+    ):
+        raise ValueError("n7_source_action_projection_selector_invalid")
+    if source_action_projection is not None and (
+        recording_mode != "served_tax_global_scalar"
+        or child_count != 1
+        or not synthetic_settled_provider
+        or condition_synthetic_provider_on_child_sources
+    ):
+        raise ValueError("n7_source_action_projection_scope_invalid")
     if fiscal_prior_balance_candidate_input and (
         recording_mode != "served_tax_global_scalar"
         or child_count != 1
@@ -3043,6 +3232,21 @@ async def prepare_generic_n4_served_replay(
             }
         )
         recorded_problem = type(recorded_problem).model_validate(problem_payload)
+    if source_action_projection == "declared_tax_rate_action":
+        # New requests can only ground constraints in the actual source
+        # words. Retain the recorded proposal and change the fixture sent
+        # through the compiler, not its accepted product or selection key.
+        scoped_payload = recorded_problem.model_dump(mode="python")
+        for constraint in scoped_payload["constraints"]:
+            source_text = constraint["source_text"]
+            if (
+                constraint["admissibility_basis"] != "request_text"
+                or not source_text
+                or source_text not in recorded_problem.nl_provenance.raw_request
+            ):
+                raise ValueError("n7_source_constraint_not_captured")
+            constraint["description"] = source_text
+        recorded_problem = type(recorded_problem).model_validate(scoped_payload)
     if runtime_hints_overlay:
         recorded_problem = recorded_problem.model_copy(
             update={
@@ -3055,11 +3259,29 @@ async def prepare_generic_n4_served_replay(
         recorded_problem = type(recorded_problem).model_validate(
             recorded_problem.model_dump(mode="python")
         )
+    projected_source_recording = (
+        _n7_project_source_action_recording(
+            source_recording,
+            problem=recorded_problem,
+            operator_kind="tax_relief_rate",
+            target_world_slot="global.tax_rate",
+            include_declared_bounds=True,
+        )
+        if source_action_projection == "declared_tax_rate_action"
+        else None
+    )
     provider_profile = None
     declared_recording: dict[str, Any] | None = None
     if synthetic_settled_provider:
-        declared_recording = copy.deepcopy(recording)
-        if recording_mode in {"original_second_capture", "served_tax_global_scalar"}:
+        declared_recording = (
+            projected_source_recording
+            if projected_source_recording is not None
+            else copy.deepcopy(recording)
+        )
+        if source_action_projection is None and recording_mode in {
+            "original_second_capture",
+            "served_tax_global_scalar",
+        }:
             # Returned stage bodies remain exact selected source bodies. This
             # new profile declares successful stage functions and new test usage;
             # it never reprices the capture's genuinely unknown failed calls.
@@ -3132,6 +3354,10 @@ async def prepare_generic_n4_served_replay(
             selected_source_root.resolve()
         ):
             raise ValueError("controlled_n4_selected_skg_override_outside_source_root")
+    # Child and joint outputs have independent scratch directories. Their
+    # input stays under the root admitted for the parent, including when
+    # the helper seeded its own local database.
+    admitted_skg_root = selected_source_root or tmp_path / "controlled-candidate-source"
     selected_skg_db_path = selected_skg_source.db_path
     selected_skg_version_id = selected_skg_source.version_id
     selected_skg_snapshot_ref = selected_skg_source.snapshot_ref
@@ -3210,7 +3436,11 @@ async def prepare_generic_n4_served_replay(
     n4_port = N4GenerationPort(
         model_id=model_id,
         llm_client=n4_contract.RecordedGenerationReplayClient(
-            copy.deepcopy(recording) if recording_mode == "original_second_capture" else recording
+            copy.deepcopy(recording)
+            if recording_mode == "original_second_capture"
+            else projected_source_recording
+            if projected_source_recording is not None
+            else recording
         ),
         repo_root=selected_source_root or REPO_ROOT,
         cycle_substrate_context=preflight_context,
@@ -3596,7 +3826,7 @@ async def prepare_generic_n4_served_replay(
         generic_child_profiles_list.append(
             _generic_profile_for_selection(
                 tmp_path=tmp_path / "child-materializations" / child_profile_id,
-                source_root=selected_source_root,
+                source_root=admitted_skg_root,
                 base_profile=base_profile,
                 base_declaration=base_declaration,
                 profile_id=child_profile_id,
@@ -3653,7 +3883,7 @@ async def prepare_generic_n4_served_replay(
             store=runtime_api_context.store,
             selected_skg_source=selected_skg_source,
             tmp_path=tmp_path,
-            source_root=selected_source_root,
+            source_root=admitted_skg_root,
             tenant_id=tenant_id,
             cell_id=cell_id,
             numeric_model=joint_numeric_model,

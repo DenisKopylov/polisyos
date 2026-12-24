@@ -42,10 +42,7 @@ def test_candidate_snapshot_world_carrier_is_read_only_and_legacy_registry_stays
             selected_requirement_ref="data-requirement:untrusted",
             artifact_store=None,
         )
-    assert (
-        str(wrong_gateway.value)
-        == "n7_candidate_selected_snapshot_gateway_not_established"
-    )
+    assert str(wrong_gateway.value) == "n7_candidate_selected_snapshot_gateway_not_established"
     with complete_candidate_cycle_catalog_source(inputs.root, monkeypatch) as prepared:
         _selection, catalog_source, _catalog_registry = prepared
         controller = GenerationCycleController(
@@ -96,8 +93,7 @@ def test_candidate_snapshot_world_carrier_is_read_only_and_legacy_registry_stays
                 )
             assert refusal.value.code == "n7_catalog_source_refused"
             assert (
-                refusal.value.source_refusal_code
-                == "catalog_source_registry_readmission_required"
+                refusal.value.source_refusal_code == "catalog_source_registry_readmission_required"
             )
 
         original_catalog_source = controller._catalog_serving_source
@@ -146,11 +142,29 @@ class _ServedAcquisitionGrounding:
         )
 
 
+@pytest.fixture
+def served_n7_recorded_file_owner(tmp_path: Path) -> Any:
+    """Build the synchronous published-catalog fixture before pytest starts the async loop."""
+
+    from tests.unit.fabric.test_retrieval_fetch_custody import (
+        build_recorded_file_fetch_owner,
+    )
+
+    with build_recorded_file_fetch_owner(
+        tmp_path / "fabric-owner",
+        canonicalize_catalog_source=True,
+        catalog_connector_params={},
+        publish_current_catalog=True,
+    ) as owner:
+        yield owner
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_served_n7_acquisition_captures_selected_local_fabric_source(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    served_n7_recorded_file_owner: Any,
 ) -> None:
     """An admitted simulate-only NL POST reaches typed N7 and concrete Fabric capture."""
 
@@ -185,11 +199,10 @@ async def test_served_n7_acquisition_captures_selected_local_fabric_source(
     from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
     from tests._helpers.generic_n4_served_replay import (
         REPO_ROOT,
+        _n7_project_source_action_recording,
         prepare_generic_n4_served_replay,
     )
-    from tests.unit.fabric.test_retrieval_fetch_custody import (
-        build_recorded_file_fetch_owner,
-    )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
     requirement = DataRequirementSpec(
         requirement_id="data-requirement:served-n7-metric-test",
@@ -238,15 +251,12 @@ async def test_served_n7_acquisition_captures_selected_local_fabric_source(
     capture_plan_counts: list[int] = []
     services: list[RetrievalService] = []
 
-    with (
-        ControlledCandidateGateway() as candidate_gateway,
-        build_recorded_file_fetch_owner(
-            tmp_path / "fabric-owner",
-            canonicalize_catalog_source=True,
-            catalog_connector_params={},
-            publish_current_catalog=True,
-        ) as owner,
-    ):
+    owner = served_n7_recorded_file_owner
+    with ControlledCandidateGateway() as candidate_gateway:
+        # Exercise the loopback compiler that owns this exact input. The
+        # generic simulation client has its own unrelated problem fixture.
+        for key, value in candidate_gateway.environment().items():
+            monkeypatch.setenv(key, value)
         owner.providers.registry.set_default_config(
             "files.tabular",
             ConnectionConfig(url="https://remote.invalid/unused-default.csv"),
@@ -265,22 +275,73 @@ async def test_served_n7_acquisition_captures_selected_local_fabric_source(
             cell_id=cell_id,
             catalog_serving_source=source_context,
             child_count=1,
-            recording_mode="served_wdi_global_scalar",
+            recording_mode="served_tax_global_scalar",
+            synthetic_settled_provider=True,
+            source_action_projection="declared_tax_rate_action",
             runtime_hints_overlay={"n7_data_requirement_specs": (requirement,)},
         )
+        diversity = prepared.organ_run.result.diversity_report
+        assert diversity.min_required == 3
+        assert diversity.diverse_enough and diversity.unique_diversity_key_count == 3
+        assert len(prepared.children) == len(prepared.generic_child_profiles) == 1
+        assert (
+            prepared.selected_skg_db_path.resolve()
+            == (prepared.tmp_path / "controlled-candidate-source" / "academic-skg.duckdb").resolve()
+        )
+        assert all(
+            constraint.description == constraint.source_text
+            and constraint.description in prepared.recorded_problem.nl_provenance.raw_request
+            for constraint in prepared.recorded_problem.constraints
+        )
         assert prepared.recorded_problem.domain == "fiscal"
-        assert prepared.recorded_problem.outcome_of_interest.target_variable == "global.tax_rate"
+        assert prepared.recorded_problem.outcome_of_interest.target_variable == "government.balance"
         selected_levers = prepared.recorded_problem.candidate_lever_space.candidate_levers
         assert len(selected_levers) == 1
-        assert selected_levers[0].operator_kind == "budget_allocation_multiplier"
-        assert selected_levers[0].target_slot == "government.balance"
-        assert prepared.base_profile.rule.operator_kind == "budget_allocation_multiplier"
-        assert prepared.base_profile.rule.target_world_slot == "government.balance"
-        assert prepared.generic_child_profiles[0].rule.target_world_slot == "government.balance"
-        assert prepared.recording["derived_from_recording_id"] == prepared.source_recording_id
+        assert selected_levers[0].operator_kind == "tax_relief_rate"
+        assert selected_levers[0].target_slot == "global.tax_rate"
+        assert prepared.base_profile.rule.operator_kind == "tax_relief_rate"
+        assert prepared.base_profile.rule.target_world_slot == "global.tax_rate"
+        (child,) = prepared.children
+        (profile,) = prepared.generic_child_profiles
+        (child_lever,) = child.problem.candidate_lever_space.candidate_levers
+        assert child_lever.operator_kind == "tax_relief_rate"
+        assert child_lever.target_slot == "global.tax_rate"
+        assert profile.profile_selection_kind == "n4_candidate_child"
+        assert profile.profile_selection_ref == prepared.child_keys[0]
+        assert child_lever.target_slot in {
+            item.slot_id for item in profile.context_inputs.world_model_record.policy_slot_map
+        }
+        assert prepared.recording["recording_id"] == prepared.source_recording_id
         assert (
-            prepared.recording["derived_from_content_hash"]
-            == prepared.source_recording_content_hash
+            prepared.recording["recording_content_hash"] == prepared.source_recording_content_hash
+        )
+
+        projection = _n7_project_source_action_recording(
+            prepared.recording,
+            problem=prepared.recorded_problem,
+            operator_kind="tax_relief_rate",
+            target_world_slot="global.tax_rate",
+            include_declared_bounds=True,
+        )
+        assert projection["derived_from_content_hash"] == prepared.source_recording_content_hash
+        consumed = {
+            call.raw_llm_response
+            for call in prepared.organ_run.result.llm_calls
+            if call.role_hint == "formalizer" and call.status == "success"
+        }
+        replayed = {
+            row["raw_response"]
+            for row in projection["responses"]
+            if row.get("role") == "formalizer" and row.get("status") == "success"
+        }
+        changed = {
+            row["raw_response"]
+            for row in projection["responses"]
+            if row.get("derived_from_response_hash")
+        }
+        assert consumed <= replayed and consumed & changed
+        assert changed.isdisjoint(
+            row.get("raw_response") for row in prepared.recording["responses"]
         )
 
         class _ObservedRetrievalService(RetrievalService):
@@ -386,14 +447,22 @@ async def test_served_n7_acquisition_captures_selected_local_fabric_source(
             enable_contract_testing_credal_source_attempts=True,
         )
         with TestClient(app) as client:
+            control_service = app.state._control_service
+            profile_id = install_local_nl_fixture(
+                control_service,
+                candidate_gateway,
+                tmp_path,
+                model_id=prepared.model_id,
+                questions=(prepared.recorded_problem.nl_provenance.raw_request,),
+                include_consolidation=True,
+            )
             accepted_response = client.post(
                 "/api/v1/control/runs/nl",
                 headers={"Idempotency-Key": "served-n7-fabric-capture-20261020"},
-                json=prepared.request_json,
+                json={**prepared.request_json, "llm_profile_ids": [profile_id]},
             )
             assert accepted_response.status_code == 200, accepted_response.text
             accepted = accepted_response.json()
-            control_service = app.state._control_service
             assert (
                 dispatch_one_control_job(
                     store=control_service._control_store,
@@ -403,7 +472,12 @@ async def test_served_n7_acquisition_captures_selected_local_fabric_source(
                 == accepted["job_id"]
             )
             job = control_service._control_store.get_job(accepted["job_id"])
-            assert job is not None and job.state == "completed"
+            assert job is not None
+            assert candidate_gateway.compiler_request_bodies(), (
+                job.state,
+                getattr(job, "error_message", None),
+            )
+            assert job.state == "completed", (job.state, getattr(job, "error_message", None))
 
             fresh_job = client.get(f"/api/v1/control/jobs/{accepted['job_id']}")
             assert fresh_job.status_code == 200, fresh_job.text

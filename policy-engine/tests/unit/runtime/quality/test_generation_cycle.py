@@ -15560,14 +15560,84 @@ def test_n4_candidate_child_producer_uses_declared_atom_semantics_and_complete_p
         derive_n4_candidate_child_problems(problem, None, model_id=result.model_id)
 
 
-def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subject():
+def test_n4_candidate_child_producer_refuses_undeclared_action():
     from polisyos.runtime.quality.design_generation import (
         DesignGenerationError,
         derive_n4_candidate_child_problems,
     )
+    from polisyos.runtime.quality.intervention_atom_binding import (
+        intervention_atom_content_hash,
+    )
 
     problem, result = _controlled_declared_n4_child_inputs()
-    # Keep the owner denominator valid while changing only the external name.
+    omitted_candidate = result.candidates[-1]
+    omitted_operator = omitted_candidate.atom.operator_kind.trinity_kind
+    omitted_slots = omitted_candidate.atom.target_world_slots
+    assert len(omitted_slots) == 1
+    omitted_slot = omitted_slots[0]
+    retained_levers = tuple(
+        lever
+        for lever in problem.candidate_lever_space.candidate_levers
+        if not (lever.operator_kind == omitted_operator and lever.target_slot == omitted_slot)
+    )
+    assert len(retained_levers) + 1 == len(problem.candidate_lever_space.candidate_levers)
+    parent_payload = problem.model_dump(mode="python")
+    parent_payload["candidate_lever_space"]["candidate_levers"] = [
+        lever.model_dump(mode="python") for lever in retained_levers
+    ]
+    restricted_problem = type(problem).model_validate(parent_payload)
+    restricted_ref = gy_content_hash(restricted_problem.model_dump(mode="json"))
+
+    rebound_candidates = []
+    rebound_atom_hashes = {}
+    for candidate in result.candidates:
+        draft = candidate.atom.model_copy(update={"problem_frame_ref": restricted_ref})
+        atom_hash = intervention_atom_content_hash(draft)
+        atom = draft.model_copy(
+            update={
+                "content_hash": atom_hash,
+                "atom_id": "atom_" + atom_hash.removeprefix("sha256:")[:16],
+            }
+        )
+        rebound_candidates.append(
+            candidate.model_copy(
+                update={
+                    "atom": atom,
+                    "provenance": candidate.provenance.model_copy(
+                        update={"content_hash": atom_hash}
+                    ),
+                }
+            )
+        )
+        rebound_atom_hashes[candidate.candidate_id] = atom_hash
+    result_payload = result.model_dump(mode="python")
+    result_payload["design_problem_ref"] = restricted_ref
+    result_payload["candidates"] = [
+        candidate.model_dump(mode="python") for candidate in rebound_candidates
+    ]
+    for disposition in result_payload["grounding_dispositions"]:
+        atom_hash = rebound_atom_hashes.get(disposition.get("candidate_id"))
+        if atom_hash is not None:
+            disposition["shadow_atom_content_hash"] = atom_hash
+    restricted_result = type(result).model_validate(result_payload)
+
+    with pytest.raises(DesignGenerationError) as refusal:
+        derive_n4_candidate_child_problems(
+            restricted_problem, restricted_result, model_id=result.model_id
+        )
+    assert refusal.value.code == "n4_recursive_child_declared_lever_semantics_missing"
+
+
+def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subject():
+    from polisyos.runtime.quality.design_generation import (
+        DesignGenerationError,
+        derive_n4_candidate_child_problems,
+        measure_generation_diversity,
+    )
+
+    problem, result = _controlled_declared_n4_child_inputs()
+    # Keep candidate, disposition, ranking, and diversity denominators truthful
+    # while changing the second atom's external name to match the first atom.
     payload = result.model_dump(mode="python")
     first = result.candidates[0]
     alternate = first.model_copy(update={"candidate_id": "candidate_" + "f" * 16})
@@ -15576,14 +15646,31 @@ def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subj
         row for row in result.grounding_dispositions if row.candidate_id == first.candidate_id
     ]
     assert len(dispositions) == 1
-    payload["grounding_dispositions"] = [
+    duplicate_dispositions = tuple(
         (
             dispositions[0].model_copy(update={"candidate_id": alternate.candidate_id})
             if row.candidate_id == result.candidates[1].candidate_id
             else row
-        ).model_dump(mode="python")
+        )
         for row in result.grounding_dispositions
+    )
+    payload["grounding_dispositions"] = [
+        row.model_dump(mode="python") for row in duplicate_dispositions
     ]
+    first_ranking = next(
+        row for row in result.surrogate_rankings if row.candidate_id == first.candidate_id
+    )
+    payload["surrogate_rankings"] = [
+        first_ranking.model_dump(mode="python"),
+        first_ranking.model_copy(update={"candidate_id": alternate.candidate_id}).model_dump(
+            mode="python"
+        ),
+    ]
+    payload["diversity_report"] = measure_generation_diversity(
+        (first, alternate),
+        min_required=result.diversity_report.min_required,
+        dispositions=duplicate_dispositions,
+    ).model_dump(mode="python")
     duplicate = type(result).model_validate(payload)
     assert (
         len(derive_n4_candidate_child_problems(problem, duplicate, model_id=result.model_id)) == 1

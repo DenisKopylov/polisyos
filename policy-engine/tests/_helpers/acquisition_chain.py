@@ -395,9 +395,13 @@ def served_wdi_compiler_reply_factory(
 
 
 def controlled_served_wdi_generation_recording(
-    recording: dict[str, Any], *, outcome_variable: str, labor_problem: Any | None = None
+    recording: dict[str, Any],
+    *,
+    outcome_variable: str,
+    labor_problem: Any | None = None,
+    preserve_captured_actions: bool = False,
 ) -> dict[str, Any]:
-    """Build the exact content-identified candidate recording used by seed and re-entry."""
+    """Build a derived candidate recording, optionally preserving captured action semantics."""
     import copy
 
     from polisyos.pdc import gy_content_hash
@@ -406,6 +410,10 @@ def controlled_served_wdi_generation_recording(
     )
 
     controlled = copy.deepcopy(recording)
+    if type(preserve_captured_actions) is not bool:
+        raise TypeError("controlled_candidate_preserve_actions_selector_invalid")
+    if preserve_captured_actions and labor_problem is not None:
+        raise ValueError("controlled_candidate_preserve_actions_scope_conflict")
     base_recording_id = str(recording.get("recording_id") or "recording")
     base_content_hash = str(recording.get("recording_content_hash") or "")
     responses = controlled.get("responses")
@@ -431,6 +439,9 @@ def controlled_served_wdi_generation_recording(
         for response in selected
         if response.get("raw_response_hash") == _SERVED_WDI_STAGE_PARENTS["formalizer"][1]
     )
+    if preserve_captured_actions:
+        n4_contract._validate_recording_fixture(controlled)
+        return controlled
     for response in selected:
         if response.get("status") != "success" or response.get("role") != "formalizer":
             raise ValueError("controlled_candidate_recording_parent_contract_mismatch")
@@ -484,40 +495,101 @@ def controlled_served_wdi_generation_recording(
 def _controlled_wdi_trinity_response(
     raw: str, *, outcome_variable: str, labor_problem: Any | None = None
 ) -> str:
-    """Extend the existing candidate overlay through one semantic transformation."""
+    """Rebind the retained actions to the exact candidate-only lever contract."""
     from polisyos.common.serialization import extract_llm_json_object
 
     trinity = extract_llm_json_object(raw)
-    interventions = trinity["policy_spec"]["interventions"]
+    policy_spec = trinity["policy_spec"]
+    interventions = policy_spec["interventions"]
+    source_parameters = policy_spec["parameters"]
     selected = [item for item in interventions if item.get("kind") == "procurement_shock_intensity"]
     if len(selected) != 1:
         raise ValueError("controlled_candidate_recording_intervention_contract_mismatch")
-    intervention = selected[0]
-    parameter_specs = [
+    source_intervention = selected[0]
+    source_parameter_specs = [
         item
-        for item in trinity["policy_spec"]["parameters"]
-        if item.get("intervention_id") == intervention["intervention_id"]
+        for item in source_parameters
+        if item.get("intervention_id") == source_intervention["intervention_id"]
     ]
-    if len(parameter_specs) != 1:
+    if len(source_parameter_specs) != 1:
         raise ValueError("controlled_candidate_recording_parameter_contract_mismatch")
-    intervention["kind"] = "budget_allocation_multiplier"
-    intervention["params"] = {"multiplier": 2}
-    # This is the same declared synthetic transformation as the intervention,
-    # including its exact parameter occurrence and bounded numerical domain.
-    # The unchanged source capture's intensity specification is not a multiplier.
-    parameter_specs[0].update(
-        {
-            "param_path": "multiplier",
-            "default_value": "2",
-            "min_value": "1",
-            "max_value": "2",
+    expected_source_kinds = {
+        "tax_relief_rate",
+        "procurement_shock_intensity",
+        "credit_guarantee",
+    }
+    if (
+        len(interventions) != len(expected_source_kinds)
+        or {item.get("kind") for item in interventions} != expected_source_kinds
+    ):
+        raise ValueError("controlled_candidate_recording_action_roster_mismatch")
+
+    if labor_problem is None:
+        source_actions = interventions
+        multiplier_values = ("1", "1.5", "2")
+        action_ids = tuple(f"fiscal_budget_multiplier_{index}" for index in range(1, 4))
+    else:
+        source_actions = [source_intervention]
+        multiplier_values = (2,)
+        action_ids = ("fiscal_budget_multiplier",)
+
+    controlled_actions: list[dict[str, Any]] = []
+    controlled_parameters: list[dict[str, Any]] = []
+    for source_action, multiplier, intervention_id in zip(
+        source_actions, multiplier_values, action_ids, strict=True
+    ):
+        parameter_specs = [
+            item
+            for item in source_parameters
+            if item.get("intervention_id") == source_action["intervention_id"]
+        ]
+        if len(parameter_specs) != 1:
+            raise ValueError("controlled_candidate_recording_parameter_contract_mismatch")
+        action = source_action
+        action["kind"] = "budget_allocation_multiplier"
+        action["intervention_id"] = intervention_id
+        action["params"] = {
+            "multiplier": multiplier,
+            "target_world_slot": "government.balance",
+            "sign": "increase",
+            "outcome_slots": [outcome_variable],
+            "effect_path": ["government.balance", outcome_variable],
+            "estimand": "average_treatment_effect",
         }
+        action["notes"] = [
+            "do.target=government.balance sign=increase "
+            f"outcome={outcome_variable} "
+            f"effect_path=government.balance,{outcome_variable}"
+        ]
+        parameter_specs[0].update(
+            {
+                "intervention_id": intervention_id,
+                "param_id": f"{intervention_id}_parameter",
+                "param_path": "multiplier",
+                "default_value": str(multiplier),
+                "min_value": "1",
+                "max_value": "2",
+            }
+        )
+        controlled_actions.append(action)
+        controlled_parameters.append(parameter_specs[0])
+
+    intervention = controlled_actions[0]
+    parameter_specs = controlled_parameters
+    model_spec = trinity["model_spec"]
+    agent_config = model_spec.get("agent_config")
+    if isinstance(agent_config, dict) and agent_config.get("interaction_topology") == "none":
+        agent_config["interaction_topology"] = None
+    policy_spec.update(
+        policy_id="synthetic_fiscal_budget_multiplier_candidate",
+        description=(
+            "Candidate-only government-balance multiplier fixture; effect grounding is not "
+            "established."
+        ),
+        labels=["synthetic", "candidate_only", "fiscal_budget_multiplier"],
+        interventions=controlled_actions,
+        parameters=controlled_parameters,
     )
-    intervention["notes"] = [
-        "do.target=government.balance sign=increase "
-        f"outcome={outcome_variable} "
-        f"effect_path=government.balance,{outcome_variable}"
-    ]
     if labor_problem is not None:
         if outcome_variable != "global.unemployment_rate":
             raise ValueError("controlled_labor_recording_outcome_mismatch")
@@ -632,7 +704,12 @@ def _controlled_labor_stage_response(raw: str, *, role: str, problem: Any, ir_re
 
 
 def synthetic_served_wdi_provider_profile(
-    recording: dict[str, Any], *, problem: Any, evidence_root: Path, labor_scope: bool = False
+    recording: dict[str, Any],
+    *,
+    problem: Any,
+    evidence_root: Path,
+    labor_scope: bool = False,
+    preserve_captured_actions: bool = False,
 ):
     """Declare an error-free synthetic software-property profile from retained inputs.
 
@@ -648,6 +725,7 @@ def synthetic_served_wdi_provider_profile(
         recording,
         outcome_variable=problem.outcome_of_interest.target_variable,
         labor_problem=problem if labor_scope else None,
+        preserve_captured_actions=preserve_captured_actions,
     )
     parent_keys = {
         "draft": _SERVED_WDI_STAGE_PARENTS["draft"],
@@ -685,7 +763,7 @@ def synthetic_served_wdi_provider_profile(
         body = source["raw_response"]
         if gy_content_hash(body) != response_hash:
             raise ValueError("synthetic_provider_parent_response_content_mismatch")
-        if stage == "formalizer":
+        if stage == "formalizer" and not preserve_captured_actions:
             body = _controlled_wdi_trinity_response(
                 body,
                 outcome_variable=problem.outcome_of_interest.target_variable,

@@ -22,14 +22,14 @@ from polisyos.ir.analytics.causal_graph import (
     GraphType,
     persist_causal_graph_model,
 )
-from polisyos.ir.analytics.estimand import EstimandAST, RatioNode
+from polisyos.ir.analytics.estimand import EstimandAST, RatioNode, persist_estimand_ast
 from polisyos.ir.analytics.evidence_bundle import (
     _fingerprint,
     load_causal_evidence_bundle,
     persist_causal_evidence_bundle,
 )
 from polisyos.ir.artifacts import InputRef
-from polisyos.ir.registry.refs import CausalGraphModelRef, ProofBundleRef
+from polisyos.ir.registry.refs import CausalGraphModelRef, EstimandASTRef, ProofBundleRef
 
 
 def _graph(*, confounded: bool = False, revision: str = "r1") -> CausalGraphModel:
@@ -104,6 +104,15 @@ def test_actual_id_idc_persist_and_fresh_reader_preserve_whole_structural_proof(
     assert proof.metadata["empirical_graph_validity"] == "not_established"
     assert proof.metadata["policy_authority"] is False
     assert proof.metadata["selected_graph_ref"] == graph_ref.model_dump(mode="json")
+    estimand_ref = EstimandASTRef.model_validate(proof.metadata["estimand_ast_ref"])
+    manifest = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas")).get_manifest(ref)
+    assert [item.role for item in manifest.inputs].count("estimand") == 1
+    assert any(
+        item.role == "estimand"
+        and str(item.artifact_id) == str(estimand_ref.artifact_id)
+        and item.manifest_profile_sha256 == estimand_ref.manifest_profile_sha256
+        for item in manifest.inputs
+    )
     if conditions:
         trace = load_causal_evidence_bundle(
             ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas")), proof.proof_trace_ref
@@ -261,6 +270,59 @@ def test_proof_and_trace_substitution_are_independently_rejected_by_actual_repla
         else "identification_proof_trace_replay_mismatch"
     )
     with pytest.raises(ValueError, match=reason):
+        _read(root, changed_ref, graph_ref)
+
+
+def test_fresh_reader_refuses_selected_estimand_artifact_substitution(tmp_path: Path) -> None:
+    root = tmp_path / "cas"
+    ref, graph_ref = _produce(root)
+    ir_store = ensure_ir_artifact_store(FileSystemCAS(root))
+    proof = load_proof_bundle(ir_store, ref)
+    manifest = ir_store.get_manifest(ref)
+    foreign_result = CausalEngine().identify("Z", "Y", _graph())
+    assert foreign_result.estimand_ast is not None
+    foreign_ref = persist_estimand_ast(ir_store, foreign_result.estimand_ast)
+    foreign_ref = foreign_ref.model_copy(
+        update={
+            "manifest_profile_sha256": artifact_manifest_profile_sha256(
+                ir_store.get_manifest(foreign_ref)
+            )
+        }
+    )
+    changed = proof.model_copy(
+        update={
+            "metadata": {
+                **proof.metadata,
+                "estimand_ast_ref": foreign_ref.model_dump(mode="json"),
+            }
+        }
+    )
+    changed_inputs = [
+        InputRef(
+            artifact_id=item.artifact_id,
+            role=item.role,
+            manifest_profile_sha256=item.manifest_profile_sha256,
+        )
+        for item in manifest.inputs
+        if item.role != "estimand"
+    ]
+    changed_inputs.append(
+        InputRef(
+            artifact_id=foreign_ref.artifact_id,
+            role="estimand",
+            manifest_profile_sha256=foreign_ref.manifest_profile_sha256,
+        )
+    )
+    changed_ref = persist_proof_bundle(ir_store, changed, inputs=changed_inputs)
+    changed_ref = changed_ref.model_copy(
+        update={
+            "manifest_profile_sha256": artifact_manifest_profile_sha256(
+                ir_store.get_manifest(changed_ref)
+            )
+        }
+    )
+
+    with pytest.raises(ValueError, match="identification_estimand_payload_mismatch"):
         _read(root, changed_ref, graph_ref)
 
 

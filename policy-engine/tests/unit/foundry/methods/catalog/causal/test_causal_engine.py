@@ -1305,6 +1305,14 @@ class TestCausalEngineCompile:
         eg = self.engine.compile(result, n_obs=500)
         assert len(eg.nodes) > 0
 
+    def test_compile_refuses_graph_that_disagrees_with_selected_identification(self):
+        result = self._get_identified_result()
+        assert result.source_graph_ref is not None
+        changed_graph = make_dag([("X", "Y"), ("Z", "Y")])
+
+        with pytest.raises(ValueError, match="identification_graph_binding_mismatch"):
+            self.engine.compile(result, graph=changed_graph)
+
     def test_compile_raises_on_non_identified(self):
         from polisyos.foundry.methods.catalog.causal.id_engine import id_algorithm
 

@@ -69,6 +69,7 @@ from polisyos.ir.registry.refs import (
     SCMFragmentRef,
 )
 from polisyos.scientist.cross_graph.compiler import (
+    CrossGraphEvidenceConfig,
     _verify_fragment_bundle_alignment_with_governance,
 )
 from polisyos.scientist.governance.judge_output_binding import (
@@ -122,6 +123,7 @@ _SPEC = NodeSpec(
         "params.llm_structural_hints",
         "params.scm_fragment_refs",
         "params.scm_fragments",
+        "params.cross_graph_evidence_config",
         "params.alignment_verification_config",
         "params.direct_stitch_pairs",
         "params.query_preservation_queries",
@@ -386,6 +388,20 @@ def _parse_direct_stitch_pairs(raw: Any) -> list[tuple[str, str]]:
             continue
         pairs.append((left, right))
     return pairs
+
+
+def _configured_alignment_ontology(state: ExperimentState) -> tuple[Any, ...]:
+    """Resolve the already-declared ontology input for fragment reconciliation."""
+    key = "cross_graph_evidence_config"
+    if key not in state.params:
+        return ()
+    raw = state.params[key]
+    if not isinstance(raw, dict):
+        raise ValueError("params.cross_graph_evidence_config must be a string-keyed mapping")
+    if any(not isinstance(name, str) for name in raw):
+        raise ValueError("params.cross_graph_evidence_config must be a string-keyed mapping")
+    config = CrossGraphEvidenceConfig.model_validate(raw)
+    return tuple(config.ontology) if config.enabled else ()
 
 
 def _graph_signature_payload(graph: CausalGraphModel) -> dict[str, Any]:
@@ -785,6 +801,7 @@ class ReconcileCausalGraphNode:
                     _verify_fragment_bundle_alignment_with_governance(
                         fragments,
                         config=verification_config,
+                        ontology=_configured_alignment_ontology(state),
                         stitch_pairs=direct_stitch_pairs,
                         artifact_store=ctx.store,
                     )

@@ -7,7 +7,9 @@ from unittest.mock import patch
 import pytest
 
 import polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph as reconcile_causal_graph_module
-from polisyos.ir.analytics.causal_graph import CausalGraphModel
+from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.ir.analytics.causal_graph import CausalGraphModel, persist_causal_graph_model
+from polisyos.ir.analytics.cross_graph import SCMFragment
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
     ReconcileCausalGraphNode,
@@ -230,3 +232,98 @@ def test_reconcile_causal_graph_uses_branch_state_for_declared_outputs(
     assert state.params["nested"] == {"baseline": True}
     assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF not in state.artifacts_index
     assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF in outcome.state.artifacts_index
+
+
+def test_reconcile_node_passes_configured_ontology_to_warning_consumer(
+    execution_context, minimal_state
+):
+    labor_graph = CausalGraphModel.model_validate(
+        {
+            "graph_type": "dag",
+            "nodes": ["rate", "employment"],
+            "edges": [{"src": "rate", "dst": "employment"}],
+        }
+    )
+    health_graph = CausalGraphModel.model_validate(
+        {
+            "graph_type": "dag",
+            "nodes": ["rate", "hospitalization"],
+            "edges": [{"src": "rate", "dst": "hospitalization"}],
+        }
+    )
+    labor_graph_ref = persist_causal_graph_model(
+        ensure_ir_artifact_store(execution_context.store),
+        labor_graph,
+        return_selected_profile=True,
+    )
+    health_graph_ref = persist_causal_graph_model(
+        ensure_ir_artifact_store(execution_context.store),
+        health_graph,
+        return_selected_profile=True,
+    )
+    fragments = [
+        SCMFragment(
+            fragment_id="labor",
+            graph_ref=str(labor_graph_ref.artifact_id),
+            semantic_namespace="policy.employment",
+            interface_variables=["rate"],
+            exposed_outputs=["rate"],
+            variable_definitions={"rate": "standard employment rate"},
+        ),
+        SCMFragment(
+            fragment_id="health",
+            graph_ref=str(health_graph_ref.artifact_id),
+            semantic_namespace="policy.employment",
+            interface_variables=["rate"],
+            exposed_inputs=["rate"],
+            variable_definitions={"rate": "hospital employment rate"},
+        ),
+    ]
+    state = minimal_state.model_copy(deep=True)
+    state.params.update(
+        {
+            "data_causal_graph": labor_graph.model_dump(mode="json"),
+            "scm_fragments": [fragment.model_dump(mode="json") for fragment in fragments],
+            "direct_stitch_pairs": [["labor", "health"]],
+            "cross_graph_evidence_config": {
+                "ontology": [
+                    {
+                        "concept_id": "standard_employment_rate",
+                        "concept_kind": "variable",
+                        "label": "standard employment rate",
+                    },
+                    {
+                        "concept_id": "hospital_employment_rate",
+                        "concept_kind": "variable",
+                        "label": "hospital employment rate",
+                    },
+                ],
+            },
+        }
+    )
+
+    outcome = ReconcileCausalGraphNode().execute(execution_context, state)
+
+    assert outcome.status == "ok"
+    warnings = outcome.state.params["reconciliation_warnings"]
+    assert any(
+        "Ontology mismatch for alignment pair" in warning
+        and "health:rate" in warning
+        and "labor:rate" in warning
+        and "standard_employment_rate" in warning
+        and "hospital_employment_rate" in warning
+        for warning in warnings
+    ), (warnings, outcome.state.params["reconciliation_diagnostics"])
+
+    state_without_ontology = state.model_copy(deep=True)
+    del state_without_ontology.params["cross_graph_evidence_config"]
+    no_ontology_outcome = ReconcileCausalGraphNode().execute(
+        execution_context,
+        state_without_ontology,
+    )
+
+    assert no_ontology_outcome.status == "ok"
+    assert not any(
+        "Ontology mismatch for alignment pair" in warning
+        for warning in no_ontology_outcome.state.params["reconciliation_warnings"]
+    )

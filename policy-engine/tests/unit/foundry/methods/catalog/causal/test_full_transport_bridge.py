@@ -106,6 +106,11 @@ def test_capability_family_claims_do_not_follow_import_availability(monkeypatch)
     monkeypatch.setattr(
         capabilities, "probe_backend_availability", lambda name: (name == "y0", None)
     )
+    monkeypatch.setattr(
+        capabilities.importlib_metadata,
+        "version",
+        lambda name: {"y0": "1.2.3", "rpy2": "3.6.0", "dowhy": "0.12", "econml": "0.15"}[name],
+    )
     contract = capabilities.build_causal_capability_contract()
 
     y0 = contract.backend(CausalBackendId.Y0)
@@ -127,6 +132,54 @@ def test_capability_family_claims_do_not_follow_import_availability(monkeypatch)
         assert (
             contract.disabled_families[family.value] == "symbolic_family_execution_not_established"
         )
+
+
+def test_capability_fingerprint_binds_installed_method_dependency_versions(monkeypatch) -> None:
+    from polisyos.foundry.methods.catalog.causal import capabilities
+    from polisyos.ir.analytics.causal_capabilities import CausalBackendId
+
+    versions = {"y0": "1.2.3", "rpy2": "3.6.0", "dowhy": "0.12", "econml": "0.15"}
+    monkeypatch.setattr(
+        capabilities,
+        "probe_backend_availability",
+        lambda name: (name == "y0", None if name == "y0" else "r_adapter_unavailable"),
+    )
+    monkeypatch.setattr(capabilities.importlib_metadata, "version", lambda name: versions[name])
+
+    first = capabilities.build_causal_capability_contract()
+    versions["y0"] = "1.2.4"
+    second = capabilities.build_causal_capability_contract()
+
+    assert first.dependency_fingerprint != second.dependency_fingerprint
+    assert first.backend(CausalBackendId.Y0).available
+    assert second.backend(CausalBackendId.Y0).available
+
+
+def test_y0_capability_is_unavailable_when_its_distribution_version_is_unknown(monkeypatch) -> None:
+    from polisyos.foundry.methods.catalog.causal import capabilities
+    from polisyos.ir.analytics.causal_capabilities import (
+        CausalBackendId,
+        CausalIdentificationFamily,
+    )
+
+    monkeypatch.setattr(
+        capabilities, "probe_backend_availability", lambda name: (name == "y0", None)
+    )
+
+    def _missing_y0_version(name: str) -> str:
+        if name == "y0":
+            raise capabilities.importlib_metadata.PackageNotFoundError(name)
+        return "test-version"
+
+    monkeypatch.setattr(capabilities.importlib_metadata, "version", _missing_y0_version)
+    contract = capabilities.build_causal_capability_contract()
+
+    y0 = contract.backend(CausalBackendId.Y0)
+    assert y0 is not None and not y0.available
+    assert y0.disabled_reason == "y0_distribution_version_unavailable"
+    assert "operation_api_available:y0_direct_id_and_trso" in y0.notes
+    assert "distribution_version_unavailable:y0" in y0.notes
+    assert not contract.supports_family(CausalIdentificationFamily.TRSO)
 
 
 def test_absent_y0_limits_transport_without_disabling_bounds(monkeypatch) -> None:

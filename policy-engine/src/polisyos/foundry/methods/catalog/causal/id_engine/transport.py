@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 from typing import Any, Literal
 
 from polisyos.foundry.methods.catalog.causal._id_contracts import (
@@ -518,7 +519,7 @@ def mz_id_algorithm(
     source_domains = _normalize_source_domains(source_domains)
     _trace: list[str] = [
         f"mz_id_algorithm(X={sorted(treatment)}, Y={sorted(outcome)}, "
-        f"domains={[d.domain_id for d in source_domains]})"
+        f"domains={sorted(d.domain_id for d in source_domains)})"
     ]
 
     # No source domains — fall back to standard ID
@@ -618,16 +619,84 @@ def mz_id_algorithm(
         if result.status is IdentificationStatus.IDENTIFIED:
             identified_results.append((domain_idx, result))
 
-    # Return best IDENTIFIED result — prefer the domain with more z_interventions
-    # (more experimental information → more reliable estimand).
+    # Prefer the domain with more Z interventions. Equal-ranked domains can
+    # carry different source laws, so caller order cannot choose which formula
+    # becomes the identified result.
     if identified_results:
 
         def _z_count_for_pair(pair: tuple[int, IdentificationResult]) -> int:
             d_idx, _ = pair
             return len(source_domains[d_idx].z_interventions)
 
-        identified_results.sort(key=_z_count_for_pair, reverse=True)
-        return identified_results[0][1]
+        best_z_count = max(_z_count_for_pair(pair) for pair in identified_results)
+        best_candidates = [
+            pair for pair in identified_results if _z_count_for_pair(pair) == best_z_count
+        ]
+        signatures = {_identified_estimand_signature(result) for _, result in best_candidates}
+        candidate_records = sorted(
+            (
+                source_domains[domain_idx].domain_id,
+                source_domains[domain_idx].dataset_ref or "",
+                _identified_estimand_signature(result),
+            )
+            for domain_idx, result in best_candidates
+        )
+        candidate_domain_ids = sorted(record[0] for record in candidate_records)
+        if len(signatures) > 1:
+            reason = "mz_equal_information_domain_estimands_disagree"
+            trace = [
+                *_trace,
+                f"mz_id: tied top-ranked domains have different estimands; z_interventions={best_z_count}",
+                *(
+                    "mz_id: candidate domain="
+                    f"{domain_id}; dataset_ref={dataset_ref!r}; estimand_sha256={signature}"
+                    for domain_id, dataset_ref, signature in candidate_records
+                ),
+            ]
+            return IdentificationResult(
+                status=IdentificationStatus.ORACLE_NEEDED,
+                estimand_ast=None,
+                hedge_certificate=None,
+                trace=trace,
+                required_distributions=[],
+                algorithm_version="mz_id_v1",
+                query_str="",
+                metadata={
+                    "limitation_reason": reason,
+                    "candidate_domain_ids": candidate_domain_ids,
+                    "candidate_estimand_fingerprints": sorted(signatures),
+                    "top_rank_z_interventions": best_z_count,
+                },
+            )
+
+        def _source_tie_key(pair: tuple[int, IdentificationResult]) -> tuple[Any, ...]:
+            domain_idx, _ = pair
+            domain = source_domains[domain_idx]
+            return (
+                domain.domain_id,
+                domain.dataset_ref or "",
+                tuple(sorted(domain.s_nodes)),
+                tuple(sorted(domain.z_interventions)),
+            )
+
+        selected_idx, selected = min(best_candidates, key=_source_tie_key)
+        selected_domain = source_domains[selected_idx]
+        selected_metadata = dict(selected.metadata)
+        selected_metadata["mz_source_domain_selection"] = {
+            "selected_domain_id": selected_domain.domain_id,
+            "candidate_domain_ids": candidate_domain_ids,
+            "z_interventions": sorted(selected_domain.z_interventions),
+            "estimand_sha256": _identified_estimand_signature(selected),
+        }
+        return dataclasses.replace(
+            selected,
+            trace=[
+                *selected.trace,
+                "mz_id: deterministic representative chosen among equivalent top-ranked "
+                f"domains; selected={selected_domain.domain_id}; candidates={candidate_domain_ids}",
+            ],
+            metadata=selected_metadata,
+        )
 
     # Formal cross-domain factorisation (Bareinboim & Pearl 2014, Theorem 2)
     if len(source_domains) > 1:
@@ -654,6 +723,20 @@ def mz_id_algorithm(
         oracle="none",
         dataset_ref=dataset_ref,
     )
+
+
+def _identified_estimand_signature(result: IdentificationResult) -> str:
+    """Fingerprint normalized formula semantics for deterministic MZ tie handling."""
+    ast = result.estimand_ast
+    if ast is None:
+        return "missing"
+    payload = json.dumps(
+        ast.normalize().canonical_payload(),
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
 
 
 # ===========================================================================

@@ -1,0 +1,101 @@
+{
+  "schema_version": "policyos.test.toy_scm_oracles.v1",
+  "oracle_method": "exhaustive enumeration of independent finite exogenous states; no estimator or ID implementation is called",
+  "scenarios": [
+    {
+      "id": "observed_backdoor_confounding",
+      "seed": 101,
+      "population": "all exogenous assignments",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"Z": 0.5, "E": 0.2},
+      "evaluation_order": ["X", "Y"],
+      "equations": {
+        "X": {"parents": ["Z", "E"], "truth_table": {"00": 0, "01": 1, "10": 1, "11": 0}},
+        "Y": {"parents": ["X", "Z"], "truth_table": {"00": 0, "01": 1, "10": 1, "11": 1}}
+      },
+      "oracle": {"mean": 0.5, "unit_effect_range": [0.0, 1.0]}
+    },
+    {
+      "id": "collider_conditioning",
+      "seed": 202,
+      "population": "all exogenous assignments",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"X": 0.5, "Z": 0.5},
+      "evaluation_order": ["C", "Y"],
+      "equations": {
+        "C": {"parents": ["X", "Z"], "truth_table": {"00": 0, "01": 1, "10": 1, "11": 1}},
+        "Y": {"parents": ["Z"], "truth_table": {"0": 0, "1": 1}}
+      },
+      "oracle": {"mean": 0.0, "unit_effect_range": [0.0, 0.0]}
+    },
+    {
+      "id": "hidden_common_cause_with_direct_effect",
+      "seed": 303,
+      "population": "all exogenous assignments",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"U": 0.5},
+      "evaluation_order": ["X", "Y"],
+      "equations": {
+        "X": {"parents": ["U"], "truth_table": {"0": 0, "1": 1}},
+        "Y": {"parents": ["X", "U"], "truth_table": {"00": 0, "01": 1, "10": 1, "11": 1}}
+      },
+      "oracle": {"mean": 0.5, "unit_effect_range": [0.0, 1.0]}
+    },
+    {
+      "id": "rare_group_effect",
+      "seed": 404,
+      "population": "all exogenous assignments, including the 10% group",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"G": 0.1, "X": 0.5},
+      "evaluation_order": ["Y"],
+      "equations": {
+        "Y": {"parents": ["G", "X"], "truth_table": {"00": 0, "01": 0, "10": 0, "11": 1}}
+      },
+      "oracle": {"mean": 0.1, "unit_effect_range": [0.0, 1.0]}
+    },
+    {
+      "id": "observationally_equivalent_hidden_cause",
+      "seed": 505,
+      "population": "all exogenous assignments",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"U": 0.5},
+      "evaluation_order": ["X", "Y"],
+      "equations": {
+        "X": {"parents": ["U"], "truth_table": {"0": 0, "1": 1}},
+        "Y": {"parents": ["U"], "truth_table": {"0": 0, "1": 1}}
+      },
+      "oracle": {"mean": 0.0, "unit_effect_range": [0.0, 0.0]}
+    },
+    {
+      "id": "observationally_equivalent_direct_cause",
+      "seed": 506,
+      "population": "all exogenous assignments",
+      "horizon": "single period",
+      "treatment": "X",
+      "outcome": "Y",
+      "contrast": "E[Y|do(X=1)] - E[Y|do(X=0)]",
+      "exogenous": {"U": 0.5},
+      "evaluation_order": ["X", "Y"],
+      "equations": {
+        "X": {"parents": ["U"], "truth_table": {"0": 0, "1": 1}},
+        "Y": {"parents": ["X"], "truth_table": {"0": 0, "1": 1}}
+      },
+      "oracle": {"mean": 1.0, "unit_effect_range": [1.0, 1.0]}
+    }
+  ]
+}

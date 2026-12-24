@@ -69,6 +69,12 @@ class CausalEngineEstimationMixin:
             )
         if identification_result.estimand_ast is None:
             raise ValueError("IdentificationResult has no estimand_ast to compile")
+        if (
+            graph is not None
+            and identification_result.source_graph_ref is not None
+            and self._graph_artifact_ref(graph) != identification_result.source_graph_ref
+        ):
+            raise ValueError("identification_graph_binding_mismatch")
 
         identification_metadata = dict(getattr(identification_result, "metadata", {}) or {})
         _, executor_graph = compile_estimand(

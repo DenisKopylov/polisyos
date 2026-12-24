@@ -621,6 +621,95 @@ class TestNCMEnginePureStep:
             assert "Y" in ws
             assert math.isfinite(ws["Y"]["mean"])
 
+    def test_missing_intervention_and_explicit_zero_are_distinct(self):
+        """An omitted action preserves the natural law; do(X=0) fixes the value."""
+        ncm = _chain_ncm(noise_std=0.0)
+
+        def run(interventions: list[dict[str, float]]) -> dict:
+            query_data = NCMQueryData(
+                ncm_spec=ncm,
+                interventions=interventions,
+                query_vars=["X", "Y"],
+                n_samples=32,
+            )
+            result = NCMEngineMethod.pure_step(
+                {"ncm_query_data": query_data},
+                {"__seed__": 41},
+            )
+            return result["counterfactual_result"]["world_summaries"][0]
+
+        natural_world = run([])
+        explicit_noop_world = run([{}])
+        zero_intervention_world = run([{"X": 0.0}])
+
+        assert natural_world == explicit_noop_world
+        assert natural_world["X"]["mean"] != zero_intervention_world["X"]["mean"]
+        assert zero_intervention_world["X"]["mean"] == 0.0
+        assert natural_world["Y"]["mean"] == pytest.approx(0.5 + 2.0 * natural_world["X"]["mean"])
+        assert zero_intervention_world["Y"]["mean"] == pytest.approx(0.5)
+
+    def test_parallel_intervention_factorial_matches_interaction_oracle(self):
+        """Four same-seed worlds recover the independent structural interaction."""
+        ncm = NCMSpec(
+            endogenous_vars=["A", "B", "Y"],
+            exogenous_specs=[
+                ExogenousSpec(variable="U_A", associated_endogenous="A"),
+                ExogenousSpec(variable="U_B", associated_endogenous="B"),
+                ExogenousSpec(variable="U_Y", associated_endogenous="Y"),
+            ],
+            structural_equations=[
+                StructuralEquation(
+                    variable="A",
+                    parents=[],
+                    exogenous="U_A",
+                    equation_type="linear",
+                    equation_params={"intercept": 0.0, "coefficients": {}},
+                ),
+                StructuralEquation(
+                    variable="B",
+                    parents=[],
+                    exogenous="U_B",
+                    equation_type="linear",
+                    equation_params={"intercept": 0.0, "coefficients": {}},
+                ),
+                StructuralEquation(
+                    variable="Y",
+                    parents=["A", "B"],
+                    exogenous="U_Y",
+                    equation_type="nonlinear",
+                    equation_params={
+                        "intercept": 1.0,
+                        "coefficients": {"A": 2.0, "B": 3.0},
+                        "noise_expression": "deterministic + 4.0 * A * B + u",
+                    },
+                ),
+            ],
+            is_acyclic=True,
+        )
+        query_data = NCMQueryData(
+            ncm_spec=ncm,
+            interventions=[
+                {"A": 0.0, "B": 0.0},
+                {"A": 1.0, "B": 0.0},
+                {"A": 0.0, "B": 1.0},
+                {"A": 1.0, "B": 1.0},
+            ],
+            query_vars=["Y"],
+            n_samples=32,
+        )
+
+        result = NCMEngineMethod.pure_step(
+            {"ncm_query_data": query_data},
+            {"__seed__": 73},
+        )["counterfactual_result"]
+        baseline, a_only, b_only, both = result["world_summaries"]
+
+        interaction = (
+            both["Y"]["mean"] - a_only["Y"]["mean"] - b_only["Y"]["mean"] + baseline["Y"]["mean"]
+        )
+        assert result["n_worlds"] == 4
+        assert interaction == pytest.approx(4.0)
+
     def test_ncm_engine_output_is_serializable(self):
         ncm = _chain_ncm()
         query_data = NCMQueryData(

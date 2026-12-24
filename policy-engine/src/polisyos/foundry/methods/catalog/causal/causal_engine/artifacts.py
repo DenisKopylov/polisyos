@@ -3079,6 +3079,44 @@ class CausalEngineArtifactsMixin:
                 role="graph",
                 manifest_profile_sha256=selected_graph.manifest_profile_sha256,
             )
+            proof_payload = proof_payload.model_copy(
+                update={
+                    "metadata": {
+                        **proof_payload.metadata,
+                        "selected_graph_ref": selected_graph.model_dump(mode="json"),
+                    }
+                }
+            )
+        selected_estimand_ref = None
+        selected_estimand = getattr(identification_result, "estimand_ast", None)
+        if (
+            self._artifact_store is not None
+            and graph_input is not None
+            and isinstance(selected_estimand, EstimandAST)
+        ):
+            from polisyos.core.artifacts import artifact_manifest_profile_sha256
+
+            ir_store = _ensure_ir_artifact_store(self._artifact_store)
+            selected_estimand_ref = persist_estimand_ast(
+                ir_store,
+                selected_estimand,
+                inputs=[graph_input],
+            )
+            selected_estimand_ref = selected_estimand_ref.model_copy(
+                update={
+                    "manifest_profile_sha256": artifact_manifest_profile_sha256(
+                        ir_store.get_manifest(selected_estimand_ref)
+                    )
+                }
+            )
+            proof_payload = proof_payload.model_copy(
+                update={
+                    "metadata": {
+                        **proof_payload.metadata,
+                        "estimand_ast_ref": selected_estimand_ref.model_dump(mode="json"),
+                    }
+                }
+            )
         if self._artifact_store is not None:
             from polisyos.core.artifacts import artifact_manifest_profile_sha256
             from polisyos.ir import (
@@ -3948,6 +3986,16 @@ class CausalEngineArtifactsMixin:
                         artifact_id=selected_query.artifact_id,
                         role="query",
                         manifest_profile_sha256=selected_query.manifest_profile_sha256,
+                    )
+                )
+            if graph_input is not None and selected_estimand_ref is not None:
+                if selected_estimand_ref.manifest_profile_sha256 is None:
+                    raise ValueError("identification_estimand_profile_unavailable")
+                proof_bundle_inputs.append(
+                    InputRef(
+                        artifact_id=selected_estimand_ref.artifact_id,
+                        role="estimand",
+                        manifest_profile_sha256=selected_estimand_ref.manifest_profile_sha256,
                     )
                 )
             proof_bundle_inputs.extend(
@@ -4922,6 +4970,35 @@ class CausalEngineArtifactsMixin:
             dp_robustness_certificate=dp_robustness_certificate,
             report_dependencies=report_dependencies,
         )
+
+        if effect_report is not None and bundle.proof_bundle_ref is not None:
+            from polisyos.ir.analytics.causal import load_proof_bundle
+
+            persisted_proof = load_proof_bundle(
+                _ensure_ir_artifact_store(self._artifact_store), bundle.proof_bundle_ref
+            )
+            report_binding: dict[str, Any] = {
+                "identification_status": persisted_proof.proof_status,
+                "identification_rule_version": persisted_proof.theorem_family,
+                "selected_proof_ref": bundle.proof_bundle_ref.model_dump(mode="json"),
+                "selected_query_ref": persisted_proof.query_ref,
+                "empirical_graph_validity": "not_established",
+                "policy_authority": False,
+            }
+            for name in ("selected_graph_ref", "estimand_ast_ref"):
+                selected_ref = persisted_proof.metadata.get(name)
+                if selected_ref is not None:
+                    report_binding[name] = selected_ref
+            if bundle.data_readiness_report_ref is not None:
+                report_binding["data_readiness_report_ref"] = (
+                    bundle.data_readiness_report_ref.model_dump(mode="json")
+                )
+            effect_report = effect_report.model_copy(
+                update={
+                    "graph_ref": persisted_proof.graph_ref or effect_report.graph_ref,
+                    "metadata": {**dict(effect_report.metadata), **report_binding},
+                }
+            )
 
         # 6. Build CausalRunSnapshot for reproducibility
         try:

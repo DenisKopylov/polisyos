@@ -89,6 +89,8 @@ class CausalEngine(
             load_intervention_query,
             load_proof_bundle,
         )
+        from polisyos.ir.analytics.estimand import EstimandAST, load_estimand_ast
+        from polisyos.ir.registry.refs import CausalGraphModelRef, EstimandASTRef
 
         store = self._ir_artifact_store
         if store is None:
@@ -110,6 +112,14 @@ class CausalEngine(
                 raise ValueError(f"identification_{role}_selection_mismatch")
 
         require_input("graph", graph_ref)
+        try:
+            recorded_graph_ref = CausalGraphModelRef.model_validate(
+                proof.metadata.get("selected_graph_ref")
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("identification_graph_selection_missing") from exc
+        if recorded_graph_ref != graph_ref:
+            raise ValueError("identification_graph_selection_mismatch")
         current = self.identify(
             treatment, outcome, graph, graph_ref=graph_ref, conditions=conditions
         )
@@ -141,6 +151,21 @@ class CausalEngine(
                 raise ValueError("identification_query_payload_mismatch")
         elif proof.query_ref != expected.query_ref:
             raise ValueError("identification_query_payload_mismatch")
+
+        expected_ast_payload = expected.estimand_ast or {}
+        selected_estimand_ref = None
+        if expected_ast_payload:
+            try:
+                selected_estimand_ref = EstimandASTRef.model_validate(
+                    proof.metadata.get("estimand_ast_ref")
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError("identification_estimand_selection_missing") from exc
+            require_input("estimand", selected_estimand_ref)
+            selected_estimand = load_estimand_ast(store, selected_estimand_ref)
+            expected_estimand = EstimandAST.model_validate(expected_ast_payload)
+            if selected_estimand.canonical_payload() != expected_estimand.canonical_payload():
+                raise ValueError("identification_estimand_payload_mismatch")
 
         # Reference-bearing persistence/composability attachments are outside this
         # reader's structural claim and are not returned as admitted authority.
@@ -177,21 +202,24 @@ class CausalEngine(
             or trace.proof_steps != expected_steps
         ):
             raise ValueError("identification_proof_trace_replay_mismatch")
+        selected_metadata = {
+            **expected.metadata,
+            "source_graph_ref": graph_binding,
+            "selected_graph_ref": graph_ref.model_dump(mode="json"),
+            "selected_proof_ref": ref.model_dump(mode="json"),
+            "structural_query_string": expected.query_ref,
+            "structural_basis": "conditional_on_selected_graph",
+            "empirical_graph_validity": "not_established",
+            "policy_authority": False,
+            "unadmitted_extent": "numerical_estimation_and_composability_sidecars",
+        }
+        if selected_estimand_ref is not None:
+            selected_metadata["estimand_ast_ref"] = selected_estimand_ref.model_dump(mode="json")
         return expected.model_copy(
             update={
                 "query_ref": proof.query_ref,
                 "proof_trace_ref": proof.proof_trace_ref,
-                "metadata": {
-                    **expected.metadata,
-                    "source_graph_ref": graph_binding,
-                    "selected_graph_ref": graph_ref.model_dump(mode="json"),
-                    "selected_proof_ref": ref.model_dump(mode="json"),
-                    "structural_query_string": expected.query_ref,
-                    "structural_basis": "conditional_on_selected_graph",
-                    "empirical_graph_validity": "not_established",
-                    "policy_authority": False,
-                    "unadmitted_extent": "numerical_estimation_and_composability_sidecars",
-                },
+                "metadata": selected_metadata,
             }
         )
 

@@ -1,0 +1,209 @@
+{
+  "schema_version": "policyos.scholar.local_corpus_manifest.v1",
+  "corpus_id": "scholar.openalex.local_candidate_metadata",
+  "status": "local_fixture_manifest_only",
+  "manifest_executor": "Codex local repository task /root/memo11; manifest integrity is checked by tests/unit/scholar/test_openalex_corpus_manifest.py",
+  "independent_annotator": "not_established",
+  "holdout": {
+    "status": "not_established",
+    "reason": "The fixtures have no independent semantic labels; this split is not a performance holdout."
+  },
+  "thresholds": {
+    "status": "not_established",
+    "reason": "No quality threshold is inferred from metadata-only fixtures."
+  },
+  "independence_claim": "not_established; OpenAlex work identity and duplicate grouping do not establish independent observations.",
+  "representativeness_claim": "none; this is a small English article-metadata fixture set, not a representative source corpus.",
+  "coverage": {
+    "included": [
+      "OpenAlex scholarly article metadata",
+      "two fixed query scopes",
+      "one fixed no-hit response"
+    ],
+    "not_covered": [
+      "full text",
+      "official records",
+      "tables",
+      "public quotations",
+      "surveys",
+      "non-English records",
+      "repost chains",
+      "independent replications"
+    ],
+    "counts": {
+      "rows": 10,
+      "by_scope": {
+        "credit_guarantee_firm_survival": 5,
+        "minimum_wage_employment": 5
+      },
+      "by_language": {
+        "en": 10
+      },
+      "by_source_role": {
+        "not_established": 10
+      }
+    }
+  },
+  "snapshot_files": [
+    {
+      "fixture_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "result_count": 5,
+      "query_scope": "credit_guarantee_firm_survival"
+    },
+    {
+      "fixture_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "result_count": 5,
+      "query_scope": "minimum_wage_employment"
+    },
+    {
+      "fixture_ref": "tests/fixtures/scholar/openalex/no_hits.json",
+      "sha256": "sha256:bbd5bd8cce49b95696afff708cb1631d2a61ec35374f60245462cad3b0401038",
+      "result_count": 0,
+      "query_scope": "no_hits"
+    }
+  ],
+  "rows": [
+    {
+      "work_ref": "https://openalex.org/W2169693233",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "snapshot_sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W2169693233",
+      "language": "en",
+      "published_at": "2011-08-01",
+      "publication_type": "article",
+      "scope_id": "credit_guarantee_firm_survival",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:06a145215ac526e4cb887129de4af1a20fa154babae4b0a56211c0e6b26d3d52"
+    },
+    {
+      "work_ref": "https://openalex.org/W3123109680",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "snapshot_sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W3123109680",
+      "language": "en",
+      "published_at": "2014-09-17",
+      "publication_type": "article",
+      "scope_id": "credit_guarantee_firm_survival",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:b11d8ee60816fd654debe7d47262d25b7f4374cc366135040744b91433087b2d"
+    },
+    {
+      "work_ref": "https://openalex.org/W3126113144",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "snapshot_sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W3126113144",
+      "language": "en",
+      "published_at": "2009-01-01",
+      "publication_type": "article",
+      "scope_id": "credit_guarantee_firm_survival",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:6276327598293c3fe594ee0b6adba3f803e5e9ad93564ec2d2c663098b5b138e"
+    },
+    {
+      "work_ref": "https://openalex.org/W4206444459",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "snapshot_sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W4206444459",
+      "language": "en",
+      "published_at": "2020-09-01",
+      "publication_type": "article",
+      "scope_id": "credit_guarantee_firm_survival",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:7c5bd9bf6b771deb62096e5e39277b8ceff3c7432417dc2634b1187b3b9e9b70"
+    },
+    {
+      "work_ref": "https://openalex.org/W4210299055",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/credit_guarantee_firm_survival.json",
+      "snapshot_sha256": "sha256:765913058592a439ad91c1b93591756830ae782176b559359713cf72abe9018b",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W4210299055",
+      "language": "en",
+      "published_at": "2022-01-27",
+      "publication_type": "article",
+      "scope_id": "credit_guarantee_firm_survival",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:d8e83cc1755d9a5c422efab9e30718efbc1905f5d8a7bfa6e79e4809b1103081"
+    },
+    {
+      "work_ref": "https://openalex.org/W118021563",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "snapshot_sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W118021563",
+      "language": "en",
+      "published_at": "2013-01-01",
+      "publication_type": "article",
+      "scope_id": "minimum_wage_employment",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:d90a8a26f187ecd84a154c1d9b1003de36bca488202f82747efd29b9fba9d678"
+    },
+    {
+      "work_ref": "https://openalex.org/W1571659936",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "snapshot_sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W1571659936",
+      "language": "en",
+      "published_at": "1982-01-01",
+      "publication_type": "article",
+      "scope_id": "minimum_wage_employment",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:c69d2b4afd0f06c93995800c493322d8c1589435bee11cead9d6cc3b9aad0fd6"
+    },
+    {
+      "work_ref": "https://openalex.org/W1981739276",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "snapshot_sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W1981739276",
+      "language": "en",
+      "published_at": "1998-07-01",
+      "publication_type": "article",
+      "scope_id": "minimum_wage_employment",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:643cc075ddb0ecc5733e33a99f615680735c92c298fbafb0d114752bf93d985e"
+    },
+    {
+      "work_ref": "https://openalex.org/W2942870997",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "snapshot_sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W2942870997",
+      "language": "en",
+      "published_at": "2019-05-01",
+      "publication_type": "article",
+      "scope_id": "minimum_wage_employment",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:2132103f01ef65687ad079507f88af803d4fb22bc117a821cb0765fabc38ff6a"
+    },
+    {
+      "work_ref": "https://openalex.org/W3023870743",
+      "snapshot_ref": "tests/fixtures/scholar/openalex/minimum_wage_employment.json",
+      "snapshot_sha256": "sha256:c99c3446c42177cd32cfc50a2399c02326bbc50fb130e5211ef042f44dd4b780",
+      "split": "development_fixture",
+      "publication_group_id": "https://openalex.org/W3023870743",
+      "language": "en",
+      "published_at": "1992-10-01",
+      "publication_type": "article",
+      "scope_id": "minimum_wage_employment",
+      "source_role": "not_established",
+      "annotation_basis": "OpenAlex metadata snapshot only; independent semantic annotation not established",
+      "work_record_sha256": "sha256:5ed318e746d4ef84f0362f8a6bc650693b04f1f7ce0896a9ee5bfbd5149f18b4"
+    }
+  ]
+}

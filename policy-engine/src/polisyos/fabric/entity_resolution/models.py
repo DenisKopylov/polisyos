@@ -10,6 +10,16 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class EntityNameVariant(BaseModel):
+    """One source-owned spelling and language label for an entity name."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raw_name: str = Field(..., min_length=1)
+    language: str | None = None
+    provenance_ref: str | None = None
+
+
 class EntityRecord(BaseModel):
     """One source-specific entity representation participating in matching."""
 
@@ -21,6 +31,9 @@ class EntityRecord(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     identifiers: dict[str, str] = Field(default_factory=dict)
     attributes: dict[str, str] = Field(default_factory=dict)
+    name_variants: list[EntityNameVariant] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     provenance_ref: str | None = None
     namespace: str | None = None
     name_locale: str | None = None
@@ -68,6 +81,19 @@ class EntityMatchEvidence(BaseModel):
     score: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
+class EntityNameNormalization(BaseModel):
+    """Versioned normalization evidence kept separate from source spellings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    raw_name: str = Field(..., min_length=1)
+    language: str | None = None
+    source: str = Field(..., min_length=1)
+    provenance_ref: str | None = None
+    normalized_value: str = Field(..., min_length=1)
+    normalizer_version: Literal["unicode_nfc_casefold_v1", "cyrillic_latn_v1"]
+
+
 class EntityMatchCandidate(BaseModel):
     """Persistable and reversible candidate entity match."""
 
@@ -81,6 +107,15 @@ class EntityMatchCandidate(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     method: str = Field(default="probabilistic_name_identifier_v1", min_length=1)
     evidence: list[EntityMatchEvidence] = Field(default_factory=list)
+    resolution_status: Literal["candidate", "conflict"] = Field(
+        default="candidate", exclude_if=lambda value: value == "candidate"
+    )
+    left_name_normalizations: list[EntityNameNormalization] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    right_name_normalizations: list[EntityNameNormalization] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     override_provenance_ref: str | None = None
     merge_governance_ref: str | None = None
     override_status: Literal["candidate", "accepted", "rejected"] = "candidate"
@@ -154,6 +189,8 @@ __all__ = [
     "EntityMatchBatch",
     "EntityMatchCandidate",
     "EntityMatchEvidence",
+    "EntityNameNormalization",
+    "EntityNameVariant",
     "EntityOverrideAuditRecord",
     "EntityOverrideEnvelope",
     "EntityRecord",

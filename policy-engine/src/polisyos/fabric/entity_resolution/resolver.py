@@ -6,10 +6,55 @@ import json
 import unicodedata
 from itertools import combinations
 
-from .models import EntityMatchCandidate, EntityMatchEvidence, EntityRecord
+from .models import (
+    EntityMatchCandidate,
+    EntityMatchEvidence,
+    EntityNameNormalization,
+    EntityRecord,
+)
 
 _METHOD_V2 = "probabilistic_name_identifier_v2"
 _STOPWORDS = {"the", "of", "and", "for", "in", "on"}
+_CYRILLIC_LATN = {
+    "а": "a",
+    "б": "b",
+    "в": "v",
+    "г": "g",  # noqa: RUF001
+    "д": "d",
+    "е": "e",
+    "ё": "yo",
+    "ж": "zh",
+    "з": "z",
+    "и": "i",
+    "й": "y",
+    "к": "k",
+    "л": "l",
+    "м": "m",
+    "н": "n",
+    "о": "o",
+    "п": "p",
+    "р": "r",
+    "с": "s",
+    "т": "t",
+    "у": "u",
+    "ф": "f",
+    "х": "kh",  # noqa: RUF001
+    "ц": "ts",
+    "ч": "ch",
+    "ш": "sh",
+    "щ": "shch",
+    "ъ": "",
+    "ы": "y",
+    "ь": "",
+    "э": "e",
+    "ю": "yu",
+    "я": "ya",
+    "ґ": "g",
+    "є": "ye",
+    "і": "i",  # noqa: RUF001
+    "ї": "yi",
+    "ў": "u",
+}
 
 
 def _normalize_tokens(value: str) -> set[str]:
@@ -33,6 +78,117 @@ def _normalize_tokens(value: str) -> set[str]:
             retain_current()
     retain_current()
     return tokens
+
+
+def _contains_cyrillic(value: str) -> bool:
+    """Return whether text contains a Cyrillic letter."""
+    return any(
+        unicodedata.category(character).startswith("L")
+        and "CYRILLIC" in unicodedata.name(character, "")
+        for character in value
+    )
+
+
+def _normalize_display_name(value: str) -> str:
+    """Return stable display text for a recorded normalization result."""
+    return " ".join(unicodedata.normalize("NFC", value.casefold()).split())
+
+
+def _transliterate_cyrillic(value: str) -> str:
+    """Apply the explicit cyrillic_latn_v1 letter mapping."""
+    normalized = unicodedata.normalize("NFC", value.casefold())
+    return "".join(_CYRILLIC_LATN.get(character, character) for character in normalized)
+
+
+def _record_name_normalizations(record: EntityRecord) -> list[EntityNameNormalization]:
+    """Keep raw, language, source, and deterministic normalized forms together."""
+    raw_names: list[tuple[str, str | None, str | None]] = [
+        (record.canonical_name, record.name_locale, record.provenance_ref),
+        *((alias, None, record.provenance_ref) for alias in record.aliases),
+        *(
+            (variant.raw_name, variant.language, variant.provenance_ref or record.provenance_ref)
+            for variant in record.name_variants
+        ),
+    ]
+    results: list[EntityNameNormalization] = []
+    seen: set[tuple[str, str | None, str | None, str]] = set()
+    for raw_name, language, provenance_ref in raw_names:
+        forms = [("unicode_nfc_casefold_v1", _normalize_display_name(raw_name))]
+        if _contains_cyrillic(raw_name):
+            forms.append(
+                ("cyrillic_latn_v1", _normalize_display_name(_transliterate_cyrillic(raw_name)))
+            )
+        for normalizer_version, normalized_value in forms:
+            key = (raw_name, language, provenance_ref, normalizer_version)
+            if key in seen or not _normalize_tokens(normalized_value):
+                continue
+            seen.add(key)
+            results.append(
+                EntityNameNormalization(
+                    raw_name=raw_name,
+                    language=language,
+                    source=record.source,
+                    provenance_ref=provenance_ref,
+                    normalized_value=normalized_value,
+                    normalizer_version=normalizer_version,
+                )
+            )
+    return sorted(
+        results,
+        key=lambda item: (
+            item.raw_name,
+            item.language or "",
+            item.normalizer_version,
+            item.source,
+        ),
+    )
+
+
+def _uses_extended_name_normalization(record: EntityRecord) -> bool:
+    names = [
+        record.canonical_name,
+        *record.aliases,
+        *(item.raw_name for item in record.name_variants),
+    ]
+    return bool(record.name_variants) or any(_contains_cyrillic(value) for value in names)
+
+
+def _identifier_conflicts(left: EntityRecord, right: EntityRecord) -> list[str]:
+    left_values: dict[str, set[str]] = {}
+    right_values: dict[str, set[str]] = {}
+    for key, value in left.identifiers.items():
+        if value.strip():
+            left_values.setdefault(key.casefold(), set()).add(value.strip().casefold())
+    for key, value in right.identifiers.items():
+        if value.strip():
+            right_values.setdefault(key.casefold(), set()).add(value.strip().casefold())
+    conflicts = []
+    for key in sorted(set(left_values) & set(right_values)):
+        if not left_values[key] & right_values[key]:
+            conflicts.append(
+                "identifier:"
+                + key
+                + ":"
+                + ",".join(sorted(left_values[key]))
+                + "!="
+                + ",".join(sorted(right_values[key]))
+            )
+    return conflicts
+
+
+def _scope_conflicts(left: EntityRecord, right: EntityRecord) -> list[str]:
+    conflicts: list[str] = []
+    if (
+        _is_known(left.territory)
+        and _is_known(right.territory)
+        and left.territory != right.territory
+    ):
+        conflicts.append(f"territory:{left.territory}!={right.territory}")
+    if not _intervals_overlap_inclusively(left, right):
+        conflicts.append("validity_intervals_disjoint")
+    if _same_source_id_in_distinct_namespaces(left, right):
+        conflicts.append(f"namespace:{left.namespace}!={right.namespace}")
+    return conflicts
 
 
 def _jaccard(left: set[str], right: set[str]) -> float:
@@ -214,7 +370,7 @@ class WeightedEntityMatchResolver:
             if left.source == right.source and not same_source_namespace_exception:
                 continue
             candidate = self._compare_pair(left, right)
-            if candidate.confidence < min_confidence:
+            if candidate.resolution_status != "conflict" and candidate.confidence < min_confidence:
                 continue
             self._retain_candidate(matches, candidate, candidate_limit)
         matches.sort(key=lambda item: (-item.confidence, item.match_id))
@@ -237,6 +393,9 @@ class WeightedEntityMatchResolver:
             matches[worst_index] = candidate
 
     def _compare_pair(self, left: EntityRecord, right: EntityRecord) -> EntityMatchCandidate:
+        # Canonicalize orientation so permuted input records keep the same candidate
+        # endpoints and evidence, including for legacy names.
+        left, right = sorted((left, right), key=lambda record: record.scope_id)
         left_names = {left.canonical_name, *left.aliases}
         right_names = {right.canonical_name, *right.aliases}
         left_name_tokens = set().union(*(_normalize_tokens(value) for value in left_names if value))
@@ -244,6 +403,19 @@ class WeightedEntityMatchResolver:
             *(_normalize_tokens(value) for value in right_names if value)
         )
         name_score = _jaccard(left_name_tokens, right_name_tokens)
+        extended_names = _uses_extended_name_normalization(
+            left
+        ) or _uses_extended_name_normalization(right)
+        left_name_normalizations = _record_name_normalizations(left) if extended_names else []
+        right_name_normalizations = _record_name_normalizations(right) if extended_names else []
+        if extended_names:
+            left_name_tokens = set().union(
+                *(_normalize_tokens(item.normalized_value) for item in left_name_normalizations)
+            )
+            right_name_tokens = set().union(
+                *(_normalize_tokens(item.normalized_value) for item in right_name_normalizations)
+            )
+            name_score = _jaccard(left_name_tokens, right_name_tokens)
 
         identifier_pairs = {
             (key.casefold(), value.strip().casefold())
@@ -271,7 +443,13 @@ class WeightedEntityMatchResolver:
         shared_attributes = sorted(left_attributes & right_attributes)
         attribute_score = min(1.0, len(shared_attributes) / 3.0) if shared_attributes else 0.0
 
-        confidence = min(1.0, name_score * 0.55 + identifier_score * 0.35 + attribute_score * 0.10)
+        incompatibilities = [*_identifier_conflicts(left, right), *_scope_conflicts(left, right)]
+        resolution_status = "conflict" if incompatibilities and name_score > 0 else "candidate"
+        confidence = (
+            0.0
+            if resolution_status == "conflict"
+            else min(1.0, name_score * 0.55 + identifier_score * 0.35 + attribute_score * 0.10)
+        )
         evidence: list[EntityMatchEvidence] = [
             EntityMatchEvidence(
                 evidence_type="name_similarity",
@@ -299,6 +477,31 @@ class WeightedEntityMatchResolver:
                 )
             )
         evidence.extend(_scope_evidence(left, right))
+        if extended_names:
+            used_rules = sorted(
+                {
+                    item.normalizer_version
+                    for item in (*left_name_normalizations, *right_name_normalizations)
+                }
+            )
+            evidence.append(
+                EntityMatchEvidence(
+                    evidence_type="name_normalization",
+                    detail=(
+                        "rules="
+                        + ",".join(used_rules)
+                        + ";candidate_only=true;original_names_preserved=true"
+                    ),
+                )
+            )
+        if resolution_status == "conflict":
+            evidence.append(
+                EntityMatchEvidence(
+                    evidence_type="identity_scope_conflict",
+                    detail=";".join(sorted(incompatibilities)) + ";candidate_only=true",
+                    score=1.0,
+                )
+            )
 
         return EntityMatchCandidate(
             match_id=EntityMatchCandidate.build_scoped_match_id(
@@ -313,6 +516,9 @@ class WeightedEntityMatchResolver:
             confidence=confidence,
             method=self._method,
             evidence=evidence,
+            resolution_status=resolution_status,
+            left_name_normalizations=left_name_normalizations,
+            right_name_normalizations=right_name_normalizations,
             left_record=left.model_copy(deep=True),
             right_record=right.model_copy(deep=True),
         )

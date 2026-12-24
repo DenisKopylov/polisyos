@@ -30,6 +30,8 @@ _MATCH_BATCH_SCHEMA = SchemaInfo(name="polisyos.fabric.EntityMatchBatch", versio
 _MATCH_OVERRIDE_SCHEMA = SchemaInfo(name="polisyos.fabric.EntityMatchOverride", version="1.0")
 _SCOPED_BATCH_SCHEMA = SchemaInfo(name=_MATCH_BATCH_SCHEMA.name, version="1.1")
 _SCOPED_OVERRIDE_SCHEMA = SchemaInfo(name=_MATCH_OVERRIDE_SCHEMA.name, version="1.1")
+_EXTENDED_BATCH_SCHEMA = SchemaInfo(name=_MATCH_BATCH_SCHEMA.name, version="1.2")
+_EXTENDED_OVERRIDE_SCHEMA = SchemaInfo(name=_MATCH_OVERRIDE_SCHEMA.name, version="1.2")
 _OVERRIDE_INDEX_NAME = "entity_resolution_overrides.jsonl"
 _OVERRIDE_LOCK_NAME = "entity_resolution_overrides.lock"
 
@@ -41,20 +43,23 @@ def _require_entity_resolution_manifest(
     kind: str,
     schema: SchemaInfo,
     scoped_schema: SchemaInfo | None = None,
+    extended_schema: SchemaInfo | None = None,
 ) -> SchemaInfo:
     """Require a selected CAS view to match the entity-resolution producer ABI."""
     ir_store = _ensure_ir_artifact_store(store)
     manifest = ir_store.get_manifest(selector)
     actual_schema = getattr(manifest, "artifact_schema", None)
+    accepted_versions = {schema.version}
+    if scoped_schema is not None:
+        accepted_versions.add(scoped_schema.version)
+    if extended_schema is not None:
+        accepted_versions.add(extended_schema.version)
     if (
         getattr(manifest, "kind", None) != kind
         or getattr(manifest, "media_type", None) != "application/json"
         or actual_schema is None
         or getattr(actual_schema, "name", None) != schema.name
-        or (
-            actual_schema.version != schema.version
-            and (scoped_schema is None or actual_schema.version != scoped_schema.version)
-        )
+        or actual_schema.version not in accepted_versions
     ):
         raise ValueError("Entity resolution artifact manifest is incompatible")
     return actual_schema
@@ -84,13 +89,32 @@ def _scoped(candidate: EntityMatchCandidate) -> bool:
     return True
 
 
+def _extended(candidate: EntityMatchCandidate) -> bool:
+    """Return whether a candidate uses typed name or conflict evidence."""
+    return (
+        candidate.resolution_status == "conflict"
+        or bool(candidate.left_name_normalizations)
+        or bool(candidate.right_name_normalizations)
+    )
+
+
+def _override_schema(candidate: EntityMatchCandidate) -> SchemaInfo:
+    if not _scoped(candidate):
+        return _MATCH_OVERRIDE_SCHEMA
+    return _EXTENDED_OVERRIDE_SCHEMA if _extended(candidate) else _SCOPED_OVERRIDE_SCHEMA
+
+
 def _batch_schema(batch: EntityMatchBatch) -> SchemaInfo:
     if any(c.method != batch.method for c in batch.candidates):
         raise ValueError("Entity match method differs from batch method")
     kinds = {_scoped(c) for c in batch.candidates}
     if len(kinds) > 1 or len({c.match_id for c in batch.candidates}) != len(batch.candidates):
         raise ValueError("Mixed or duplicate entity matches")
-    return _SCOPED_BATCH_SCHEMA if True in kinds else _MATCH_BATCH_SCHEMA
+    if True not in kinds:
+        return _MATCH_BATCH_SCHEMA
+    if any(_extended(item) for item in batch.candidates):
+        return _EXTENDED_BATCH_SCHEMA
+    return _SCOPED_BATCH_SCHEMA
 
 
 def _selected_ref_fields(ref: ArtifactRef) -> dict[str, str]:
@@ -144,6 +168,7 @@ class EntityMatchStore:
             kind=_MATCH_BATCH_KIND,
             schema=_MATCH_BATCH_SCHEMA,
             scoped_schema=_SCOPED_BATCH_SCHEMA,
+            extended_schema=_EXTENDED_BATCH_SCHEMA,
         )
         payload = get_json_artifact(_ensure_ir_artifact_store(self._store), artifact_id)
         batch = EntityMatchBatch.model_validate(payload)
@@ -202,7 +227,7 @@ class EntityMatchStore:
             opts=PutOptions(
                 kind=_MATCH_OVERRIDE_KIND,
                 media_type="application/json",
-                schema=_SCOPED_OVERRIDE_SCHEMA if _scoped(candidate) else _MATCH_OVERRIDE_SCHEMA,
+                schema=_override_schema(candidate),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
             return_selected_profile=True,
@@ -232,10 +257,11 @@ class EntityMatchStore:
             kind=_MATCH_OVERRIDE_KIND,
             schema=_MATCH_OVERRIDE_SCHEMA,
             scoped_schema=_SCOPED_OVERRIDE_SCHEMA,
+            extended_schema=_EXTENDED_OVERRIDE_SCHEMA,
         )
         payload = get_json_artifact(_ensure_ir_artifact_store(self._store), artifact_id)
         envelope = EntityOverrideEnvelope.model_validate(payload)
-        if _scoped(envelope.candidate) != (schema.version == _SCOPED_OVERRIDE_SCHEMA.version):
+        if _override_schema(envelope.candidate).version != schema.version:
             raise ValueError("Entity override and selected schema disagree")
         return envelope
 

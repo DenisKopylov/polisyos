@@ -16,6 +16,7 @@ from polisyos.fabric.entity_resolution import (
     EntityMatchBatch,
     EntityMatchCandidate,
     EntityMatchStore,
+    EntityNameVariant,
     EntityRecord,
     WeightedEntityMatchResolver,
 )
@@ -72,8 +73,9 @@ def test_probabilistic_entity_resolution_is_explainable_and_reversible(tmp_path:
 
     assert len(matches) == 1
     candidate = matches[0]
-    assert candidate.left_source == "worldbank"
-    assert candidate.right_source == "who"
+    assert (candidate.left_source, candidate.right_source) == tuple(
+        record.source for record in sorted(records[:2], key=lambda record: record.scope_id)
+    )
     assert candidate.confidence >= 0.6
     assert any(item.evidence_type == "identifier_overlap" for item in candidate.evidence)
 
@@ -208,6 +210,204 @@ def test_entity_override_cannot_accept_without_merge_governance(tmp_path: Path) 
             reason="missing merge evidence",
             provenance_ref="sha256:" + ("b" * 64),
         )
+
+
+def test_multilingual_names_are_explainable_candidate_evidence_and_round_trip(
+    tmp_path: Path,
+) -> None:
+    resolver = WeightedEntityMatchResolver()
+    left = EntityRecord(
+        entity_id="registry:moscow",
+        canonical_name="Москва",
+        source="registry_ru",
+        identifiers={"geonames": "524901"},
+        name_locale="ru-Cyrl",
+        name_variants=[
+            EntityNameVariant(
+                raw_name="Moskva",
+                language="ru-Latn",
+                provenance_ref="source-name:ru-latin",
+            )
+        ],
+        territory="RU",
+    )
+    right = EntityRecord(
+        entity_id="catalog:moscow",
+        canonical_name="Moskva",
+        source="catalog",
+        identifiers={"geonames": "524901"},
+        name_locale="ru-Latn",
+        territory="RU",
+    )
+
+    candidates = resolver.resolve([left, right])
+    reversed_candidates = resolver.resolve([right, left])
+
+    assert len(candidates) == len(reversed_candidates) == 1
+    candidate = candidates[0]
+    assert candidate.match_id == reversed_candidates[0].match_id
+    assert candidate.left_record == reversed_candidates[0].left_record
+    assert candidate.right_record == reversed_candidates[0].right_record
+    assert candidate.left_name_normalizations == reversed_candidates[0].left_name_normalizations
+    assert candidate.right_name_normalizations == reversed_candidates[0].right_name_normalizations
+    assert candidate.resolution_status == "candidate"
+    assert candidate.override_status == "candidate"
+    assert candidate.left_record is not None
+    assert candidate.left_record.name_variants[0].raw_name == "Moskva"
+    cyrillic = [
+        item
+        for item in candidate.left_name_normalizations
+        if item.raw_name == "Москва" and item.normalizer_version == "cyrillic_latn_v1"
+    ]
+    assert len(cyrillic) == 1
+    assert cyrillic[0].normalized_value == "moskva"
+    assert cyrillic[0].language == "ru-Cyrl"
+    assert cyrillic[0].source == "registry_ru"
+    assert any(item.evidence_type == "name_normalization" for item in candidate.evidence)
+
+    cas = FileSystemCAS(tmp_path / "cas")
+    store = EntityMatchStore(cas)
+    batch_ref = store.persist_candidates(candidates, method=resolver.method)
+    loaded = store.load_candidates(batch_ref)
+    assert cas.get_manifest(batch_ref.artifact_id).artifact_schema.version == "1.2"
+    assert loaded.candidates[0].left_name_normalizations == candidate.left_name_normalizations
+
+
+def test_unexpanded_candidates_are_byte_stable_when_input_order_changes() -> None:
+    records = [
+        EntityRecord(
+            entity_id="registry:program-1",
+            canonical_name="Community Housing Support",
+            source="registry",
+            identifiers={"program_id": "stable-1"},
+            territory="UA",
+        ),
+        EntityRecord(
+            entity_id="catalog:program-9",
+            canonical_name="Community Housing Support",
+            source="catalog",
+            identifiers={"program_id": "stable-1"},
+            territory="UA",
+        ),
+    ]
+    resolver = WeightedEntityMatchResolver()
+
+    forward = resolver.resolve(records)
+    reversed_input = resolver.resolve(list(reversed(records)))
+
+    assert len(forward) == len(reversed_input) == 1
+    forward_payload = forward[0].model_dump(mode="json")
+    reversed_payload = reversed_input[0].model_dump(mode="json")
+    forward_payload.pop("created_at")
+    reversed_payload.pop("created_at")
+    assert forward_payload == reversed_payload
+
+
+def test_legacy_unexpanded_candidate_keeps_legacy_serialized_shape(tmp_path: Path) -> None:
+    legacy_record = EntityRecord(
+        entity_id="legacy:1",
+        canonical_name="Local grant",
+        source="legacy",
+    )
+    legacy_record_bytes = json.dumps(
+        legacy_record.model_dump(mode="json"),
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    assert legacy_record_bytes == (
+        b'{"entity_id":"legacy:1","canonical_name":"Local grant","source":"legacy",'
+        b'"aliases":[],"identifiers":{},"attributes":{},"provenance_ref":null,'
+        b'"namespace":null,"name_locale":null,"territory":null,"valid_from":null,"valid_until":null}'
+    )
+
+    resolver = WeightedEntityMatchResolver()
+    candidate = resolver.resolve(
+        [
+            EntityRecord(
+                entity_id="wb:usa",
+                canonical_name="United States",
+                source="worldbank",
+                identifiers={"iso3": "USA"},
+            ),
+            EntityRecord(
+                entity_id="who:usa",
+                canonical_name="United States",
+                source="who",
+                identifiers={"iso3": "USA"},
+            ),
+        ]
+    )[0]
+
+    payload = candidate.model_dump(mode="json")
+    left_record = payload["left_record"]
+    assert "resolution_status" not in payload
+    assert "left_name_normalizations" not in payload
+    assert "right_name_normalizations" not in payload
+    assert "name_variants" not in left_record
+
+    cas = FileSystemCAS(tmp_path / "cas")
+    store = EntityMatchStore(cas)
+    batch_ref = store.persist_candidates([candidate], method=resolver.method)
+    assert cas.get_manifest(batch_ref.artifact_id).artifact_schema.version == "1.1"
+    assert store.load_candidates(batch_ref).candidates[0].model_dump(mode="json") == payload
+
+
+def test_similar_names_with_incompatible_ids_are_saved_as_conflicts() -> None:
+    candidates = WeightedEntityMatchResolver().resolve(
+        [
+            EntityRecord(
+                entity_id="a:workforce",
+                canonical_name="Northshore Workforce Program",
+                source="registry_a",
+                identifiers={"registry_id": "workforce-1"},
+                territory="CA",
+            ),
+            EntityRecord(
+                entity_id="b:workforce",
+                canonical_name="Northshore Workforce Programme",
+                source="registry_b",
+                identifiers={"registry_id": "workforce-2"},
+                territory="CA",
+            ),
+        ],
+        min_confidence=0.99,
+    )
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.resolution_status == "conflict"
+    assert candidate.confidence == 0
+    assert candidate.override_status == "candidate"
+    conflict = next(
+        item for item in candidate.evidence if item.evidence_type == "identity_scope_conflict"
+    )
+    assert "identifier:registry_id" in conflict.detail
+
+
+def test_same_name_in_incompatible_territories_is_not_a_match() -> None:
+    candidates = WeightedEntityMatchResolver().resolve(
+        [
+            EntityRecord(
+                entity_id="source_a:georgia",
+                canonical_name="Georgia",
+                source="source_a",
+                identifiers={"registry_id": "georgia"},
+                territory="US",
+            ),
+            EntityRecord(
+                entity_id="source_b:georgia",
+                canonical_name="Georgia",
+                source="source_b",
+                identifiers={"registry_id": "georgia"},
+                territory="GE",
+            ),
+        ]
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].resolution_status == "conflict"
+    assert candidates[0].confidence == 0
+    assert candidates[0].override_status == "candidate"
 
 
 def _build_graph_snapshot() -> WorldGraphSnapshot:
@@ -533,11 +733,13 @@ def test_entity_resolver_uses_nfc_unicode_tokens_and_preserves_original_records(
         right.scope_id,
         method=candidate.method,
     )
-    assert candidate.left_record == left
-    assert candidate.right_record == right
+    expected_left, expected_right = sorted((left, right), key=lambda record: record.scope_id)
+    assert candidate.left_record == expected_left
+    assert candidate.right_record == expected_right
+    expected_left_name = expected_left.canonical_name
     left.canonical_name = "Later source edit"
     assert candidate.left_record is not None
-    assert candidate.left_record.canonical_name == composed_name
+    assert candidate.left_record.canonical_name == expected_left_name
     name_evidence = next(
         item for item in candidate.evidence if item.evidence_type == "name_similarity"
     )
@@ -577,8 +779,11 @@ def test_entity_resolver_recomputes_scores_but_keeps_translation_stable_match_id
 
     assert translated.match_id == original.match_id
     assert translated.confidence != original.confidence
-    assert translated.left_record == translated_left
-    assert translated.right_record == translated_right
+    expected_left, expected_right = sorted(
+        (translated_left, translated_right), key=lambda record: record.scope_id
+    )
+    assert translated.left_record == expected_left
+    assert translated.right_record == expected_right
     assert translated.method == resolver.method
 
 
@@ -607,7 +812,7 @@ def test_entity_resolver_uses_custom_threshold_when_recomputing_candidates() -> 
     assert strict == []
 
 
-def test_entity_resolver_keeps_cross_territory_similarity_as_unaccepted_candidate() -> None:
+def test_entity_resolver_marks_cross_territory_similarity_as_conflict() -> None:
     left = EntityRecord(
         entity_id="registry-a:program-1",
         canonical_name="Regional housing allowance",
@@ -632,7 +837,8 @@ def test_entity_resolver_keeps_cross_territory_similarity_as_unaccepted_candidat
         min_confidence=0.5,
     )[0]
 
-    assert candidate.confidence == 0.9
+    assert candidate.resolution_status == "conflict"
+    assert candidate.confidence == 0
     assert candidate.override_status == "candidate"
     assert candidate.match_id != EntityMatchCandidate.build_scoped_match_id(
         left.scope_id,
@@ -643,6 +849,7 @@ def test_entity_resolver_keeps_cross_territory_similarity_as_unaccepted_candidat
         item.evidence_type == "scope_limit" and "dimension=territory;state=different" in item.detail
         for item in candidate.evidence
     )
+    assert any(item.evidence_type == "identity_scope_conflict" for item in candidate.evidence)
 
 
 def test_entity_resolver_emits_scope_limits_for_unknown_territory() -> None:
@@ -673,7 +880,7 @@ def test_entity_resolver_emits_scope_limits_for_unknown_territory() -> None:
     )
 
 
-def test_entity_resolver_allows_same_source_id_in_distinct_namespaces() -> None:
+def test_entity_resolver_marks_same_source_id_in_distinct_namespaces_conflict() -> None:
     records = [
         EntityRecord(
             entity_id="registry:17",
@@ -694,10 +901,16 @@ def test_entity_resolver_allows_same_source_id_in_distinct_namespaces() -> None:
     candidates = WeightedEntityMatchResolver().resolve(records, min_confidence=0.5)
 
     assert len(candidates) == 1
-    assert candidates[0].left_record == records[0]
-    assert candidates[0].right_record == records[1]
-    assert candidates[0].left_record.scope_id != candidates[0].right_record.scope_id
-    assert candidates[0].override_status == "candidate"
+    candidate = candidates[0]
+    assert candidate.left_record is not None
+    assert candidate.right_record is not None
+    assert {candidate.left_record.scope_id, candidate.right_record.scope_id} == {
+        item.scope_id for item in records
+    }
+    assert candidate.left_record.scope_id != candidate.right_record.scope_id
+    assert candidate.resolution_status == "conflict"
+    assert candidate.confidence == 0
+    assert candidate.override_status == "candidate"
 
 
 def test_entity_resolver_rejects_duplicate_scopes() -> None:

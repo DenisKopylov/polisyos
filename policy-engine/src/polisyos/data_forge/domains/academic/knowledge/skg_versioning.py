@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.common.logger import get_logger
 from polisyos.data_forge.domains.academic.knowledge.skg_store import (
+    EVIDENCE_WEIGHTS,
+    ArticleEvidence,
     aggregate_edge_confidence,
     ensure_skg_schema,
     finalize_skg_version,
@@ -172,110 +174,274 @@ class SKGVersionManager:
         conn: duckdb.DuckDBPyConnection,
         openalex_client: Any,
     ) -> list[str]:
-        """Check SKG articles against OpenAlex and return newly retracted ids."""
+        """Check statuses and apply only when every response states a boolean result.
+
+        A missing field, malformed response, or provider failure is unknown. All
+        statuses are collected before writes, so a partial failed check cannot
+        leave a half-applied retraction batch.
+        """
         ensure_skg_schema(conn)
-        ids = [
-            str(row[0])
+        articles = [
+            (str(row[0]), bool(row[1]))
             for row in conn.execute(
-                "SELECT openalex_id FROM ac_skg_articles WHERE retracted = FALSE"
+                "SELECT openalex_id, retracted FROM ac_skg_articles ORDER BY openalex_id"
             ).fetchall()
         ]
 
+        statuses = [
+            (openalex_id, was_retracted, self._query_retracted_status(openalex_client, openalex_id))
+            for openalex_id, was_retracted in articles
+        ]
+        unknown_ids = [
+            openalex_id for openalex_id, _was_retracted, status in statuses if status is None
+        ]
+        if unknown_ids:
+            raise ValueError("publication status unknown: " + ", ".join(sorted(unknown_ids)))
+
         retracted_ids: list[str] = []
-        for openalex_id in ids:
-            is_retracted = self._query_retracted_status(openalex_client, openalex_id)
+        for openalex_id, was_retracted, is_retracted in statuses:
             if is_retracted:
                 self.handle_retraction(conn, openalex_id)
-                retracted_ids.append(openalex_id)
+                if not was_retracted:
+                    retracted_ids.append(openalex_id)
+            elif was_retracted:
+                self.handle_reinstatement(conn, openalex_id)
         return retracted_ids
 
-    def _query_retracted_status(self, openalex_client: Any, openalex_id: str) -> bool:
+    def _query_retracted_status(self, openalex_client: Any, openalex_id: str) -> bool | None:
         # Preferred API: get_work(id) -> dict
         if hasattr(openalex_client, "get_work"):
             try:
                 payload = openalex_client.get_work(openalex_id)
-                if isinstance(payload, dict):
-                    return bool(payload.get("is_retracted"))
+                if isinstance(payload, dict) and type(payload.get("is_retracted")) is bool:
+                    return payload["is_retracted"]
             except Exception as exc:
                 logger.debug(
                     "Retraction check failed for %s: %s",
                     openalex_id,
                     exc,
                 )
-                return False
 
-        # Fallback for async list_works clients is intentionally conservative.
-        return False
+        # Absence of a typed source status must never mean active.
+        return None
 
     def handle_retraction(
         self,
         conn: duckdb.DuckDBPyConnection,
         openalex_id: str,
     ) -> dict[str, list[str]]:
-        """
-        1) mark article as retracted
-        2) recompute affected edge confidence
-        3) remove orphan edges
-        """
+        """Atomically exclude one retracted work and rebuild its affected edges."""
         ensure_skg_schema(conn)
-        conn.execute(
-            "UPDATE ac_skg_articles SET retracted = TRUE WHERE openalex_id = ?",
-            [openalex_id],
-        )
+        conn.execute("BEGIN TRANSACTION")
+        try:
+            article_row = conn.execute(
+                "SELECT retracted FROM ac_skg_articles WHERE openalex_id = ?",
+                [openalex_id],
+            ).fetchone()
+            if article_row is None:
+                raise ValueError(f"publication status work not found: {openalex_id}")
+            if bool(article_row[0]) and not self._edge_refs_work(conn, openalex_id):
+                conn.execute("COMMIT")
+                return {"affected_edges": [], "removed_edges": []}
+            conn.execute(
+                "UPDATE ac_skg_articles SET retracted = TRUE WHERE openalex_id = ?",
+                [openalex_id],
+            )
+            report = self._recompute_publication_edges(conn, openalex_id)
+            conn.execute("COMMIT")
+            return report
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
-        rows = conn.execute(
-            "SELECT edge_id, article_refs, evidence_strength, confidence FROM ac_skg_edges"
-        ).fetchall()
+    def handle_reinstatement(
+        self,
+        conn: duckdb.DuckDBPyConnection,
+        openalex_id: str,
+    ) -> dict[str, list[str]]:
+        """Atomically restore one reinstated work and rebuild its affected edges."""
+        ensure_skg_schema(conn)
+        conn.execute("BEGIN TRANSACTION")
+        try:
+            article_row = conn.execute(
+                "SELECT retracted FROM ac_skg_articles WHERE openalex_id = ?",
+                [openalex_id],
+            ).fetchone()
+            if article_row is None:
+                raise ValueError(f"publication status work not found: {openalex_id}")
+            if not bool(article_row[0]):
+                conn.execute("COMMIT")
+                return {"affected_edges": [], "removed_edges": []}
+            conn.execute(
+                "UPDATE ac_skg_articles SET retracted = FALSE WHERE openalex_id = ?",
+                [openalex_id],
+            )
+            report = self._recompute_publication_edges(conn, openalex_id)
+            conn.execute("COMMIT")
+            return report
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+    @staticmethod
+    def _recompute_publication_edges(
+        conn: duckdb.DuckDBPyConnection,
+        openalex_id: str,
+    ) -> dict[str, list[str]]:
+        """Recompute edges from work-level evidence, including previously removed rows."""
+        evidence_edges = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT DISTINCT edge_id FROM ac_skg_edge_evidence WHERE openalex_id = ?",
+                [openalex_id],
+            ).fetchall()
+        }
+        edge_rows = conn.execute("SELECT edge_id, article_refs FROM ac_skg_edges").fetchall()
+        for edge_id, article_refs_json in edge_rows:
+            try:
+                refs = json.loads(str(article_refs_json or "[]"))
+            except json.JSONDecodeError:
+                refs = []
+            if isinstance(refs, list) and openalex_id in {str(ref) for ref in refs}:
+                evidence_edges.add(str(edge_id))
 
         affected_edges: list[str] = []
         removed_edges: list[str] = []
+        for edge_id in sorted(evidence_edges):
+            evidence_rows = conn.execute(
+                """
+                SELECT e.openalex_id, e.src, e.dst, e.direction, e.evidence_strength,
+                       e.confidence, a.year, a.retracted
+                FROM ac_skg_edge_evidence AS e
+                LEFT JOIN ac_skg_articles AS a ON a.openalex_id = e.openalex_id
+                WHERE e.edge_id = ?
+                ORDER BY e.openalex_id, e.claim_id
+                """,
+                [edge_id],
+            ).fetchall()
+            if not evidence_rows:
+                continue
 
-        for edge_id, article_refs_json, evidence_strength, confidence in rows:
+            by_work: dict[str, tuple[str, float, int | None]] = {}
+            unknown_work_ids: set[str] = set()
+            for (
+                work_id,
+                _src,
+                _dst,
+                _direction,
+                raw_strength,
+                raw_confidence,
+                raw_year,
+                raw_retracted,
+            ) in evidence_rows:
+                normalized_work_id = str(work_id or "").strip()
+                if not normalized_work_id:
+                    continue
+                if raw_retracted is None:
+                    unknown_work_ids.add(normalized_work_id)
+                    continue
+                if bool(raw_retracted):
+                    continue
+                strength = normalize_strength(raw_strength)
+                if EVIDENCE_WEIGHTS.get(strength, 0.0) <= 0.0:
+                    continue
+                confidence = max(0.0, min(1.0, float(raw_confidence or 0.0)))
+                year = int(raw_year) if raw_year not in (None, "") else None
+                existing = by_work.get(normalized_work_id)
+                if existing is None or (EVIDENCE_WEIGHTS.get(strength, 0.0), confidence) > (
+                    EVIDENCE_WEIGHTS.get(existing[0], 0.0),
+                    existing[1],
+                ):
+                    by_work[normalized_work_id] = (strength, confidence, year)
+
+            active_work_ids = sorted(by_work)
+            current = conn.execute(
+                "SELECT src, dst, direction, quality_signals_json "
+                "FROM ac_skg_edges WHERE edge_id = ?",
+                [edge_id],
+            ).fetchone()
+            if not active_work_ids:
+                if current is not None:
+                    conn.execute("DELETE FROM ac_skg_edges WHERE edge_id = ?", [edge_id])
+                    removed_edges.append(edge_id)
+                    affected_edges.append(edge_id)
+                continue
+
+            per_work_evidence = [
+                ArticleEvidence(
+                    strength=strength,
+                    extraction_confidence=confidence,
+                    publication_year=year,
+                )
+                for strength, confidence, year in by_work.values()
+            ]
+            strongest_strength = max(
+                (evidence.strength for evidence in per_work_evidence),
+                key=lambda strength: EVIDENCE_WEIGHTS.get(strength, 0.0),
+            )
+            recalculated = aggregate_edge_confidence(per_work_evidence)
+            quality_signals: dict[str, Any] = {}
+            if current is not None:
+                try:
+                    decoded_quality = json.loads(str(current[3] or "{}"))
+                    if isinstance(decoded_quality, dict):
+                        quality_signals = decoded_quality
+                except json.JSONDecodeError:
+                    quality_signals = {}
+            quality_signals.update(
+                {
+                    "publication_status_recomputed_from_work_evidence": True,
+                    "publication_status_unknown_work_ids": sorted(unknown_work_ids),
+                }
+            )
+            payload = [
+                json.dumps(active_work_ids, ensure_ascii=False),
+                len(active_work_ids),
+                recalculated,
+                strongest_strength,
+                json.dumps(quality_signals, ensure_ascii=False, sort_keys=True),
+            ]
+            if current is None:
+                source_values = {(str(row[1]), str(row[2]), str(row[3])) for row in evidence_rows}
+                if len(source_values) != 1:
+                    raise ValueError(f"inconsistent edge evidence identity: {edge_id}")
+                src, dst, direction = next(iter(source_values))
+                conn.execute(
+                    """
+                    INSERT INTO ac_skg_edges(
+                        edge_id, src, dst, direction, n_articles, article_refs,
+                        evidence_strength, confidence, quality_signals_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [edge_id, src, dst, direction, *payload],
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE ac_skg_edges
+                    SET article_refs = ?, n_articles = ?, confidence = ?, evidence_strength = ?,
+                        quality_signals_json = ?
+                    WHERE edge_id = ?
+                    """,
+                    [*payload, edge_id],
+                )
+            affected_edges.append(edge_id)
+
+        return {"affected_edges": affected_edges, "removed_edges": removed_edges}
+
+    @staticmethod
+    def _edge_refs_work(conn: duckdb.DuckDBPyConnection, openalex_id: str) -> bool:
+        """Return whether an active edge snapshot still lists the work."""
+        for _edge_id, article_refs_json in conn.execute(
+            "SELECT edge_id, article_refs FROM ac_skg_edges"
+        ).fetchall():
             try:
                 refs = json.loads(str(article_refs_json or "[]"))
-                if not isinstance(refs, list):
-                    refs = []
             except json.JSONDecodeError:
-                refs = []
-
-            refs_norm = [str(ref) for ref in refs if str(ref)]
-            if openalex_id not in refs_norm:
                 continue
-
-            affected_edges.append(str(edge_id))
-            refs_next = [ref for ref in refs_norm if ref != openalex_id]
-            if not refs_next:
-                conn.execute("DELETE FROM ac_skg_edges WHERE edge_id = ?", [edge_id])
-                removed_edges.append(str(edge_id))
-                continue
-
-            strength = normalize_strength(evidence_strength)
-            # Per-article evidence is not stored yet; approximate with remaining refs count.
-            base_conf = float(confidence or 0.0)
-            synthetic_conf = max(0.05, min(1.0, base_conf - 0.05))
-            recalculated = aggregate_edge_confidence(
-                [(strength, synthetic_conf) for _ in refs_next]
-            )
-
-            conn.execute(
-                """
-                UPDATE ac_skg_edges
-                SET article_refs = ?, n_articles = ?, confidence = ?, evidence_strength = ?
-                WHERE edge_id = ?
-                """,
-                [
-                    json.dumps(refs_next, ensure_ascii=False),
-                    len(refs_next),
-                    recalculated,
-                    strength,
-                    edge_id,
-                ],
-            )
-
-        return {
-            "affected_edges": affected_edges,
-            "removed_edges": removed_edges,
-        }
+            if isinstance(refs, list) and openalex_id in {str(ref) for ref in refs}:
+                return True
+        return False
 
 
 __all__ = ["RetractionReport", "SKGVersionManager"]

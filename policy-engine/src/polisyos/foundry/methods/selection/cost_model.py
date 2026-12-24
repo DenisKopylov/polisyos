@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -56,7 +57,7 @@ class CostEstimate(BaseModel):
     confidence: str = Field(
         default="low",
         pattern=r"^(low|medium|high)$",
-        description="Estimate confidence based on historical calibration",
+        description="Estimate confidence; heuristic estimates lack qualified coverage.",
     )
     lower: float | None = Field(default=None, ge=0.0, description="Optional scalar lower bound.")
     upper: float | None = Field(default=None, ge=0.0, description="Optional scalar upper bound.")
@@ -102,26 +103,70 @@ class CostEstimate(BaseModel):
     )
     created_at: datetime = Field(default_factory=utc_now)
 
+    def has_qualified_upper_bound(
+        self,
+        delta: float | None = None,
+        *,
+        scope: str | None = None,
+    ) -> bool:
+        """Return whether the estimate carries an applicable, qualified upper bound."""
+        if self.bound_type == "EXACT_BOUND":
+            return self.upper is not None and math.isfinite(self.upper)
+        if self.bound_type != "CALIBRATED_PROBABILISTIC_BOUND":
+            return False
+        if (
+            self.upper is None
+            or not math.isfinite(self.upper)
+            or not self.calibration_scope
+            or self.coverage_confidence is None
+            or self.delta is None
+        ):
+            return False
+        if scope is None or scope != self.calibration_scope:
+            return False
+        requested_delta = self.delta if delta is None else delta
+        return self.delta <= requested_delta and self.coverage_confidence >= 1.0 - self.delta
+
+    def qualified_upper_bound(
+        self,
+        delta: float | None = None,
+        *,
+        scope: str | None = None,
+    ) -> float | None:
+        """Return only an upper bound whose declared semantics qualify for the request."""
+        if not self.has_qualified_upper_bound(delta=delta, scope=scope):
+            return None
+        assert self.upper is not None
+        return float(self.upper)
+
     def upper_bound(self, delta: float | None = None) -> float:
-        """Return the scalar upper cost bound used for budget feasibility checks."""
-        del delta
-        if self.upper is not None:
-            return float(self.upper)
+        """Return a scalar for legacy display; use ``qualified_upper_bound`` for gates."""
+        qualified = self.qualified_upper_bound(delta=delta)
+        if qualified is not None:
+            return qualified
         if self.point is not None:
             return float(self.point)
         return float(self.estimated_total_ms)
 
     def lower_bound(self, delta: float | None = None) -> float:
-        """Return the scalar lower cost bound when available, else the point estimate."""
-        del delta
-        if self.lower is not None:
+        """Return a qualified lower bound, or zero when cost is not bounded below."""
+        if self.has_qualified_upper_bound(delta=delta) and self.lower is not None:
             return float(self.lower)
-        if self.point is not None:
-            return float(self.point)
-        return float(self.estimated_total_ms)
+        return 0.0
+
+    def qualified_compute_upper_bound(
+        self,
+        delta: float | None = None,
+        *,
+        scope: str | None = None,
+    ) -> float | None:
+        """Return a qualified execution-time upper bound in milliseconds."""
+        if self.unit != "ms":
+            return None
+        return self.qualified_upper_bound(delta=delta, scope=scope)
 
     def compute_upper_bound(self, delta: float | None = None) -> float:
-        """Return an execution-time upper bound in milliseconds."""
+        """Return a legacy scalar estimate; use the qualified form for budget gates."""
         if self.unit == "ms":
             return self.upper_bound(delta=delta)
         return float(self.estimated_total_ms)
@@ -139,9 +184,14 @@ class CostEstimate(BaseModel):
         vector["total_ms_upper"] = float(self.compute_upper_bound(delta))
         return vector
 
-    def supports_budget(self, budget: Any, delta: float | None = None) -> bool:
-        """Return whether the estimate satisfies a CostBudget/BudgetSpec-like object."""
-        vector = self.resource_vector(delta)
+    def supports_budget(
+        self,
+        budget: Any,
+        delta: float | None = None,
+        *,
+        scope: str | None = None,
+    ) -> bool:
+        """Return whether qualified estimates satisfy a CostBudget/BudgetSpec-like object."""
         max_total_ms = _budget_value(
             budget,
             "max_total_ms",
@@ -151,11 +201,12 @@ class CostEstimate(BaseModel):
         )
         max_memory_mb = _budget_value(budget, "max_memory_mb")
         max_compile_ms = _budget_value(budget, "max_compile_ms")
-        if max_total_ms is not None and vector["total_ms_upper"] > max_total_ms:
-            return False
-        if max_memory_mb is not None and vector["memory_mb"] > max_memory_mb:
-            return False
-        if max_compile_ms is not None and vector["compile_ms"] > max_compile_ms:
+        if max_total_ms is not None:
+            upper = self.qualified_compute_upper_bound(delta=delta, scope=scope)
+            if upper is None or upper > max_total_ms:
+                return False
+        # The current contract has no independently qualified memory/compile bounds.
+        if max_memory_mb is not None or max_compile_ms is not None:
             return False
         return True
 
@@ -280,10 +331,9 @@ class CostModel:
                 )
 
         utilization = total_ms / budget.max_total_ms if budget.max_total_ms > 0 else 0.0
-        calibrated_ratio = len(self._historical) / max(mechanism_count, 1)
-        confidence = (
-            "high" if calibrated_ratio > 0.8 else "medium" if calibrated_ratio > 0.3 else "low"
-        )
+        # Historical averages do not identify method version, input scope, or quality,
+        # so they cannot establish calibration confidence or a budget bound.
+        confidence = "low"
 
         return CostEstimate(
             point=float(total_ms),
@@ -303,10 +353,13 @@ class CostModel:
             budget_utilization=utilization,
             budget_violations=violations,
             confidence=confidence,
-            lower=float(total_ms),
-            upper=float(total_ms),
+            lower=None,
+            upper=None,
             bound_type="HEURISTIC_POINT_ESTIMATE",
-            assumptions=["Static heuristic estimate; no calibrated coverage guarantee."],
+            assumptions=[
+                "Static or historical point estimate only; method version, input scope, and quality "
+                "are not bound, and no calibrated coverage guarantee is available."
+            ],
             includes_advisor_overhead=False,
         )
 

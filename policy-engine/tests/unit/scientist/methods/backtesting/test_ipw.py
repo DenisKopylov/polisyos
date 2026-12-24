@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from polisyos.scientist.methods.backtesting.ipw import (
     IPWResult,
@@ -67,3 +68,32 @@ class TestIPWEstimate:
         result = ipw_estimate(outcomes, treatment, ps)
         assert result.max_weight > 0
         assert result.weight_variance >= 0
+
+    def test_ipw_matches_independent_known_effect_oracle(self) -> None:
+        treatment = np.array([0, 0, 1, 1, 0, 0, 1, 1])
+        baseline = np.array([1.0, 4.0, 1.0, 4.0, 2.0, 5.0, 2.0, 5.0])
+        known_effect = 2.75
+        outcomes = baseline + known_effect * treatment
+
+        result = ipw_estimate(outcomes, treatment, np.full(treatment.size, 0.5))
+
+        assert result.ipw_estimate == pytest.approx(known_effect)
+        assert result.effective_sample_size == pytest.approx(float(treatment.size))
+
+    @pytest.mark.parametrize(
+        ("treatment", "propensity_scores", "message"),
+        [
+            ([1, 1], [0.5, 0.5], "both 0 and 1"),
+            ([0, 1], [0.0, 0.5], "strictly between zero and one"),
+            ([0, 1], [0.5, float("nan")], "finite and strictly between"),
+        ],
+    )
+    def test_ipw_rejects_unmet_overlap_or_propensity_preconditions(
+        self, treatment, propensity_scores, message
+    ) -> None:
+        with pytest.raises(ValueError, match=message):
+            ipw_estimate([1.0, 2.0], treatment, np.asarray(propensity_scores))
+
+    def test_propensity_estimator_refuses_a_single_treatment_arm(self) -> None:
+        with pytest.raises(ValueError, match="both 0 and 1"):
+            compute_propensity_weights([1, 1, 1], np.zeros((3, 1)))

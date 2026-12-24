@@ -663,7 +663,7 @@ def test_compiled_constraint_preflight_derives_whole_owner_population_without_po
             )
 
 
-def test_selected_component_graph_preserves_modes_to_every_causal_consumer() -> None:
+def test_selected_component_graph_needs_live_method_result_for_mode_admission() -> None:
     from datetime import UTC, datetime
     from hashlib import sha256
 
@@ -815,23 +815,19 @@ def test_selected_component_graph_preserves_modes_to_every_causal_consumer() -> 
         method_requirements=causal_requirements,
     )
 
-    assert selection["status"] == "pass", selection
+    assert selection["status"] == "fail", selection
+    assert selection["selected_methods"] == []
     assert set(selection["method_requirement_statuses"]) == {
         row.requirement_id for row in causal_requirements
     }
-    assert set(selection["method_requirement_statuses"].values()) == {"satisfied"}
-    selected_by_requirement = {
-        requirement_ref: row["method_id"]
-        for row in selection["selected_methods"]
-        for requirement_ref in row["method_requirement_refs"]
-    }
-    assert set(selected_by_requirement) == {row.requirement_id for row in causal_requirements}
-    for requirement in causal_requirements:
-        mode = requirement.metadata["explicit_identification_mode_facets"][0]["identification_mode"]
-        assert selected_by_requirement[requirement.requirement_id] == (f"causal.{mode}.runtime")
+    assert set(selection["method_requirement_statuses"].values()) == {"missing"}
+    assert all(
+        row["reason_code"] == "identification_mode_unsupported"
+        for row in selection["rejected_methods"]
+    )
 
 
-def test_selected_v1_graph_binds_single_case_method_mode_through_selector() -> None:
+def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> None:
     from datetime import UTC, datetime
     from decimal import Decimal
     from hashlib import sha256
@@ -1005,14 +1001,20 @@ def test_selected_v1_graph_binds_single_case_method_mode_through_selector() -> N
         candidate_methods=[candidate(IdentificationMode.SEQUENTIAL)],
         method_requirements=causal_requirements,
     )
-    assert selection["status"] == "pass", selection
-    assert set(selection["method_requirement_statuses"].values()) == {"satisfied"}
+    assert selection["status"] == "fail", selection
+    assert selection["selected_methods"] == []
+    assert set(selection["method_requirement_statuses"].values()) == {"missing"}
+    assert all(
+        row["reason_code"] == "identification_mode_unsupported"
+        for row in selection["rejected_methods"]
+    )
 
     removal_control = select_method_candidates_for_requirements(
         candidate_methods=[candidate(IdentificationMode.POINT_IDENTIFIED)],
         method_requirements=causal_requirements,
     )
     assert removal_control["status"] == "fail"
+    assert removal_control["selected_methods"] == []
     assert set(removal_control["method_requirement_statuses"].values()) == {"missing"}
     assert all(
         row["reason_code"] == "identification_mode_unsupported"

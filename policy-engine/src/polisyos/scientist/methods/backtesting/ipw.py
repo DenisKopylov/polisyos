@@ -1,4 +1,4 @@
-"""Inverse probability weighting corrections for backtest bias."""
+"""Self-normalized inverse-probability weighting for backtest bias diagnostics."""
 
 from __future__ import annotations
 
@@ -36,11 +36,17 @@ def compute_propensity_weights(
     clip_min/clip_max:
         Propensity score clipping bounds to avoid extreme weights.
     """
-    t = np.asarray(treatment, dtype=float).ravel()
+    t = _binary_treatment_vector(treatment)
     X = np.asarray(covariates, dtype=float)
 
     if X.ndim == 1:
         X = X.reshape(-1, 1)
+    if X.ndim != 2 or X.shape[0] != t.size:
+        raise ValueError("covariates must have one row per treatment observation")
+    if not np.all(np.isfinite(X)):
+        raise ValueError("covariates must contain only finite values")
+    if not (np.isfinite(clip_min) and np.isfinite(clip_max) and 0.0 < clip_min < clip_max < 1.0):
+        raise ValueError("propensity clipping bounds must satisfy 0 < clip_min < clip_max < 1")
 
     # Simple logistic via scipy or fallback to prevalence
     try:
@@ -69,7 +75,7 @@ def ipw_estimate(
     treatment: list[int] | np.ndarray,
     propensity_scores: np.ndarray,
 ) -> IPWResult:
-    """Compute IPW-adjusted treatment effect estimate.
+    """Compute a self-normalized (Hájek) IPW treatment effect estimate.
 
     Parameters
     ----------
@@ -79,10 +85,19 @@ def ipw_estimate(
         Binary treatment indicator.
     propensity_scores:
         Estimated P(T=1|X) for each unit.
+
+    The arm estimates divide by their observed inverse-weight totals, so this is
+    the Hájek estimator rather than the unnormalized Horvitz-Thompson estimator.
     """
-    y = np.asarray(outcomes, dtype=float)
-    t = np.asarray(treatment, dtype=float).ravel()
-    ps = np.asarray(propensity_scores, dtype=float)
+    y = np.asarray(outcomes, dtype=float).ravel()
+    t = _binary_treatment_vector(treatment)
+    ps = np.asarray(propensity_scores, dtype=float).ravel()
+    if y.size != t.size or ps.size != t.size:
+        raise ValueError("outcomes, treatment, and propensity scores must have equal lengths")
+    if not np.all(np.isfinite(y)):
+        raise ValueError("outcomes must contain only finite values")
+    if not np.all(np.isfinite(ps)) or np.any((ps <= 0.0) | (ps >= 1.0)):
+        raise ValueError("propensity scores must be finite and strictly between zero and one")
 
     # Raw ATE
     treated_mask = t == 1
@@ -92,22 +107,41 @@ def ipw_estimate(
     raw_estimate = raw_treated - raw_control
 
     # IPW weights
-    weights = np.where(t == 1, 1.0 / ps, 1.0 / (1.0 - ps))
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        weights = np.where(t == 1, 1.0 / ps, 1.0 / (1.0 - ps))
+    if not np.all(np.isfinite(weights)):
+        raise ValueError("propensity scores produced non-finite inverse weights")
 
-    # Horvitz-Thompson estimator
-    ipw_treated = float(np.sum(t * y * weights)) / max(float(np.sum(t * weights)), 1e-10)
-    ipw_control = float(np.sum((1 - t) * y * weights)) / max(
-        float(np.sum((1 - t) * weights)), 1e-10
-    )
-    ipw_est = ipw_treated - ipw_control
+    # Self-normalized inverse-probability arm means (Hájek estimator).
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        ipw_treated = float(np.sum(t * y * weights)) / float(np.sum(t * weights))
+        ipw_control = float(np.sum((1 - t) * y * weights)) / float(np.sum((1 - t) * weights))
+        ipw_est = ipw_treated - ipw_control
 
     # Diagnostics
-    ess = float(np.sum(weights) ** 2 / np.sum(weights**2))
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        ess = float(np.sum(weights) ** 2 / np.sum(weights**2))
+        max_weight = float(np.max(weights))
+        weight_variance = float(np.var(weights))
+    if not np.all(np.isfinite([raw_estimate, ipw_est, ess, max_weight, weight_variance])):
+        raise ValueError("IPW produced a non-finite estimate or diagnostic")
 
     return IPWResult(
         raw_estimate=raw_estimate,
         ipw_estimate=ipw_est,
         effective_sample_size=ess,
-        max_weight=float(np.max(weights)),
-        weight_variance=float(np.var(weights)),
+        max_weight=max_weight,
+        weight_variance=weight_variance,
     )
+
+
+def _binary_treatment_vector(treatment: list[int] | np.ndarray) -> np.ndarray:
+    """Validate a non-empty binary treatment vector with both exposure arms."""
+    values = np.asarray(treatment, dtype=float).ravel()
+    if values.size == 0 or not np.all(np.isfinite(values)):
+        raise ValueError("treatment must be a non-empty finite binary vector")
+    if not np.all((values == 0.0) | (values == 1.0)):
+        raise ValueError("treatment values must be binary 0/1")
+    if not np.any(values == 0.0) or not np.any(values == 1.0):
+        raise ValueError("treatment must include both 0 and 1 observations")
+    return values

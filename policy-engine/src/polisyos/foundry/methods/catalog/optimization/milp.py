@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Mapping
 from typing import Any, ClassVar
@@ -57,6 +59,92 @@ def _constraint_ok(lhs: float, sense: str, rhs: float, eps: float = 1e-9) -> boo
     if sense == ">=":
         return lhs >= rhs - eps
     return abs(lhs - rhs) <= eps
+
+
+def _problem_fingerprint(problem: OptimizationProblem) -> str:
+    """Bind the complete solver-relevant objective and constraint input."""
+    payload = {
+        "problem_id": problem.problem_id,
+        "objective": problem.objective,
+        "budget": problem.budget,
+        "items": [
+            {
+                "item_id": item.item_id,
+                "cost": item.cost,
+                "benefit": item.benefit,
+                "min_units": item.min_units,
+                "max_units": item.max_units,
+                "is_integer": item.is_integer,
+            }
+            for item in sorted(problem.items, key=lambda item: item.item_id)
+        ],
+        "constraints": [
+            {
+                "constraint_id": constraint.constraint_id,
+                "coefficients": dict(sorted(constraint.coefficients.items())),
+                "bound": constraint.bound,
+                "sense": constraint.sense,
+            }
+            for constraint in sorted(
+                problem.constraints, key=lambda constraint: constraint.constraint_id
+            )
+        ],
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _search_completion(status: SolverStatus) -> str:
+    """Classify what solver status proves about search completion."""
+    if status in {SolverStatus.OPTIMAL, SolverStatus.INFEASIBLE, SolverStatus.UNBOUNDED}:
+        return "complete"
+    if status in {SolverStatus.FEASIBLE, SolverStatus.TIMEOUT}:
+        return "stopped"
+    return "unresolved"
+
+
+def _result_metadata(
+    problem: OptimizationProblem,
+    *,
+    solver_id: str,
+    time_limit_seconds: float,
+    relative_gap: float,
+    status: SolverStatus,
+    objective_value: float | None = None,
+    best_bound: float | None = None,
+) -> dict[str, Any]:
+    """Preserve exact task identity, limits, incumbent and open solver bound."""
+    return {
+        "method_fqn": BudgetMILP.signature.fqn,
+        "method_version": BudgetMILP.signature.version,
+        "problem_id": problem.problem_id,
+        "problem_fingerprint": _problem_fingerprint(problem),
+        "objective_sense": problem.objective,
+        "search_completion": _search_completion(status),
+        "incumbent_status": (
+            "best_so_far"
+            if status is SolverStatus.FEASIBLE
+            else "optimal"
+            if status is SolverStatus.OPTIMAL
+            else "unavailable"
+        ),
+        "best_so_far": objective_value if status is SolverStatus.FEASIBLE else None,
+        "objective_bound": best_bound,
+        "objective_bound_status": (
+            "exact"
+            if status is SolverStatus.OPTIMAL
+            else "available"
+            if best_bound is not None
+            else "unknown"
+        ),
+        "solver_id": solver_id,
+        "time_limit_seconds": float(time_limit_seconds),
+        "relative_gap_target": float(relative_gap),
+        "num_variables": len(problem.items),
+        "num_constraints": len(problem.constraints) + (1 if problem.budget is not None else 0),
+    }
 
 
 @foundry_method(
@@ -161,7 +249,16 @@ class BudgetMILP:
                 solver_iterations=0,
                 solver_gap=None,
                 solver_time_seconds=0.0,
-                metadata={"error": "ortools not installed; install policy-engine[solvers]"},
+                metadata={
+                    **_result_metadata(
+                        problem,
+                        solver_id=solver_id,
+                        time_limit_seconds=time_limit_seconds,
+                        relative_gap=relative_gap,
+                        status=SolverStatus.ERROR,
+                    ),
+                    "error": "ortools not installed; install policy-engine[solvers]",
+                },
             )
             return result, {"status": result.status.value, "error": result.metadata["error"]}
 
@@ -178,7 +275,16 @@ class BudgetMILP:
                 solver_iterations=0,
                 solver_gap=None,
                 solver_time_seconds=0.0,
-                metadata={"error": f"solver backend '{solver_id}' unavailable"},
+                metadata={
+                    **_result_metadata(
+                        problem,
+                        solver_id=solver_id,
+                        time_limit_seconds=time_limit_seconds,
+                        relative_gap=relative_gap,
+                        status=SolverStatus.ERROR,
+                    ),
+                    "error": f"solver backend '{solver_id}' unavailable",
+                },
             )
             return result, {"status": result.status.value, "error": result.metadata["error"]}
 
@@ -290,15 +396,10 @@ class BudgetMILP:
                 gap = abs(objective_value - best_bound) / denom
 
         uncertainty: UncertaintyEnvelope | None = None
-        if objective_value is not None:
-            lo = objective_value
-            hi = objective_value
-            if best_bound is not None:
-                lo = min(lo, best_bound)
-                hi = max(hi, best_bound)
+        if objective_value is not None and status is SolverStatus.OPTIMAL:
             uncertainty = UncertaintyEnvelope(
                 point_estimate=objective_value,
-                confidence_interval=(lo, hi),
+                confidence_interval=(objective_value, objective_value),
                 confidence_level=None,
                 source=UncertaintySource.CALIBRATION,
                 propagation_method=PropagationMethod.NONE,
@@ -322,10 +423,15 @@ class BudgetMILP:
             solver_time_seconds=elapsed,
             uncertainty=uncertainty,
             metadata={
-                "solver_id": solver_id,
-                "num_variables": len(variables),
-                "num_constraints": len(problem.constraints)
-                + (1 if problem.budget is not None else 0),
+                **_result_metadata(
+                    problem,
+                    solver_id=solver_id,
+                    time_limit_seconds=time_limit_seconds,
+                    relative_gap=relative_gap,
+                    status=status,
+                    objective_value=objective_value,
+                    best_bound=best_bound,
+                ),
                 "wall_time_ms": int(getattr(solver, "wall_time", lambda: 0)()),
             },
         )

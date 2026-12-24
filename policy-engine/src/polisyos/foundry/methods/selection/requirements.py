@@ -20,14 +20,16 @@ def select_method_candidates_for_requirements(
     capability_bindings: Sequence[Mapping[str, Any] | object] = (),
     observation_to_contract_manifest: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Select methods that satisfy W7.C method validity requirements."""
+    """Select runtime-backed methods and return capability-only planning candidates separately."""
 
     requirements = normalize_method_requirements(method_requirements)
-    capability_candidates = _method_candidates_from_capabilities(
+    planning_candidates = _method_candidates_from_capabilities(
         capability_bindings=capability_bindings,
         observation_to_contract_manifest=observation_to_contract_manifest,
     )
-    candidates = [*[_mapping(method) for method in candidate_methods], *capability_candidates]
+    # Capability bindings can identify a plausible method for the plan, but they
+    # do not establish that the method ran or that its runtime preconditions passed.
+    candidates = [_mapping(method) for method in candidate_methods]
     selected: list[dict[str, Any]] = []
     rejected: list[dict[str, Any]] = []
     selected_requirement_ids: set[str] = set()
@@ -87,14 +89,16 @@ def select_method_candidates_for_requirements(
             requirement.model_dump(mode="json") for requirement in requirements
         ],
         "method_requirement_statuses": requirement_statuses,
+        "planning_candidates": planning_candidates,
         "selected_methods": selected,
         "rejected_methods": rejected,
         "issues": issues,
         "summary": {
             "method_requirement_count": len(requirements),
+            "planning_candidate_count": len(planning_candidates),
             "selected_method_count": len(selected),
             "rejected_method_count": len(rejected),
-            "capability_method_candidate_count": len(capability_candidates),
+            "capability_method_candidate_count": len(planning_candidates),
             "method_requirement_statuses": requirement_statuses,
         },
     }
@@ -462,11 +466,16 @@ def _runtime_gate_statuses(method: Mapping[str, Any]) -> dict[str, str]:
     for item in raw_gates:
         gate = _mapping_or_empty(item)
         assumption = _to_trimmed_text(gate.get("assumption") or gate.get("assumption_id"))
-        status = (
-            _to_trimmed_text(gate.get("status") or gate.get("gate_status")).casefold() or "pass"
-        )
+        status = _to_trimmed_text(gate.get("status") or gate.get("gate_status")).casefold()
         if assumption:
-            statuses[assumption] = status
+            status = status or "not_established"
+            prior_status = statuses.get(assumption)
+            if prior_status is None:
+                statuses[assumption] = status
+            elif prior_status != status:
+                # Duplicate declarations cannot make a contradicted gate pass
+                # based on whichever row happened to be listed last.
+                statuses[assumption] = "conflict"
     return statuses
 
 
@@ -618,7 +627,7 @@ def _method_candidates_from_capabilities(
             continue
         for target in targets:
             families = _families_for_contract_target(target)
-            assumption_gates = _contract_assumption_gates(
+            planned_assumption_gates = _contract_assumption_gates(
                 target=target,
                 manifest_rows=manifest_by_construct.get(construct_ref, []),
             )
@@ -629,19 +638,14 @@ def _method_candidates_from_capabilities(
                     "method_expectations": families,
                     "tags": [*families, target],
                     "method_contract_targets": [target],
-                    "truthfulness_status": "runtime_consistent",
-                    "runtime_truthfulness_tier": "capability_graph",
-                    "runtime_assumption_gates": [
-                        {
-                            "gate_ref": f"gate://{target}/{assumption}",
-                            "assumption": assumption,
-                            "status": "pass",
-                        }
-                        for assumption in assumption_gates
-                    ],
-                    "uncertainty_refs": {"uncertainty_envelope_ref": f"uncertainty:{target}"},
-                    "limitation_refs": {"method_limitation_ref": f"limitation:{target}"},
-                    "method_result_refs": {"method_result_ref": f"method-result:{target}"},
+                    "candidate_status": "planning_only",
+                    "execution_status": "not_run",
+                    "evidence_status": "not_established",
+                    "capability_binding_status": (
+                        _to_trimmed_text(binding.get("status")) or "not_established"
+                    ),
+                    "method_requirement_refs": _string_list(binding.get("requirement_id")),
+                    "planned_assumption_gates": planned_assumption_gates,
                     "capability_ref": capability_ref,
                     "construct_ref": construct_ref,
                     "capability_index_ref": _to_trimmed_text(binding.get("capability_index_ref")),

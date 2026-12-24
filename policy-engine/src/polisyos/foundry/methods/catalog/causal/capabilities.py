@@ -6,6 +6,7 @@ import hashlib
 import json
 import platform
 import sys
+from importlib import metadata as importlib_metadata
 from importlib import util as importlib_util
 
 from polisyos.ir.analytics.causal_capabilities import (
@@ -27,8 +28,15 @@ _UNSUPPORTED_FAMILIES: tuple[CausalIdentificationFamily, ...] = (
 
 def build_causal_capability_contract() -> CausalCapabilityContract:
     """Build causal capability contract."""
-    y0_ok, y0_reason = probe_backend_availability("y0")
+    y0_api_ok, y0_reason = probe_backend_availability("y0")
     r_ok, r_reason = probe_backend_availability("r")
+    distribution_versions = {
+        name: _distribution_version(name) for name in ("y0", "rpy2", "dowhy", "econml")
+    }
+    y0_ok = y0_api_ok
+    if y0_ok and distribution_versions["y0"] is None:
+        y0_ok = False
+        y0_reason = "y0_distribution_version_unavailable"
 
     backends = [
         CausalBackendCapability(
@@ -42,8 +50,11 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
             ),
             notes=[
                 "operation_api_available:y0_direct_id_and_trso"
-                if y0_ok
+                if y0_api_ok
                 else "operation_api_unavailable:y0_direct_id_and_trso",
+                "distribution_version_available:y0"
+                if distribution_versions["y0"] is not None
+                else "distribution_version_unavailable:y0",
                 "direct_id and trso operations; trso requires explicit population profile",
                 "availability does not establish per-query identification or evidence authority",
             ],
@@ -87,12 +98,14 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
             "dowhy": importlib_util.find_spec("dowhy") is not None,
             "econml": importlib_util.find_spec("econml") is not None,
         },
+        "distribution_versions": distribution_versions,
         "probes": {
-            "y0": {"available": y0_ok, "reason": y0_reason},
+            "y0": {"api_available": y0_api_ok, "available": y0_ok, "reason": y0_reason},
             "r_causaleffect": {"available": r_ok, "reason": r_reason},
         },
         "degradation_policy": "direct_id_then_bounds_explicit_simplified",
         "family_claim_policy": "per_family_execution_evidence_required",
+        "dependency_version_policy": "installed_distribution_versions_bound_when_available",
     }
     fingerprint = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
@@ -102,7 +115,8 @@ def build_causal_capability_contract() -> CausalCapabilityContract:
 
     notes = [
         "backend_availability_is_not_family_support",
-        "y0_direct_id_operation_available_when_api_probe_passes",
+        "y0_direct_id_operation_available_when_api_and_version_probes_pass",
+        "dependency_fingerprint_includes_installed_causal_distribution_versions",
         "y0_trso_requires_explicit_consumer_profile; source-data authority not established",
         "r_causaleffect_execution_adapter_not_implemented",
         "simplified_legacy_requires_explicit_opt_in",
@@ -158,6 +172,14 @@ def project_capability_features(contract: CausalCapabilityContract) -> list[dict
             }
         )
     return features
+
+
+def _distribution_version(name: str) -> str | None:
+    """Return an installed distribution version, or ``None`` when it is absent."""
+    try:
+        return importlib_metadata.version(name)
+    except importlib_metadata.PackageNotFoundError:
+        return None
 
 
 def main() -> int:

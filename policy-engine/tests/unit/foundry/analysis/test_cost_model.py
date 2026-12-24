@@ -98,9 +98,12 @@ class TestCostModelBudget:
         assert len(estimate.budget_violations) == 0
         assert estimate.budget_utilization < 1.0
         assert estimate.upper_bound() == estimate.estimated_total_ms
+        assert estimate.qualified_upper_bound() is None
+        assert estimate.qualified_compute_upper_bound() is None
         assert estimate.compute_upper_bound() == estimate.estimated_total_ms
-        assert estimate.supports_budget(budget)
+        assert not estimate.supports_budget(budget)
         assert estimate.resource_vector()["total_ms_upper"] == estimate.estimated_total_ms
+        assert estimate.bound_type == "HEURISTIC_POINT_ESTIMATE"
 
     def test_exceeds_budget(self) -> None:
         model = CostModel()
@@ -113,6 +116,55 @@ class TestCostModelBudget:
         assert len(estimate.budget_violations) > 0
         assert estimate.budget_utilization > 1.0
         assert not estimate.supports_budget(budget)
+
+
+def test_cost_estimate_requires_a_qualified_bound_for_budget_support() -> None:
+    from polisyos.foundry.methods.selection.cost_model import CostEstimate
+
+    exact = CostEstimate(
+        point=80.0,
+        estimated_compile_ms=10,
+        estimated_run_ms=70,
+        estimated_total_ms=80,
+        estimated_memory_mb=100,
+        estimated_flops=1000,
+        lower=80.0,
+        upper=80.0,
+        bound_type="EXACT_BOUND",
+    )
+    assert exact.qualified_upper_bound() == 80.0
+    assert exact.qualified_compute_upper_bound() == 80.0
+    assert exact.supports_budget({"max_total_ms": 80.0})
+    assert not exact.supports_budget({"max_total_ms": 80.0, "max_memory_mb": 200.0})
+    foreign_unit = exact.model_copy(update={"unit": "USD"})
+    assert not foreign_unit.supports_budget({"max_total_ms": 80.0})
+
+    calibrated = exact.model_copy(
+        update={
+            "bound_type": "CALIBRATED_PROBABILISTIC_BOUND",
+            "upper": 90.0,
+            "lower": 60.0,
+            "calibration_scope": "budget_milp@1.0.0:small-cpu",
+            "coverage_confidence": 0.95,
+            "delta": 0.05,
+        }
+    )
+    assert calibrated.qualified_upper_bound(delta=0.05) is None
+    assert calibrated.qualified_upper_bound(delta=0.05, scope="budget_milp@1.0.0:small-cpu") == 90.0
+    assert (
+        calibrated.qualified_compute_upper_bound(delta=0.05, scope="budget_milp@1.0.0:small-cpu")
+        == 90.0
+    )
+    assert calibrated.supports_budget(
+        {"max_total_ms": 90.0}, delta=0.05, scope="budget_milp@1.0.0:small-cpu"
+    )
+    assert not calibrated.supports_budget(
+        {"max_total_ms": 90.0}, delta=0.05, scope="budget_milp@1.0.0:other-input"
+    )
+    assert calibrated.qualified_upper_bound(delta=0.01, scope="budget_milp@1.0.0:small-cpu") is None
+    assert (
+        calibrated.qualified_upper_bound(delta=0.05, scope="budget_milp@1.0.0:other-input") is None
+    )
 
 
 class TestCostModelCalibration:
@@ -143,6 +195,8 @@ class TestCostModelCalibration:
             estimate_after.per_mechanism_costs["mech_0"]
             > estimate_before.per_mechanism_costs["mech_0"]
         )
+        assert estimate_after.confidence == "low"
+        assert estimate_after.qualified_upper_bound() is None
 
     def test_exponential_moving_average(self) -> None:
         model = CostModel()

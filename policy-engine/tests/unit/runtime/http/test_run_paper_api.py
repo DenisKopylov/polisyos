@@ -828,6 +828,10 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from polisyos.core.contracts.decision_validity import (
+        DecisionTriggerRecord,
+        DecisionTriggerType,
+    )
     from tests.unit.scientist.evidence.claims.test_head_index import (
         _build_packet_bound_owner_case,
     )
@@ -928,6 +932,43 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert bound_event["metadata"]["paper_projection_hash"] == packet.projection_hash
     assert bound_event["metadata"]["basis_binding_status"] == "current"
     assert bound_event["metadata"]["basis_binding"] == packet.basis_binding.model_dump(mode="json")
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        decision_validity.mark_packet_trigger(
+            packet_ref=str(decision_packet_ref.artifact_id),
+            trigger=DecisionTriggerRecord(
+                trigger_type=DecisionTriggerType.REVOKED,
+                status=DecisionValidityStatus.WITHDRAWN,
+                reason="run_paper_selected_basis_withdrawn",
+            ),
+        )
+    withdrawn_response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+    assert withdrawn_response.status_code == 200
+    withdrawn_packet = RunPaperPacket.model_validate(withdrawn_response.json())
+    withdrawn_basis = withdrawn_packet.basis_binding
+    assert withdrawn_basis is not None
+    assert withdrawn_basis.binding_status == "limited"
+    assert withdrawn_basis.predicate_class == "not_established"
+    assert withdrawn_basis.issues == ("decision_validity_not_current",)
+    assert withdrawn_basis.decision_packet_ref == decision_packet_ref
+    assert withdrawn_basis.decision_packet_content_hash == str(decision_packet_ref.artifact_id)
+    assert withdrawn_basis.decision_validity_status == "withdrawn"
+    assert withdrawn_basis.decision_validity_review_required is True
+    assert withdrawn_basis.claim_head_ref is None
+    assert withdrawn_basis.claim_head_content_hash is None
+    assert withdrawn_basis.claim_ledger_ref is None
+    assert withdrawn_basis.claim_ledger_content_hash is None
+    assert withdrawn_basis.may_authorize is False
+    withdrawn_events = audit.scan_read_only().entries
+    withdrawn_event = next(
+        entry
+        for entry in reversed(withdrawn_events)
+        if entry.get("endpoint") == f"/api/v1/runs/{run_id}/paper"
+        and entry.get("outcome") == "run_paper_projected"
+    )
+    assert withdrawn_event["metadata"]["paper_projection_hash"] == withdrawn_packet.projection_hash
+    assert withdrawn_event["metadata"]["basis_binding_status"] == "limited"
+    assert withdrawn_event["metadata"]["basis_binding"] == withdrawn_basis.model_dump(mode="json")
 
 
 @pytest.mark.parametrize(

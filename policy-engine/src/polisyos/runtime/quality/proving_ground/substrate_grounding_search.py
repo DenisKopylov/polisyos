@@ -411,7 +411,7 @@ class Layer3G1FreeGrowthFixture(_G1Model):
 
 
 class Layer3G1FreeGrowthReport(_G1Model):
-    """Report proving a new metric/source fixture is discoverable without code changes."""
+    """Report a request-bound G1 discovery as candidate evidence only."""
 
     report_id: str = "layer3-g1-free-growth-report"
     status: Literal["pass", "fail"]
@@ -419,6 +419,23 @@ class Layer3G1FreeGrowthReport(_G1Model):
     discovered_metric_ids: tuple[str, ...] = Field(default=())
     code_change_required: bool = False
     search_route: str = "l1_dcat_ds_metric_bindings"
+    authority_status: Literal["candidate_only"] = "candidate_only"
+    request: Layer3G1SubstrateSearchRequest | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    request_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    candidate_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    source_snapshot_digest: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    response_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    search_ledger: Layer3G1GroundingSearchLedger | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    issue_codes: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class Layer3G1DataMutationFreeGrowthReport(_G1Model):
@@ -1134,19 +1151,58 @@ def build_g1_hardcode_strangle_delta(repo_root: Path) -> Layer3G1HardcodeStrangl
     )
 
 
-def build_g1_free_growth_report(repo_root: Path) -> Layer3G1FreeGrowthReport:
-    """Build a no-code-change free-growth report over the L1 DCAT route."""
+def build_g1_free_growth_report(
+    repo_root: Path,
+    *,
+    request: Layer3G1SubstrateSearchRequest | None = None,
+) -> Layer3G1FreeGrowthReport:
+    """Require an explicit request and a live L1 discovery for free-growth pass."""
 
-    measurement = _search_l1_dcat(Path(repo_root), _known_seed_construct_ref())
+    root = Path(repo_root)
+    construct_ref = (
+        request.construct_ref if request is not None else _known_seed_construct_ref(root)
+    )
+    measurement = _search_l1_dcat(root, construct_ref)
     metric_ids = tuple(
         dict.fromkeys(str(binding.metric_id) for binding in measurement.exact_bindings)
     )
+    issues: list[str] = []
+    candidate_refs: tuple[str, ...] = ()
+    ledger: Layer3G1GroundingSearchLedger | None = None
+    request_digest: str | None = None
+    source_snapshot_digest: str | None = None
+    response_digest: str | None = None
+
+    if request is None:
+        issues.append("layer3_g1_free_growth_request_missing")
+    else:
+        mutation = build_g1_dcat_free_growth_mutation_report(
+            root,
+            construct_ref=request.construct_ref,
+        )
+        ledger = mutation.search_ledger
+        candidate_refs = mutation.candidate_refs
+        request_digest = _stable_hash(request.model_dump(mode="json"))
+        source_snapshot_digest = ledger.corpus_snapshot_hash
+        response_digest = _stable_hash(ledger.model_dump(mode="json"))
+        issues.extend(mutation.issue_codes)
+
+    passed = request is not None and bool(candidate_refs) and ledger is not None
+    if not passed and request is not None and not issues:
+        issues.append("layer3_g1_free_growth_candidate_missing")
     return Layer3G1FreeGrowthReport(
-        status="pass" if metric_ids else "fail",
-        free_growth_fixture_count=0,
+        status="pass" if passed else "fail",
+        free_growth_fixture_count=1 if passed else 0,
         discovered_metric_ids=metric_ids,
         code_change_required=False,
         search_route="l1_dcat_ds_metric_bindings",
+        request=request,
+        request_digest=request_digest,
+        candidate_refs=candidate_refs if passed else (),
+        source_snapshot_digest=source_snapshot_digest,
+        response_digest=response_digest,
+        search_ledger=ledger,
+        issue_codes=tuple(dict.fromkeys(issues)),
     )
 
 

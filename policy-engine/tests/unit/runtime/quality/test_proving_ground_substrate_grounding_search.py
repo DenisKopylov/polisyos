@@ -892,7 +892,7 @@ def test_g1_runtime_uses_construct_agnostic_l1_dcat_search_not_pinned_constants(
     )
 
 
-def test_g1_free_growth_uses_live_l1_dcat_search_not_fixture_loader(
+def test_g1_free_growth_known_binding_is_diagnostic_not_growth(
     monkeypatch: Any,
 ) -> None:
     g1 = _g1()
@@ -904,10 +904,11 @@ def test_g1_free_growth_uses_live_l1_dcat_search_not_fixture_loader(
 
     report = g1.build_g1_free_growth_report(REPO_ROOT)
 
-    assert report.status == "pass"
+    assert report.status == "fail"
     assert report.free_growth_fixture_count == 0
     assert "credit_access" in report.discovered_metric_ids
     assert report.search_route == "l1_dcat_ds_metric_bindings"
+    assert "layer3_g1_free_growth_request_missing" in report.issue_codes
 
 
 def test_g1_search_health_and_strangle_reports_are_measured_not_self_attested() -> None:
@@ -1075,17 +1076,61 @@ def test_stale_index_blocks_domain_ceiling() -> None:
     _validate_fixture("stale_index_domain_ceiling.json")
 
 
-def test_g1_free_growth_metric_binding_requires_no_code_change() -> None:
+def test_g1_free_growth_metric_binding_requires_no_code_change_but_not_known_seed() -> None:
     g1 = _g1()
 
     report = g1.build_g1_free_growth_report(REPO_ROOT)
 
     payload = _dump(report)
-    assert payload["status"] == "pass"
+    assert payload["status"] == "fail"
     assert payload["free_growth_fixture_count"] == 0
     assert "credit_access" in payload["discovered_metric_ids"]
     assert payload["code_change_required"] is False
     assert payload["search_route"] == "l1_dcat_ds_metric_bindings"
+    assert payload["authority_status"] == "candidate_only"
+    assert "layer3_g1_free_growth_request_missing" in payload["issue_codes"]
+
+
+def test_g1_free_growth_uses_explicit_request_and_live_mutation_path(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    g1 = _g1()
+    _write_minimal_dcat_metric_binding(tmp_path)
+    relative_catalog = Path("production_data/test_dcat/dataset_catalog.duckdb")
+    monkeypatch.setattr(g1, "L1_DCAT_PATH", relative_catalog)
+    monkeypatch.setattr(g1, "L1_DCAT_INDEX_DIR", relative_catalog.parent)
+    g1._search_l1_dcat_cached.cache_clear()
+    request = g1.Layer3G1SubstrateSearchRequest(
+        request_id="g1-request:solar-credit-gap",
+        case_id="case:free-growth-control",
+        construct_bundle_id="bundle:free-growth-control",
+        request_shape="construct_to_metric_binding",
+        construct_ref="solar_credit_gap",
+    )
+
+    discovered = g1.build_g1_free_growth_report(tmp_path, request=request)
+
+    assert discovered.status == "pass"
+    assert discovered.free_growth_fixture_count == 1
+    assert discovered.discovered_metric_ids == ("solar_credit_gap",)
+    assert discovered.candidate_refs
+    assert discovered.request_digest.startswith("sha256:")
+    assert discovered.source_snapshot_digest == discovered.search_ledger.corpus_snapshot_hash
+    assert discovered.response_digest.startswith("sha256:")
+    assert discovered.authority_status == "candidate_only"
+
+    catalog = tmp_path / relative_catalog
+    with duckdb.connect(str(catalog)) as connection:
+        connection.execute("DELETE FROM ds_metric_bindings")
+        connection.execute("CHECKPOINT")
+    removed = g1.build_g1_free_growth_report(tmp_path, request=request)
+
+    assert removed.status == "fail"
+    assert removed.free_growth_fixture_count == 0
+    assert removed.candidate_refs == ()
+    assert removed.source_snapshot_digest != discovered.source_snapshot_digest
+    assert "layer3_g1_temp_dcat_mutation_candidate_missing" in removed.issue_codes
 
 
 def test_task6_g1_temp_dcat_metric_insertion_changes_candidates_without_authority(

@@ -16,8 +16,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 import duckdb
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
 from polisyos.core.contracts import SearchCandidate, SearchFrontier
 from polisyos.data_forge.read_api.catalog import (
     GENERATION_SELECTOR_FILENAME,
@@ -31,11 +37,13 @@ from polisyos.runtime.quality.proving_ground.pinned_route_demand_home import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.data_forge.read_api.academic import ConfidenceLayerVintage
+    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.data_forge.read_api.academic import ConfidenceLayerVintage, SKGQuery
     from polisyos.pdc import Layer2S10ForecastPostureInput
 
 LAYER3_G2_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g2_causal_forecast.v1"
 LAYER3_G2_RULE_VERSION = "policyos.layer3.g2.causal_forecast_search.v1"
+LAYER3_G2_QUERY_PRODUCER_VERSION = "polisyos.layer3.g2.skg_query.v2"
 LAYER3_G2_SURFACE_ID = "layer3_g2_causal_forecast_audit_surface"
 LAYER3_G2_GENERATED_ARTIFACT_FAMILY_ID = "policy-design-case-layer3-g2-causal-forecast-artifacts"
 LAYER3_G2_W12D_GATE_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g2_forecast_gate.v1"
@@ -63,9 +71,11 @@ ACADEMIC_INDEX_DIR = ACADEMIC_RUNTIME_ROOT / "academic"
 ACADEMIC_SKG_DB_PATH = ACADEMIC_INDEX_DIR / "graph/scholar_knowledge.duckdb"
 REPO_ROOT = Path(__file__).resolve().parents[5]
 G2_PINNED_CASE_ID = read_layer3_gx_pinned_case_id(REPO_ROOT)
-G2_FREE_GROWTH_METHOD_REGISTRY_PATH = Path(
-    "tests/fixtures/layer3/g2/free_growth_method_registry.json"
-)
+G2_FREE_GROWTH_EXECUTION_INPUT_KIND = "scientist.g2.free_growth_execution_input"
+G2_FREE_GROWTH_SEARCH_RESPONSE_KIND = "scientist.g2.free_growth_search_response"
+G2_FREE_GROWTH_CANDIDATE_KIND = "scientist.g2.free_growth_candidate"
+G2_FREE_GROWTH_CANDIDATE_SCHEMA_VERSION = "policyos.scientist.g2.free_growth_candidate.v1"
+G2_FREE_GROWTH_INLINE_INPUT_LIMIT_BYTES = 262144
 ACADEMIC_MANIFEST_REFS: tuple[Path, ...] = (
     ACADEMIC_INDEX_DIR / "manifests/graph_index.json",
     ACADEMIC_INDEX_DIR / "manifests/qc.json",
@@ -214,6 +224,25 @@ ALL_ISSUE_CODES: tuple[str, ...] = (
     "layer3_g2_search_engineering_quality_failed",
     "layer3_g2_mechanism_generality_single_request",
     "layer3_g2_free_growth_fixture_failed",
+    "layer3_g2_free_growth_request_missing",
+    "layer3_g2_free_growth_skg_candidate_missing",
+    "layer3_g2_free_growth_method_candidate_missing",
+    "layer3_g2_free_growth_method_abi_mismatch",
+    "layer3_g2_free_growth_method_source_missing",
+    "layer3_g2_free_growth_method_input_missing",
+    "layer3_g2_free_growth_method_input_invalid",
+    "layer3_g2_free_growth_method_execution_failed",
+    "layer3_g2_free_growth_cas_store_missing",
+    "layer3_g2_free_growth_cas_readback_failed",
+    "layer3_g2_free_growth_candidate_binding_mismatch",
+    "layer3_g2_free_growth_candidate_digest_mismatch",
+    "layer3_g2_free_growth_manifest_lineage_mismatch",
+    "layer3_g2_free_growth_input_digest_mismatch",
+    "layer3_g2_free_growth_response_digest_mismatch",
+    "layer3_g2_free_growth_owner_response_mismatch",
+    "layer3_g2_free_growth_method_registry_version_mismatch",
+    "layer3_g2_free_growth_candidate_identity_mismatch",
+    "layer3_g2_free_growth_source_snapshot_changed",
     "layer3_g2_foundry_method_registry_not_queried",
     "layer3_g2_foundry_discovery_coverage_missing",
     "layer3_g2_foundry_builtin_catalog_bootstrap_missing",
@@ -327,6 +356,15 @@ class Layer3G2CausalForecastRequest(_G2Model):
     treatment_structure: str | None = None
     outcome_type: str | None = None
     required_diagnostics: tuple[str, ...] = Field(default=())
+    population_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    intervention_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    restriction_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    valid_time_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    cost_ceiling_usd: float | None = Field(
+        default=None,
+        ge=0.0,
+        exclude_if=lambda value: value is None,
+    )
     may_not_use_for: tuple[str, ...] = Field(default=G2_MAY_NOT_USE_FOR)
 
 
@@ -346,6 +384,7 @@ class Layer3G2SkgQueryTrace(_G2Model):
     rejected_candidate_refs: tuple[str, ...] = Field(default=())
     skg_version_id: int | None = None
     skg_snapshot_ref: str | None = None
+    skg_snapshot_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     direct_sql_read_only: bool = True
     used_skg_query: bool = True
     quality_flags: tuple[str, ...] = Field(default=())
@@ -355,6 +394,16 @@ class Layer3G2SkgQueryTrace(_G2Model):
     normalization_diagnostics: tuple[str, ...] = Field(default=())
     semantic_retrieval_required: bool = False
     query_vector_producer_ref: str | None = None
+    query_vector_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    hnsw_query_status: Literal["executed", "not_implemented"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    selected_embedding_generation_id: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    hnsw_candidate_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class Layer3G2SearchLedger(_G2Model):
@@ -372,8 +421,15 @@ class Layer3G2SearchLedger(_G2Model):
     cutoff_limit: int = Field(default=0, ge=0)
     result_count: int = Field(default=0, ge=0)
     replay_key: str = Field(min_length=1)
+    skg_snapshot_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     semantic_retrieval_required: bool = False
     query_vector_producer_ref: str | None = None
+    query_vector_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    selected_embedding_generation_id: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    hnsw_query_trace_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     hnsw_candidate_refs: tuple[str, ...] = Field(default=())
     duckdb_validated_candidate_refs: tuple[str, ...] = Field(default=())
     owner_frontier: SearchFrontier | None = None
@@ -477,7 +533,7 @@ class Layer3G2SearchRecallFreshnessReport(_G2Model):
 
 
 class Layer3G2FreeGrowthReport(_G2Model):
-    """Free-growth observations of an SKG edge and a runnable method candidate."""
+    """Report a live G2 discovery and execution as candidate evidence only."""
 
     report_id: str = "layer3-g2-free-growth-report"
     status: Literal["pass", "fail"]
@@ -486,6 +542,16 @@ class Layer3G2FreeGrowthReport(_G2Model):
     discovered_method_ref: str | None = None
     discovered_method_abi_digest: str | None = None
     method_truthfulness_status: Literal["registry_candidate_only"] | None = None
+    authority_status: Literal["candidate_only"] = "candidate_only"
+    method_execution_status: Literal["executed", "not_executed"] = "not_executed"
+    request_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_snapshot_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    candidate_artifact_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    candidate_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    failure_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     issue_codes: tuple[str, ...] = Field(default=())
 
 
@@ -527,6 +593,7 @@ class Layer3G2FoundryMethodCandidate(_G2Model):
     namespace: str = Field(min_length=1)
     name: str = Field(min_length=1)
     version: str = Field(min_length=1)
+    abi_digest: str | None = Field(default=None, exclude_if=lambda value: value is None)
     method_family: str = Field(min_length=1)
     tags: tuple[str, ...] = Field(default=())
     data_modalities: tuple[str, ...] = Field(default=())
@@ -992,6 +1059,76 @@ class Layer3G2SkgSearchResult(_G2Model):
     query_traces: tuple[Layer3G2SkgQueryTrace, ...] = Field(default=())
 
 
+class Layer3G2FreeGrowthExecutionInput(_G2Model):
+    """Small JSON-shaped request and method input persisted before execution."""
+
+    schema_version: Literal["policyos.scientist.g2.free_growth_execution_input.v1"] = (
+        "policyos.scientist.g2.free_growth_execution_input.v1"
+    )
+    request: Layer3G2CausalForecastRequest
+    request_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_state: dict[str, Any]
+    method_params: dict[str, Any]
+    method_input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class Layer3G2FreeGrowthSearchResponse(_G2Model):
+    """Persisted owner search response linked to its exact request input."""
+
+    schema_version: Literal["policyos.scientist.g2.free_growth_search_response.v1"] = (
+        "policyos.scientist.g2.free_growth_search_response.v1"
+    )
+    rule_version: str = LAYER3_G2_RULE_VERSION
+    authority_status: Literal["candidate_only"] = "candidate_only"
+    execution_input_ref: ArtifactRef
+    owner_route: Literal["polisyos.data_forge.read_api.academic.SKGQuery"] = SKG_QUERY_API_ROUTE
+    search_result: Layer3G2SkgSearchResult
+    response_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class Layer3G2FreeGrowthCandidate(_G2Model):
+    """Content-bound G2 candidate with selected CAS lineage and no authority."""
+
+    schema_version: Literal["policyos.scientist.g2.free_growth_candidate.v1"] = (
+        G2_FREE_GROWTH_CANDIDATE_SCHEMA_VERSION
+    )
+    rule_version: str = LAYER3_G2_RULE_VERSION
+    authority_status: Literal["candidate_only"] = "candidate_only"
+    candidate_id: str = Field(min_length=1)
+    candidate_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    execution_input_ref: ArtifactRef
+    owner_search_response_ref: ArtifactRef
+    request_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    response_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    source_snapshot_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    selected_skg_edge_refs: tuple[str, ...] = Field(min_length=1)
+    method_ref: str = Field(min_length=1)
+    method_registry_snapshot_ref: str = Field(min_length=1)
+    method_abi_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    method_source_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_output_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    method_execution_status: Literal["executed"] = "executed"
+    method_replay_status: Literal["not_replayed"] = "not_replayed"
+    population_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    intervention_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    restriction_refs: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    valid_time_ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    cost_status: Literal["not_measured"] = "not_measured"
+    uncertainty_status: Literal["not_reconciled"] = "not_reconciled"
+    limitations: tuple[str, ...] = Field(default=())
+
+    @model_validator(mode="after")
+    def _require_selected_inputs(self) -> Layer3G2FreeGrowthCandidate:
+        """Require each persisted upstream artifact to name its exact selected profile."""
+        if (
+            self.execution_input_ref.manifest_profile_sha256 is None
+            or self.owner_search_response_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("layer3_g2_free_growth_selected_profile_missing")
+        return self
+
+
 class Layer3G2Bundle(_G2Model):
     """Top-level G2 runtime bundle shape."""
 
@@ -1165,16 +1302,48 @@ def build_g2_l2_skg_index_coverage(repo_root: Path) -> Layer3G2L2SkgIndexCoverag
 _WITHHELD_CONFIDENCE = "historical_l2_confidence_withheld"
 
 
+def _g2_query_compute_identity(
+    request: Layer3G2CausalForecastRequest,
+    *,
+    snapshot_ref: str,
+    snapshot_sha256: str,
+) -> tuple[str, dict[str, Any]]:
+    """Bind the complete decision request to one exact SKG file snapshot."""
+
+    request_payload = request.model_dump(mode="json", exclude={"request_id", "case_id"})
+    request_payload["cause"] = request.cause.strip()
+    request_payload["effect"] = request.effect.strip()
+    payload = {
+        "rule_version": LAYER3_G2_RULE_VERSION,
+        "producer_version": LAYER3_G2_QUERY_PRODUCER_VERSION,
+        "snapshot_ref": snapshot_ref,
+        "snapshot_sha256": snapshot_sha256,
+        "request": request_payload,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"g2-compute:{hashlib.sha256(encoded).hexdigest()}", request_payload
+
+
 def _withheld_skg_result(
     request: Layer3G2CausalForecastRequest, vintage: ConfidenceLayerVintage
 ) -> Layer3G2SkgSearchResult:
     """Report the owner's byte-bound refusal without claiming a query or an empty match."""
     snapshot = f"sha256:{vintage.snapshot_sha256}"
     declaration = vintage.to_payload()
-    query_plan = request.model_dump(mode="json")
-    digest = hashlib.sha256(
+    replay_key, query_plan = _g2_query_compute_identity(
+        request,
+        snapshot_ref=snapshot,
+        snapshot_sha256=vintage.snapshot_sha256,
+    )
+    digest = replay_key.removeprefix("g2-compute:")
+    output_digest = hashlib.sha256(
         json.dumps(
-            [LAYER3_G2_RULE_VERSION, query_plan, declaration, _WITHHELD_CONFIDENCE],
+            [replay_key, declaration, _WITHHELD_CONFIDENCE],
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
@@ -1182,6 +1351,7 @@ def _withheld_skg_result(
     trace = Layer3G2SkgQueryTrace(
         trace_id=f"g2-skg-vintage:{digest}",
         skg_snapshot_ref=snapshot,
+        skg_snapshot_digest=snapshot,
         used_skg_query=False,
         predicates={
             "cause": request.cause,
@@ -1201,9 +1371,9 @@ def _withheld_skg_result(
         corpus_snapshot_hash=snapshot,
         corpus_kind="canonical",
         indexes_used=("confidence_layer_vintage",),
-        replay_key=f"g2-owner-frontier:{digest}",
+        replay_key=replay_key,
         replay_command="layer3-g2-owner-search",
-        replay_expected_output_hash=f"sha256:{digest}",
+        replay_expected_output_hash=f"sha256:{output_digest}",
         requested_count=request.limit,
         evaluated_count=0,
         returned_count=0,
@@ -1217,7 +1387,8 @@ def _withheld_skg_result(
             request_ref=request.request_id,
             query_trace_refs=(trace.trace_id,),
             cutoff_limit=request.limit,
-            replay_key=frontier.replay_key,
+            replay_key=replay_key,
+            skg_snapshot_digest=snapshot,
             semantic_retrieval_required=request.semantic_retrieval_required,
             query_vector_producer_ref=request.query_vector_producer_ref,
             owner_frontier=frontier,
@@ -1279,13 +1450,50 @@ def search_l2_skg_for_forecast_candidates(
     index_dir = _resolve_path(root, ACADEMIC_INDEX_DIR)
     from polisyos.data_forge.read_api.academic import SKGQuery
 
-    vintage = SKGQuery.confidence_layer_vintage(db_path)
-    if vintage is not None:
-        return _withheld_skg_result(request, vintage)
+    prepared = SKGQuery.prepare_read(db_path=db_path, index_dir=index_dir)
+    try:
+        if prepared.confidence_vintage is not None:
+            result = _withheld_skg_result(request, prepared.confidence_vintage)
+        else:
+            version_id = prepared.query.latest_skg_version_id()
+            if version_id is None:
+                raise ValueError("skg_search_version_missing")
+            result = _search_l2_skg_prepared(
+                request,
+                query=prepared.query,
+                version_id=version_id,
+                snapshot_ref=prepared.source_snapshot_ref,
+                snapshot_sha256=prepared.source_snapshot_sha256,
+            )
+        if not prepared.source_generation_matches():
+            raise ValueError("prepared_skg_read_source_changed_during_read")
+        return result
+    finally:
+        prepared.close()
 
-    query = SKGQuery(db_path=db_path, index_dir=index_dir)
-    version_id = query.latest_skg_version_id()
-    snapshot_ref = query.skg_snapshot_ref(version_id=version_id)
+
+def _search_l2_skg_prepared(
+    request: Layer3G2CausalForecastRequest,
+    *,
+    query: SKGQuery,
+    version_id: int,
+    snapshot_ref: str,
+    snapshot_sha256: str,
+) -> Layer3G2SkgSearchResult:
+    """Run the exact request against an owner-held, byte-bound SKG read."""
+
+    replay_key, query_plan = _g2_query_compute_identity(
+        request,
+        snapshot_ref=snapshot_ref,
+        snapshot_sha256=snapshot_sha256,
+    )
+    if request.semantic_retrieval_required:
+        return _semantic_route_unavailable_result(
+            request,
+            skg_version_id=version_id,
+            snapshot_ref=snapshot_ref,
+            snapshot_sha256=snapshot_sha256,
+        )
     evaluated_edge_records = query.query_edge_support(
         cause=request.cause,
         effect=request.effect,
@@ -1300,7 +1508,9 @@ def search_l2_skg_for_forecast_candidates(
     trace_refs: list[str] = []
     traces: list[Layer3G2SkgQueryTrace] = []
 
-    edge_trace_id = f"g2-skg-query-trace:{_stable_id(request.request_id, 'edge-support')}"
+    edge_trace_id = (
+        f"g2-skg-query-trace:{_stable_id(request.request_id, replay_key, 'edge-support')}"
+    )
     trace_refs.append(edge_trace_id)
     traces.append(
         Layer3G2SkgQueryTrace(
@@ -1311,6 +1521,7 @@ def search_l2_skg_for_forecast_candidates(
                 "effect": request.effect,
                 "min_confidence": request.min_confidence,
                 "support_mode": request.support_mode,
+                "compute_request": query_plan,
             },
             limit=request.limit,
             result_count=len(evaluated_edge_records),
@@ -1319,6 +1530,7 @@ def search_l2_skg_for_forecast_candidates(
             rejected_candidate_refs=rejected_refs,
             skg_version_id=version_id,
             skg_snapshot_ref=snapshot_ref,
+            skg_snapshot_digest=f"sha256:{snapshot_sha256}",
             quality_flags=tuple(
                 sorted({flag for record in edge_records for flag in record.quality_flags})
             ),
@@ -1332,7 +1544,9 @@ def search_l2_skg_for_forecast_candidates(
             edge_ids,
             target_context_id=request.target_context_id,
         )
-    transport_trace_id = f"g2-skg-query-trace:{_stable_id(request.request_id, 'transport')}"
+    transport_trace_id = (
+        f"g2-skg-query-trace:{_stable_id(request.request_id, replay_key, 'transport')}"
+    )
     trace_refs.append(transport_trace_id)
     traces.append(
         Layer3G2SkgQueryTrace(
@@ -1341,6 +1555,7 @@ def search_l2_skg_for_forecast_candidates(
             predicates={
                 "edge_ids": [record.edge_id for record in edge_records],
                 "target_context_id": request.target_context_id,
+                "compute_replay_key": replay_key,
             },
             limit=request.limit,
             result_count=len(transport_records),
@@ -1354,6 +1569,7 @@ def search_l2_skg_for_forecast_candidates(
             ),
             skg_version_id=version_id,
             skg_snapshot_ref=snapshot_ref,
+            skg_snapshot_digest=f"sha256:{snapshot_sha256}",
             transport_notes=tuple(
                 sorted(
                     {
@@ -1371,9 +1587,7 @@ def search_l2_skg_for_forecast_candidates(
     )
 
     ledger = Layer3G2SearchLedger(
-        ledger_id=(
-            f"g2-skg-search-ledger:{_stable_id(request.request_id, request.cause, request.effect)}"
-        ),
+        ledger_id=(f"g2-skg-search-ledger:{_stable_id(request.request_id, replay_key)}"),
         event_type="selected_candidate" if selected_refs else "no_hit",
         request_ref=request.request_id,
         query_trace_refs=tuple(trace_refs),
@@ -1387,20 +1601,16 @@ def search_l2_skg_for_forecast_candidates(
         rejected_candidate_refs=rejected_refs,
         cutoff_limit=request.limit,
         result_count=len(selected_refs),
-        replay_key=_stable_id(
-            LAYER3_G2_RULE_VERSION,
-            request.request_id,
-            request.cause,
-            request.effect,
-            request.support_mode,
-            str(request.limit),
-        ),
+        replay_key=replay_key,
+        skg_snapshot_digest=f"sha256:{snapshot_sha256}",
         semantic_retrieval_required=request.semantic_retrieval_required,
         query_vector_producer_ref=request.query_vector_producer_ref,
         duckdb_validated_candidate_refs=selected_refs,
         owner_frontier=_g2_owner_frontier(
             request=request,
             snapshot_ref=snapshot_ref,
+            snapshot_sha256=snapshot_sha256,
+            replay_key=replay_key,
             selected_records=edge_records,
             rejected_records=rejected_edge_records,
         ),
@@ -1408,10 +1618,67 @@ def search_l2_skg_for_forecast_candidates(
     return Layer3G2SkgSearchResult(ledger=ledger, query_traces=tuple(traces))
 
 
+def _semantic_route_unavailable_result(
+    request: Layer3G2CausalForecastRequest,
+    *,
+    skg_version_id: int,
+    snapshot_ref: str,
+    snapshot_sha256: str,
+) -> Layer3G2SkgSearchResult:
+    """Refuse semantic requests until a real HNSW query and SKG bridge exist."""
+
+    limitation = "semantic_hnsw_route_not_implemented"
+    replay_key, query_plan = _g2_query_compute_identity(
+        request,
+        snapshot_ref=snapshot_ref,
+        snapshot_sha256=snapshot_sha256,
+    )
+    digest = replay_key.removeprefix("g2-compute:")
+    trace_id = f"g2-skg-semantic-unavailable:{digest}"
+    trace = Layer3G2SkgQueryTrace(
+        trace_id=trace_id,
+        predicates={
+            "cause": request.cause,
+            "effect": request.effect,
+            "support_mode": request.support_mode,
+            "compute_request": query_plan,
+            "semantic_retrieval_required": True,
+            "limitation": limitation,
+        },
+        limit=request.limit,
+        result_count=0,
+        skg_version_id=skg_version_id,
+        skg_snapshot_ref=snapshot_ref,
+        skg_snapshot_digest=f"sha256:{snapshot_sha256}",
+        used_skg_query=False,
+        semantic_retrieval_required=True,
+        query_vector_producer_ref=request.query_vector_producer_ref,
+        query_vector_ref=request.query_vector_ref,
+        hnsw_query_status="not_implemented",
+        quality_flags=(limitation,),
+    )
+    ledger = Layer3G2SearchLedger(
+        ledger_id=f"g2-skg-search-ledger:{digest}",
+        event_type="blocked",
+        request_ref=request.request_id,
+        query_trace_refs=(trace_id,),
+        cutoff_limit=request.limit,
+        result_count=0,
+        replay_key=replay_key,
+        skg_snapshot_digest=f"sha256:{snapshot_sha256}",
+        semantic_retrieval_required=True,
+        query_vector_producer_ref=request.query_vector_producer_ref,
+        query_vector_ref=request.query_vector_ref,
+    )
+    return Layer3G2SkgSearchResult(ledger=ledger, query_traces=(trace,))
+
+
 def _g2_owner_frontier(
     *,
     request: Layer3G2CausalForecastRequest,
     snapshot_ref: str,
+    snapshot_sha256: str,
+    replay_key: str,
     selected_records: Sequence[_G2EdgeSupportRecord],
     rejected_records: Sequence[_G2EdgeSupportRecord],
 ) -> SearchFrontier:
@@ -1434,10 +1701,12 @@ def _g2_owner_frontier(
     else:
         completeness_status = "complete_no_match"
         incompleteness_reasons = ()
-    snapshot_digest = "sha256:" + hashlib.sha256(snapshot_ref.encode("utf-8")).hexdigest()
+    snapshot_digest = f"sha256:{snapshot_sha256}"
     replay_payload = {
+        "compute_replay_key": replay_key,
         "request_ref": request.request_id,
         "snapshot_ref": snapshot_ref,
+        "snapshot_sha256": snapshot_sha256,
         "selected": [candidate.model_dump(mode="json") for candidate in selected],
         "rejected": [candidate.model_dump(mode="json") for candidate in rejected],
         "requested_count": request.limit,
@@ -1457,12 +1726,11 @@ def _g2_owner_frontier(
     )
     return SearchFrontier(
         request_ref=request.request_id,
-        query_plan={
-            "cause": request.cause,
-            "effect": request.effect,
-            "support_mode": request.support_mode,
-            "min_confidence": request.min_confidence,
-        },
+        query_plan=_g2_query_compute_identity(
+            request,
+            snapshot_ref=snapshot_ref,
+            snapshot_sha256=snapshot_sha256,
+        )[1],
         corpus_ref=snapshot_ref,
         corpus_path=CANONICAL_L2_ROUTE,
         corpus_snapshot_hash=snapshot_digest,
@@ -1477,7 +1745,7 @@ def _g2_owner_frontier(
             "status": completeness_status,
             "reason_codes": incompleteness_reasons,
         },
-        replay_key=f"g2-owner-frontier:{replay_digest.removeprefix('sha256:')}",
+        replay_key=replay_key,
         replay_command="layer3-g2-owner-search",
         replay_expected_output_hash=replay_digest,
         requested_count=request.limit,
@@ -1549,8 +1817,6 @@ def build_g2_search_recall_freshness(
                 ]
                 if recalled_refs:
                     recalled_seed_refs.append(seed.seed_id)
-                    if seed.requires_semantic_retrieval:
-                        semantic_candidate_row_refs.extend(recalled_refs)
                 else:
                     missed_seed_refs.append(seed.seed_id)
         finally:
@@ -1589,10 +1855,13 @@ def build_g2_search_recall_freshness(
             "pass",
             "fail",
             "not_required_for_request",
-        ] = "pass" if query_vector_producer_ref and query_vector_ref else "fail"
+            "not_implemented",
+        ] = "not_implemented"
+        # Existence of reference strings and index files does not prove that
+        # this function executed HNSW or validated its outputs against the SKG.
         if hnsw_freshness_status == "fail":
             issue_codes.append("layer3_g2_stale_index_blocks_domain_ceiling")
-        if hnsw_query_vector_producer_status == "fail":
+        if hnsw_query_vector_producer_status in {"fail", "not_implemented"}:
             issue_codes.append("layer3_g2_semantic_retrieval_without_query_vector_producer")
     else:
         hnsw_freshness_status = "not_required_for_request"
@@ -1624,18 +1893,16 @@ def build_g2_search_recall_freshness(
     )
     post_hnsw_trace_refs: tuple[str, ...] = ()
     hnsw_settings: dict[str, Any] = {}
-    if hnsw_required and hnsw_freshness_status == "pass" and search_recall_status == "pass":
+    if (
+        hnsw_required
+        and hnsw_freshness_status == "pass"
+        and hnsw_query_vector_producer_status == "pass"
+        and search_recall_status == "pass"
+    ):
         hnsw_settings = {"ef": 100, "limit": 20}
         post_hnsw_trace_refs = (
             f"g2-skg-query-trace:{_stable_id('post-hnsw-duckdb-validation', *recalled_seed_refs)}",
         )
-        if not semantic_candidate_row_refs:
-            semantic_candidate_row_refs.extend(
-                row_ref
-                for seed in seed_records
-                for row_ref in seed.expected_row_refs
-                if row_ref.startswith("skg-edge://")
-            )
 
     status: Literal["pass", "fail"] = (
         "pass"
@@ -1665,68 +1932,174 @@ def build_g2_search_recall_freshness(
     )
 
 
-def build_g2_free_growth_report(repo_root: Path) -> Layer3G2FreeGrowthReport:
-    """Discover an SKG edge and resolve a configured Foundry method candidate."""
+def build_g2_free_growth_report(
+    repo_root: Path,
+    *,
+    request: Layer3G2CausalForecastRequest | None = None,
+    artifact_store: ArtifactStore | None = None,
+    method_state: Mapping[str, Any] | None = None,
+    method_params: Mapping[str, Any] | None = None,
+    selected_method_ref: str | None = None,
+) -> Layer3G2FreeGrowthReport:
+    """Require a live owner search, executable Foundry method, and CAS readback."""
 
     root = Path(repo_root).resolve()
-    db_path = _resolve_path(root, ACADEMIC_SKG_DB_PATH)
-    method_path = _resolve_path(root, G2_FREE_GROWTH_METHOD_REGISTRY_PATH)
-    request_payload = build_case_causal_forecast_request(root)
-    request_pair = (
-        str(request_payload.get("cause") or "missing.cause"),
-        str(request_payload.get("effect") or "missing.effect"),
-    )
-    discovered_edge_ref: str | None = None
-    discovered_method_ref: str | None = None
-    method_abi_digest: str | None = None
     issue_codes: list[str] = []
-    try:
-        con = duckdb.connect(str(db_path), read_only=True)
+    request_digest: str | None = None
+    source_snapshot_digest: str | None = None
+    candidate_ref: ArtifactRef | None = None
+    candidate_digest: str | None = None
+    search_result: Layer3G2SkgSearchResult | None = None
+    method_search: Layer3G2FoundryMethodRegistrySearchReport | None = None
+    method_candidate: Layer3G2FoundryMethodCandidate | None = None
+    method_source_digest: str | None = None
+    method_output_digest: str | None = None
+    failure_reason: str | None = None
+    normalized_state: dict[str, Any] | None = None
+    normalized_params: dict[str, Any] | None = None
+
+    if request is None:
+        issue_codes.append("layer3_g2_free_growth_request_missing")
+    else:
+        request_digest = _g2_free_growth_digest(request.model_dump(mode="json"))
         try:
-            for cause, effect in (
-                request_pair,
-                ("agriculture.fertilizer_use", "agriculture.food_nutritional_quality"),
+            search_result = search_l2_skg_for_forecast_candidates(request, root)
+        except (duckdb.Error, OSError, RuntimeError, TypeError, ValueError):
+            issue_codes.append("layer3_g2_free_growth_skg_candidate_missing")
+        if search_result is not None:
+            source_snapshot_digest = search_result.ledger.skg_snapshot_digest
+            if (
+                search_result.ledger.event_type == "blocked"
+                or not search_result.ledger.selected_candidate_refs
+                or not source_snapshot_digest
             ):
-                # Edge IDs give the presence diagnostic a stable order across confidence revisions.
-                row = con.execute(
-                    """
-                    SELECT edge_id
-                    FROM ac_skg_edges
-                    WHERE src = ? AND dst = ?
-                    ORDER BY edge_id ASC
-                    LIMIT 1
-                    """,
-                    [cause, effect],
-                ).fetchone()
-                if row and row[0]:
-                    discovered_edge_ref = f"skg-edge://{row[0]}"
-                    break
-        finally:
-            con.close()
-    except duckdb.Error:
-        discovered_edge_ref = None
+                issue_codes.append("layer3_g2_free_growth_skg_candidate_missing")
 
-    payload = _read_json(method_path)
-    for method in _sequence(payload.get("methods", ())):
-        method_ref = _mapping(method).get("method_ref")
-        if not isinstance(method_ref, str) or not method_ref.startswith(_FOUNDRY_METHOD_REF_PREFIX):
-            continue
-        method_abi_digest = _resolve_g2_free_growth_method_abi(method_ref)
-        if method_abi_digest is not None:
-            discovered_method_ref = method_ref
-            break
+        try:
+            method_search = search_foundry_methods_for_forecast(request)
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+            issue_codes.append("layer3_g2_free_growth_method_candidate_missing")
+        if method_search is not None:
+            if selected_method_ref is None:
+                method_candidate = next(iter(method_search.selected_methods), None)
+            else:
+                method_candidate = next(
+                    (
+                        candidate
+                        for candidate in method_search.selected_methods
+                        if candidate.method_ref == selected_method_ref
+                    ),
+                    None,
+                )
+            if method_candidate is None:
+                issue_codes.append("layer3_g2_free_growth_method_candidate_missing")
 
-    fixture_count = int(discovered_edge_ref is not None) + int(discovered_method_ref is not None)
-    if fixture_count < 2:
+    if method_candidate is not None:
+        if method_state is None:
+            issue_codes.append("layer3_g2_free_growth_method_input_missing")
+        elif not isinstance(method_state, Mapping):
+            issue_codes.append("layer3_g2_free_growth_method_input_invalid")
+        else:
+            try:
+                normalized_state = _g2_free_growth_json_value(method_state)
+                params_value = {} if method_params is None else method_params
+                if not isinstance(params_value, Mapping):
+                    raise TypeError("method parameters must be a mapping")
+                normalized_params = _g2_free_growth_json_value(params_value)
+                input_bytes = _g2_free_growth_json_bytes(
+                    {
+                        "request": request.model_dump(mode="json") if request else {},
+                        "method_state": normalized_state,
+                        "method_params": normalized_params,
+                    }
+                )
+                if len(input_bytes) > G2_FREE_GROWTH_INLINE_INPUT_LIMIT_BYTES:
+                    raise ValueError("free_growth_method_input_exceeds_inline_limit")
+            except (OverflowError, TypeError, ValueError):
+                normalized_state = None
+                normalized_params = None
+                issue_codes.append("layer3_g2_free_growth_method_input_invalid")
+
+        if normalized_state is not None and normalized_params is not None:
+            try:
+                method, _method_abi_digest, method_source_digest = _g2_free_growth_method_details(
+                    method_candidate
+                )
+                method_result = method.pure_step(normalized_state, normalized_params)
+                if method_result is None:
+                    raise ValueError("free_growth_method_returned_no_result")
+                method_output_digest = _g2_free_growth_digest(method_result)
+            except ValueError as exc:
+                if str(exc) in {
+                    "layer3_g2_free_growth_method_abi_mismatch",
+                    "layer3_g2_free_growth_method_source_missing",
+                }:
+                    issue_codes.append(str(exc))
+                else:
+                    issue_codes.append("layer3_g2_free_growth_method_execution_failed")
+            except Exception:
+                issue_codes.append("layer3_g2_free_growth_method_execution_failed")
+
+    if artifact_store is None:
+        issue_codes.append("layer3_g2_free_growth_cas_store_missing")
+    elif (
+        request is not None
+        and request_digest is not None
+        and search_result is not None
+        and method_search is not None
+        and method_candidate is not None
+        and normalized_state is not None
+        and normalized_params is not None
+        and method_output_digest is not None
+        and method_source_digest is not None
+        and source_snapshot_digest is not None
+    ):
+        try:
+            candidate_ref, candidate_digest = _persist_g2_free_growth_candidate(
+                artifact_store,
+                repo_root=root,
+                request=request,
+                request_digest=request_digest,
+                search_result=search_result,
+                method_search=method_search,
+                method_candidate=method_candidate,
+                method_source_digest=method_source_digest,
+                method_state=normalized_state,
+                method_params=normalized_params,
+                method_output_digest=method_output_digest,
+            )
+        except Exception as exc:
+            issue_codes.append("layer3_g2_free_growth_cas_readback_failed")
+            failure_reason = str(exc)[:160] or type(exc).__name__
+
+    if issue_codes:
         issue_codes.append("layer3_g2_free_growth_fixture_failed")
+    passed = candidate_ref is not None and not issue_codes
     return Layer3G2FreeGrowthReport(
-        status="pass" if fixture_count == 2 else "fail",
-        free_growth_fixture_count=fixture_count,
-        discovered_skg_edge_ref=discovered_edge_ref,
-        discovered_method_ref=discovered_method_ref,
-        discovered_method_abi_digest=method_abi_digest,
-        method_truthfulness_status="registry_candidate_only" if discovered_method_ref else None,
-        issue_codes=tuple(issue_codes),
+        status="pass" if passed else "fail",
+        free_growth_fixture_count=1 if passed else 0,
+        discovered_skg_edge_ref=(
+            search_result.ledger.selected_candidate_refs[0]
+            if search_result is not None and search_result.ledger.selected_candidate_refs
+            else None
+        ),
+        discovered_method_ref=(
+            method_candidate.method_ref if method_candidate is not None else None
+        ),
+        discovered_method_abi_digest=(
+            method_candidate.abi_digest if method_candidate is not None else None
+        ),
+        method_truthfulness_status=(
+            "registry_candidate_only" if method_candidate is not None else None
+        ),
+        authority_status="candidate_only",
+        method_execution_status="executed" if method_output_digest is not None else "not_executed",
+        request_digest=request_digest,
+        source_snapshot_digest=source_snapshot_digest,
+        candidate_artifact_ref=candidate_ref,
+        candidate_digest=candidate_digest,
+        failure_reason=failure_reason,
+        issue_codes=tuple(dict.fromkeys(issue_codes)),
     )
 
 
@@ -1756,6 +2129,430 @@ def _resolve_g2_free_growth_method_abi(method_ref: str) -> str | None:
     ):
         return None
     return method.signature.abi_digest()
+
+
+def _g2_free_growth_json_value(value: object) -> JsonValue:
+    """Normalize bounded method inputs and outputs to deterministic JSON values."""
+
+    if isinstance(value, BaseModel):
+        return _g2_free_growth_json_value(value.model_dump(mode="json"))
+    if isinstance(value, Mapping):
+        return {str(key): _g2_free_growth_json_value(item) for key, item in value.items()}
+    if isinstance(value, tuple | list):
+        return [_g2_free_growth_json_value(item) for item in value]
+    if isinstance(value, set | frozenset):
+        normalized = [_g2_free_growth_json_value(item) for item in value]
+        return sorted(
+            normalized,
+            key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+        )
+    if value is None or isinstance(value, str | bool | int | float):
+        return value
+    if type(value).__module__.startswith("numpy"):
+        if callable(getattr(value, "tolist", None)):
+            return _g2_free_growth_json_value(value.tolist())
+        if callable(getattr(value, "item", None)):
+            return _g2_free_growth_json_value(value.item())
+    raise TypeError("free-growth payload contains a non-JSON value")
+
+
+def _g2_free_growth_json_bytes(payload: object) -> bytes:
+    """Return canonical bytes for a finite JSON-compatible free-growth payload."""
+
+    normalized = _g2_free_growth_json_value(payload)
+    return json.dumps(
+        normalized,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _g2_free_growth_digest(payload: object) -> str:
+    """Digest the canonical JSON representation used by G2 free-growth records."""
+
+    return f"sha256:{hashlib.sha256(_g2_free_growth_json_bytes(payload)).hexdigest()}"
+
+
+def _g2_selected_artifact_ref(value: object) -> ArtifactRef:
+    """Validate an ArtifactRef and require its exact selected manifest profile."""
+
+    model_dump = getattr(value, "model_dump", None)
+    payload = model_dump(mode="json") if callable(model_dump) else value
+    ref = ArtifactRef.model_validate(payload)
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("layer3_g2_free_growth_selected_profile_missing")
+    return ref
+
+
+def _g2_put_free_growth_artifact(
+    store: ArtifactStore,
+    payload: BaseModel,
+    *,
+    kind: str,
+    schema_name: str,
+    inputs: Sequence[tuple[ArtifactRef, str]] = (),
+) -> ArtifactRef:
+    """Persist one typed free-growth record and return its selected CAS view."""
+
+    from polisyos.ir import CanonSpec, put_json_artifact
+
+    selected = put_json_artifact(
+        ensure_ir_artifact_store(store),
+        payload.model_dump(mode="json"),
+        kind=kind,
+        schema_name=schema_name,
+        schema_version="1.0",
+        canon_spec=CanonSpec(forbid_floats=False),
+        inputs=[input_ref_from_artifact_ref(ref, role=role) for ref, role in inputs],
+        return_selected_profile=True,
+    )
+    return _g2_selected_artifact_ref(selected)
+
+
+def _g2_free_growth_method_details(
+    candidate: Layer3G2FoundryMethodCandidate,
+) -> tuple[object, str, str]:
+    """Resolve the selected Foundry method and verify its ABI and source bytes."""
+
+    import inspect
+
+    from polisyos.foundry.methods import (
+        FoundryMethodError,
+        UnboundFoundryDiscoveryInputError,
+        check_protocol_compliance,
+        resolve_selected_method,
+    )
+
+    try:
+        method = resolve_selected_method(candidate.method_fqn)
+    except (
+        FoundryMethodError,
+        UnboundFoundryDiscoveryInputError,
+        ImportError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ValueError("layer3_g2_free_growth_method_candidate_missing") from exc
+    if (
+        check_protocol_compliance(method)
+        or method.signature.fqn != candidate.method_fqn
+        or not callable(method.pure_step)
+        or candidate.abi_digest is None
+        or method.signature.abi_digest() != candidate.abi_digest
+    ):
+        raise ValueError("layer3_g2_free_growth_method_abi_mismatch")
+    try:
+        source = inspect.getsource(method)
+    except (OSError, TypeError) as exc:
+        raise ValueError("layer3_g2_free_growth_method_source_missing") from exc
+    source_digest = f"sha256:{hashlib.sha256(source.encode('utf-8')).hexdigest()}"
+    return method, method.signature.abi_digest(), source_digest
+
+
+def _g2_manifest_has_exact_inputs(
+    store: ArtifactStore,
+    selected_ref: ArtifactRef,
+    expected: Sequence[tuple[ArtifactRef, str]],
+) -> bool:
+    """Compare every manifest edge with the exact selected upstream profiles."""
+
+    manifest = store.get_manifest(selected_ref)
+    observed = sorted(
+        (
+            str(edge.artifact_id),
+            edge.manifest_profile_sha256,
+            edge.role,
+        )
+        for edge in manifest.inputs
+    )
+    wanted = sorted(
+        (str(ref.artifact_id), ref.manifest_profile_sha256, role) for ref, role in expected
+    )
+    return observed == wanted
+
+
+def _g2_free_growth_candidate_id(
+    *,
+    request_digest: str,
+    response_digest: str,
+    method_ref: str,
+    method_abi_digest: str,
+    method_source_digest: str,
+    method_input_digest: str,
+    method_output_digest: str,
+) -> str:
+    """Return a stable candidate identity for these exact inputs and execution."""
+
+    identity = _g2_free_growth_digest(
+        {
+            "request_digest": request_digest,
+            "response_digest": response_digest,
+            "method_ref": method_ref,
+            "method_abi_digest": method_abi_digest,
+            "method_source_digest": method_source_digest,
+            "method_input_digest": method_input_digest,
+            "method_output_digest": method_output_digest,
+        }
+    )
+    return f"g2-free-growth:{identity.removeprefix('sha256:')[:24]}"
+
+
+def _persist_g2_free_growth_candidate(
+    store: ArtifactStore,
+    *,
+    repo_root: Path,
+    request: Layer3G2CausalForecastRequest,
+    request_digest: str,
+    search_result: Layer3G2SkgSearchResult,
+    method_search: Layer3G2FoundryMethodRegistrySearchReport,
+    method_candidate: Layer3G2FoundryMethodCandidate,
+    method_source_digest: str,
+    method_state: Mapping[str, Any],
+    method_params: Mapping[str, Any],
+    method_output_digest: str,
+) -> tuple[ArtifactRef, str]:
+    """Persist input, owner response and candidate with exact manifest lineage."""
+
+    state = _g2_free_growth_json_value(method_state)
+    params = _g2_free_growth_json_value(method_params)
+    method_input_digest = _g2_free_growth_digest(
+        {
+            "request_digest": request_digest,
+            "method_state": state,
+            "method_params": params,
+        }
+    )
+    execution_input = Layer3G2FreeGrowthExecutionInput(
+        request=request,
+        request_digest=request_digest,
+        method_state=state,
+        method_params=params,
+        method_input_digest=method_input_digest,
+    )
+    input_ref = _g2_put_free_growth_artifact(
+        store,
+        execution_input,
+        kind=G2_FREE_GROWTH_EXECUTION_INPUT_KIND,
+        schema_name="policyos.scientist.g2.free_growth_execution_input",
+    )
+
+    response_body = {
+        "schema_version": "policyos.scientist.g2.free_growth_search_response.v1",
+        "rule_version": LAYER3_G2_RULE_VERSION,
+        "authority_status": "candidate_only",
+        "execution_input_ref": input_ref.model_dump(mode="json"),
+        "owner_route": SKG_QUERY_API_ROUTE,
+        "search_result": search_result.model_dump(mode="json"),
+    }
+    response_digest = _g2_free_growth_digest(response_body)
+    response = Layer3G2FreeGrowthSearchResponse.model_validate(
+        {**response_body, "response_digest": response_digest}
+    )
+    response_ref = _g2_put_free_growth_artifact(
+        store,
+        response,
+        kind=G2_FREE_GROWTH_SEARCH_RESPONSE_KIND,
+        schema_name="policyos.scientist.g2.free_growth_search_response",
+        inputs=((input_ref, "execution_input"),),
+    )
+
+    source_snapshot_digest = search_result.ledger.skg_snapshot_digest
+    if source_snapshot_digest is None:
+        raise ValueError("layer3_g2_free_growth_skg_candidate_missing")
+    if not search_result.ledger.selected_candidate_refs:
+        raise ValueError("layer3_g2_free_growth_skg_candidate_missing")
+    _, actual_abi_digest, actual_source_digest = _g2_free_growth_method_details(method_candidate)
+    if actual_source_digest != method_source_digest:
+        raise ValueError("layer3_g2_free_growth_method_source_missing")
+    limitations = [
+        "candidate_only_no_forecast_authority",
+        "method_quality_not_calibrated",
+        "method_output_not_independently_reconciled",
+        "method_output_not_replayed_on_readback",
+        "transitive_method_dependencies_not_bound",
+        "method_cost_not_measured",
+        "uncertainty_not_reconciled",
+        "method_state_not_bound_to_skg_rows",
+    ]
+    if request.population_ref is None:
+        limitations.append("population_not_supplied")
+    if request.intervention_ref is None:
+        limitations.append("intervention_not_supplied")
+    if request.valid_time_ref is None:
+        limitations.append("valid_time_not_supplied")
+    candidate_identity = _g2_free_growth_candidate_id(
+        request_digest=request_digest,
+        response_digest=response_digest,
+        method_ref=method_candidate.method_ref,
+        method_abi_digest=actual_abi_digest,
+        method_source_digest=actual_source_digest,
+        method_input_digest=method_input_digest,
+        method_output_digest=method_output_digest,
+    )
+    candidate_body = {
+        "schema_version": G2_FREE_GROWTH_CANDIDATE_SCHEMA_VERSION,
+        "rule_version": LAYER3_G2_RULE_VERSION,
+        "authority_status": "candidate_only",
+        "candidate_id": candidate_identity,
+        "execution_input_ref": input_ref.model_dump(mode="json"),
+        "owner_search_response_ref": response_ref.model_dump(mode="json"),
+        "request_digest": request_digest,
+        "method_input_digest": method_input_digest,
+        "response_digest": response_digest,
+        "source_snapshot_digest": source_snapshot_digest,
+        "selected_skg_edge_refs": search_result.ledger.selected_candidate_refs,
+        "method_ref": method_candidate.method_ref,
+        "method_registry_snapshot_ref": method_search.registry_snapshot_ref,
+        "method_abi_digest": actual_abi_digest,
+        "method_source_digest": actual_source_digest,
+        "method_output_digest": method_output_digest,
+        "method_execution_status": "executed",
+        "method_replay_status": "not_replayed",
+        "population_ref": request.population_ref,
+        "intervention_ref": request.intervention_ref,
+        "restriction_refs": request.restriction_refs,
+        "valid_time_ref": request.valid_time_ref,
+        "cost_status": "not_measured",
+        "uncertainty_status": "not_reconciled",
+        "limitations": tuple(limitations),
+    }
+    provisional = Layer3G2FreeGrowthCandidate.model_validate(
+        {**candidate_body, "candidate_digest": "sha256:" + "0" * 64}
+    )
+    candidate_digest = _g2_free_growth_digest(
+        provisional.model_dump(mode="json", exclude={"candidate_digest"})
+    )
+    candidate = provisional.model_copy(update={"candidate_digest": candidate_digest})
+    candidate_ref = _g2_put_free_growth_artifact(
+        store,
+        candidate,
+        kind=G2_FREE_GROWTH_CANDIDATE_KIND,
+        schema_name="policyos.scientist.g2.free_growth_candidate",
+        inputs=(
+            (input_ref, "execution_input"),
+            (response_ref, "owner_search_response"),
+        ),
+    )
+    reconciled = load_g2_free_growth_candidate(
+        store,
+        candidate_ref,
+        repo_root=repo_root,
+    )
+    if reconciled.candidate_digest != candidate_digest or _g2_free_growth_json_bytes(
+        reconciled.model_dump(mode="json")
+    ) != _g2_free_growth_json_bytes(candidate.model_dump(mode="json")):
+        raise ValueError(
+            "layer3_g2_free_growth_candidate_binding_mismatch:"
+            f"local={candidate_digest}:readback={reconciled.candidate_digest}"
+        )
+    return candidate_ref, candidate_digest
+
+
+def load_g2_free_growth_candidate(
+    store: ArtifactStore,
+    candidate_ref: ArtifactRef,
+    *,
+    repo_root: Path,
+) -> Layer3G2FreeGrowthCandidate:
+    """Read back and replay a selected G2 candidate against current owner inputs."""
+
+    selected_candidate_ref = _g2_selected_artifact_ref(candidate_ref)
+    if selected_candidate_ref.kind != G2_FREE_GROWTH_CANDIDATE_KIND:
+        raise ValueError("layer3_g2_free_growth_candidate_binding_mismatch")
+    candidate = Layer3G2FreeGrowthCandidate.model_validate(
+        load_core_json_artifact(store, selected_candidate_ref)
+    )
+    candidate_digest = _g2_free_growth_digest(
+        candidate.model_dump(mode="json", exclude={"candidate_digest"})
+    )
+    if candidate_digest != candidate.candidate_digest:
+        raise ValueError("layer3_g2_free_growth_candidate_digest_mismatch")
+    input_ref = _g2_selected_artifact_ref(candidate.execution_input_ref)
+    response_ref = _g2_selected_artifact_ref(candidate.owner_search_response_ref)
+    if not _g2_manifest_has_exact_inputs(
+        store,
+        selected_candidate_ref,
+        ((input_ref, "execution_input"), (response_ref, "owner_search_response")),
+    ):
+        raise ValueError("layer3_g2_free_growth_manifest_lineage_mismatch")
+    input_record = Layer3G2FreeGrowthExecutionInput.model_validate(
+        load_core_json_artifact(store, input_ref)
+    )
+    request_digest = _g2_free_growth_digest(input_record.request.model_dump(mode="json"))
+    method_input_digest = _g2_free_growth_digest(
+        {
+            "request_digest": request_digest,
+            "method_state": input_record.method_state,
+            "method_params": input_record.method_params,
+        }
+    )
+    if (
+        request_digest != candidate.request_digest
+        or input_record.request_digest != request_digest
+        or input_record.method_input_digest != method_input_digest
+        or method_input_digest != candidate.method_input_digest
+    ):
+        raise ValueError("layer3_g2_free_growth_input_digest_mismatch")
+
+    response = Layer3G2FreeGrowthSearchResponse.model_validate(
+        load_core_json_artifact(store, response_ref)
+    )
+    if (
+        response.execution_input_ref != input_ref
+        or not _g2_manifest_has_exact_inputs(store, response_ref, ((input_ref, "execution_input"),))
+        or _g2_free_growth_digest(response.model_dump(mode="json", exclude={"response_digest"}))
+        != response.response_digest
+        or response.response_digest != candidate.response_digest
+    ):
+        raise ValueError("layer3_g2_free_growth_response_digest_mismatch")
+    stored_result = response.search_result
+    if (
+        stored_result.ledger.skg_snapshot_digest != candidate.source_snapshot_digest
+        or stored_result.ledger.selected_candidate_refs != candidate.selected_skg_edge_refs
+        or stored_result.ledger.request_ref != input_record.request.request_id
+    ):
+        raise ValueError("layer3_g2_free_growth_owner_response_mismatch")
+
+    current_result = search_l2_skg_for_forecast_candidates(input_record.request, Path(repo_root))
+    if (
+        _g2_free_growth_digest(current_result.model_dump(mode="json"))
+        != _g2_free_growth_digest(stored_result.model_dump(mode="json"))
+        or current_result.ledger.skg_snapshot_digest != candidate.source_snapshot_digest
+    ):
+        raise ValueError("layer3_g2_free_growth_source_snapshot_changed")
+    method_search = search_foundry_methods_for_forecast(input_record.request)
+    if method_search.registry_snapshot_ref != candidate.method_registry_snapshot_ref:
+        raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
+    method_candidate = next(
+        (
+            entry
+            for entry in method_search.selected_methods
+            if entry.method_ref == candidate.method_ref
+        ),
+        None,
+    )
+    if method_candidate is None:
+        raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
+    _, method_abi_digest, method_source_digest = _g2_free_growth_method_details(method_candidate)
+    if (
+        method_abi_digest != candidate.method_abi_digest
+        or method_source_digest != candidate.method_source_digest
+    ):
+        raise ValueError("layer3_g2_free_growth_method_registry_version_mismatch")
+    expected_identity = _g2_free_growth_candidate_id(
+        request_digest=request_digest,
+        response_digest=response.response_digest,
+        method_ref=candidate.method_ref,
+        method_abi_digest=method_abi_digest,
+        method_source_digest=method_source_digest,
+        method_input_digest=method_input_digest,
+        method_output_digest=candidate.method_output_digest,
+    )
+    if expected_identity != candidate.candidate_id:
+        raise ValueError("layer3_g2_free_growth_candidate_identity_mismatch")
+    return candidate
 
 
 def build_g2_search_engineering_quality_report(
@@ -1796,23 +2593,8 @@ def build_g2_search_engineering_quality_report(
     hnsw_required = semantic_retrieval_required or bool(
         ledger and ledger.semantic_retrieval_required
     )
-    generation = resolve_embedding_generation(
-        index_dir,
-        legacy_embeddings_path=index_dir / "ac_work_embeddings.npz",
-        legacy_index_path=index_dir / "ac_work_index.hnsw",
-    )
-    hnsw_assets_exist = bool(
-        generation is not None
-        and generation.status != "empty_generation"
-        and generation.index_path is not None
-        and generation.embeddings_path.is_file()
-    )
     hnsw_index_backed_status: Literal["pass", "fail", "not_required_for_request"] = (
-        "pass"
-        if hnsw_required and hnsw_assets_exist
-        else "fail"
-        if hnsw_required
-        else "not_required_for_request"
+        "fail" if hnsw_required else "not_required_for_request"
     )
     issue_codes: list[str] = []
     if (
@@ -2089,6 +2871,8 @@ def validate_layer3_g2_bundle(
 def validate_g2_adapter_conformance(
     repo_root: Path,
     bundle: Layer3G2Bundle | Mapping[str, Any],
+    *,
+    artifact_store: ArtifactStore | None = None,
 ) -> Layer3G2ConformanceReport:
     """Run the final G2 conformance battery over a runtime bundle."""
 
@@ -2105,7 +2889,12 @@ def validate_g2_adapter_conformance(
     _validate_task5_calibration_transport_downgrades(payload, issues)
     _validate_task6_consumer_bridge_and_handoffs(payload, issues)
     _validate_missing_later_task_bindings(payload, issues)
-    _validate_g2_conformance_acceptance_gates(repo_root, payload, issues)
+    _validate_g2_conformance_acceptance_gates(
+        repo_root,
+        payload,
+        issues,
+        artifact_store=artifact_store,
+    )
     issues = _deduplicate_g2_validation_issues(issues)
     issue_codes = tuple(dict.fromkeys(issue.code for issue in issues))
     status: Literal["pass", "fail"] = "fail" if issue_codes else "pass"
@@ -2126,6 +2915,8 @@ def _validate_g2_conformance_acceptance_gates(
     repo_root: Path,
     payload: Mapping[str, Any],
     issues: list[Layer3G2ValidationIssue],
+    *,
+    artifact_store: ArtifactStore | None = None,
 ) -> None:
     manifest = _mapping(payload.get("readiness_manifest"))
     coverage = _mapping(payload.get("l2_skg_index_coverage"))
@@ -2182,7 +2973,14 @@ def _validate_g2_conformance_acceptance_gates(
         "G2 requires replayable SKG query traces for consumed search results.",
     )
     _g2_validate_l2_coverage_acceptance(coverage, ledgers, traces, issues)
-    _g2_validate_search_quality_acceptance(repo_root, recall, quality, free_growth, issues)
+    _g2_validate_search_quality_acceptance(
+        repo_root,
+        recall,
+        quality,
+        free_growth,
+        issues,
+        artifact_store=artifact_store,
+    )
     _g2_validate_domain_ceiling_acceptance(recall, quality, gate, issues)
     _g2_validate_foundry_acceptance(
         foundry_coverage,
@@ -2348,6 +3146,8 @@ def _g2_validate_search_quality_acceptance(
     quality: Mapping[str, Any],
     free_growth: Mapping[str, Any],
     issues: list[Layer3G2ValidationIssue],
+    *,
+    artifact_store: ArtifactStore | None = None,
 ) -> None:
     _g2_fail_unless(
         issues,
@@ -2372,11 +3172,15 @@ def _g2_validate_search_quality_acceptance(
         "G2 search must be bounded, indexed, deterministic, and replayable.",
     )
     fixture_count = free_growth.get("free_growth_fixture_count")
-    both_fixtures_reported = type(fixture_count) is int and fixture_count == 2
+    one_candidate_reported = type(fixture_count) is int and fixture_count == 1
     free_growth_reproduced = (
         free_growth.get("status") == "pass"
-        and both_fixtures_reported
-        and free_growth == build_g2_free_growth_report(repo_root).model_dump(mode="json")
+        and one_candidate_reported
+        and _g2_free_growth_report_is_reconciled(
+            repo_root,
+            free_growth,
+            artifact_store=artifact_store,
+        )
     )
     _g2_fail_unless(
         issues,
@@ -2387,10 +3191,41 @@ def _g2_validate_search_quality_acceptance(
     )
     _g2_fail_unless(
         issues,
-        both_fixtures_reported,
+        one_candidate_reported,
         "layer3_g2_mechanism_generality_single_request",
         "$.free_growth_report.free_growth_fixture_count",
-        "G2 free-growth discovery must include both fixture resources.",
+        "A single persisted and read-back candidate must support G2 free-growth.",
+    )
+
+
+def _g2_free_growth_report_is_reconciled(
+    repo_root: Path,
+    report: Mapping[str, Any],
+    *,
+    artifact_store: ArtifactStore | None,
+) -> bool:
+    """Require CAS readback before a G2 free-growth report reaches conformance."""
+
+    if artifact_store is None:
+        return False
+    try:
+        candidate_ref = ArtifactRef.model_validate(report.get("candidate_artifact_ref"))
+        candidate = load_g2_free_growth_candidate(
+            artifact_store,
+            candidate_ref,
+            repo_root=repo_root,
+        )
+    except (TypeError, ValueError, OSError):
+        return False
+    return (
+        report.get("authority_status") == "candidate_only"
+        and report.get("candidate_digest") == candidate.candidate_digest
+        and report.get("request_digest") == candidate.request_digest
+        and report.get("source_snapshot_digest") == candidate.source_snapshot_digest
+        and report.get("discovered_method_ref") == candidate.method_ref
+        and report.get("discovered_method_abi_digest") == candidate.method_abi_digest
+        and report.get("discovered_skg_edge_ref") == candidate.selected_skg_edge_refs[0]
+        and report.get("method_execution_status") == "executed"
     )
 
 
@@ -4636,19 +5471,67 @@ def _validate_semantic_retrieval(
     payload: Mapping[str, Any],
     issues: list[Layer3G2ValidationIssue],
 ) -> None:
-    for path_name in ("l2_skg_search_ledgers", "l2_skg_query_traces"):
-        for idx, item_obj in enumerate(_sequence(payload.get(path_name, ()))):
-            item = _mapping(item_obj)
-            if bool(item.get("semantic_retrieval_required")) and not item.get(
-                "query_vector_producer_ref"
+    ledgers = [_mapping(item) for item in _sequence(payload.get("l2_skg_search_ledgers", ()))]
+    traces = [_mapping(item) for item in _sequence(payload.get("l2_skg_query_traces", ()))]
+    traces_by_id = {str(trace.get("trace_id", "")): trace for trace in traces}
+    for index, ledger in enumerate(ledgers):
+        if not bool(ledger.get("semantic_retrieval_required")):
+            continue
+        path = f"$.l2_skg_search_ledgers[{index}]"
+        ledger_trace_refs = set(_string_tuple(ledger.get("query_trace_refs", ())))
+        hnsw_trace_refs = set(_string_tuple(ledger.get("hnsw_query_trace_refs", ())))
+        expected_candidate_refs: set[str] = set()
+        valid_execution = bool(
+            ledger.get("query_vector_producer_ref")
+            and ledger.get("query_vector_ref")
+            and ledger.get("selected_embedding_generation_id")
+            and hnsw_trace_refs
+            and hnsw_trace_refs <= ledger_trace_refs
+        )
+        for trace_ref in hnsw_trace_refs:
+            trace = traces_by_id.get(trace_ref)
+            if trace is None:
+                valid_execution = False
+                continue
+            trace_candidates = set(_string_tuple(trace.get("hnsw_candidate_refs", ())))
+            expected_candidate_refs.update(trace_candidates)
+            if not (
+                trace.get("hnsw_query_status") == "executed"
+                and trace.get("query_vector_producer_ref")
+                == ledger.get("query_vector_producer_ref")
+                and trace.get("query_vector_ref") == ledger.get("query_vector_ref")
+                and trace.get("selected_embedding_generation_id")
+                == ledger.get("selected_embedding_generation_id")
+                and "hnsw" in " ".join(_string_tuple(trace.get("table_refs", ()))).lower()
             ):
-                issues.append(
-                    _issue(
-                        "layer3_g2_semantic_retrieval_without_query_vector_producer",
-                        f"$.{path_name}[{idx}].query_vector_producer_ref",
-                        "HNSW retrieval needs a replayed query-vector producer.",
-                    )
+                valid_execution = False
+            if trace_candidates - set(
+                _string_tuple(ledger.get("duckdb_validated_candidate_refs", ()))
+            ):
+                valid_execution = False
+        if expected_candidate_refs != set(_string_tuple(ledger.get("hnsw_candidate_refs", ()))):
+            valid_execution = False
+        if not valid_execution:
+            issues.append(
+                _issue(
+                    "layer3_g2_semantic_retrieval_without_query_vector_producer",
+                    path,
+                    "Semantic retrieval needs a generation-bound HNSW trace, a bound query vector, "
+                    "and SKG validation of every returned candidate.",
                 )
+            )
+
+    for index, trace in enumerate(traces):
+        if bool(trace.get("semantic_retrieval_required")) and trace.get("hnsw_query_status") != (
+            "executed"
+        ):
+            issues.append(
+                _issue(
+                    "layer3_g2_semantic_retrieval_without_query_vector_producer",
+                    f"$.l2_skg_query_traces[{index}].hnsw_query_status",
+                    "A semantic trace without an executed HNSW query cannot prove retrieval.",
+                )
+            )
 
 
 def _validate_search_hit_support_boundary(
@@ -5207,7 +6090,7 @@ def _foundry_registry_payload() -> dict[str, Any]:
         family_root = str(entry["namespace"]).split(".", 1)[0]
         family_counts[family_root] = family_counts.get(family_root, 0) + 1
     registry_hash = _stable_id(
-        *[str(entry["method_fqn"]) for entry in entries],
+        *[f"{entry['method_fqn']}:{entry.get('abi_digest', '')}" for entry in entries],
         json.dumps(registry_stats, sort_keys=True, default=str),
     )
     return {
@@ -5239,6 +6122,7 @@ def _registry_entry_payload(entry: object) -> dict[str, object]:
         "namespace": str(signature.namespace),
         "name": str(signature.name),
         "version": str(signature.version),
+        "abi_digest": signature.abi_digest(),
         "family": str(signature.family or signature.namespace),
         "tags": tuple(sorted(str(tag) for tag in getattr(metadata, "tags", ()))),
         "data_modalities": tuple(sorted(str(item) for item in signature.data_modalities)),
@@ -5315,6 +6199,7 @@ def _candidate_from_registry_entry(
         namespace=str(entry["namespace"]),
         name=str(entry["name"]),
         version=str(entry["version"]),
+        abi_digest=(str(entry["abi_digest"]) if entry.get("abi_digest") else None),
         method_family=method_family,
         tags=_string_tuple(entry.get("tags", ())),
         data_modalities=_string_tuple(entry.get("data_modalities", ())),

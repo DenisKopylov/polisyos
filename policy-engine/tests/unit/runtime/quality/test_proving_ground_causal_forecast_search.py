@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from dataclasses import replace
 from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
@@ -22,6 +20,10 @@ EXPECTED_DTOS = {
     "Layer3G2ValidationIssue",
     "Layer3G2ValidationReport",
     "Layer3G2CausalForecastRequest",
+    "Layer3G2FreeGrowthCandidate",
+    "Layer3G2FreeGrowthExecutionInput",
+    "Layer3G2FreeGrowthReport",
+    "Layer3G2FreeGrowthSearchResponse",
     "Layer3G2SearchLedger",
     "Layer3G2SkgQueryTrace",
     "Layer3G2L2SkgIndexCoverageReport",
@@ -56,6 +58,7 @@ EXPECTED_BUILDERS_AND_VALIDATORS = {
     "build_g2_l2_skg_index_coverage",
     "build_g2_search_recall_freshness",
     "build_g2_free_growth_report",
+    "load_g2_free_growth_candidate",
     "build_g2_search_engineering_quality_report",
     "search_l2_skg_for_forecast_candidates",
     "build_g2_foundry_method_registry_coverage",
@@ -1706,6 +1709,74 @@ def test_g2_l2_skg_search_emits_replayable_trace_and_control_plane_ledger(
     assert all(trace["skg_snapshot_ref"] for trace in traces)
 
 
+def test_g2_replay_key_binds_request_threshold_and_exact_duckdb_bytes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g2 = _g2()
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+    request = _g2_forecast_request(request_id="g2-request:stable-id", min_confidence=0.25)
+
+    first = g2.search_l2_skg_for_forecast_candidates(request, tmp_path)
+    repeated = g2.search_l2_skg_for_forecast_candidates(request, tmp_path)
+    assert first.ledger.replay_key == repeated.ledger.replay_key
+    assert first.ledger.owner_frontier.replay_key == first.ledger.replay_key
+    assert first.ledger.skg_snapshot_digest == first.query_traces[0].skg_snapshot_digest
+    assert first.ledger.skg_snapshot_digest == first.ledger.owner_frontier.corpus_snapshot_hash
+    assert first.ledger.selected_candidate_refs == ("skg-edge://edge-1",)
+
+    alias_request = request.model_copy(update={"request_id": "g2-request:different-id"})
+    alias = g2.search_l2_skg_for_forecast_candidates(alias_request, tmp_path)
+    assert alias.ledger.replay_key == first.ledger.replay_key
+    assert alias.ledger.request_ref != first.ledger.request_ref
+
+    strict_request = request.model_copy(update={"min_confidence": 0.8})
+    strict = g2.search_l2_skg_for_forecast_candidates(strict_request, tmp_path)
+    assert strict.ledger.request_ref == request.request_id
+    assert strict.ledger.replay_key != first.ledger.replay_key
+    assert strict.ledger.selected_candidate_refs == ()
+
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute("UPDATE ac_skg_edges SET confidence = 0.99")
+        connection.execute("UPDATE ac_skg_edge_evidence SET confidence = 0.99")
+        connection.execute("UPDATE ac_causal_claims SET trust_score = 0.99")
+    changed_data = g2.search_l2_skg_for_forecast_candidates(strict_request, tmp_path)
+    assert changed_data.ledger.request_ref == request.request_id
+    assert changed_data.ledger.replay_key != strict.ledger.replay_key
+    assert changed_data.ledger.skg_snapshot_digest != strict.ledger.skg_snapshot_digest
+    assert changed_data.ledger.selected_candidate_refs == ("skg-edge://edge-1",)
+    assert changed_data.ledger.owner_frontier.replay_key == changed_data.ledger.replay_key
+    assert (
+        changed_data.query_traces[0].skg_snapshot_digest == changed_data.ledger.skg_snapshot_digest
+    )
+
+
+def test_g2_semantic_request_does_not_fall_back_to_exact_skg_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g2 = _g2()
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+
+    result = g2.search_l2_skg_for_forecast_candidates(
+        _g2_forecast_request(
+            semantic_retrieval_required=True,
+            query_vector_producer_ref="producer://fixture-vector",
+            query_vector_ref="query-vector://fixture",
+        ),
+        tmp_path,
+    )
+
+    assert result.ledger.event_type == "blocked"
+    assert result.ledger.selected_candidate_refs == ()
+    assert result.ledger.hnsw_candidate_refs == ()
+    assert result.ledger.owner_frontier is None
+    assert result.query_traces[0].hnsw_query_status == "not_implemented"
+    assert result.query_traces[0].used_skg_query is False
+
+
 def test_g2_validator_requires_trace_for_consumed_skg_query_result() -> None:
     report = _g2().validate_layer3_g2_bundle(
         REPO_ROOT,
@@ -2137,17 +2208,23 @@ def test_g2_complete_selected_generation_separates_search_and_evidence(
         )
     ]
 
+    assert freshness["status"] == "fail"
     assert freshness["hnsw_freshness_status"] == "pass"
+    assert freshness["hnsw_query_vector_producer_status"] == "not_implemented"
+    assert freshness["semantic_candidate_row_refs"] == []
+    assert freshness["post_hnsw_duckdb_validation_trace_refs"] == []
     assert len(search_records) == 2
     assert {record["status"] for record in search_records} == {"pass"}
     assert sidecar_records
     assert all(record["status"] == "not_required_for_request" for record in sidecar_records)
     assert quality["index_refs"][0] == g2.CANONICAL_L2_ROUTE
+    assert quality["status"] == "fail"
+    assert quality["hnsw_index_backed_status"] == "fail"
     assert len(quality["index_refs"][1:]) == 2
     assert all(ref.endswith(("index.hnsw", "embeddings.npz")) for ref in quality["index_refs"][1:])
 
 
-def test_g2_semantic_retrieval_records_query_vector_and_post_hnsw_validation(
+def test_g2_semantic_seed_ids_do_not_substitute_for_hnsw_query_results(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
@@ -2172,14 +2249,16 @@ def test_g2_semantic_retrieval_records_query_vector_and_post_hnsw_validation(
         )
     )
 
-    assert report["status"] == "pass"
+    assert report["status"] == "fail"
     assert report["hnsw_freshness_status"] == "pass"
-    assert report["hnsw_query_vector_producer_status"] == "pass"
+    assert report["hnsw_query_vector_producer_status"] == "not_implemented"
     assert report["query_vector_producer_ref"] == "producer://fixture-query-vector"
     assert report["query_vector_ref"] == "query-vector://fixture"
-    assert report["hnsw_settings"]["ef"] == 100
-    assert report["semantic_candidate_row_refs"] == ["skg-edge://edge-1"]
-    assert report["post_hnsw_duckdb_validation_trace_refs"]
+    assert report["recalled_seed_refs"] == ["g2-recall-seed:fixture-semantic-edge"]
+    assert report["hnsw_settings"] == {}
+    assert report["semantic_candidate_row_refs"] == []
+    assert report["post_hnsw_duckdb_validation_trace_refs"] == []
+    assert "layer3_g2_semantic_retrieval_without_query_vector_producer" in report["issue_codes"]
     legacy_refs = {
         record["artifact_ref"]
         for record in report["freshness_records"]
@@ -2246,165 +2325,211 @@ def test_g2_malformed_selected_generation_has_no_search_refs(
     assert all(record["status"] == "not_required_for_request" for record in selector_records)
 
 
-def test_g2_free_growth_discovers_added_skg_edge_and_method_fixture(
+def test_g2_free_growth_without_request_refuses_known_fixture_markers(tmp_path: Path) -> None:
+    g2 = _g2()
+
+    report = g2.build_g2_free_growth_report(tmp_path)
+
+    assert report.status == "fail"
+    assert report.free_growth_fixture_count == 0
+    assert report.authority_status == "candidate_only"
+    assert report.candidate_artifact_ref is None
+    assert "layer3_g2_free_growth_request_missing" in report.issue_codes
+    assert "layer3_g2_free_growth_fixture_failed" in report.issue_codes
+
+
+def test_g2_free_growth_persists_and_replays_live_owner_candidate(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
-    from polisyos.foundry.methods import (
-        ComplexityClass,
-        FidelityLevel,
-        FoundryMethodBase,
-        MethodMetadata,
-        MethodSignature,
-        registry_scope,
-    )
-
-    class LevelForecast(FoundryMethodBase):
-        signature = MethodSignature(
-            name="level",
-            namespace="forecasting.fixture",
-            version="1.0.0",
-            input_slots=frozenset(),
-            output_slots=frozenset(),
-            parameters=(),
-            fidelity=FidelityLevel.LOW,
-            complexity=ComplexityClass.O_N,
-        )
-        metadata = MethodMetadata(description="Level forecast fixture")
-
-        @staticmethod
-        def pure_step(state: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
-            return state + 1.0
-
-    class TrendForecast(LevelForecast):
-        signature = replace(LevelForecast.signature, name="trend")
-
-        @staticmethod
-        def pure_step(state: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
-            return state * 2.0
+    from polisyos.core.artifacts import FileSystemCAS
 
     db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
-    _write_g2_data_home_fixture(tmp_path)
     g2 = _g2()
     _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
-    monkeypatch.setattr(
-        g2, "G2_FREE_GROWTH_METHOD_REGISTRY_PATH", Path("foundry_method_registry_fixture.json")
-    )
+    cause = "energy_access.credit_support"
+    effect = "cooperative.resilience"
     with duckdb.connect(str(db_path)) as connection:
         connection.execute(
-            """
-            INSERT INTO ac_skg_edges
-            SELECT * REPLACE ('edge-2' AS edge_id, 0.95 AS confidence)
-            FROM ac_skg_edges WHERE edge_id = 'edge-1'
-            """
+            "UPDATE ac_skg_edges SET src = ?, dst = ?, confidence = 0.94", [cause, effect]
         )
-
-    for method, expected in ((LevelForecast, [2.0, 4.0]), (TrendForecast, [2.0, 6.0])):
-        method_ref = f"foundry-method://{method.signature.fqn}"
-        _write_method_registry_fixture(tmp_path, method_ref)
-        with registry_scope() as registry:
-            registered_fqn = registry.register(method)
-            report = _dump(g2.build_g2_free_growth_report(tmp_path))
-            result = registry.get(registered_fqn).pure_step(np.array([1.0, 3.0]), {})
-            np.testing.assert_array_equal(result, expected)
-
-        assert report["status"] == "pass"
-        assert report["free_growth_fixture_count"] == 2
-        assert report["discovered_skg_edge_ref"] == "skg-edge://edge-1"
-        assert report["discovered_method_ref"] == method_ref
-        assert report["discovered_method_abi_digest"] == method.signature.abi_digest()
-        assert report["method_truthfulness_status"] == "registry_candidate_only"
-
-        # A fresh consumer resolves the report against its own registry and the original SKG.
-        persisted_path = tmp_path / "free_growth_report.json"
-        persisted_path.write_text(
-            json.dumps({"rule_version": G2_RULE_VERSION, "free_growth_report": report}),
-            encoding="utf-8",
+        connection.execute(
+            "UPDATE ac_skg_edge_evidence SET src = ?, dst = ?, confidence = 0.94",
+            [cause, effect],
         )
-        with duckdb.connect(str(db_path)) as connection:
-            connection.execute("UPDATE ac_skg_edges SET confidence = 1.0 - confidence")
-        with registry_scope() as registry:
-            registry.register(method)
-            persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
-            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
-            assert "layer3_g2_free_growth_fixture_failed" not in conformance.issue_codes
-            assert "layer3_g2_forecast_support_missing" in conformance.issue_codes
+        connection.execute("UPDATE ac_causal_claims SET cause = ?, effect = ?", [cause, effect])
+        connection.execute("CHECKPOINT")
+    request = _g2_forecast_request(
+        request_id="g2-request:free-growth-new-relation",
+        cause=cause,
+        effect=effect,
+        method_task_tags=("exponential-smoothing",),
+        data_modality="time-series",
+        treatment_structure="resource-access",
+        outcome_type="numeric-resilience",
+        required_diagnostics=(),
+        population_ref="population://cooperatives",
+        intervention_ref="do:credit-support",
+        restriction_refs=("restriction://candidate-only",),
+        valid_time_ref="time://synthetic-observation",
+        cost_ceiling_usd=1.25,
+    )
+    store = FileSystemCAS(tmp_path / "g2-free-growth-cas")
+    state = {
+        "series": [1.0, 1.4, 1.8, 2.6, 3.7],
+        "target_id": effect,
+    }
+    params = {"horizon": 2, "alpha": 0.3, "beta": 0.1}
 
-            removed_report_path = tmp_path / "without_free_growth_report.json"
-            without_report = dict(persisted)
-            del without_report["free_growth_report"]
-            removed_report_path.write_text(json.dumps(without_report), encoding="utf-8")
-            conformance = g2.validate_g2_adapter_conformance(
-                tmp_path, json.loads(removed_report_path.read_text(encoding="utf-8"))
+    report = g2.build_g2_free_growth_report(
+        tmp_path,
+        request=request,
+        artifact_store=store,
+        method_state=state,
+        method_params=params,
+    )
+
+    assert report.status == "pass", (report.issue_codes, report.failure_reason)
+    assert report.free_growth_fixture_count == 1
+    assert report.discovered_skg_edge_ref == "skg-edge://edge-1"
+    assert (
+        report.discovered_method_ref
+        == "foundry-method://forecasting.univariate.exponential_smoothing@1.0.0"
+    )
+    assert report.discovered_method_abi_digest
+    assert report.method_execution_status == "executed"
+    assert report.method_truthfulness_status == "registry_candidate_only"
+    assert report.candidate_artifact_ref is not None
+    assert report.candidate_artifact_ref.manifest_profile_sha256 is not None
+    assert report.request_digest.startswith("sha256:")
+    assert report.source_snapshot_digest.startswith("sha256:")
+
+    candidate = g2.load_g2_free_growth_candidate(
+        store,
+        report.candidate_artifact_ref,
+        repo_root=tmp_path,
+    )
+    assert candidate.candidate_digest == report.candidate_digest
+    assert candidate.authority_status == "candidate_only"
+    assert candidate.population_ref == request.population_ref
+    assert candidate.intervention_ref == request.intervention_ref
+    assert candidate.restriction_refs == request.restriction_refs
+    assert candidate.method_output_digest.startswith("sha256:")
+    assert candidate.cost_status == "not_measured"
+    assert candidate.uncertainty_status == "not_reconciled"
+    assert candidate.method_replay_status == "not_replayed"
+    assert "candidate_only_no_forecast_authority" in candidate.limitations
+    assert "method_output_not_replayed_on_readback" in candidate.limitations
+
+    free_growth_report = report.model_dump(mode="json")
+    reconciled_issues: list[Any] = []
+    g2._g2_validate_search_quality_acceptance(
+        tmp_path,
+        {"search_recall_status": "pass", "index_freshness_status": "pass"},
+        {"status": "pass"},
+        free_growth_report,
+        reconciled_issues,
+        artifact_store=store,
+    )
+    assert not {
+        "layer3_g2_free_growth_fixture_failed",
+        "layer3_g2_mechanism_generality_single_request",
+    }.intersection(issue.code for issue in reconciled_issues)
+    unverified_issues: list[Any] = []
+    g2._g2_validate_search_quality_acceptance(
+        tmp_path,
+        {"search_recall_status": "pass", "index_freshness_status": "pass"},
+        {"status": "pass"},
+        free_growth_report,
+        unverified_issues,
+    )
+    assert "layer3_g2_free_growth_fixture_failed" in {issue.code for issue in unverified_issues}
+
+    original_details = g2._g2_free_growth_method_details
+    with monkeypatch.context() as changed_method:
+
+        def _changed_method_source(candidate_ref: object) -> tuple[object, str, str]:
+            method, abi_digest, _ = original_details(candidate_ref)
+            return method, abi_digest, "sha256:" + "0" * 64
+
+        changed_method.setattr(g2, "_g2_free_growth_method_details", _changed_method_source)
+        with pytest.raises(
+            ValueError, match="layer3_g2_free_growth_method_registry_version_mismatch"
+        ):
+            g2.load_g2_free_growth_candidate(
+                store,
+                report.candidate_artifact_ref,
+                repo_root=tmp_path,
             )
-            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
 
-            class NonExecutable:
-                signature = method.signature
-                metadata = method.metadata
-
-            registry.register(NonExecutable, override=True)
-            assert registry.get_entry(registered_fqn) is not None
-            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
-            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
-            assert registry.unregister(registered_fqn)
-            conformance = g2.validate_g2_adapter_conformance(tmp_path, persisted)
-            assert "layer3_g2_free_growth_fixture_failed" in conformance.issue_codes
-            assert g2.build_g2_free_growth_report(tmp_path).discovered_method_ref is None
-
-
-@pytest.mark.parametrize(
-    "method_ref",
-    [
-        142,
-        "method://fixture.synthetic-causal-forecast",
-        "foundry-method://forecasting.missing@1.0.0",
-    ],
-)
-def test_g2_free_growth_rejects_unresolvable_method_declarations(
-    tmp_path: Path,
-    monkeypatch: Any,
-    method_ref: object,
-) -> None:
-    from polisyos.foundry.methods import registry_scope
-
-    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
-    _write_g2_data_home_fixture(tmp_path)
-    method_path = _write_method_registry_fixture(tmp_path, method_ref)
-    g2 = _g2()
-    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
-    monkeypatch.setattr(
-        g2, "G2_FREE_GROWTH_METHOD_REGISTRY_PATH", method_path.relative_to(tmp_path)
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute("UPDATE ac_skg_edges SET src = 'other.resource', dst = 'other.outcome'")
+        connection.execute(
+            "UPDATE ac_skg_edge_evidence SET src = 'other.resource', dst = 'other.outcome'"
+        )
+        connection.execute(
+            "UPDATE ac_causal_claims SET cause = 'other.resource', effect = 'other.outcome'"
+        )
+        connection.execute("CHECKPOINT")
+    with pytest.raises(ValueError, match="layer3_g2_free_growth_source_snapshot_changed"):
+        g2.load_g2_free_growth_candidate(
+            store,
+            report.candidate_artifact_ref,
+            repo_root=tmp_path,
+        )
+    removed = g2.build_g2_free_growth_report(
+        tmp_path,
+        request=request,
+        artifact_store=store,
+        method_state=state,
+        method_params=params,
     )
-
-    with registry_scope():
-        report = _dump(g2.build_g2_free_growth_report(tmp_path))
-
-    assert report["status"] == "fail"
-    assert report["free_growth_fixture_count"] == 1
-    assert report["discovered_skg_edge_ref"] == "skg-edge://edge-1"
-    assert report["discovered_method_ref"] is None
-    assert "layer3_g2_free_growth_fixture_failed" in report["issue_codes"]
+    assert removed.status == "fail"
+    assert removed.free_growth_fixture_count == 0
+    assert removed.candidate_artifact_ref is None
+    assert "layer3_g2_free_growth_skg_candidate_missing" in removed.issue_codes
 
 
-def test_g2_free_growth_fails_when_fixture_edge_or_method_is_missing(
+def test_g2_free_growth_rejects_unavailable_method_or_abi_mismatch(
     tmp_path: Path,
     monkeypatch: Any,
 ) -> None:
+    from polisyos.core.artifacts import FileSystemCAS
+
     db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
-    _write_g2_data_home_fixture(tmp_path)
     g2 = _g2()
     _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
-    monkeypatch.setattr(
-        g2,
-        "G2_FREE_GROWTH_METHOD_REGISTRY_PATH",
-        Path("missing_method_registry_fixture.json"),
+    request = _g2_forecast_request(method_task_tags=("exponential-smoothing",))
+    store = FileSystemCAS(tmp_path / "g2-invalid-method-cas")
+    state = {"series": [1.0, 2.0, 3.5, 4.2], "target_id": "firm.survival"}
+    params = {"horizon": 1}
+
+    unavailable = g2.build_g2_free_growth_report(
+        tmp_path,
+        request=request,
+        artifact_store=store,
+        method_state=state,
+        method_params=params,
+        selected_method_ref="foundry-method://forecasting.missing@1.0.0",
     )
+    assert unavailable.status == "fail"
+    assert "layer3_g2_free_growth_method_candidate_missing" in unavailable.issue_codes
+    assert unavailable.candidate_artifact_ref is None
 
-    report = _dump(g2.build_g2_free_growth_report(tmp_path))
+    def _wrong_abi(_candidate: object) -> tuple[object, str, str]:
+        raise ValueError("layer3_g2_free_growth_method_abi_mismatch")
 
-    assert report["status"] == "fail"
-    assert "layer3_g2_free_growth_fixture_failed" in report["issue_codes"]
+    monkeypatch.setattr(g2, "_g2_free_growth_method_details", _wrong_abi)
+    mismatch = g2.build_g2_free_growth_report(
+        tmp_path,
+        request=request,
+        artifact_store=store,
+        method_state=state,
+        method_params=params,
+    )
+    assert mismatch.status == "fail"
+    assert "layer3_g2_free_growth_method_abi_mismatch" in mismatch.issue_codes
+    assert mismatch.candidate_artifact_ref is None
 
 
 def test_task6_g2_temp_skg_edge_insertion_is_replayable_but_not_admitted_without_calibration(

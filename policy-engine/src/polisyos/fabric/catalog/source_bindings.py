@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.common.logger import get_logger
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
+from polisyos.core.artifacts import ArtifactRef, InputRef
 from polisyos.core.canon import content_hash, to_canonical_bytes
 from polisyos.fabric.io.atomic import atomic_write_text
 

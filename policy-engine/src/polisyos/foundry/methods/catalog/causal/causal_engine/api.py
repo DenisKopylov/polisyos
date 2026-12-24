@@ -89,8 +89,8 @@ class CausalEngine(
             load_intervention_query,
             load_proof_bundle,
         )
-        from polisyos.ir.analytics.estimand import EstimandAST, load_estimand_ast
-        from polisyos.ir.registry.refs import CausalGraphModelRef, EstimandASTRef
+        from polisyos.ir.analytics import EstimandAST, load_estimand_ast
+        from polisyos.ir.registry import CausalGraphModelRef, EstimandASTRef
 
         store = self._ir_artifact_store
         if store is None:

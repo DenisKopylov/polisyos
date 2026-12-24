@@ -29,9 +29,9 @@ from polisyos.fabric.connectors.types.fixed_units import (
     FixedUnitFactorError,
     resolve_fixed_unit_factor,
 )
-from polisyos.ir.kernel.base import KernelModel
-from polisyos.ir.model_layer.types import TimeFrequency
-from polisyos.ir.observation.contracts import (
+from polisyos.ir.kernel import KernelModel
+from polisyos.ir.model_layer import TimeFrequency
+from polisyos.ir.observation import (
     EntityScope,
     IdentificationMode,
     ObservationBatchSummary,

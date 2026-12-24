@@ -264,10 +264,10 @@ def _forecast_uncertainty_projection(
         return {"status": "not_provided", "action_suitability": "not_established"}
 
     try:
-        from polisyos.ir.analytics.forecasting_uncertainty import (
+        from polisyos.ir import (
+            ForecastingUncertaintyBundleRef,
             load_forecasting_uncertainty_bundle,
         )
-        from polisyos.ir.registry.refs import ForecastingUncertaintyBundleRef
 
         bundle_ref = ForecastingUncertaintyBundleRef.model_validate(raw_bundle_ref)
         if bundle_ref.manifest_profile_sha256 is None:

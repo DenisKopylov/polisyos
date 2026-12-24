@@ -20,7 +20,7 @@ from polisyos.core.contracts.provenance import (
 from polisyos.scientist.evidence.provenance.llm_provenance import LLMCallRecord
 
 if TYPE_CHECKING:
-    from polisyos.ir.analytics.uncertainty import UncertaintyJoinHandoff
+    from polisyos.ir.analytics import UncertaintyJoinHandoff
 
 
 class RunProvenanceDAG:

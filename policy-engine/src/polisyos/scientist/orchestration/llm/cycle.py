@@ -17,6 +17,7 @@ from polisyos.core.artifacts.manifest import (
 from polisyos.core.artifacts.protocol import require_return_selected_profile_writer
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, fingerprint
+from polisyos.core.contracts import RegistrySlotInputPortSource
 from polisyos.core.contracts.execution_plan import (
     BudgetSpec,
     EvaluatorReport,
@@ -45,7 +46,6 @@ from polisyos.core.contracts.execution_plan import (
     ReproducibilityManifestRef,
     StopCriteria,
 )
-from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
 from polisyos.core.registry import RegistryBundleContent
 from polisyos.foundry.methods import MethodRegistry, resolve_selected_method_entry
 from polisyos.foundry.methods.base import parse_fqn
@@ -377,9 +377,7 @@ def preflight_execution_plan(
         and not dependency_cycle_detected
     ):
         try:
-            from polisyos.foundry.compile.method_dataflow import (
-                resolve_method_output_input_bindings,
-            )
+            from polisyos.foundry.compile import resolve_method_output_input_bindings
 
             resolution = resolve_method_output_input_bindings(
                 normalized_plan,

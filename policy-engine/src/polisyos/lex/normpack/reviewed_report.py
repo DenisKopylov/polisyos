@@ -20,7 +20,7 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
-from polisyos.ir.loading.norm_pack import NormPack
+from polisyos.ir.loading import NormPack
 from polisyos.lex.api import assemble_norm_pack
 from polisyos.lex.normpack.applicability_report import build_normative_applicability_report
 from polisyos.lex.normpack.corpus_review import (

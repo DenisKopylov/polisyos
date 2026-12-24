@@ -31,7 +31,7 @@ from polisyos.foundry.methods.types.checker import (
     check_slot_compatibility,
     validate_registered_method_input,
 )
-from polisyos.ir.analytics.uncertainty import MethodOutputBindingIdentity
+from polisyos.ir.analytics import MethodOutputBindingIdentity
 
 
 @dataclass(frozen=True, slots=True)

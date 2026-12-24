@@ -6,8 +6,11 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import artifact_ref_for_manifest, validate_core_model_json_artifact
-from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.core.artifacts import (
+    ArtifactID,
+    artifact_ref_for_manifest,
+    validate_core_model_json_artifact,
+)
 from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.contracts.execution_plan import (

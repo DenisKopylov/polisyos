@@ -29,7 +29,7 @@ from polisyos.ir.analytics.distributional import DistributionalReport
 from polisyos.ir.analytics.uncertainty import (
     UncertaintyEnvelope as IRUncertaintyEnvelope,
 )
-from polisyos.ir.kernel.values import MoneyValue
+from polisyos.ir.kernel import MoneyValue
 from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.search.objective import (
     _BALANCE_ALIASES,

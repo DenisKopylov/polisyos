@@ -61,7 +61,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from polisyos.core.artifacts.store import FileSystemCAS
-    from polisyos.ir.world.doc import DocMeta
+    from polisyos.ir.world import DocMeta
 
 _FACT_COLUMNS = ["fact_id", "subject_id", "predicate_id", "object_value", "target_id", "tx_time"]
 

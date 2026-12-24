@@ -14,7 +14,7 @@ from polisyos.ir.governance.selector_expr import (
     SelectorNot,
     SelectorPredicate,
 )
-from polisyos.ir.kernel.values import MoneyValue
+from polisyos.ir.kernel import MoneyValue
 from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.scientist.agent.feasibility import (
     BudgetImpactResult,

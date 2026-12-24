@@ -22,8 +22,8 @@ from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.ir.governance.problem_frame import KPISpec, ProblemFrame
 from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
+from polisyos.ir.kernel import MoneyValue, ParamValue
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
-from polisyos.ir.kernel.values import MoneyValue, ParamValue
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent.constraint_context import extract_budget_envelope
 
@@ -437,7 +437,7 @@ def persist_policy_candidate_trinity_bundle(
         Selected Trinity bundle reference whose manifest names the candidate as
         its policy-candidate input.
     """
-    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+    from polisyos.ir.trinity import persist_trinity_bundle_artifact
 
     if candidate_ref.kind != PolicyCandidateSchema.ARTIFACT_KIND:
         raise ValueError("policy_candidate_artifact_ref_kind_mismatch")

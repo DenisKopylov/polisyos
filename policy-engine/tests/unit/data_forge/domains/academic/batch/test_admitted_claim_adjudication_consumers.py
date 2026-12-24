@@ -428,6 +428,21 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
+    wrong_schema_ref = store.put_json(
+        load_core_json_artifact(store, retracted_ref),
+        ArtifactWriteOptions(
+            kind=historical_manifest.kind,
+            media_type=historical_manifest.media_type,
+            schema=SchemaInfo(
+                name="polisyos.data_forge.academic.UnrelatedStatusReplay",
+                version="1.0",
+            ),
+            producer=historical_manifest.producer,
+            inputs=historical_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
 
     skg_path = tmp_path / "scoped-skg.duckdb"
     with duckdb.connect(str(skg_path)) as skg_conn:
@@ -480,6 +495,8 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
         )
         with pytest.raises(ValueError, match="claim-adjudication status replay lineage mismatch"):
             apply_claim_adjudication_status_replay_to_skg(skg_conn, store, missing_status_link_ref)
+        with pytest.raises(ValueError, match="claim-adjudication status replay profile mismatch"):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, wrong_schema_ref)
         with pytest.raises(ValueError, match="publication status replay stale for work: W1"):
             apply_claim_adjudication_status_replay_to_skg(skg_conn, store, active_ref)
         with pytest.raises(

@@ -160,6 +160,7 @@ _LEASE_ELIGIBLE_CONTROL_JOB = (
 _WORKFLOW_LAUNCH_SCOPE = "control.runs"
 _WORKFLOW_LAUNCH_BINDING = "workflow_launch_intent"
 _WORKFLOW_LAUNCH_AUTHORIZATION_RECEIPT_KEY = "workflow_launch_authorization_receipt"
+_DECISION_MONITORING_JOB_BINDING = "decision_monitoring_job_binding"
 _CANDIDATE_REENTRY_CUSTODY_EVENT = "candidate_experiment_reentry_custody_settled"
 _ORDINARY_TERMINAL_CUSTODY_EVENT = "ordinary_acquisition_terminal_custody_settled"
 
@@ -1790,6 +1791,39 @@ class _PreparedAcquisitionActionHeadPublication:
     expected_previous_terminal_ref: str | None = None
     expected_previous_terminal_manifest_profile_sha256: str | None = None
     step_up_expires_at: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedDecisionMonitoringJobPublication:
+    """Bind one queued monitoring job to its checked lifecycle owner record."""
+
+    tenant_id: str
+    cell_id: str | None
+    run_id: str
+    lifecycle_job_id: str
+    job_id: str
+    packet_ref: str
+    consent_ref: str
+    contract_ref: str
+    cost_assessment_ref: str
+    lifecycle_job_digest: str
+    payload_ref: str | None
+
+    def creation_binding(self) -> dict[str, str | None]:
+        """Return the complete stable identity copied into the creation event."""
+        return {
+            "tenant_id": self.tenant_id,
+            "cell_id": self.cell_id,
+            "run_id": self.run_id,
+            "lifecycle_job_id": self.lifecycle_job_id,
+            "job_id": self.job_id,
+            "packet_ref": self.packet_ref,
+            "consent_ref": self.consent_ref,
+            "contract_ref": self.contract_ref,
+            "cost_assessment_ref": self.cost_assessment_ref,
+            "lifecycle_job_digest": self.lifecycle_job_digest,
+            "payload_ref": self.payload_ref,
+        }
 
 
 @dataclass(frozen=True)
@@ -6003,6 +6037,7 @@ class ControlPlaneStore:
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
         native_step_up_expires_at: int | None = None,
         prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
+        prepared_decision_monitoring_job: _PreparedDecisionMonitoringJobPublication | None = None,
     ) -> ControlJobRecord:
         """Publish one job and prepared admission diagnostics atomically with SQL only.
 
@@ -6177,6 +6212,47 @@ class ControlPlaneStore:
                 != prepared_workflow_launch.creation_binding()
             ):
                 raise ValueError("workflow_launch_publication_mismatch")
+        monitoring_binding = (creation_event_payload or {}).get(_DECISION_MONITORING_JOB_BINDING)
+        if kind == "decision_monitoring":
+            publication = prepared_decision_monitoring_job
+            if (
+                type(publication) is not _PreparedDecisionMonitoringJobPublication
+                or initial_state != "pending"
+                or publication.job_id != job_id
+                or publication.lifecycle_job_id != job_id
+                or publication.run_id != run_id
+                or publication.payload_ref != payload_ref
+                or not all(
+                    type(value) is str and bool(value)
+                    for value in (
+                        publication.tenant_id,
+                        publication.run_id,
+                        publication.lifecycle_job_id,
+                        publication.job_id,
+                        publication.packet_ref,
+                        publication.consent_ref,
+                        publication.contract_ref,
+                        publication.cost_assessment_ref,
+                        publication.lifecycle_job_digest,
+                        publication.payload_ref,
+                    )
+                )
+                or not all(
+                    _is_sha256_ref(value)
+                    for value in (
+                        publication.packet_ref,
+                        publication.consent_ref,
+                        publication.contract_ref,
+                        publication.cost_assessment_ref,
+                        publication.lifecycle_job_digest,
+                        publication.payload_ref,
+                    )
+                )
+                or monitoring_binding != publication.creation_binding()
+            ):
+                raise ValueError("decision_monitoring_job_admission_not_established")
+        elif prepared_decision_monitoring_job is not None or monitoring_binding is not None:
+            raise ValueError("decision_monitoring_job_admission_scope_mismatch")
         if creation_basis is None and (
             prepared_admission_diagnostics or diagnostic_preparation_failed
         ):

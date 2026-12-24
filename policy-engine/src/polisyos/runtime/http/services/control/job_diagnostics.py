@@ -55,6 +55,7 @@ from ..control_plane_store import (
     GenericModelInputEvaluationFrontierCAS,
     _ControlJobExecutionLifecycleProof,
     _PreparedAcquisitionActionHeadPublication,
+    _PreparedDecisionMonitoringJobPublication,
     _PreparedWorkflowLaunchPublication,
 )
 from .job_attempt_publication import (
@@ -1872,6 +1873,7 @@ class ControlJobDiagnosticsMixin:
         pre_admission_attempt_id: str | None = None,
         diagnostic_registry: DiagnosticEventTypeRegistry | None = None,
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
+        prepared_decision_monitoring_job: _PreparedDecisionMonitoringJobPublication | None = None,
         native_step_up_expires_at: int | None = None,
         prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
         launch_authorization_receipt: dict[str, Any] | None = None,
@@ -2028,6 +2030,42 @@ class ControlJobDiagnosticsMixin:
                     != selection.predecessor_terminal_ref.manifest_profile_sha256
                 ):
                     raise ValueError("candidate_experiment_reuse_prepared_job_binding_mismatch")
+        if job_kind == "decision_monitoring":
+            publication = prepared_decision_monitoring_job
+            selected = payload.get("decision_monitoring")
+            if (
+                type(publication) is not _PreparedDecisionMonitoringJobPublication
+                or type(selected) is not dict
+                or publication.job_id != job_id
+                or publication.lifecycle_job_id != job_id
+                or publication.run_id != run_id
+                or selected.get("lifecycle_job_id") != publication.lifecycle_job_id
+                or (
+                    not isinstance(selected.get("decision_packet_ref"), Mapping)
+                    or selected["decision_packet_ref"].get("artifact_id") != publication.packet_ref
+                )
+                or selected.get("tenant_id") != publication.tenant_id
+                or selected.get("cell_id") != publication.cell_id
+                or selected.get("run_id") != publication.run_id
+                or (
+                    not isinstance(selected.get("consent_record_ref"), Mapping)
+                    or selected["consent_record_ref"].get("artifact_id") != publication.consent_ref
+                )
+                or (
+                    not isinstance(selected.get("monitoring_contract_ref"), Mapping)
+                    or selected["monitoring_contract_ref"].get("artifact_id")
+                    != publication.contract_ref
+                )
+                or (
+                    not isinstance(selected.get("cost_assessment_ref"), Mapping)
+                    or selected["cost_assessment_ref"].get("artifact_id")
+                    != publication.cost_assessment_ref
+                )
+                or selected.get("lifecycle_job_digest") != publication.lifecycle_job_digest
+            ):
+                raise ValueError("decision_monitoring_job_payload_binding_mismatch")
+        elif prepared_decision_monitoring_job is not None:
+            raise ValueError("decision_monitoring_job_admission_scope_mismatch")
         initially_refused = False
         if job_kind == "natural_language_run":
             payload[_EXECUTION_INTENT_BINDING_KEY] = _build_control_execution_intent_binding(
@@ -2094,11 +2132,65 @@ class ControlJobDiagnosticsMixin:
                     selected_retention_selection = None
                     selected_nl_payload_tenant_context = None
                     payload_ref = self._persist_job_payload(job_kind=job_kind, payload=payload)
+            elif job_kind == "decision_monitoring":
+                from polisyos.core.artifacts import ArtifactRef
+
+                selected = payload.get("decision_monitoring")
+                if type(selected) is not dict:
+                    raise ValueError("decision_monitoring_job_payload_invalid")
+                tenant_id = selected.get("tenant_id")
+                cell_id = selected.get("cell_id")
+                if (
+                    type(tenant_id) is not str
+                    or not tenant_id
+                    or tenant_id != tenant_id.strip()
+                    or (
+                        cell_id is not None
+                        and (type(cell_id) is not str or not cell_id or cell_id != cell_id.strip())
+                    )
+                ):
+                    raise ValueError("decision_monitoring_job_tenant_scope_invalid")
+                try:
+                    monitoring_inputs = [
+                        ArtifactRef.model_validate(selected[field_name], strict=True)
+                        for field_name in (
+                            "decision_packet_ref",
+                            "consent_record_ref",
+                            "monitoring_contract_ref",
+                            "cost_assessment_ref",
+                        )
+                    ]
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("decision_monitoring_job_payload_invalid") from exc
+                if any(ref.manifest_profile_sha256 is None for ref in monitoring_inputs):
+                    raise ValueError("decision_monitoring_job_payload_profile_missing")
+                selected_monitoring_payload_ref = self._put_json_artifact_ref(
+                    payload,
+                    kind="runtime.control_job_payload.decision_monitoring",
+                    schema_name="polisyos.runtime.ControlJobPayload",
+                    schema_version="1.0",
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    ),
+                    inputs=monitoring_inputs,
+                    input_roles=(
+                        "decision_packet",
+                        "monitoring_consent",
+                        "monitoring_contract",
+                        "monitoring_cost_assessment",
+                    ),
+                )
+                payload_ref = str(selected_monitoring_payload_ref.artifact_id)
             else:
                 payload_ref = self._persist_job_payload(job_kind=job_kind, payload=payload)
             if prepared_acquisition_action_head is not None:
                 prepared_acquisition_action_head = replace(
                     prepared_acquisition_action_head, payload_ref=payload_ref
+                )
+            if prepared_decision_monitoring_job is not None:
+                prepared_decision_monitoring_job = replace(
+                    prepared_decision_monitoring_job, payload_ref=payload_ref
                 )
             capability_manifest_ref = self._persist_capability_manifest(
                 policy=policy,
@@ -2157,6 +2249,10 @@ class ControlJobDiagnosticsMixin:
             if selected_stress_payload_ref is not None:
                 creation_event_payload[_STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY] = (
                     selected_stress_payload_ref.model_dump(mode="json")
+                )
+            if prepared_decision_monitoring_job is not None:
+                creation_event_payload["decision_monitoring_job_binding"] = (
+                    prepared_decision_monitoring_job.creation_binding()
                 )
             if prepared_workflow_launch is not None:
                 creation_event_payload[_WORKFLOW_LAUNCH_BINDING] = (
@@ -2337,6 +2433,7 @@ class ControlJobDiagnosticsMixin:
                         else None
                     ),
                     prepared_acquisition_action_head=prepared_acquisition_action_head,
+                    prepared_decision_monitoring_job=prepared_decision_monitoring_job,
                     native_step_up_expires_at=native_step_up_expires_at,
                     prepared_workflow_launch=prepared_workflow_launch,
                 )

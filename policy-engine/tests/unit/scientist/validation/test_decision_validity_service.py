@@ -4,7 +4,7 @@ import hashlib
 import json
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -48,6 +48,13 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
     build_epoch_validity_transition,
     resolve_owner_target_dispositions,
 )
+from polisyos.runtime.quality.institutional_event_intake import (
+    InstitutionalEventScope,
+    InstitutionalEvidenceEvent,
+    InstitutionalHarmSignal,
+    persist_institutional_evidence_event,
+    read_institutional_event_intake,
+)
 from polisyos.scientist.validation.decision_validity import (
     DecisionValidityService,
     _CompletedHteValidityApplication,
@@ -57,6 +64,10 @@ from polisyos.scientist.validation.decision_validity import (
     _epoch_batch_id,
     _load_baseline,
     _load_envelope,
+)
+from tests._helpers.institutional_event_intake import (
+    EVENT_FIXTURE_START,
+    InstitutionalIntakeFixture,
 )
 
 
@@ -79,6 +90,238 @@ def _put_json(store: FileSystemCAS, payload, *, kind: str):
         ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
+
+
+def test_policy_dependency_requires_exact_profiled_policy_ref(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path)
+    options = PutOptions(
+        kind="fixture.policy_spec",
+        media_type="application/json",
+        schema=SchemaInfo(name="fixture.policy_spec", version="1.0"),
+    )
+    policy_ref = store.put_json({"revision": "one"}, options, return_selected_profile=True)
+    different_policy_ref = store.put_json(
+        {"revision": "two"}, options, return_selected_profile=True
+    )
+    dependency = DecisionDependencyRef(
+        kind=DecisionDependencyKind.POLICY_SPEC,
+        key=f"policy_spec:{policy_ref.artifact_id}",
+        artifact_id=str(policy_ref.artifact_id),
+    )
+    envelope = DecisionValidityEnvelope(
+        decision_lineage_key="lineage.policy_ref_fixture",
+        policy_fingerprint="policy-fingerprint-fixture",
+        policy_ref=policy_ref,
+        normative_basis=DecisionBasisSection(dependencies=[dependency]),
+    )
+    assert envelope.dependency_keys() == [dependency.key]
+    assert envelope.policy_ref == policy_ref
+
+    mismatched_dependency = dependency.model_copy(
+        update={"artifact_id": str(different_policy_ref.artifact_id)}
+    )
+    with pytest.raises(ValueError, match="policy_dependency_mismatch"):
+        DecisionValidityEnvelope(
+            decision_lineage_key="lineage.policy_ref_fixture",
+            policy_fingerprint="policy-fingerprint-fixture",
+            policy_ref=policy_ref,
+            normative_basis=DecisionBasisSection(dependencies=[mismatched_dependency]),
+        )
+
+
+def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Path) -> None:
+    """Replay trusted intake and reject a signal scoped to another policy spec."""
+    store = FileSystemCAS(tmp_path / "cas")
+    tenant_store = store.for_tenant("tenant-a", "cell-a")
+    policy_ref = tenant_store.put_json(
+        {"policy_id": "shared-policy-spec"},
+        PutOptions(
+            kind="ir.policy_spec",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.ir.PolicySpec", version="1.0"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id="tenant-a", cell_id="cell-a"),
+        ),
+        return_selected_profile=True,
+    )
+
+    other_policy_ref = tenant_store.put_json(
+        {"policy_id": "different-policy-spec"},
+        PutOptions(
+            kind="ir.policy_spec",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.ir.PolicySpec", version="1.0"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id="tenant-a", cell_id="cell-a"),
+        ),
+        return_selected_profile=True,
+    )
+
+    def scope(
+        tenant_id: str,
+        cell_id: str,
+        selected_policy_ref: ArtifactRef = policy_ref,
+    ) -> InstitutionalEventScope:
+        return InstitutionalEventScope(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            case_id="district-access",
+            policy_ref=selected_policy_ref,
+            action_id="serve-residents",
+            jurisdiction="test-jurisdiction",
+            territory="north",
+            population="residents",
+            purpose="institutional-evidence",
+            recipient="district-reviewer",
+        )
+
+    def publish_harm(
+        selected_scope: InstitutionalEventScope,
+        *,
+        source_id: str,
+        signal_id: str,
+    ):
+        fixture = InstitutionalIntakeFixture(tenant_store, selected_scope)
+        source = fixture.add_source(
+            source_id,
+            permissions=("harm_signal",),
+            harm_review_owner_id="district-safety-reviewer",
+        )
+        event_ref = source.record(
+            InstitutionalHarmSignal(
+                signal_id=signal_id,
+                severity="serious",
+                concern_code="adverse-event-cluster",
+                response_owner_id="district-safety-reviewer",
+                review_by=EVENT_FIXTURE_START + timedelta(days=1),
+            ),
+            received_at=EVENT_FIXTURE_START + timedelta(hours=1),
+        )
+        candidate = fixture.add_source(
+            f"{source_id}-reporter",
+            permissions=("harm_signal",),
+        )
+        unverified_received_at = EVENT_FIXTURE_START + timedelta(hours=2)
+        unverified_ref = persist_institutional_evidence_event(
+            tenant_store,
+            InstitutionalEvidenceEvent(
+                source_id=candidate.source_id,
+                issuer_id=candidate.issuer.identity,
+                sequence=1,
+                scope=selected_scope,
+                appointment_ref=candidate.appointment_ref,
+                issued_at=unverified_received_at,
+                received_at=unverified_received_at,
+                effective_at=unverified_received_at,
+                fact=InstitutionalHarmSignal(
+                    signal_id=f"{signal_id}-unverified",
+                    severity="critical",
+                    concern_code="reported-harm-not-admitted",
+                    response_owner_id="untrusted-declared-owner",
+                    review_by=EVENT_FIXTURE_START + timedelta(hours=6),
+                ),
+            ),
+        )
+        candidate.stage(unverified_ref, unverified_received_at)
+        known_at = EVENT_FIXTURE_START + timedelta(hours=8)
+        source.seal(known_at)
+        candidate.seal(known_at)
+        result_ref, trust = fixture.publish(known_at)
+        return result_ref, trust, event_ref, unverified_ref
+
+    first_scope = scope("tenant-a", "cell-a")
+    wrong_scope = scope("tenant-a", "cell-a", other_policy_ref)
+    first_ref, first_trust, first_event_ref, first_unverified_ref = publish_harm(
+        first_scope, source_id="health-authority-a", signal_id="signal-a"
+    )
+    wrong_ref, wrong_trust, _wrong_event_ref, _wrong_unverified_ref = publish_harm(
+        wrong_scope, source_id="health-authority-b", signal_id="signal-b"
+    )
+
+    trusted_results = {
+        str(first_ref.artifact_id): (first_ref, first_trust),
+        str(wrong_ref.artifact_id): (wrong_ref, wrong_trust),
+    }
+
+    class _TrustedReader:
+        def read_verified_intake(self, result_ref: ArtifactRef):
+            bound = trusted_results.get(str(result_ref.artifact_id))
+            if bound is None or bound[0] != result_ref:
+                raise ValueError("fixture_intake_trust_not_bound")
+            return read_institutional_event_intake(tenant_store, result_ref, trust=bound[1])
+
+    service = DecisionValidityService(
+        tenant_store,
+        institutional_event_intake_reader=_TrustedReader(),
+    )
+    dependency_key = f"policy_spec:{policy_ref.artifact_id}"
+    envelope = DecisionValidityEnvelope(
+        schema_version="1.2",
+        decision_lineage_key="lineage_institutional_harm_exact_scope",
+        policy_fingerprint="shared-policy-fingerprint",
+        policy_ref=policy_ref,
+        normative_basis=DecisionBasisSection(
+            dependencies=[
+                DecisionDependencyRef(
+                    kind=DecisionDependencyKind.POLICY_SPEC,
+                    key=dependency_key,
+                    artifact_id=str(policy_ref.artifact_id),
+                )
+            ]
+        ),
+    )
+    packet_ref = tenant_store.put_json(
+        {
+            "run_id": "run_institutional_harm_exact_scope",
+            "policy_id": "shared-policy-spec",
+            "decision_validity_envelope": envelope.model_dump(mode="json"),
+        },
+        PutOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id="tenant-a", cell_id="cell-a"),
+        ),
+        return_selected_profile=True,
+    )
+    service.register_decision_packet(
+        packet_ref=str(packet_ref.artifact_id),
+        envelope=envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+            dependency_keys=envelope.dependency_keys(),
+        ),
+        selected_packet_ref=packet_ref,
+    )
+
+    unconfigured_service = DecisionValidityService(tenant_store)
+    with pytest.raises(ValueError, match="institutional_intake_reader_not_configured"):
+        unconfigured_service.apply_institutional_event_intake(
+            str(packet_ref.artifact_id), first_ref
+        )
+    assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
+
+    with pytest.raises(ValueError, match="institutional_policy_scope_mismatch"):
+        service.apply_institutional_event_intake(str(packet_ref.artifact_id), wrong_ref)
+    assert service._state.load_packet(str(packet_ref.artifact_id)).lifecycle_events == []
+
+    service.apply_institutional_event_intake(str(packet_ref.artifact_id), first_ref)
+    service.apply_institutional_event_intake(str(packet_ref.artifact_id), first_ref)
+    summary = service.get_summary(str(packet_ref.artifact_id), force=True)
+    assert summary["status"] == "requires_human_review"
+    events = summary["lifecycle"]["events"]
+    assert len({event["event_id"] for event in events}) == len(events)
+    admitted = next(
+        event for event in events if event["source_ref"] == str(first_event_ref.artifact_id)
+    )
+    assert admitted["status"] == "requires_human_review"
+    assert admitted["payload"]["response_owner_id"] == "district-safety-reviewer"
+    warning = next(
+        event for event in events if event["source_ref"] == str(first_unverified_ref.artifact_id)
+    )
+    assert warning["status"] == "warning"
+    assert warning["payload"]["authority_status"] == "unverified_warning_only"
+    assert warning["payload"]["declared_response_owner_id"] == "untrusted-declared-owner"
+    assert "response_owner_id" not in warning["payload"]
 
 
 def test_decision_lineage_requires_the_exact_scope_and_selected_packet(tmp_path: Path) -> None:
@@ -3806,9 +4049,8 @@ def test_decision_validity_service_records_events_dedupes_and_tracks_monitoring(
 
     initial_summary = service.get_summary(str(packet_ref.artifact_id))
     assert initial_summary["status"] == "active"
-    assert len(initial_summary["lifecycle"]["scheduled_jobs"]) == 1
-    assert initial_summary["lifecycle"]["scheduled_jobs"][0]["job_kind"] == "scheduled_monitoring"
-    assert initial_summary["lifecycle"]["scheduled_jobs"][0]["state"] == "pending"
+    assert initial_summary["lifecycle"]["scheduled_jobs"] == []
+    assert initial_summary["lifecycle"]["monitoring_consent"] is None
 
     event = DecisionDependencyEvent(
         event_id="decision_evt_fixture_001",
@@ -3853,10 +4095,10 @@ def test_decision_validity_service_records_events_dedupes_and_tracks_monitoring(
     )
 
     refreshed_summary = service.get_summary(str(packet_ref.artifact_id))
-    assert refreshed_summary["lifecycle"]["scheduled_jobs"][0]["state"] == "completed"
-    assert refreshed_summary["lifecycle"]["scheduled_jobs"][0]["payload"][
-        "monitoring_report_ref"
-    ] == str(monitoring_report_ref.artifact_id)
+    assert not any(
+        job["job_kind"] == "scheduled_monitoring"
+        for job in refreshed_summary["lifecycle"]["scheduled_jobs"]
+    )
     assert refreshed_summary["lifecycle"]["reissue_candidates"] == [
         {"artifact_id": str(reissue_plan_ref.artifact_id)}
     ]

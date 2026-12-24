@@ -78,6 +78,25 @@ def _make_store(tmp_path) -> ControlPlaneStore:
     )
 
 
+def test_decision_monitoring_job_requires_prepared_lifecycle_admission(tmp_path) -> None:
+    """Generic ControlPlaneStore callers cannot enqueue a monitoring subscription."""
+    store = _make_store(tmp_path)
+
+    with pytest.raises(ValueError, match="decision_monitoring_job_admission_not_established"):
+        store.create_job(
+            job_id="decision_monitor_0123456789abcdef01234567",
+            kind="decision_monitoring",
+            run_id="run-monitoring",
+            pipeline_id=None,
+            requested_execution_profile=None,
+            effective_execution_profile="dev",
+            policy_flags={},
+            capability_manifest_ref="sha256:" + "1" * 64,
+            payload_ref="sha256:" + "2" * 64,
+            submitted_by="anonymous",
+        )
+
+
 def _operation_intent_key(
     *,
     purpose: str = "run.predictive_calibration.v1",

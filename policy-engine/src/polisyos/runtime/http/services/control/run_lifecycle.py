@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, overload
 
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.common.logger import get_logger
@@ -55,6 +55,7 @@ from polisyos.core.artifacts.protocol import (
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import (
     CanonSpec,
+    content_hash,
     to_canonical_bytes,
 )
 from polisyos.core.contracts import (
@@ -65,6 +66,7 @@ from polisyos.core.contracts import (
     ControlPreAdmissionAttemptResponse,
     ControlPreAdmissionOwnerBinding,
     DataSnapshot,
+    DataSnapshotRef,
     ExploratoryQuestionSelection,
     SearchRequest,
     WorkflowStressObjectiveAdmission,
@@ -118,7 +120,6 @@ from polisyos.core.contracts.decision_validity import (
     DecisionTriggerType,
     DecisionValidityStatus,
 )
-from polisyos.core.contracts.fabric import DataSnapshotRef
 from polisyos.core.contracts.runtime import CompletedMethodHTESource
 from polisyos.core.observability import get_metrics, get_tracer
 from polisyos.core.security import AccessScope, clear_tenant_context
@@ -305,7 +306,9 @@ from polisyos.scientist.orchestration.llm.provider_verification import (
     ProviderPreflightReport,
     run_provider_preflight,
 )
-from polisyos.scientist.validation.decision_validity import DecisionValidityService
+from polisyos.scientist.validation.decision_validity import (
+    DecisionValidityService,
+)
 
 from .._control_contracts import (
     _OPTIONAL_INPUT_KEYS,
@@ -343,6 +346,7 @@ from ..control_plane_store import (
     PendingAcquisitionActionAuthorizationCAS,
     _pre_admission_attempt_id,
     _PreparedAcquisitionActionHeadPublication,
+    _PreparedDecisionMonitoringJobPublication,
     _PreparedWorkflowLaunchPublication,
     _require_native_model_input_use_step_up_fresh,
 )
@@ -373,6 +377,27 @@ class _AcquisitionSourceBudgetIdentity(Protocol):
     source_job_id: str
     source_payload_ref: str
     capability_manifest_ref: str
+
+
+class _DecisionMonitoringControlJobPayload(BaseModel):
+    """Bind a worker candidate to one exact current consented lifecycle job."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.runtime.decision-monitoring-control-job.v1"] = (
+        "polisyos.runtime.decision-monitoring-control-job.v1"
+    )
+    lifecycle_job_id: str = Field(min_length=1, max_length=256)
+    decision_packet_ref: ArtifactRef
+    decision_lineage_key: str = Field(min_length=1, max_length=300)
+    tenant_id: str = Field(min_length=1, max_length=256)
+    cell_id: str | None = Field(default=None, max_length=256)
+    run_id: str = Field(min_length=1, max_length=256)
+    recipient_ref: str = Field(min_length=1, max_length=300)
+    consent_record_ref: ArtifactRef
+    monitoring_contract_ref: ArtifactRef
+    cost_assessment_ref: ArtifactRef
+    lifecycle_job_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
 def _same_selected_artifact_ref(left: object, right: object) -> bool:
@@ -7655,25 +7680,26 @@ class HumanDecisionAuthoritySink:
             reservation_version=reservation_version,
         )
 
-    def _human_decision_record_manifest_views(
+    def _human_decision_artifact_manifest_views(
         self,
+        *,
+        kind: str,
     ) -> tuple[tuple[ArtifactRef, ArtifactManifest], ...]:
-        """Select complete, stable human-decision CAS manifest views before Core reads."""
+        """Select one complete, stable human-decision CAS manifest inventory."""
         from polisyos.core.artifacts.store import (
             CASManifestInventoryEntry,
             CASManifestInventorySnapshot,
         )
 
-        kind = "runtime_quality.agent_action_human_decision"
         inventory = getattr(self._artifact_store, "manifest_inventory_snapshot", None)
         if not callable(inventory):
-            raise RuntimeError("human-decision reconciliation CAS manifest inventory unavailable")
+            raise RuntimeError("human-decision CAS manifest inventory unavailable")
         snapshot = inventory(kind=kind)
         if type(snapshot) is not CASManifestInventorySnapshot:
-            raise RuntimeError("human-decision reconciliation CAS manifest inventory untyped")
+            raise RuntimeError("human-decision CAS manifest inventory untyped")
         if snapshot.verdict != "pass":
             raise RuntimeError(
-                "human-decision reconciliation CAS manifest scan failed"
+                "human-decision CAS manifest scan failed"
                 + (f": {snapshot.reason}" if snapshot.reason else "")
             )
 
@@ -7683,10 +7709,10 @@ class HumanDecisionAuthoritySink:
         ] = {}
         for entry in snapshot.entries:
             if type(entry) is not CASManifestInventoryEntry:
-                raise RuntimeError("human-decision reconciliation CAS manifest entry untyped")
+                raise RuntimeError("human-decision CAS manifest entry untyped")
             manifest = entry.manifest
             if manifest.kind != kind:
-                raise RuntimeError("human-decision reconciliation CAS manifest kind changed")
+                raise RuntimeError("human-decision CAS manifest kind changed")
             selected_ref = artifact_ref_for_manifest(manifest)
             selected_identity = artifact_ref_identity_key(selected_ref)
             if (
@@ -7712,9 +7738,7 @@ class HumanDecisionAuthoritySink:
             existing = selected.get(selected_identity)
             if existing is not None:
                 if existing != observed:
-                    raise RuntimeError(
-                        "human-decision reconciliation CAS manifest identity conflict"
-                    )
+                    raise RuntimeError("human-decision CAS manifest identity conflict")
                 continue
             selected[selected_identity] = observed
 
@@ -7729,20 +7753,26 @@ class HumanDecisionAuthoritySink:
             except CanonicalProfileRefusalError:
                 raise
             except Exception as exc:
-                raise RuntimeError(
-                    "human-decision reconciliation selected manifest read failed"
-                ) from exc
+                raise RuntimeError("human-decision selected manifest read failed") from exc
             if (
                 artifact_ref_identity_key(artifact_ref_for_manifest(actual_manifest)) != identity
                 or actual_manifest != expected_manifest
             ):
-                raise RuntimeError("human-decision reconciliation selected manifest changed")
+                raise RuntimeError("human-decision selected manifest changed")
             views.append((selected_ref, actual_manifest))
         return tuple(views)
 
     def human_decision_record_views(self) -> tuple[tuple[ArtifactRef, ArtifactManifest], ...]:
         """Return the complete selected-record denominator without changing custody."""
-        return self._human_decision_record_manifest_views()
+        return self._human_decision_artifact_manifest_views(
+            kind="runtime_quality.agent_action_human_decision"
+        )
+
+    def human_decision_position_views(self) -> tuple[tuple[ArtifactRef, ArtifactManifest], ...]:
+        """Return every selected participant-position manifest or fail the whole inventory."""
+        return self._human_decision_artifact_manifest_views(
+            kind="runtime_quality.human_decision_position"
+        )
 
     def hold_write_fence(
         self,
@@ -9118,16 +9148,12 @@ class ControlPlaneService(
 
     def _start_external_advisory_memory_maintenance(self) -> None:
         """Start the configured outbox consumer after successful Runtime startup."""
-        if (
-            self._policy_resolver.worker_backend != "external"
-            or not self._registry_providers.advisory_memory_profiles
-            or self._worker is not None
-        ):
+        if self._policy_resolver.worker_backend != "external" or self._worker is not None:
             return
         self._worker = ControlWorker(
             store=self._control_store,
             handler=None,
-            maintenance_callback=self.reconcile_pending_n4_advisory_memory_retention_events,
+            maintenance_callback=self._run_external_control_worker_maintenance,
         )
         self._worker.start()
 
@@ -9230,10 +9256,137 @@ class ControlPlaneService(
     def _run_control_worker_maintenance(self) -> PublishedSignatureCustodyResult:
         """Run custody maintenance and retry durable completion effects."""
         result = self.run_published_signature_custody_maintenance()
+        self.reconcile_pending_decision_monitoring_jobs()
         self.reconcile_pending_completed_hte_source_validity_events()
         self.reconcile_pending_search_hte_completion_events()
         self.reconcile_pending_n4_advisory_memory_retention_events()
         return result
+
+    def _run_external_control_worker_maintenance(self) -> None:
+        """Reconcile only the outboxes owned by the external worker process."""
+        self.reconcile_pending_decision_monitoring_jobs()
+        if self._registry_providers.advisory_memory_profiles:
+            self.reconcile_pending_n4_advisory_memory_retention_events()
+
+    def reconcile_pending_decision_monitoring_jobs(self) -> int:
+        """Reconcile consented lifecycle requests into the existing durable job queue."""
+        queued = 0
+        try:
+            candidates = self._decision_validity_service.list_pending_monitoring_jobs()
+        except Exception:
+            logger.exception("Decision monitoring lifecycle request scan failed")
+            return 0
+        from polisyos.core.security import tenant_scope
+
+        for candidate in candidates:
+            job = candidate.job
+            recipient_ref = job.payload.get("recipient_ref")
+            if type(recipient_ref) is not str or not recipient_ref:
+                logger.error(
+                    "Decision monitoring lifecycle request has no exact recipient job_id=%s",
+                    job.job_id,
+                )
+                continue
+            try:
+                with (
+                    clear_tenant_context(),
+                    tenant_scope(
+                        None,
+                        tenant_id=candidate.tenant_id,
+                        cell_id=candidate.cell_id,
+                    ),
+                ):
+                    checked = self._decision_validity_service.authorize_scheduled_monitoring_job(
+                        str(candidate.packet_ref.artifact_id),
+                        job.job_id,
+                        recipient_ref=recipient_ref,
+                        tenant_id=candidate.tenant_id,
+                        run_id=candidate.run_id,
+                        expected_monitoring_contract_ref=candidate.monitoring_contract_ref,
+                        expected_consent_record_ref=job.monitoring_consent_ref,
+                        expected_cost_assessment_ref=job.monitoring_cost_assessment_ref,
+                    )
+                if checked != job:
+                    raise ValueError("decision_monitoring_lifecycle_job_readback_mismatch")
+                lifecycle_job_digest = content_hash(
+                    to_canonical_bytes(job.model_dump(mode="json")), prefix=True
+                )
+                dispatch = _DecisionMonitoringControlJobPayload(
+                    lifecycle_job_id=job.job_id,
+                    decision_packet_ref=candidate.packet_ref,
+                    decision_lineage_key=job.decision_lineage_key,
+                    tenant_id=candidate.tenant_id,
+                    cell_id=candidate.cell_id,
+                    run_id=candidate.run_id,
+                    recipient_ref=recipient_ref,
+                    consent_record_ref=job.monitoring_consent_ref,
+                    monitoring_contract_ref=candidate.monitoring_contract_ref,
+                    cost_assessment_ref=job.monitoring_cost_assessment_ref,
+                    lifecycle_job_digest=lifecycle_job_digest,
+                )
+                selected_payload = {
+                    "run_id": candidate.run_id,
+                    "decision_monitoring": dispatch.model_dump(mode="json"),
+                }
+                existing = self._control_store.get_job(job.job_id)
+                if existing is not None:
+                    if (
+                        existing.kind != "decision_monitoring"
+                        or existing.run_id != candidate.run_id
+                        or existing.payload_ref is None
+                    ):
+                        raise ValueError("decision_monitoring_control_job_identity_conflict")
+                    persisted_payload = self._load_payload_ref(
+                        existing.payload_ref,
+                        kind="runtime.control_job_payload.decision_monitoring",
+                    )
+                    if (
+                        not isinstance(persisted_payload, Mapping)
+                        or persisted_payload.get("run_id") != candidate.run_id
+                        or persisted_payload.get("decision_monitoring")
+                        != dispatch.model_dump(mode="json")
+                    ):
+                        raise ValueError("decision_monitoring_control_job_payload_conflict")
+                    self._verify_decision_monitoring_job_payload_manifest(
+                        job=existing,
+                        dispatch=dispatch,
+                    )
+                    continue
+                policy = self._resolve_execution_policy(
+                    requested_profile=None,
+                    policy_flags=PolicyFlags(),
+                    principal=RuntimePrincipal(),
+                )
+                publication = _PreparedDecisionMonitoringJobPublication(
+                    tenant_id=candidate.tenant_id,
+                    cell_id=candidate.cell_id,
+                    run_id=candidate.run_id,
+                    lifecycle_job_id=job.job_id,
+                    job_id=job.job_id,
+                    packet_ref=str(candidate.packet_ref.artifact_id),
+                    consent_ref=str(job.monitoring_consent_ref.artifact_id),
+                    contract_ref=str(candidate.monitoring_contract_ref.artifact_id),
+                    cost_assessment_ref=str(job.monitoring_cost_assessment_ref.artifact_id),
+                    lifecycle_job_digest=lifecycle_job_digest,
+                    payload_ref=None,
+                )
+                self._enqueue_job(
+                    job_id=job.job_id,
+                    job_kind="decision_monitoring",
+                    run_id=candidate.run_id,
+                    pipeline_id=None,
+                    payload=selected_payload,
+                    policy=policy,
+                    prepared_decision_monitoring_job=publication,
+                )
+                queued += 1
+            except Exception as exc:
+                logger.warning(
+                    "Decision monitoring lifecycle request withheld job_id=%s error=%s",
+                    job.job_id,
+                    str(exc)[:160],
+                )
+        return queued
 
     def _dispatch_search_hte_completion_for_job(self, *, job_id: str) -> None:
         """Best-effort delivery after a durable HTE completion has committed."""
@@ -18720,6 +18873,66 @@ class ControlPlaneService(
             },
         )
 
+    def _decision_monitoring_job_tenant_scope(
+        self,
+        admission: ControlJobExecutionAdmission,
+    ) -> tuple[str, str | None]:
+        """Resolve only the tenant scope frozen in a prepared creation event."""
+        job = admission.job
+        if job.kind != "decision_monitoring" or job.payload_ref is None or job.run_id is None:
+            raise ValueError("decision_monitoring_job_scope_binding_invalid")
+        event = self._control_store.get_job_created_event_payload(job.job_id)
+        binding = event.get("decision_monitoring_job_binding")
+        if (
+            event.get("job_id") != job.job_id
+            or event.get("job_kind") != "decision_monitoring"
+            or event.get("run_id") != job.run_id
+            or event.get("payload_ref") != job.payload_ref
+            or not isinstance(binding, Mapping)
+            or binding.get("job_id") != job.job_id
+            or binding.get("lifecycle_job_id") != job.job_id
+            or binding.get("run_id") != job.run_id
+            or binding.get("payload_ref") != job.payload_ref
+        ):
+            raise ValueError("decision_monitoring_job_scope_binding_invalid")
+        tenant_id = binding.get("tenant_id")
+        cell_id = binding.get("cell_id")
+        if (
+            type(tenant_id) is not str
+            or not tenant_id
+            or tenant_id != tenant_id.strip()
+            or (
+                cell_id is not None
+                and (type(cell_id) is not str or not cell_id or cell_id != cell_id.strip())
+            )
+        ):
+            raise ValueError("decision_monitoring_job_scope_binding_invalid")
+        if admission.scope.status == "established" and (
+            admission.scope.tenant_id,
+            admission.scope.cell_id,
+        ) != (tenant_id, cell_id):
+            raise ValueError("decision_monitoring_job_scope_binding_mismatch")
+        if admission.scope.tenant_id is not None and admission.scope.tenant_id != tenant_id:
+            raise ValueError("decision_monitoring_job_scope_binding_mismatch")
+        if admission.scope.cell_id is not None and admission.scope.cell_id != cell_id:
+            raise ValueError("decision_monitoring_job_scope_binding_mismatch")
+        for field_name in (
+            "packet_ref",
+            "consent_ref",
+            "contract_ref",
+            "cost_assessment_ref",
+            "lifecycle_job_digest",
+        ):
+            value = binding.get(field_name)
+            if (
+                type(value) is not str
+                or not value.startswith("sha256:")
+                or len(value) != 71
+                or any(character not in "0123456789abcdef" for character in value[7:])
+            ):
+                raise ValueError("decision_monitoring_job_scope_binding_invalid")
+        return tenant_id, cell_id
+
     def _process_control_job(self, job: ControlJobRecord) -> None:
         """Enter only the persisted, live-lease scope before any job artifact read."""
         del job  # The lease-fenced row, not the dispatch snapshot, owns stable fields.
@@ -18733,11 +18946,22 @@ class ControlPlaneService(
                 self._fail_control_job_admission(exc)
                 return
             with self._install_execution_scope(admission.scope):
-                self._process_control_job_admitted(
-                    job=admission.job,
-                    admission=admission,
-                    execution_scope=admission.scope,
-                )
+                if admission.job.kind == "decision_monitoring":
+                    from polisyos.core.security import tenant_scope
+
+                    tenant_id, cell_id = self._decision_monitoring_job_tenant_scope(admission)
+                    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                        self._process_control_job_admitted(
+                            job=admission.job,
+                            admission=admission,
+                            execution_scope=admission.scope,
+                        )
+                else:
+                    self._process_control_job_admitted(
+                        job=admission.job,
+                        admission=admission,
+                        execution_scope=admission.scope,
+                    )
 
     def _build_workflow_job_launch_authorization_receipt(
         self,
@@ -19257,6 +19481,9 @@ class ControlPlaneService(
                     execution_scope=execution_scope,
                     execution_intent_binding=execution_intent_binding,
                 )
+                if job.kind == "decision_monitoring":
+                    self._process_decision_monitoring_control_job(job=job, payload=payload)
+                    return
                 if job.kind == "workflow_run":
                     self._process_workflow_control_job(
                         job=job,
@@ -19313,6 +19540,135 @@ class ControlPlaneService(
                 exc=exc,
                 logger=logger,
             )
+
+    def _process_decision_monitoring_control_job(
+        self,
+        *,
+        job: ControlJobRecord,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """Recheck exact consent and cost before refusing unavailable source dispatch."""
+        from polisyos.core.security import tenant_scope
+
+        raw_dispatch = payload.get("decision_monitoring")
+        try:
+            dispatch = _DecisionMonitoringControlJobPayload.model_validate(
+                raw_dispatch,
+                strict=True,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("decision_monitoring_job_payload_invalid") from exc
+        if (
+            job.kind != "decision_monitoring"
+            or job.job_id != dispatch.lifecycle_job_id
+            or job.run_id != dispatch.run_id
+            or payload.get("run_id") != dispatch.run_id
+            or dispatch.decision_packet_ref.kind != "scientist.decision_packet"
+            or dispatch.decision_packet_ref.media_type != "application/json"
+            or dispatch.decision_packet_ref.manifest_profile_sha256 is None
+            or dispatch.consent_record_ref.manifest_profile_sha256 is None
+            or dispatch.monitoring_contract_ref.manifest_profile_sha256 is None
+            or dispatch.cost_assessment_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("decision_monitoring_job_payload_binding_mismatch")
+        self._verify_decision_monitoring_job_payload_manifest(job=job, dispatch=dispatch)
+        with (
+            clear_tenant_context(),
+            tenant_scope(
+                None,
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            ),
+        ):
+            lifecycle_job = self._decision_validity_service.authorize_scheduled_monitoring_job(
+                str(dispatch.decision_packet_ref.artifact_id),
+                dispatch.lifecycle_job_id,
+                recipient_ref=dispatch.recipient_ref,
+                tenant_id=dispatch.tenant_id,
+                run_id=dispatch.run_id,
+                expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                expected_consent_record_ref=dispatch.consent_record_ref,
+                expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+            )
+        lifecycle_job_digest = content_hash(
+            to_canonical_bytes(lifecycle_job.model_dump(mode="json")), prefix=True
+        )
+        if (
+            lifecycle_job.decision_lineage_key != dispatch.decision_lineage_key
+            or lifecycle_job_digest != dispatch.lifecycle_job_digest
+        ):
+            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+        # The existing feedback consumer only re-reads packet-cached observations.
+        # It cannot establish current source data or metered spend, so it must not
+        # be used to stand in for the consented monitoring source dispatcher.
+        with (
+            clear_tenant_context(),
+            tenant_scope(
+                None,
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            ),
+        ):
+            blocked = self._decision_validity_service.block_scheduled_monitoring_dispatch(
+                str(dispatch.decision_packet_ref.artifact_id),
+                job_id=dispatch.lifecycle_job_id,
+                recipient_ref=dispatch.recipient_ref,
+                tenant_id=dispatch.tenant_id,
+                run_id=dispatch.run_id,
+                expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                expected_consent_record_ref=dispatch.consent_record_ref,
+                expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+                expected_job_digest=lifecycle_job_digest,
+                failure_code="decision_monitoring_source_dispatch_not_configured",
+            )
+        if (
+            blocked.state != "pending"
+            or blocked.reason
+            != "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
+            or blocked.payload.get("dispatch_status") != "blocked"
+            or blocked.payload.get("dispatch_failure_code")
+            != "decision_monitoring_source_dispatch_not_configured"
+        ):
+            raise ValueError("decision_monitoring_dispatch_blocker_readback_mismatch")
+        raise ValueError("decision_monitoring_source_dispatch_not_configured")
+
+    def _verify_decision_monitoring_job_payload_manifest(
+        self,
+        *,
+        job: ControlJobRecord,
+        dispatch: _DecisionMonitoringControlJobPayload,
+    ) -> None:
+        """Reconcile one dispatch payload's exact selected CAS parents."""
+        from polisyos.core.artifacts import ArtifactTenantContextInfo
+
+        if job.payload_ref is None:
+            raise ValueError("decision_monitoring_job_payload_missing")
+        manifest = self._artifact_store.get_manifest(
+            artifacts.ArtifactID.model_validate(job.payload_ref)
+        )
+        selected_ref = artifact_ref_for_manifest(manifest)
+        expected_edges = (
+            (dispatch.decision_packet_ref, "decision_packet"),
+            (dispatch.consent_record_ref, "monitoring_consent"),
+            (dispatch.monitoring_contract_ref, "monitoring_contract"),
+            (dispatch.cost_assessment_ref, "monitoring_cost_assessment"),
+        )
+        if (
+            manifest.kind != "runtime.control_job_payload.decision_monitoring"
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema
+            != SchemaInfo(name="polisyos.runtime.ControlJobPayload", version="1.0")
+            or str(manifest.artifact_id) != job.payload_ref
+            or selected_ref.manifest_profile_sha256 is None
+            or not self._artifact_store.verify(selected_ref).ok
+            or manifest.tenant_context
+            != ArtifactTenantContextInfo(
+                tenant_id=dispatch.tenant_id,
+                cell_id=dispatch.cell_id,
+            )
+            or not _has_exact_selected_input_edges(manifest.inputs, expected_edges)
+        ):
+            raise ValueError("decision_monitoring_job_payload_manifest_not_established")
 
     def _collect_lex_progress(
         self,
@@ -20342,7 +20698,8 @@ class ControlPlaneService(
         request_id: str | None = None,
         principal: RuntimePrincipal | None = None,
         authorization_proof: object | None = None,
-    ) -> dict[str, str | None]:
+        data_snapshot_ref: DataSnapshotRef | None = None,
+    ) -> dict[str, str | DataSnapshotRef | None]:
         """Prepare a human-gated reissue payload and enqueue the replacement workflow run."""
         from ..feedback import FeedbackService
         from ..run_index import RunIndexService
@@ -20352,8 +20709,11 @@ class ControlPlaneService(
             core_runs_root=self._core_runs_root,
         )
         run = run_index.get_run(run_id)
+        source_profile = _coerce_optional_execution_profile(run.details.execution_profile)
+        if source_profile is None:
+            raise ValueError("reissue_source_execution_profile_unavailable")
         policy = self._resolve_execution_policy(
-            requested_profile=_coerce_optional_execution_profile(run.details.execution_profile),
+            requested_profile=source_profile,
             policy_flags=PolicyFlags(),
             principal=principal,
         )
@@ -20387,7 +20747,7 @@ class ControlPlaneService(
                 "query_sha256": resource.query_sha256,
             }
         feedback = FeedbackService(store=self._artifact_store, run_index=run_index)
-        prepared = feedback.prepare_reissue(run)
+        prepared = feedback.prepare_reissue(run, data_snapshot_ref=data_snapshot_ref)
         job_id = uuid.uuid4().hex
         payload = {
             "run_id": prepared.reissued_run_id,
@@ -20411,6 +20771,7 @@ class ControlPlaneService(
             "monitoring_report_ref": prepared.monitoring_report_ref,
             "compare_report_ref": prepared.compare_report_ref,
             "reissue_plan_ref": prepared.reissue_plan_ref,
+            "basis_update_ref": prepared.basis_update_ref,
             "message": (
                 f"Reissue for run {run_id} accepted as {prepared.reissued_run_id} "
                 "and queued for durable execution."

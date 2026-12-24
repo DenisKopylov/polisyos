@@ -64,6 +64,103 @@ def test_runtime_container_installs_exact_human_decision_dependencies(
         }
 
 
+def test_runtime_container_binds_custodied_consent_reader_without_cost_verifier(
+    tmp_path,
+    runtime_catalog_selection,
+    monkeypatch,
+) -> None:
+    from polisyos.runtime.http.services.run_index import RunIndexService
+    from polisyos.scientist.validation.decision_validity import (
+        DecisionMonitoringCostAssessmentReader,
+        DecisionValidityService,
+        MonitoringConsentRecordReader,
+    )
+
+    decision_bindings: list[
+        tuple[
+            DecisionValidityService,
+            MonitoringConsentRecordReader,
+            DecisionMonitoringCostAssessmentReader | None,
+        ]
+    ] = []
+    run_index_bindings: list[
+        tuple[
+            RunIndexService,
+            MonitoringConsentRecordReader,
+            DecisionMonitoringCostAssessmentReader | None,
+        ]
+    ] = []
+    original_decision_bind = DecisionValidityService.bind_monitoring_consent_authorities
+    original_run_index_bind = RunIndexService.bind_monitoring_consent_authorities
+
+    def capture_decision_bind(
+        service: DecisionValidityService,
+        *,
+        record_reader: MonitoringConsentRecordReader,
+        cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
+    ) -> None:
+        decision_bindings.append((service, record_reader, cost_assessment_reader))
+        return original_decision_bind(
+            service,
+            record_reader=record_reader,
+            cost_assessment_reader=cost_assessment_reader,
+        )
+
+    def capture_run_index_bind(
+        service: RunIndexService,
+        *,
+        record_reader: MonitoringConsentRecordReader,
+        cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
+    ) -> None:
+        run_index_bindings.append((service, record_reader, cost_assessment_reader))
+        return original_run_index_bind(
+            service,
+            record_reader=record_reader,
+            cost_assessment_reader=cost_assessment_reader,
+        )
+
+    monkeypatch.setattr(
+        DecisionValidityService,
+        "bind_monitoring_consent_authorities",
+        capture_decision_bind,
+    )
+    monkeypatch.setattr(
+        RunIndexService,
+        "bind_monitoring_consent_authorities",
+        capture_run_index_bind,
+    )
+
+    runtime = _runtime(_config_mapping_with_human_decision_custody(tmp_path / "monitoring"))
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "cas",
+        deployment_security=runtime,
+        catalog_source_selection=runtime_catalog_selection,
+    )
+
+    with TestClient(app) as client:
+        container = cast("Any", client.app).state.runtime_container
+        assert len(run_index_bindings) == 1
+        assert run_index_bindings[0][0] is container.runtime_api_context.run_index
+        assert len(decision_bindings) == 2
+        assert (
+            sum(
+                service is container.decision_validity_service
+                for service, _, _ in decision_bindings
+            )
+            == 1
+        )
+        assert all(
+            record_reader is container.human_decision_service
+            for _, record_reader, _ in decision_bindings
+        )
+        assert all(cost_reader is None for _, _, cost_reader in decision_bindings)
+        assert all(
+            record_reader is container.human_decision_service
+            for _, record_reader, _ in run_index_bindings
+        )
+        assert all(cost_reader is None for _, _, cost_reader in run_index_bindings)
+
+
 def test_runtime_container_installs_one_acquisition_action_service(
     tmp_path, runtime_catalog_selection
 ) -> None:

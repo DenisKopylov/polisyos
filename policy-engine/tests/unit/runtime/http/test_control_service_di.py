@@ -405,6 +405,18 @@ def test_control_service_binds_one_durable_llm_settlement_owner(tmp_path) -> Non
         service.close()
 
 
+def test_decision_monitoring_queue_stays_idle_without_pending_consented_job(tmp_path) -> None:
+    """The maintenance reconciler cannot invent a monitoring subscription."""
+    service = _build_control_service(tmp_path)
+    try:
+        assert service.reconcile_pending_decision_monitoring_jobs() == 0
+        row = service._control_store._fetchone("SELECT COUNT(*) FROM control_jobs", ())
+        assert row is not None
+        assert row[0] == 0
+    finally:
+        service.close()
+
+
 @pytest.mark.parametrize(
     ("live_change", "expected_error"),
     [

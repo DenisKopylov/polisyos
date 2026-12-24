@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Concatenate, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Concatenate, Literal, Protocol, TypeVar, cast
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
@@ -43,6 +43,8 @@ from polisyos.core.contracts.decision_validity import (
     DecisionDependencyEvent,
     DecisionDependencyKind,
     DecisionLifecycleJob,
+    DecisionMonitoringConsentTerms,
+    DecisionMonitoringCostAssessment,
     DecisionTriggerRecord,
     DecisionTriggerType,
     DecisionValidityEnvelope,
@@ -100,6 +102,19 @@ if TYPE_CHECKING:
 _StateModel = TypeVar("_StateModel", bound=BaseModel)
 type _DecisionOwnerScope = tuple[str, str | None]
 
+
+@dataclass(frozen=True, slots=True)
+class PendingDecisionMonitoringJob:
+    """Expose one owner-scoped pending lifecycle request to Runtime's job queue."""
+
+    packet_ref: ArtifactRef
+    tenant_id: str
+    cell_id: str | None
+    run_id: str
+    job: DecisionLifecycleJob
+    monitoring_contract_ref: ArtifactRef
+
+
 _DECISION_VALIDITY_JSON_LOAD_ERRORS = (OSError, ValueError, json.JSONDecodeError)
 _DECISION_VALIDITY_MODEL_ERRORS = (TypeError, ValueError, ValidationError)
 _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS = (
@@ -132,6 +147,161 @@ class _DecisionPacketOwner(BaseModel):
     selected_packet_ref: ArtifactRef
 
 
+class _HumanDecisionFiveRightsView(Protocol):
+    def all_pass(self) -> bool: ...
+
+
+class _HumanDecisionResponsibilityView(Protocol):
+    status: str
+
+
+class CustodiedMonitoringDecision(Protocol):
+    """The minimum verified HumanDecisionRecord shape needed by monitoring."""
+
+    schema_version: str
+    case_id: str
+    human_decision_request_ref: str
+    tenant_id: str | None
+    run_id: str | None
+    decision_request_digest: str | None
+    actor_role: str
+    decision_action_exercised: str
+    active_choice: bool
+    five_rights_check: _HumanDecisionFiveRightsView
+    responsibility_integrity: _HumanDecisionResponsibilityView
+    authority_boundary: object
+    decision_mode: str | None
+    blocking_reason: str | None
+    custody_signer_identity: str | None
+    custody_key_id: str | None
+    valid_from: datetime | None
+    valid_until: datetime | None
+
+
+class MonitoringConsentRequest(Protocol):
+    """Typed request shape signed by HumanDecisionService for monitoring consent."""
+
+    request_ref: str
+    case_id: str
+    decision_class_id: str
+    required_role: str
+    available_actions: list[str]
+    source_seed_refs: list[str]
+    requested_at: datetime
+    monitoring_consent_terms: DecisionMonitoringConsentTerms | None
+
+    def model_dump(self, *, mode: Literal["json"]) -> dict[str, Any]: ...
+
+
+class MonitoringConsentRecordReader(Protocol):
+    """Resolve a HumanDecisionRecord only after verifying its PolicyOS custody."""
+
+    def read_record(
+        self,
+        record_ref: str | ArtifactRef,
+        *,
+        tenant_id: str,
+        run_id: str,
+    ) -> CustodiedMonitoringDecision: ...
+
+
+class DecisionMonitoringCostAssessmentReader(Protocol):
+    """Resolve a separately verified, exact-scope monitoring cost assessment."""
+
+    def read_verified_cost_assessment(
+        self,
+        assessment_ref: ArtifactRef,
+        *,
+        tenant_id: str,
+        run_id: str,
+    ) -> DecisionMonitoringCostAssessment: ...
+
+
+class InstitutionalHarmSignalFact(Protocol):
+    kind: str
+    signal_id: str
+    severity: str
+    concern_code: str
+    response_owner_id: str
+    review_by: datetime
+
+
+class InstitutionalEventScopeView(Protocol):
+    tenant_id: str
+    cell_id: str
+    policy_ref: ArtifactRef
+
+
+class InstitutionalEventEnvelopeView(Protocol):
+    scope: InstitutionalEventScopeView
+    received_at: datetime
+    effective_at: datetime
+
+
+class AdmittedInstitutionalEventView(Protocol):
+    event_ref: ArtifactRef
+    event: InstitutionalEventEnvelopeView
+    fact: InstitutionalHarmSignalFact
+
+
+class InstitutionalRefusalView(Protocol):
+    event_ref: ArtifactRef
+    source_id: str
+    sequence: int
+    reason: str
+    received_at: datetime | None
+    candidate_kind: str | None
+    declared_response_owner_id: str | None
+    declared_review_by: datetime | None
+
+
+class InstitutionalIntakeRequestView(Protocol):
+    scope: InstitutionalEventScopeView
+
+
+class VerifiedInstitutionalEventIntake(Protocol):
+    result_ref: ArtifactRef
+    request: InstitutionalIntakeRequestView
+    active_events: tuple[AdmittedInstitutionalEventView, ...]
+    refused: tuple[InstitutionalRefusalView, ...]
+
+
+class InstitutionalEventIntakeReader(Protocol):
+    """Read and replay an intake result against its configured institutional trust."""
+
+    def read_verified_intake(
+        self,
+        result_ref: ArtifactRef,
+    ) -> VerifiedInstitutionalEventIntake: ...
+
+
+class _MonitoringConsentBinding(BaseModel):
+    """Persist exact human consent and its separately admitted cost check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    terms: DecisionMonitoringConsentTerms
+    consent_record_ref: ArtifactRef
+    request_ref: str
+    request_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    tenant_id: str
+    run_id: str
+    approved_at: AwareDatetime
+    monitoring_contract_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    cost_assessment_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    revoked_at: AwareDatetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    revocation_record_ref: ArtifactRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+
+
 class _DecisionPacketState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -149,6 +319,10 @@ class _DecisionPacketState(BaseModel):
     supersedes_decision_ref: str | None = None
     superseded_by_ref: str | None = None
     monitoring_contract_ref: str | None = None
+    monitoring_consent_binding: _MonitoringConsentBinding | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     latest_monitoring_report_ref: str | None = None
     latest_compare_report_ref: str | None = None
     latest_reissue_plan_ref: str | None = None
@@ -922,6 +1096,9 @@ class DecisionValidityService:
         epoch_transition_verifier: EpochTransitionVerifier | None = None,
         epoch_denominator_reconciliation_reader: EpochTransitionDenominatorReconciliationReader
         | None = None,
+        monitoring_consent_record_reader: MonitoringConsentRecordReader | None = None,
+        monitoring_cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
+        institutional_event_intake_reader: InstitutionalEventIntakeReader | None = None,
     ) -> None:
         self._store = store
         self._state = _DecisionValidityStateStore(store)
@@ -933,10 +1110,47 @@ class DecisionValidityService:
             epoch_transition_verifier or UnconfiguredEpochTransitionVerifier()
         )
         self._epoch_denominator_reconciliation_reader = epoch_denominator_reconciliation_reader
+        self._monitoring_consent_record_reader = monitoring_consent_record_reader
+        self._monitoring_cost_assessment_reader = monitoring_cost_assessment_reader
+        self._institutional_event_intake_reader = institutional_event_intake_reader
         if epoch_transition_verifier is None and epoch_denominator_reconciliation_reader is None:
             self._epoch_denominator_reconciliation_reader = (
                 UnconfiguredEpochDenominatorReconciliationReader()
             )
+
+    def bind_monitoring_consent_authorities(
+        self,
+        *,
+        record_reader: MonitoringConsentRecordReader,
+        cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
+    ) -> None:
+        """Bind Runtime custody readers once without providing a permissive fallback."""
+        if (
+            self._monitoring_consent_record_reader is not None
+            and self._monitoring_consent_record_reader is not record_reader
+        ):
+            raise ValueError("decision_monitoring_record_reader_already_pinned")
+        if (
+            self._monitoring_cost_assessment_reader is not None
+            and cost_assessment_reader is not None
+            and cost_assessment_reader is not self._monitoring_cost_assessment_reader
+        ):
+            raise ValueError("decision_monitoring_cost_reader_already_pinned")
+        self._monitoring_consent_record_reader = record_reader
+        if cost_assessment_reader is not None:
+            self._monitoring_cost_assessment_reader = cost_assessment_reader
+
+    def bind_institutional_event_intake_reader(
+        self,
+        reader: InstitutionalEventIntakeReader,
+    ) -> None:
+        """Bind the Runtime reader that replays institution-signed intake evidence."""
+        if (
+            self._institutional_event_intake_reader is not None
+            and self._institutional_event_intake_reader is not reader
+        ):
+            raise ValueError("decision_institutional_intake_reader_already_pinned")
+        self._institutional_event_intake_reader = reader
 
     def _install_registered_sql_issuer_verifier(self, verifier: object) -> None:
         """Install once via the already bound Runtime composition root."""
@@ -2155,13 +2369,737 @@ class DecisionValidityService:
                 superseded_by_ref=packet_ref,
                 lineage_key=envelope.decision_lineage_key,
             )
-        if monitoring_contract_ref:
-            self._schedule_monitoring_job(
-                packet_ref=packet_ref,
-                decision_lineage_key=envelope.decision_lineage_key,
-                monitoring_contract_ref=monitoring_contract_ref,
-            )
         return evaluation
+
+    @_owner_transactional
+    def record_monitoring_consent(
+        self,
+        packet_ref: str,
+        *,
+        request: MonitoringConsentRequest,
+        consent_record_ref: ArtifactRef,
+        tenant_id: str,
+        run_id: str,
+    ) -> ArtifactRef:
+        """Record a custody-verified opt-in without creating a monitoring job.
+
+        The request digest binds the exact monitoring terms. A separate verified
+        cost assessment is required before a job can be scheduled.
+        """
+        now = utc_now()
+        state = self._require_current_packet_head(packet_ref, tenant_id=tenant_id, run_id=run_id)
+        terms = request.monitoring_consent_terms
+        if terms is None or request.decision_class_id != "decision_monitoring_consent":
+            raise ValueError("decision_monitoring_typed_consent_required")
+        if request.case_id != packet_ref or tuple(request.available_actions) != (
+            "approve",
+            "reject",
+        ):
+            raise ValueError("decision_monitoring_request_identity_invalid")
+        if tuple(request.source_seed_refs) != tuple(
+            str(ref.artifact_id) for ref in terms.source_refs
+        ):
+            raise ValueError("decision_monitoring_request_sources_mismatch")
+        if (
+            str(terms.decision_packet_ref.artifact_id) != packet_ref
+            or terms.decision_packet_ref != state.owner.selected_packet_ref
+            or terms.decision_lineage_key != state.decision_lineage_key
+            or terms.expires_at <= now
+        ):
+            raise ValueError("decision_monitoring_terms_not_current")
+        for ref in (terms.decision_packet_ref, terms.scope_ref, *terms.source_refs):
+            if not self._store.verify(ref).ok:
+                raise ValueError("decision_monitoring_scope_or_source_unavailable")
+        if (
+            consent_record_ref.kind != "runtime_quality.agent_action_human_decision"
+            or consent_record_ref.media_type != "application/json"
+            or consent_record_ref.manifest_profile_sha256 is None
+            or not self._store.verify(consent_record_ref).ok
+        ):
+            raise ValueError("decision_monitoring_custody_record_unavailable")
+        request_digest = _canonical_sha256(request.model_dump(mode="json"))
+        self._read_verified_monitoring_decision(
+            record_ref=consent_record_ref,
+            packet_ref=packet_ref,
+            request_ref=request.request_ref,
+            request_digest=request_digest,
+            required_role=request.required_role,
+            expected_action="approve",
+            tenant_id=tenant_id,
+            run_id=run_id,
+            terms=terms,
+            now=now,
+        )
+        previous = state.monitoring_consent_binding
+        if previous is not None:
+            if (
+                previous.consent_record_ref == consent_record_ref
+                and previous.request_ref == request.request_ref
+                and previous.request_digest == request_digest
+                and previous.terms == terms
+            ):
+                return consent_record_ref
+            if previous.revoked_at is None and previous.terms.expires_at > now:
+                raise ValueError("decision_monitoring_prior_consent_still_current")
+        binding = _MonitoringConsentBinding(
+            terms=terms,
+            consent_record_ref=consent_record_ref,
+            request_ref=request.request_ref,
+            request_digest=request_digest,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            approved_at=now,
+        )
+        self._state.save_packet(state.model_copy(update={"monitoring_consent_binding": binding}))
+        return consent_record_ref
+
+    @_owner_transactional
+    def persist_consented_monitoring_contract(
+        self,
+        packet_ref: str,
+        *,
+        contract: DecisionMonitoringContract,
+        tenant_id: str,
+        run_id: str,
+    ) -> ArtifactRef:
+        """Persist the exact monitoring plan only after current signed opt-in."""
+        state = self._state.load_packet(packet_ref)
+        binding = state.monitoring_consent_binding if state is not None else None
+        now = utc_now()
+        if state is None or binding is None:
+            raise ValueError("decision_monitoring_consent_not_established")
+        self._require_current_packet_head(packet_ref, tenant_id=tenant_id, run_id=run_id)
+        if (
+            binding.tenant_id != tenant_id
+            or binding.run_id != run_id
+            or binding.revoked_at is not None
+            or binding.terms.expires_at <= now
+            or contract.decision_lineage_key not in {None, state.decision_lineage_key}
+            or (contract.run_id is not None and contract.run_id != run_id)
+            or _canonical_sha256(contract.model_dump(mode="json"), forbid_floats=False)
+            != binding.terms.monitoring_contract_digest
+        ):
+            raise ValueError("decision_monitoring_contract_not_authorized_by_terms")
+        self._read_verified_monitoring_decision(
+            record_ref=binding.consent_record_ref,
+            packet_ref=packet_ref,
+            request_ref=binding.request_ref,
+            request_digest=binding.request_digest,
+            required_role=None,
+            expected_action="approve",
+            tenant_id=tenant_id,
+            run_id=run_id,
+            terms=binding.terms,
+            now=now,
+        )
+        if binding.monitoring_contract_ref is not None:
+            existing = self._read_monitoring_contract_for_terms(
+                binding.monitoring_contract_ref,
+                terms=binding.terms,
+            )
+            if existing != contract:
+                raise ValueError("decision_monitoring_contract_already_bound")
+            return binding.monitoring_contract_ref
+        packet_artifact_id = state.owner.selected_packet_ref.artifact_id
+        ref = self._store.put_json(
+            contract.model_dump(mode="json"),
+            ArtifactWriteOptions(
+                kind="scientist.decision_monitoring_contract",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.DecisionMonitoringContract",
+                    version=contract.schema_version,
+                ),
+                inputs=[InputRef(artifact_id=packet_artifact_id, role="decision_packet")],
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        if ref.manifest_profile_sha256 is None or not self._store.verify(ref).ok:
+            raise ValueError("decision_monitoring_contract_readback_not_established")
+        updated_binding = binding.model_copy(update={"monitoring_contract_ref": ref})
+        self._state.save_packet(
+            state.model_copy(
+                update={
+                    "monitoring_contract_ref": str(ref.artifact_id),
+                    "monitoring_consent_binding": updated_binding,
+                }
+            )
+        )
+        self._read_monitoring_contract_for_terms(ref, terms=binding.terms)
+        return ref
+
+    @_owner_transactional
+    def bind_monitoring_cost_assessment(
+        self,
+        packet_ref: str,
+        *,
+        monitoring_contract_ref: ArtifactRef,
+        cost_assessment_ref: ArtifactRef,
+    ) -> DecisionLifecycleJob:
+        """Schedule only after current signed consent and a separate cost check."""
+        state = self._state.load_packet(packet_ref)
+        binding = state.monitoring_consent_binding if state is not None else None
+        now = utc_now()
+        if state is None or binding is None:
+            raise ValueError("decision_monitoring_consent_not_established")
+        self._require_current_packet_head(
+            packet_ref,
+            tenant_id=binding.tenant_id,
+            run_id=binding.run_id,
+        )
+        if binding.revoked_at is not None or binding.terms.expires_at <= now:
+            raise ValueError("decision_monitoring_consent_not_current")
+        if self._monitoring_cost_assessment_reader is None:
+            raise ValueError("decision_monitoring_cost_verifier_not_configured")
+        self._read_verified_monitoring_decision(
+            record_ref=binding.consent_record_ref,
+            packet_ref=packet_ref,
+            request_ref=binding.request_ref,
+            request_digest=binding.request_digest,
+            required_role=None,
+            expected_action="approve",
+            tenant_id=binding.tenant_id,
+            run_id=binding.run_id,
+            terms=binding.terms,
+            now=now,
+        )
+        contract = self._read_monitoring_contract_for_terms(
+            monitoring_contract_ref,
+            terms=binding.terms,
+        )
+        assessment = self._read_verified_monitoring_cost_assessment(
+            cost_assessment_ref,
+            tenant_id=binding.tenant_id,
+            run_id=binding.run_id,
+        )
+        self._validate_monitoring_cost_assessment(
+            assessment,
+            assessment_ref=cost_assessment_ref,
+            packet_ref=binding.terms.decision_packet_ref,
+            monitoring_contract_ref=monitoring_contract_ref,
+            consent_record_ref=binding.consent_record_ref,
+            terms=binding.terms,
+            now=now,
+        )
+        if contract.decision_lineage_key not in {None, binding.terms.decision_lineage_key}:
+            raise ValueError("decision_monitoring_contract_lineage_mismatch")
+        if contract.run_id is not None and contract.run_id != binding.run_id:
+            raise ValueError("decision_monitoring_contract_run_mismatch")
+        job_id = _monitoring_job_id(packet_ref, binding.consent_record_ref, binding.request_digest)
+        existing = next((job for job in state.lifecycle_jobs if job.job_id == job_id), None)
+        if existing is not None:
+            if (
+                existing.monitoring_consent_ref != binding.consent_record_ref
+                or existing.monitoring_cost_assessment_ref != cost_assessment_ref
+                or existing.monitoring_contract_ref != str(monitoring_contract_ref.artifact_id)
+            ):
+                raise ValueError("decision_monitoring_job_binding_conflict")
+            return existing
+        job = DecisionLifecycleJob(
+            job_id=job_id,
+            job_kind="scheduled_monitoring",
+            packet_ref=packet_ref,
+            decision_lineage_key=state.decision_lineage_key,
+            state="pending",
+            reason="signed_monitoring_consent_and_cost_assessment_verified",
+            scheduled_for=now,
+            monitoring_contract_ref=str(monitoring_contract_ref.artifact_id),
+            monitoring_consent_ref=binding.consent_record_ref,
+            monitoring_cost_assessment_ref=cost_assessment_ref,
+            payload={
+                "consent_terms_digest": _canonical_sha256(binding.terms.model_dump(mode="json")),
+                "recipient_ref": binding.terms.recipient_ref,
+                "scope_ref": binding.terms.scope_ref.model_dump(mode="json"),
+                "scope_claim_ids": list(binding.terms.scope_claim_ids),
+                "source_refs": [ref.model_dump(mode="json") for ref in binding.terms.source_refs],
+                "cadence_seconds": binding.terms.cadence_seconds,
+                "response_rule": binding.terms.response_rule,
+                "budget_limit_micro_usd": binding.terms.budget_limit_micro_usd,
+                "estimated_cost_micro_usd": assessment.estimated_cost_micro_usd,
+                "run_id": binding.run_id,
+            },
+        )
+        updated_binding = binding.model_copy(
+            update={
+                "monitoring_contract_ref": monitoring_contract_ref,
+                "cost_assessment_ref": cost_assessment_ref,
+            }
+        )
+        self._state.save_packet(
+            state.model_copy(
+                update={
+                    "monitoring_contract_ref": str(monitoring_contract_ref.artifact_id),
+                    "monitoring_consent_binding": updated_binding,
+                    "lifecycle_jobs": [*state.lifecycle_jobs, job],
+                }
+            )
+        )
+        return job
+
+    def list_pending_monitoring_jobs(self) -> tuple[PendingDecisionMonitoringJob, ...]:
+        """Enumerate durable owned requests for idempotent ControlPlaneStore recovery.
+
+        This returns candidates from local lifecycle state only. Runtime must
+        reauthorize every row against current packet head, consent custody, and
+        cost assessment under the exact tenant scope before queueing or dispatch.
+        """
+        rows: list[PendingDecisionMonitoringJob] = []
+        for path in sorted(self._state._packets.glob("*.json")):
+            state = self._state._load_model_strict(path, _DecisionPacketState)
+            if state is None or state.owner is None:
+                continue
+            owner = state.owner
+            packet_ref = owner.selected_packet_ref
+            if (
+                state.packet_ref != str(packet_ref.artifact_id)
+                or packet_ref.kind != "scientist.decision_packet"
+                or packet_ref.media_type != "application/json"
+                or packet_ref.manifest_profile_sha256 is None
+            ):
+                raise RuntimeError("decision_monitoring_pending_packet_owner_not_established")
+            binding = state.monitoring_consent_binding
+            for job in state.lifecycle_jobs:
+                if job.job_kind != "scheduled_monitoring" or job.state != "pending":
+                    continue
+                dispatch_status = job.payload.get("dispatch_status")
+                if dispatch_status is not None:
+                    if (
+                        dispatch_status != "blocked"
+                        or job.payload.get("dispatch_failure_code")
+                        != "decision_monitoring_source_dispatch_not_configured"
+                        or job.reason
+                        != "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
+                    ):
+                        raise RuntimeError("decision_monitoring_pending_dispatch_state_invalid")
+                    continue
+                run_id = job.payload.get("run_id")
+                if (
+                    binding is None
+                    or type(run_id) is not str
+                    or not run_id
+                    or job.packet_ref != state.packet_ref
+                    or job.decision_lineage_key != state.decision_lineage_key
+                    or job.monitoring_consent_ref != binding.consent_record_ref
+                    or job.monitoring_cost_assessment_ref != binding.cost_assessment_ref
+                    or binding.monitoring_contract_ref is None
+                    or job.monitoring_contract_ref
+                    != str(binding.monitoring_contract_ref.artifact_id)
+                    or binding.tenant_id != owner.scope[0]
+                    or binding.run_id != run_id
+                ):
+                    raise RuntimeError("decision_monitoring_pending_job_binding_invalid")
+                rows.append(
+                    PendingDecisionMonitoringJob(
+                        packet_ref=packet_ref,
+                        tenant_id=owner.scope[0],
+                        cell_id=owner.scope[1],
+                        run_id=run_id,
+                        job=job,
+                        monitoring_contract_ref=binding.monitoring_contract_ref,
+                    )
+                )
+        return tuple(sorted(rows, key=lambda row: row.job.job_id))
+
+    @_owner_transactional
+    def revoke_monitoring_consent(
+        self,
+        packet_ref: str,
+        *,
+        request: MonitoringConsentRequest,
+        revocation_record_ref: ArtifactRef,
+        tenant_id: str,
+        run_id: str,
+    ) -> None:
+        """Revoke a current subscription with a separately custodied reject decision."""
+        state = self._state.load_packet(packet_ref)
+        binding = state.monitoring_consent_binding if state is not None else None
+        now = utc_now()
+        if state is None or binding is None or binding.revoked_at is not None:
+            raise ValueError("decision_monitoring_active_consent_not_established")
+        self._require_current_packet_head(packet_ref, tenant_id=tenant_id, run_id=run_id)
+        terms = request.monitoring_consent_terms
+        if (
+            terms is None
+            or terms != binding.terms
+            or request.case_id != packet_ref
+            or request.decision_class_id != "decision_monitoring_consent"
+            or "reject" not in request.available_actions
+        ):
+            raise ValueError("decision_monitoring_revocation_request_mismatch")
+        if (
+            revocation_record_ref.kind != "runtime_quality.agent_action_human_decision"
+            or revocation_record_ref.media_type != "application/json"
+            or revocation_record_ref.manifest_profile_sha256 is None
+            or not self._store.verify(revocation_record_ref).ok
+        ):
+            raise ValueError("decision_monitoring_revocation_record_unavailable")
+        request_digest = _canonical_sha256(request.model_dump(mode="json"))
+        self._read_verified_monitoring_decision(
+            record_ref=revocation_record_ref,
+            packet_ref=packet_ref,
+            request_ref=request.request_ref,
+            request_digest=request_digest,
+            required_role=request.required_role,
+            expected_action="reject",
+            tenant_id=tenant_id,
+            run_id=run_id,
+            terms=terms,
+            now=now,
+        )
+        if binding.tenant_id != tenant_id or binding.run_id != run_id:
+            raise ValueError("decision_monitoring_revocation_scope_mismatch")
+        revoked = binding.model_copy(
+            update={"revoked_at": now, "revocation_record_ref": revocation_record_ref}
+        )
+        jobs = [
+            job.model_copy(update={"state": "cancelled", "reason": "monitoring_consent_revoked"})
+            if job.job_kind == "scheduled_monitoring"
+            and job.monitoring_consent_ref == binding.consent_record_ref
+            and job.state == "pending"
+            else job
+            for job in state.lifecycle_jobs
+        ]
+        self._state.save_packet(
+            state.model_copy(update={"monitoring_consent_binding": revoked, "lifecycle_jobs": jobs})
+        )
+
+    @_owner_transactional
+    def authorize_scheduled_monitoring_job(
+        self,
+        packet_ref: str,
+        job_id: str,
+        *,
+        recipient_ref: str,
+        tenant_id: str,
+        run_id: str,
+        expected_monitoring_contract_ref: ArtifactRef | None = None,
+        expected_consent_record_ref: ArtifactRef | None = None,
+        expected_cost_assessment_ref: ArtifactRef | None = None,
+    ) -> DecisionLifecycleJob:
+        """Recheck active custody, scope, cost, and recipient before source access."""
+        state = self._state.load_packet(packet_ref)
+        binding = state.monitoring_consent_binding if state is not None else None
+        now = utc_now()
+        job = next(
+            (
+                item
+                for item in (state.lifecycle_jobs if state is not None else [])
+                if item.job_id == job_id
+            ),
+            None,
+        )
+        if state is None or binding is None or job is None or job.state != "pending":
+            raise ValueError("decision_monitoring_job_not_pending")
+        if job.payload.get("dispatch_status") is not None:
+            if (
+                job.payload.get("dispatch_status") == "blocked"
+                and job.payload.get("dispatch_failure_code")
+                == "decision_monitoring_source_dispatch_not_configured"
+                and job.reason
+                == "dispatch_blocked:decision_monitoring_source_dispatch_not_configured"
+            ):
+                raise ValueError("decision_monitoring_dispatch_blocked")
+            raise ValueError("decision_monitoring_job_dispatch_state_invalid")
+        if (
+            job.job_kind != "scheduled_monitoring"
+            or job.packet_ref != packet_ref
+            or job.decision_lineage_key != state.decision_lineage_key
+            or binding.tenant_id != tenant_id
+            or binding.run_id != run_id
+            or recipient_ref != binding.terms.recipient_ref
+            or binding.revoked_at is not None
+            or binding.terms.expires_at <= now
+            or binding.monitoring_contract_ref is None
+            or binding.cost_assessment_ref is None
+            or job.monitoring_consent_ref != binding.consent_record_ref
+            or job.monitoring_cost_assessment_ref != binding.cost_assessment_ref
+            or job.monitoring_contract_ref != str(binding.monitoring_contract_ref.artifact_id)
+            or (
+                expected_monitoring_contract_ref is not None
+                and expected_monitoring_contract_ref != binding.monitoring_contract_ref
+            )
+            or (
+                expected_consent_record_ref is not None
+                and expected_consent_record_ref != binding.consent_record_ref
+            )
+            or (
+                expected_cost_assessment_ref is not None
+                and expected_cost_assessment_ref != binding.cost_assessment_ref
+            )
+            or job.job_id
+            != _monitoring_job_id(packet_ref, binding.consent_record_ref, binding.request_digest)
+        ):
+            raise ValueError("decision_monitoring_job_authority_not_current")
+        self._require_current_packet_head(packet_ref, tenant_id=tenant_id, run_id=run_id)
+        self._read_verified_monitoring_decision(
+            record_ref=binding.consent_record_ref,
+            packet_ref=packet_ref,
+            request_ref=binding.request_ref,
+            request_digest=binding.request_digest,
+            required_role=None,
+            expected_action="approve",
+            tenant_id=tenant_id,
+            run_id=run_id,
+            terms=binding.terms,
+            now=now,
+        )
+        self._read_monitoring_contract_for_terms(
+            binding.monitoring_contract_ref,
+            terms=binding.terms,
+        )
+        assessment = self._read_verified_monitoring_cost_assessment(
+            binding.cost_assessment_ref,
+            tenant_id=tenant_id,
+            run_id=run_id,
+        )
+        self._validate_monitoring_cost_assessment(
+            assessment,
+            assessment_ref=binding.cost_assessment_ref,
+            packet_ref=binding.terms.decision_packet_ref,
+            monitoring_contract_ref=binding.monitoring_contract_ref,
+            consent_record_ref=binding.consent_record_ref,
+            terms=binding.terms,
+            now=now,
+        )
+        expected_payload = {
+            "consent_terms_digest": _canonical_sha256(binding.terms.model_dump(mode="json")),
+            "recipient_ref": binding.terms.recipient_ref,
+            "scope_ref": binding.terms.scope_ref.model_dump(mode="json"),
+            "scope_claim_ids": list(binding.terms.scope_claim_ids),
+            "source_refs": [ref.model_dump(mode="json") for ref in binding.terms.source_refs],
+            "cadence_seconds": binding.terms.cadence_seconds,
+            "response_rule": binding.terms.response_rule,
+            "budget_limit_micro_usd": binding.terms.budget_limit_micro_usd,
+            "estimated_cost_micro_usd": assessment.estimated_cost_micro_usd,
+            "run_id": binding.run_id,
+        }
+        if job.payload != expected_payload:
+            raise ValueError("decision_monitoring_job_payload_not_current")
+        return job
+
+    @_owner_transactional
+    def block_scheduled_monitoring_dispatch(
+        self,
+        packet_ref: str,
+        *,
+        job_id: str,
+        recipient_ref: str,
+        tenant_id: str,
+        run_id: str,
+        expected_monitoring_contract_ref: ArtifactRef,
+        expected_consent_record_ref: ArtifactRef,
+        expected_cost_assessment_ref: ArtifactRef,
+        expected_job_digest: str,
+        failure_code: str,
+    ) -> DecisionLifecycleJob:
+        """Persist a visible no-dispatch blocker after the full current recheck."""
+        if failure_code != "decision_monitoring_source_dispatch_not_configured":
+            raise ValueError("decision_monitoring_dispatch_failure_code_not_supported")
+        job = self.authorize_scheduled_monitoring_job(
+            packet_ref,
+            job_id,
+            recipient_ref=recipient_ref,
+            tenant_id=tenant_id,
+            run_id=run_id,
+            expected_monitoring_contract_ref=expected_monitoring_contract_ref,
+            expected_consent_record_ref=expected_consent_record_ref,
+            expected_cost_assessment_ref=expected_cost_assessment_ref,
+        )
+        actual_digest = _canonical_sha256(job.model_dump(mode="json"))
+        if actual_digest != expected_job_digest:
+            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+        state = self._state.load_packet(packet_ref)
+        if state is None:
+            raise ValueError("decision_monitoring_job_not_pending")
+        blocked_job = job.model_copy(
+            update={
+                "reason": f"dispatch_blocked:{failure_code}",
+                "payload": {
+                    **job.payload,
+                    "dispatch_status": "blocked",
+                    "dispatch_failure_code": failure_code,
+                },
+            }
+        )
+        jobs = [blocked_job if item.job_id == job_id else item for item in state.lifecycle_jobs]
+        if sum(item.job_id == job_id for item in state.lifecycle_jobs) != 1:
+            raise ValueError("decision_monitoring_job_not_unique")
+        self._state.save_packet(state.model_copy(update={"lifecycle_jobs": jobs}))
+        return blocked_job
+
+    def _require_current_packet_head(
+        self,
+        packet_ref: str,
+        *,
+        tenant_id: str,
+        run_id: str,
+    ) -> _DecisionPacketState:
+        state = self._state.load_packet(packet_ref)
+        if (
+            state is None
+            or state.owner is None
+            or state.owner.scope[0] != tenant_id
+            or state.owner.selected_packet_ref.kind != "scientist.decision_packet"
+            or str(state.owner.selected_packet_ref.artifact_id) != packet_ref
+            or not self._store.verify(state.owner.selected_packet_ref).ok
+        ):
+            raise ValueError("decision_monitoring_packet_owner_not_established")
+        head = self._state.load_lineage(state.decision_lineage_key, owner_scope=state.owner.scope)
+        if (
+            head is None
+            or head.head_packet_ref != packet_ref
+            or head.selected_head_packet_ref != state.owner.selected_packet_ref
+        ):
+            raise ValueError("decision_monitoring_packet_not_current_head")
+        payload = self._load_packet_payload(packet_ref)
+        if payload.get("run_id") != run_id:
+            raise ValueError("decision_monitoring_run_scope_mismatch")
+        return state
+
+    def _read_verified_monitoring_decision(
+        self,
+        *,
+        record_ref: ArtifactRef,
+        packet_ref: str,
+        request_ref: str,
+        request_digest: str,
+        required_role: str | None,
+        expected_action: Literal["approve", "reject"],
+        tenant_id: str,
+        run_id: str,
+        terms: DecisionMonitoringConsentTerms,
+        now: datetime,
+    ) -> CustodiedMonitoringDecision:
+        reader = self._monitoring_consent_record_reader
+        if reader is None:
+            raise ValueError("decision_monitoring_record_reader_not_configured")
+        try:
+            record = reader.read_record(record_ref, tenant_id=tenant_id, run_id=run_id)
+        except Exception as exc:
+            raise ValueError("decision_monitoring_custody_record_unresolved") from exc
+        boundary = record.authority_boundary
+        authoritative_for = getattr(boundary, "authoritative_for", ())
+        if (
+            record.schema_version != "policyos.runtime.human_decision_record.v2"
+            or record.case_id != packet_ref
+            or record.human_decision_request_ref != request_ref
+            or record.decision_request_digest != request_digest
+            or record.tenant_id != tenant_id
+            or record.run_id != run_id
+            or record.decision_action_exercised != expected_action
+            or record.active_choice is not True
+            or (required_role is not None and record.actor_role != required_role)
+            or not record.five_rights_check.all_pass()
+            or record.responsibility_integrity.status != "pass"
+            or getattr(boundary, "source_authority", None) != "human_governance"
+            or "human_decision_act" not in authoritative_for
+            or not record.custody_signer_identity
+            or not record.custody_key_id
+            or record.valid_from is None
+            or record.valid_until is None
+            or record.valid_from > now
+            or record.valid_until <= now
+        ):
+            raise ValueError("decision_monitoring_human_decision_not_admissible")
+        if expected_action == "approve":
+            if (
+                record.decision_mode not in {"ordinary", "override"}
+                or record.valid_until < terms.expires_at
+            ):
+                raise ValueError("decision_monitoring_approval_window_or_mode_invalid")
+        elif record.decision_mode != "blocking" or not record.blocking_reason:
+            raise ValueError("decision_monitoring_revocation_not_blocking")
+        return record
+
+    def _read_monitoring_contract_for_terms(
+        self,
+        monitoring_contract_ref: ArtifactRef,
+        *,
+        terms: DecisionMonitoringConsentTerms,
+    ) -> DecisionMonitoringContract:
+        if (
+            monitoring_contract_ref.kind != "scientist.decision_monitoring_contract"
+            or monitoring_contract_ref.media_type != "application/json"
+            or monitoring_contract_ref.manifest_profile_sha256 is None
+            or not self._store.verify(monitoring_contract_ref).ok
+        ):
+            raise ValueError("decision_monitoring_contract_unavailable")
+        try:
+            contract = DecisionMonitoringContract.model_validate(
+                read_core_json_artifact(self._store, monitoring_contract_ref).value
+            )
+        except _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS as exc:
+            raise ValueError("decision_monitoring_contract_invalid") from exc
+        if (
+            _canonical_sha256(contract.model_dump(mode="json"), forbid_floats=False)
+            != terms.monitoring_contract_digest
+        ):
+            raise ValueError("decision_monitoring_contract_digest_mismatch")
+        return contract
+
+    def _read_verified_monitoring_cost_assessment(
+        self,
+        assessment_ref: ArtifactRef,
+        *,
+        tenant_id: str,
+        run_id: str,
+    ) -> DecisionMonitoringCostAssessment:
+        reader = self._monitoring_cost_assessment_reader
+        if reader is None:
+            raise ValueError("decision_monitoring_cost_verifier_not_configured")
+        if (
+            assessment_ref.kind != "scientist.decision_monitoring_cost_assessment"
+            or assessment_ref.media_type != "application/json"
+            or assessment_ref.manifest_profile_sha256 is None
+            or not self._store.verify(assessment_ref).ok
+        ):
+            raise ValueError("decision_monitoring_cost_assessment_unavailable")
+        try:
+            assessment = reader.read_verified_cost_assessment(
+                assessment_ref,
+                tenant_id=tenant_id,
+                run_id=run_id,
+            )
+        except Exception as exc:
+            raise ValueError("decision_monitoring_cost_assessment_unresolved") from exc
+        if not isinstance(assessment, DecisionMonitoringCostAssessment):
+            raise ValueError("decision_monitoring_cost_assessment_invalid")
+        try:
+            cas_assessment = DecisionMonitoringCostAssessment.model_validate(
+                read_core_json_artifact(self._store, assessment_ref).value
+            )
+        except _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS as exc:
+            raise ValueError("decision_monitoring_cost_assessment_unavailable") from exc
+        if cas_assessment != assessment:
+            raise ValueError("decision_monitoring_cost_assessment_readback_mismatch")
+        return assessment
+
+    def _validate_monitoring_cost_assessment(
+        self,
+        assessment: DecisionMonitoringCostAssessment,
+        *,
+        assessment_ref: ArtifactRef,
+        packet_ref: ArtifactRef,
+        monitoring_contract_ref: ArtifactRef,
+        consent_record_ref: ArtifactRef,
+        terms: DecisionMonitoringConsentTerms,
+        now: datetime,
+    ) -> None:
+        if (
+            assessment.decision_packet_ref != packet_ref
+            or assessment.monitoring_contract_ref != monitoring_contract_ref
+            or assessment.consent_record_ref != consent_record_ref
+            or assessment.consent_terms_digest != _canonical_sha256(terms.model_dump(mode="json"))
+            or assessment.budget_limit_micro_usd != terms.budget_limit_micro_usd
+            or assessment.estimated_cost_micro_usd > terms.budget_limit_micro_usd
+            or assessment.checked_at > now
+            or assessment.valid_until < terms.expires_at
+            or assessment.valid_until <= now
+            or not self._store.verify(assessment_ref).ok
+            or not self._store.verify(assessment.pricing_basis_ref).ok
+        ):
+            raise ValueError("decision_monitoring_cost_assessment_not_admissible")
 
     def _read_registration_assignment(
         self,
@@ -2587,6 +3525,199 @@ class DecisionValidityService:
             )
         )
         return self._record_dependency_event_for_packets(event=event, packet_refs=packet_refs)
+
+    @_owner_transactional
+    def apply_institutional_event_intake(
+        self,
+        packet_ref: str,
+        intake_result_ref: ArtifactRef,
+    ) -> tuple[DecisionValidityEvaluation, ...]:
+        """Apply only freshly replayed institutional facts bound to exact policy scope."""
+        state = self._state.load_packet(packet_ref)
+        if state is None or state.owner is None:
+            raise ValueError("decision_institutional_packet_owner_not_established")
+        payload = self._load_packet_payload(packet_ref)
+        run_id = payload.get("run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("decision_institutional_packet_run_not_established")
+        tenant_id = state.owner.scope[0]
+        state = self._require_current_packet_head(
+            packet_ref,
+            tenant_id=tenant_id,
+            run_id=run_id,
+        )
+        if (
+            intake_result_ref.kind != "runtime.quality.institutional_event_intake"
+            or intake_result_ref.media_type != "application/json"
+            or intake_result_ref.manifest_profile_sha256 is None
+            or not self._store.verify(intake_result_ref).ok
+        ):
+            raise ValueError("decision_institutional_intake_ref_unavailable")
+        reader = self._institutional_event_intake_reader
+        if reader is None:
+            raise ValueError("decision_institutional_intake_reader_not_configured")
+        try:
+            intake = reader.read_verified_intake(intake_result_ref)
+        except Exception as exc:
+            raise ValueError("decision_institutional_intake_not_verified") from exc
+        if intake.result_ref != intake_result_ref:
+            raise ValueError("decision_institutional_intake_readback_mismatch")
+        if (intake.request.scope.tenant_id, intake.request.scope.cell_id) != state.owner.scope:
+            raise ValueError("decision_institutional_intake_owner_scope_mismatch")
+        envelope = _load_envelope(payload)
+        if envelope is None or envelope.policy_ref is None:
+            raise ValueError("decision_institutional_policy_scope_not_established")
+        if intake.request.scope.policy_ref != envelope.policy_ref:
+            raise ValueError("decision_institutional_policy_scope_mismatch")
+        policy_dependencies = [
+            dependency
+            for section in (
+                envelope.normative_basis,
+                envelope.data_basis,
+                envelope.knowledge_basis,
+                envelope.transportability_basis,
+            )
+            for dependency in section.dependencies
+            if dependency.kind is DecisionDependencyKind.POLICY_SPEC
+            and dependency.artifact_id == str(envelope.policy_ref.artifact_id)
+        ]
+        if len(policy_dependencies) != 1 or policy_dependencies[0].key not in state.dependency_keys:
+            raise ValueError("decision_institutional_policy_dependency_not_established")
+        dependency_key = policy_dependencies[0].key
+        dependency = self._state.load_dependency(dependency_key)
+        if dependency is None or packet_ref not in dependency.packet_refs:
+            raise ValueError("decision_institutional_policy_dependency_not_registered")
+
+        evaluations: dict[str, DecisionValidityEvaluation] = {}
+
+        def _apply(event: DecisionDependencyEvent) -> None:
+            affected_packet_refs = list(
+                dict.fromkeys(
+                    ref
+                    for key in event.dependency_keys
+                    for edge in [self._state.load_dependency(key)]
+                    if edge is not None
+                    for ref in edge.packet_refs
+                )
+            )
+            for evaluation in self._record_dependency_event_for_packets(
+                event=event,
+                packet_refs=affected_packet_refs,
+            ):
+                evaluations[evaluation.decision_packet_ref or packet_ref] = evaluation
+
+        for row in intake.active_events:
+            fact = row.fact
+            if getattr(fact, "kind", None) != "harm_signal":
+                continue
+            if row.event.scope.policy_ref != envelope.policy_ref:
+                raise ValueError("decision_institutional_harm_scope_mismatch")
+            if (
+                row.event_ref.manifest_profile_sha256 is None
+                or not self._store.verify(row.event_ref).ok
+            ):
+                raise ValueError("decision_institutional_harm_event_ref_unavailable")
+            severity = getattr(fact, "severity", None)
+            response_owner_id = getattr(fact, "response_owner_id", None)
+            review_by = getattr(fact, "review_by", None)
+            if (
+                severity not in {"serious", "critical"}
+                or not isinstance(response_owner_id, str)
+                or not response_owner_id
+                or not isinstance(review_by, datetime)
+                or review_by.utcoffset() is None
+            ):
+                raise ValueError("decision_institutional_harm_signal_not_admissible")
+            event_id = _institutional_event_key(
+                "harm_signal",
+                policy_ref=envelope.policy_ref,
+                event_ref=row.event_ref,
+            )
+            _apply(
+                DecisionDependencyEvent(
+                    event_id=event_id,
+                    dedupe_key=event_id,
+                    occurred_at=row.event.effective_at,
+                    trigger_type=DecisionTriggerType.EXPERT_REVIEW,
+                    status=DecisionValidityStatus.REQUIRES_HUMAN_REVIEW,
+                    reason="verified_institutional_harm_signal_requires_owner_review",
+                    dependency_keys=[dependency_key],
+                    source_ref=str(row.event_ref.artifact_id),
+                    payload={
+                        "institutional_event_ref": row.event_ref.model_dump(mode="json"),
+                        "policy_ref": envelope.policy_ref.model_dump(mode="json"),
+                        "signal_id": fact.signal_id,
+                        "severity": severity,
+                        "concern_code": fact.concern_code,
+                        "response_owner_id": response_owner_id,
+                        "review_by": review_by.isoformat(),
+                        "effective_at": row.event.effective_at.isoformat(),
+                        "received_at": row.event.received_at.isoformat(),
+                    },
+                )
+            )
+        for refusal in intake.refused:
+            if refusal.candidate_kind != "unverified_harm_signal":
+                continue
+            if (
+                refusal.event_ref.manifest_profile_sha256 is None
+                or not self._store.verify(refusal.event_ref).ok
+            ):
+                raise ValueError("decision_institutional_refusal_ref_unavailable")
+            event_id = _institutional_event_key(
+                "unverified_harm_signal",
+                policy_ref=envelope.policy_ref,
+                event_ref=refusal.event_ref,
+            )
+            _apply(
+                DecisionDependencyEvent(
+                    event_id=event_id,
+                    dedupe_key=event_id,
+                    occurred_at=refusal.received_at or utc_now(),
+                    trigger_type=DecisionTriggerType.EXPERT_REVIEW,
+                    status=DecisionValidityStatus.WARNING,
+                    reason="unverified_institutional_harm_signal_warning_only",
+                    dependency_keys=[dependency_key],
+                    source_ref=str(refusal.event_ref.artifact_id),
+                    payload={
+                        "candidate_kind": refusal.candidate_kind,
+                        "source_id": refusal.source_id,
+                        "sequence": refusal.sequence,
+                        "refusal_reason": refusal.reason,
+                        "received_at": _serialize_datetime(refusal.received_at),
+                        "declared_response_owner_id": refusal.declared_response_owner_id,
+                        "declared_review_by": _serialize_datetime(refusal.declared_review_by),
+                        "institutional_event_ref": refusal.event_ref.model_dump(mode="json"),
+                        "policy_ref": envelope.policy_ref.model_dump(mode="json"),
+                        "authority_status": "unverified_warning_only",
+                    },
+                )
+            )
+        if intake.transition_status == "limited":
+            event_id = _institutional_event_key(
+                "limited_intake",
+                policy_ref=envelope.policy_ref,
+                event_ref=intake_result_ref,
+            )
+            _apply(
+                DecisionDependencyEvent(
+                    event_id=event_id,
+                    dedupe_key=event_id,
+                    occurred_at=intake.request.known_at,
+                    trigger_type=DecisionTriggerType.EXPERT_REVIEW,
+                    status=DecisionValidityStatus.WARNING,
+                    reason="institutional_event_intake_coverage_limited",
+                    dependency_keys=[dependency_key],
+                    source_ref=str(intake_result_ref.artifact_id),
+                    payload={
+                        "intake_result_ref": intake_result_ref.model_dump(mode="json"),
+                        "policy_ref": envelope.policy_ref.model_dump(mode="json"),
+                        "transition_status": intake.transition_status,
+                        "authority_status": "incomplete_source_coverage",
+                    },
+                )
+            )
+        return tuple(evaluations.values())
 
     def _record_dependency_event_for_packets(
         self,
@@ -3074,6 +4205,9 @@ class DecisionValidityService:
                 state.latest_compare_report_ref if state is not None else None
             ),
             latest_reissue_plan_ref=(state.latest_reissue_plan_ref if state is not None else None),
+            monitoring_consent_binding=(
+                state.monitoring_consent_binding if state is not None else None
+            ),
             lifecycle_events=events,
             transition_history=transitions,
             lifecycle_jobs=list(state.lifecycle_jobs) if state is not None else [],
@@ -3123,11 +4257,6 @@ class DecisionValidityService:
                         if reissue_plan_ref is not None
                         else state.latest_reissue_plan_ref
                     ),
-                    "lifecycle_jobs": _complete_monitoring_jobs(
-                        state.lifecycle_jobs,
-                        monitoring_contract_ref=monitoring_contract_ref,
-                        monitoring_report_ref=monitoring_report_ref,
-                    ),
                 }
             )
         )
@@ -3160,6 +4289,7 @@ class DecisionValidityService:
                 "pending_reviews": [],
                 "scheduled_jobs": [],
                 "reissue_candidates": [],
+                "monitoring_consent": None,
                 "latest_transition_at": None,
             }
         pending_reviews = [
@@ -3175,6 +4305,39 @@ class DecisionValidityService:
         reissue_candidates = []
         if state.latest_reissue_plan_ref:
             reissue_candidates.append({"artifact_id": state.latest_reissue_plan_ref})
+        consent = state.monitoring_consent_binding
+        consent_state = None
+        if consent is not None:
+            consent_status = (
+                "revoked"
+                if consent.revoked_at is not None
+                else "expired"
+                if consent.terms.expires_at <= utc_now()
+                else "scheduled"
+                if consent.cost_assessment_ref is not None
+                else "approved_pending_cost"
+            )
+            consent_state = {
+                "status": consent_status,
+                "consent_record_ref": consent.consent_record_ref.model_dump(mode="json"),
+                "request_digest": consent.request_digest,
+                "terms": consent.terms.model_dump(mode="json"),
+                "monitoring_contract_ref": (
+                    consent.monitoring_contract_ref.model_dump(mode="json")
+                    if consent.monitoring_contract_ref is not None
+                    else None
+                ),
+                "cost_assessment_ref": (
+                    consent.cost_assessment_ref.model_dump(mode="json")
+                    if consent.cost_assessment_ref is not None
+                    else None
+                ),
+                "revocation_record_ref": (
+                    consent.revocation_record_ref.model_dump(mode="json")
+                    if consent.revocation_record_ref is not None
+                    else None
+                ),
+            }
         return {
             "events": [item.model_dump(mode="json") for item in state.lifecycle_events[-20:]],
             "transitions": [
@@ -3183,6 +4346,7 @@ class DecisionValidityService:
             "pending_reviews": pending_reviews,
             "scheduled_jobs": [item.model_dump(mode="json") for item in state.lifecycle_jobs[-20:]],
             "reissue_candidates": reissue_candidates,
+            "monitoring_consent": consent_state,
             "latest_transition_at": _serialize_datetime(state.last_transition_at),
         }
 
@@ -3227,39 +4391,6 @@ class DecisionValidityService:
                 update={
                     "transition_history": [*state.transition_history, transition],
                     "last_transition_at": occurred_at,
-                }
-            )
-        )
-
-    def _schedule_monitoring_job(
-        self,
-        *,
-        packet_ref: str,
-        decision_lineage_key: str,
-        monitoring_contract_ref: str,
-    ) -> None:
-        state = self._state.load_packet(packet_ref)
-        if state is None:
-            return
-        contract = self._load_monitoring_contract(monitoring_contract_ref)
-        if contract is None:
-            return
-        scheduled_for = _monitoring_due_at(contract)
-        job = DecisionLifecycleJob(
-            job_id=f"decision_monitor_{uuid.uuid4().hex[:12]}",
-            job_kind="scheduled_monitoring",
-            packet_ref=packet_ref,
-            decision_lineage_key=decision_lineage_key,
-            state="pending",
-            reason="monitoring_contract_registered",
-            scheduled_for=scheduled_for,
-            monitoring_contract_ref=monitoring_contract_ref,
-            payload={"metric_ids": [item.metric_id for item in contract.metrics]},
-        )
-        self._state.save_packet(
-            state.model_copy(
-                update={
-                    "lifecycle_jobs": _dedupe_jobs([*state.lifecycle_jobs, job]),
                 }
             )
         )
@@ -3700,22 +4831,6 @@ class DecisionValidityService:
         except _DECISION_VALIDITY_MODEL_ERRORS:
             return None
 
-    def _load_monitoring_contract(
-        self,
-        monitoring_contract_ref: str,
-    ) -> DecisionMonitoringContract | None:
-        try:
-            artifact_id = ArtifactID.model_validate(monitoring_contract_ref)
-            payload = read_core_json_artifact(self._store, artifact_id).value
-        except _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS:
-            return None
-        if not isinstance(payload, dict):
-            return None
-        try:
-            return DecisionMonitoringContract.model_validate(payload)
-        except _DECISION_VALIDITY_MODEL_ERRORS:
-            return None
-
 
 def _load_envelope(packet_payload: dict[str, Any]) -> DecisionValidityEnvelope | None:
     value = packet_payload.get("decision_validity_envelope")
@@ -3860,46 +4975,45 @@ def _trigger_records_from_event(
     ]
 
 
-def _monitoring_due_at(contract: DecisionMonitoringContract) -> datetime:
-    max_offset_days = 0
-    for metric in contract.metrics:
-        max_offset_days = max(
-            max_offset_days,
-            int(metric.window.end_offset_days) + int(metric.window.grace_days),
-        )
-    return cast("datetime", contract.anchor_at + timedelta(days=max_offset_days))
+def _canonical_sha256(value: object, *, forbid_floats: bool = True) -> str:
+    """Return the canonical SHA-256 used by signed human-decision requests."""
+    return content_hash(
+        to_canonical_bytes(value, CanonSpec(forbid_floats=forbid_floats)),
+        prefix=True,
+    )
 
 
-def _complete_monitoring_jobs(
-    jobs: list[DecisionLifecycleJob],
+def _monitoring_job_id(
+    packet_ref: str,
+    consent_record_ref: ArtifactRef,
+    request_digest: str,
+) -> str:
+    """Derive an idempotent job identity from the exact consent decision."""
+    digest = _canonical_sha256(
+        {
+            "packet_ref": packet_ref,
+            "consent_record_ref": consent_record_ref.model_dump(mode="json"),
+            "request_digest": request_digest,
+        }
+    )
+    return f"decision_monitor_{digest.removeprefix('sha256:')[:24]}"
+
+
+def _institutional_event_key(
+    event_kind: str,
     *,
-    monitoring_contract_ref: str | None,
-    monitoring_report_ref: str | None,
-) -> list[DecisionLifecycleJob]:
-    if monitoring_report_ref is None:
-        return jobs
-    completed_at = utc_now()
-    updated: list[DecisionLifecycleJob] = []
-    for job in jobs:
-        if job.job_kind != "scheduled_monitoring":
-            updated.append(job)
-            continue
-        if monitoring_contract_ref and job.monitoring_contract_ref != monitoring_contract_ref:
-            updated.append(job)
-            continue
-        updated.append(
-            job.model_copy(
-                update={
-                    "state": "completed",
-                    "completed_at": completed_at,
-                    "payload": {
-                        **job.payload,
-                        "monitoring_report_ref": monitoring_report_ref,
-                    },
-                }
-            )
-        )
-    return updated
+    policy_ref: ArtifactRef,
+    event_ref: ArtifactRef,
+) -> str:
+    """Derive stable lifecycle idempotency from exact policy and source refs."""
+    digest = _canonical_sha256(
+        {
+            "event_kind": event_kind,
+            "policy_ref": policy_ref.model_dump(mode="json"),
+            "event_ref": event_ref.model_dump(mode="json"),
+        }
+    )
+    return f"institutional_event_{digest.removeprefix('sha256:')[:24]}"
 
 
 def _recommended_action(status: DecisionValidityStatus) -> str:

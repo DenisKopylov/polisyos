@@ -1007,7 +1007,7 @@ class RuntimeServiceContainer:
             )
 
             access_audit_path = self.config.cas_root / "runtime" / "audit" / "access.jsonl"
-            self.human_decision_service = HumanDecisionService(
+            human_decision_service = HumanDecisionService(
                 authority_sink=control_service.human_decision_sink,
                 custody=custody,
                 resolver_policy=HumanDecisionResolverPolicy(
@@ -1018,6 +1018,20 @@ class RuntimeServiceContainer:
                     required_permission="runs.human_decisions.create",
                 ),
                 access_audit_path=access_audit_path,
+            )
+            self.human_decision_service = human_decision_service
+            from polisyos.scientist import DecisionValidityService
+
+            # Consent must resolve through the signed HumanDecision custody reader.
+            # Do not manufacture pricing evidence; a missing cost verifier remains a refusal.
+            if isinstance(self.decision_validity_service, DecisionValidityService):
+                self.decision_validity_service.bind_monitoring_consent_authorities(
+                    record_reader=human_decision_service,
+                    cost_assessment_reader=None,
+                )
+            self.runtime_api_context.run_index.bind_monitoring_consent_authorities(
+                record_reader=human_decision_service,
+                cost_assessment_reader=None,
             )
             from polisyos.runtime.quality.approval import (
                 _issue_production_decision_packet_resolver,

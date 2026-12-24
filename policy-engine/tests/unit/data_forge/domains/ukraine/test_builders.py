@@ -985,7 +985,8 @@ def test_edr_identity_bridge_emits_name_match_as_unaccepted_candidate(tmp_path) 
     assert candidate["candidate_agent_id"] == "agent::one"
     assert candidate["candidate_status"] == "candidate_only"
     assert candidate["evidence_status"] == "name_heuristic_only"
-    assert candidate["match_confidence"] == pytest.approx(0.93)
+    assert pd.isna(candidate["match_confidence"])
+    assert candidate["review_reason"] == "territory_unknown"
     assert candidate["raw_registration_code"] == "99999999"
     assert candidate["source_family"] == "procurement_flows"
     assert candidate["source_id"] == "spending_contracts_procurement_proxy"
@@ -1235,6 +1236,77 @@ def test_edr_identity_bridge_keeps_seed_unverified_and_linkage_direct_only(tmp_p
     assert spending_linked.loc[0, "target_agent_id"] == "agent::one"
     assert procurement_linked.loc[0, "buyer_agent_id"] == "agent::one"
     assert pd.isna(procurement_linked.loc[0, "supplier_agent_id"])
+
+
+def test_named_supplier_needs_direct_key_and_consistent_region(tmp_path: Path) -> None:
+    """Keep all competing subjects and regions without promoting a name match."""
+    registry = pd.DataFrame(
+        {
+            "agent_id": ["agent::one", "agent::one", "agent::two"],
+            "registration_code": ["11111111", "11111111", "22222222"],
+            "region_code": ["01", "02", "01"],
+            "name": ["ACME"] * 3,
+        }
+    )
+    observations = pd.DataFrame(
+        {
+            "supplier_code": ["11111111"] * 4 + ["99999999"],
+            "supplier_name": ["ACME"] * 5,
+            "supplier_region_code": ["01", "02", None, "unknown", "01"],
+        }
+    )
+
+    def link(active: pd.DataFrame) -> pd.DataFrame:
+        return _link_participants(
+            observations,
+            lookup=_resolve_agent_lookup(active),
+            identity_namespace="registration_code",
+            source_col="buyer_code",
+            target_col="supplier_code",
+            source_out="buyer_id",
+            target_out="supplier_id",
+            target_registry=active,
+            target_region_column="supplier_region_code",
+        )
+
+    scoped = link(registry.iloc[[0, 2]])
+    assert scoped["supplier_id"].iloc[0] == "agent::one"
+    assert scoped["supplier_id"].iloc[1:].isna().all()
+    aliases = registry.iloc[[0]].assign(registration_code="00000071")
+    observations.loc[0, "supplier_code"] = "71"
+    assert link(aliases)["supplier_id"].iloc[0] == "agent::one"
+    observations.loc[0, "supplier_code"] = "11111111"
+    results = []
+    for active in (registry, registry.iloc[::-1], registry.iloc[[1, 2, 0]]):
+        linked = link(active)
+        assert linked["supplier_id"].isna().all()
+        unresolved = _extract_unresolved_identity_rows(
+            linked.iloc[[0]],
+            raw_column="supplier_code",
+            resolved_column="supplier_id",
+            family=ObservationFamily.PROCUREMENT_FLOWS,
+            source_id="procurement",
+            name_column="supplier_name",
+            region_column="supplier_region_code",
+        )
+        _, alternatives, resolved, manifest = _build_edr_identity_bridge(
+            build_root=build_default_pipeline_config(root=tmp_path / "ukraine").build_root,
+            agent_registry=active,
+            unresolved_rows=unresolved,
+        )
+        assert not len(resolved) and manifest["resolved_matches"] == 0
+        assert alternatives["candidate_agent_id"].tolist() == [
+            "agent::one",
+            "agent::one",
+            "agent::two",
+        ]
+        assert alternatives["candidate_region_code"].tolist() == ["01", "02", "01"]
+        assert alternatives["territory_status"].tolist() == ["same", "different", "same"]
+        assert alternatives["review_reason"].eq("multiple_registry_alternatives").all()
+        assert alternatives["match_confidence"].isna().all()
+        results.append(alternatives)
+    for other in results[1:]:
+        pd.testing.assert_frame_equal(results[0], other)
 
 
 def test_build_unique_name_lookup_filters_to_requested_name_keys() -> None:

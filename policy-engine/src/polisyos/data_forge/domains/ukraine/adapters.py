@@ -740,7 +740,7 @@ class TabularSourceAdapter:
                     self._first_present(document, "signDate", "documentDate", "fromDate")
                 )
                 contractors = document.get("contractors")
-                supplier_candidates: list[str | None] = []
+                supplier_candidates: list[tuple[str | None, str | None, str | None]] = []
                 if isinstance(contractors, list):
                     for contractor in contractors:
                         if not isinstance(contractor, dict):
@@ -749,11 +749,16 @@ class TabularSourceAdapter:
                         supplier_name = str(contractor.get("name") or "").strip() or None
                         if identifier.upper() == "HIDDEN":
                             identifier = ""
-                        supplier_candidates.append((identifier or None, supplier_name))
+                        # The purchaser's region and free-text addresses cannot locate a supplier.
+                        supplied = contractor.get("region_code")
+                        supplier_region = supplied.strip() if type(supplied) is str else None
+                        supplier_candidates.append(
+                            (identifier or None, supplier_name, supplier_region or None)
+                        )
                 if not supplier_candidates:
-                    supplier_candidates = [(None, None)]
+                    supplier_candidates = [(None, None, None)]
                 visible_supplier_candidates = [
-                    identifier for identifier, _ in supplier_candidates if identifier
+                    identifier for identifier, _, _ in supplier_candidates if identifier
                 ]
                 if visible_supplier_candidates:
                     documents_with_visible_supplier_id += 1
@@ -761,12 +766,13 @@ class TabularSourceAdapter:
                     documents_without_visible_supplier_id += 1
                 allocation_count = len(supplier_candidates)
                 allocated_amount = amount / float(allocation_count) if allocation_count else amount
-                for supplier_agent_id, supplier_name in supplier_candidates:
+                for supplier_agent_id, supplier_name, supplier_region in supplier_candidates:
                     rows.append(
                         {
                             "buyer_agent_id": buyer_agent_id,
                             "supplier_agent_id": supplier_agent_id,
                             "supplier_name": supplier_name,
+                            "supplier_region_code": supplier_region,
                             "amount": allocated_amount,
                             "period_id": period_id,
                             "registration_code": buyer_agent_id,
@@ -783,6 +789,7 @@ class TabularSourceAdapter:
                     "buyer_agent_id",
                     "supplier_agent_id",
                     "supplier_name",
+                    "supplier_region_code",
                     "amount",
                     "period_id",
                     "registration_code",
@@ -795,7 +802,13 @@ class TabularSourceAdapter:
 
         frame = pd.DataFrame.from_records(rows)
         aggregated = frame.groupby(
-            ["buyer_agent_id", "supplier_agent_id", "supplier_name", "period_id"],
+            [
+                "buyer_agent_id",
+                "supplier_agent_id",
+                "supplier_name",
+                "supplier_region_code",
+                "period_id",
+            ],
             dropna=False,
             as_index=False,
         ).agg(
@@ -810,6 +823,7 @@ class TabularSourceAdapter:
                 "buyer_agent_id",
                 "supplier_agent_id",
                 "supplier_name",
+                "supplier_region_code",
                 "amount",
                 "period_id",
                 "registration_code",

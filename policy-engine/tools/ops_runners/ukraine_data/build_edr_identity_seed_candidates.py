@@ -73,7 +73,14 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
         )
         procurement, procurement_source_id, _warnings = _select_procurement_frame(
             config,
-            columns=["buyer_agent_id", "supplier_agent_id", "amount", "period_id", "supplier_name"],
+            columns=[
+                "buyer_agent_id",
+                "supplier_agent_id",
+                "amount",
+                "period_id",
+                "supplier_name",
+                "supplier_region_code",
+            ],
         )
 
         agent_registry = _ensure_agent_numeric_columns(edr)
@@ -103,6 +110,9 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
             target_col="supplier_agent_id",
             source_out="buyer_agent_id",
             target_out="supplier_agent_id",
+            target_registry=agent_registry,
+            target_region_column="supplier_region_code",
+            target_source_id=procurement_source_id,
         )
         # A buyer's name is not evidence about its supplier. Keep each target
         # observation once, even when its counterparty has a known identity.
@@ -124,7 +134,7 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
                     source_id=procurement_source_id,
                     weight_column="amount",
                     name_column="supplier_name",
-                    region_column="region_code",
+                    region_column="supplier_region_code",
                 ),
             ],
             ignore_index=True,
@@ -194,7 +204,15 @@ def build_seed_candidate_report(root: Path, *, top_n: int) -> dict[str, Path]:
     manifest_path = _write_json(
         out_dir / "edr_identity_seed_candidates_manifest.json",
         {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
+            "identity_disposition": "review_candidates_only",
+            "supplier_scope_when_rebuilt": "direct_registration_and_unique_known_supplier_region",
+            "unresolved_by_construction": [
+                "unselected_sources",
+                "unobserved_supplier_regions",
+                "manual_seed_authority",
+                "match_probability_calibration",
+            ],
             "top_n": top_n,
             "procurement_source_id": procurement_source_id,
             "used_runtime_unresolved_artifact": used_runtime_unresolved_artifact,

@@ -227,6 +227,9 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
             "buyer_agent_id",
             "supplier_agent_id",
             "supplier_name",
+            "supplier_region_code",
+            "source_snapshot_id",
+            "record_hash",
             "amount",
             "period_id",
             "registration_code",
@@ -274,6 +277,9 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
         target_col="supplier_agent_id",
         source_out="buyer_agent_id",
         target_out="supplier_agent_id",
+        target_registry=agent_registry_full,
+        target_region_column="supplier_region_code",
+        target_source_id=procurement_source_id,
     )
 
     spending_coverage_before, spending_resolved_before, spending_total_before = (
@@ -302,6 +308,7 @@ def build_d0_p0_stage(config: PipelineConfig) -> StageBuildResult:
                 source_id=procurement_source_id,
                 weight_column="amount",
                 name_column="supplier_name",
+                region_column="supplier_region_code",
             ),
             *(
                 [

@@ -91,11 +91,12 @@ def _source_record_hash_list(value: object) -> list[str]:
     return sorted(text for item in value if (text := _optional_context_text(item)) is not None)
 
 
-def _build_unique_name_lookup(
+def _registry_name_candidates(
     agent_registry: pd.DataFrame,
     *,
     allowed_name_keys: set[str] | None = None,
-) -> dict[str, dict[str, str]]:
+) -> dict[str, list[dict[str, str]]]:
+    """Retain all distinct registry alternatives in a stable order for review."""
     if "name" not in agent_registry.columns or "agent_id" not in agent_registry.columns:
         return {}
     frame = agent_registry.copy()
@@ -112,25 +113,35 @@ def _build_unique_name_lookup(
         frame = frame[frame["name_key"].astype("string").isin(normalized_keys)]
     if frame.empty:
         return {}
-    lookup: dict[str, dict[str, str]] = {}
-    for name_key, group in frame.groupby("name_key", sort=False):
-        unique_agents = group["agent_id"].astype(str).dropna().unique().tolist()
-        if len(unique_agents) != 1:
-            continue
-        scope = group[["registration_code", "region_code"]].apply(
-            lambda column: column.map(_optional_context_text)
-        )
-        scope = scope.drop_duplicates()
-        if len(scope) != 1:
-            continue
-        row = group.iloc[0]
-        lookup[str(name_key)] = {
-            "agent_id": str(unique_agents[0]),
-            "registration_code": _optional_context_text(row["registration_code"]) or "",
-            "region_code": _optional_context_text(row["region_code"]) or "",
-            "name": _optional_context_text(row["name"]) or "",
-        }
-    return lookup
+    columns = ["agent_id", "registration_code", "region_code", "name"]
+    frame = frame.copy()
+    for column in columns:
+        frame[column] = frame[column].map(_optional_context_text).fillna("")
+    frame = frame[frame["agent_id"] != ""].drop_duplicates().sort_values(["name_key", *columns])
+    return {
+        str(key): group[columns].to_dict("records")
+        for key, group in frame.groupby("name_key", sort=False)
+    }
+
+
+def _build_unique_name_lookup(
+    agent_registry: pd.DataFrame,
+    *,
+    allowed_name_keys: set[str] | None = None,
+) -> dict[str, dict[str, str]]:
+    """Expose only single-scope names to legacy diagnostic consumers."""
+    grouped = _registry_name_candidates(agent_registry, allowed_name_keys=allowed_name_keys)
+    return {
+        key: rows[0]
+        for key, rows in grouped.items()
+        if len({(row["agent_id"], row["registration_code"], row["region_code"]) for row in rows})
+        == 1
+    }
+
+
+def _known_region(value: object) -> str | None:
+    text = _optional_context_text(value)
+    return None if not text or text.casefold() in {"unknown", "not_established", "n/a"} else text
 
 
 def _extract_unresolved_identity_rows(
@@ -352,7 +363,7 @@ def _build_edr_identity_bridge(
         .tolist()
         if str(value).strip()
     }
-    unique_name_lookup = _build_unique_name_lookup(
+    name_candidates = _registry_name_candidates(
         agent_registry,
         allowed_name_keys=requested_name_keys,
     )
@@ -377,10 +388,10 @@ def _build_edr_identity_bridge(
         source_record_hashes = _source_record_hash_list(getattr(row, "source_record_hashes", ()))
         weight = float(getattr(row, "amount_weight", 0.0) or 0.0)
         observations = int(getattr(row, "observation_count", 0) or 0)
-        if name_key and name_key in unique_name_lookup:
-            candidate = unique_name_lookup[name_key]
-            candidate_region = _optional_context_text(candidate.get("region_code"))
-            if not region_code or not candidate_region:
+        alternatives = name_candidates.get(name_key or "", [])
+        for candidate in alternatives:
+            candidate_region = _known_region(candidate.get("region_code"))
+            if not _known_region(region_code) or not candidate_region:
                 territory_status = "unknown"
                 region_match: bool | None = None
             else:
@@ -411,7 +422,16 @@ def _build_edr_identity_bridge(
                     "evidence_status": "name_heuristic_only",
                     "candidate_basis": "registry_name_key",
                     "match_method": "registry_normalized_name_candidate",
-                    "match_confidence": 0.93 if region_match is not False else 0.72,
+                    "match_confidence": None,
+                    "review_reason": (
+                        "multiple_registry_alternatives"
+                        if len(alternatives) > 1
+                        else "territory_unknown"
+                        if region_match is None
+                        else "territory_conflict"
+                        if not region_match
+                        else "name_is_not_identity"
+                    ),
                     "seed_claimed_match_method": None,
                     "seed_claimed_match_confidence": None,
                     "amount_weight": weight,
@@ -499,6 +519,7 @@ def _build_edr_identity_bridge(
                         "candidate_status": "candidate_only",
                         "evidence_status": "unverified_seed_claim",
                         "candidate_basis": "unverified_seed",
+                        "review_reason": "unverified_seed",
                         "match_method": "unverified_seed_claim",
                         "match_confidence": None,
                         "seed_claimed_match_method": seed.match_method,
@@ -539,6 +560,7 @@ def _build_edr_identity_bridge(
         "candidate_status",
         "evidence_status",
         "candidate_basis",
+        "review_reason",
         "match_method",
         "match_confidence",
         "seed_claimed_match_method",
@@ -561,7 +583,8 @@ def _build_edr_identity_bridge(
     )
 
     manifest = {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
+        "confidence_calibration": "not_established",
         "manual_seed_present": not seed_frame.empty,
         "manual_seed_applied": False,
         "manual_seed_candidate_rows": int(
@@ -631,8 +654,15 @@ def _link_participants(
     target_col: str,
     source_out: str,
     target_out: str,
+    target_registry: pd.DataFrame | None = None,
+    target_region_column: str | None = None,
+    target_source_id: str | None = None,
 ) -> pd.DataFrame:
-    """Resolve source columns under their declared identity namespace."""
+    """Resolve declared keys, requiring consistent geography for scoped targets."""
+    if (target_registry is None) != (target_region_column is None):
+        raise ValueError("participant_target_scope_incomplete")
+    if target_registry is not None and identity_namespace != "registration_code":
+        raise ValueError("participant_registration_scope_required")
     if identity_namespace not in {"agent", "registration_code", "tax_id", "edrpou"}:
         raise ValueError(f"unsupported participant identity namespace: {identity_namespace}")
     linked = frame.copy()
@@ -645,13 +675,62 @@ def _link_participants(
             )
         )
     if target_col in linked.columns:
-        linked[target_out] = linked[target_col].map(
+        direct = frame[target_col].map(
             lambda value: _resolve_agent_id(
                 value,
                 lookup,
                 identity_namespace=identity_namespace,
             )
         )
+        # The identifier-only Prozorro feed makes no territorial claim. The
+        # named supplier proxy, even with a missing column, is region-scoped.
+        identifiers_only = target_source_id == "prozorro_full" and not {
+            "supplier_name",
+            "supplier_region_code",
+        }.intersection(frame.columns)
+        if (
+            target_registry is not None
+            and target_region_column is not None
+            and not identifiers_only
+        ):
+            # The namespace-aware resolver already proves direct keys and their
+            # numeric aliases. Region evidence can only disqualify a subject.
+            requested = set(direct.dropna())
+            regions: dict[str, str | None] = {}
+            if {"agent_id", "registration_code", "region_code"} <= set(target_registry):
+                for identity, registration, region in target_registry[
+                    ["agent_id", "registration_code", "region_code"]
+                ].itertuples(index=False, name=None):
+                    subject = _optional_context_text(identity)
+                    if not subject or subject not in requested:
+                        continue
+                    if (
+                        _resolve_agent_id(
+                            registration, lookup, identity_namespace="registration_code"
+                        )
+                        != subject
+                    ):
+                        continue
+                    observed_region = _known_region(region)
+                    if regions.setdefault(subject, observed_region) != observed_region:
+                        regions[subject] = None
+            observed = (
+                frame[target_region_column]
+                if target_region_column in frame
+                else pd.Series(None, dtype=object, index=frame.index)
+            )
+            direct = pd.Series(
+                [
+                    subject
+                    if (location := _known_region(region)) is not None
+                    and regions.get(subject) == location
+                    else None
+                    for subject, region in zip(direct, observed, strict=True)
+                ],
+                index=frame.index,
+                dtype=object,
+            )
+        linked[target_out] = direct
     return linked
 
 

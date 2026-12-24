@@ -477,7 +477,7 @@ def test_tabular_adapter_normalizes_spending_contracts_procurement_proxy(tmp_pat
                         "signDate": "2024-01-15",
                         "idTenderProzorro": "UA-2024-01-15-000001-a",
                         "contractors": [
-                            {"identifier": "22222222", "name": "Supplier A"},
+                            {"identifier": "22222222", "name": "Supplier A", "region_code": "01"},
                             {"identifier": "33333333", "name": "Supplier B"},
                         ],
                     },
@@ -531,6 +531,9 @@ def test_tabular_adapter_normalizes_spending_contracts_procurement_proxy(tmp_pat
         .to_dict()
     )
     assert visible_names == {"22222222": "Supplier A", "33333333": "Supplier B"}
+    regions = frame.set_index("supplier_agent_id")["supplier_region_code"]
+    assert regions["22222222"] == "01"
+    assert pd.isna(regions["33333333"])
     hidden_row = frame[frame["supplier_agent_id"].isna()].iloc[0]
     assert hidden_row["buyer_agent_id"] == "11111111"
     assert hidden_row["amount"] == 500.0

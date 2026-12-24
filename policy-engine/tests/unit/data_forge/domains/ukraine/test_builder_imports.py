@@ -210,6 +210,7 @@ def test_seed_report_fallback_preserves_the_registration_namespace(tmp_path: Pat
             "buyer_agent_id": buyer,
             "supplier_agent_id": target,
             "supplier_name": ["Aid", "Aid"],
+            "supplier_region_code": ["north", "north"],
         },
     )
     paths = build_seed_candidate_report(tmp_path, top_n=10)
@@ -224,3 +225,30 @@ def test_seed_report_fallback_preserves_the_registration_namespace(tmp_path: Pat
     assert template["amount_weight"].tolist() == [50.0]
     assert template["counterparty_names"].tolist() == ["Aid"]
     assert template["seed_agent_id"].isna().all()
+    assert manifest["identity_disposition"] == "review_candidates_only"
+
+    # Lose only supplier geography. A buyer's territory cannot restore the link.
+    source(
+        "spending_contracts_procurement_proxy",
+        {
+            **facts,
+            "buyer_agent_id": buyer,
+            "supplier_agent_id": target,
+            "supplier_name": ["Aid", "Aid"],
+            "region_code": ["north", "north"],
+        },
+    )
+    reopened = build_seed_candidate_report(tmp_path, top_n=10)
+    revised = pd.read_parquet(reopened["template"])
+    assert set(revised["normalized_raw_registration_code"]) == {"11111111", "22222222"}
+    assert revised["seed_agent_id"].isna().all()
+
+    # The native fallback has registration identifiers only. It cannot
+    # manufacture a local name match, and direct identifiers remain usable.
+    source("spending_contracts_procurement_proxy", {"supplier_agent_id": []})
+    source("prozorro_full", {**facts, "buyer_agent_id": buyer, "supplier_agent_id": target})
+    fallback = build_seed_candidate_report(tmp_path, top_n=10)
+    assert json.loads(fallback["manifest"].read_text())["procurement_source_id"] == "prozorro_full"
+    assert pd.read_parquet(fallback["template"])["normalized_raw_registration_code"].tolist() == [
+        "22222222"
+    ]

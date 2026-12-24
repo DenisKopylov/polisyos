@@ -6,8 +6,8 @@
     "release_fragment_change_class": "persisted-artifact-format",
     "version_owner": "team-ir"
   },
-  "content_hash": "168b53e65d129517a1f1d3029b4ed2dd3598a173a3b7c7f18f4e41aea5446a52",
-  "generated_at": "2026-12-22T07:03:12+00:00",
+  "content_hash": "eccf4f54cc65a20eca4815b5da84f7804637d8702fc6864217be0b0a7bb065f3",
+  "generated_at": "2026-12-24T08:09:15+00:00",
   "generator_version": "1.1.0",
   "models": {
     "abm_alignment_report": {
@@ -870,8 +870,8 @@
       "priority": "p1",
       "schema_file": "observation_panel.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "0694dc7f618072da21753fc1615398c9ed22b0a05b2a7f105a1912bc4a8cd620",
-      "sha256_semantic": "17d47939292f10c7a448a5a2ae61cc7189214011fe0cf8ab2cc11651fa885b15",
+      "sha256_full": "49a38a06e6e3f590e7ab1f875f571a662ac8650fbedb05050131bb73b49d5702",
+      "sha256_semantic": "e8a4e3030017cf217fd461a518ef46bb6b7da4ed4f32c86c9078764cb88892da",
       "version_field": "schema_version"
     },
     "observation_record": {
@@ -882,8 +882,8 @@
       "priority": "p1",
       "schema_file": "observation_record.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "b5250c5f27c58c703b409aa69476f94c9a957090232dad3987ee1ea01cc32c86",
-      "sha256_semantic": "53b6db7f2d63e2cb8227e106c5d9104eafd0aa0be8961493c41032c99a3cfc03",
+      "sha256_full": "c639562b1889d0f42d6d98b27b57f4a409f0f3c2c6c733e8563c12634907139b",
+      "sha256_semantic": "68ee03978c2b244378738459cf1766fa38983499e604b36582f49c01f8a5f0c9",
       "version_field": "schema_version"
     },
     "observation_to_contract_manifest": {

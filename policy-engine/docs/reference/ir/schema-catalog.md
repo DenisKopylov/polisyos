@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1699`.
+- Total IR types: `1703`.
 - Public/root-or-package facade types: `707`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
@@ -37,7 +37,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `kernel` | 60 | 54 | 0 |
 | `linker` | 7 | 2 | 0 |
 | `migrations` | 13 | 0 | 0 |
-| `observation` | 138 | 63 | 30 |
+| `observation` | 142 | 63 | 30 |
 | `trinity` | 2 | 1 | 1 |
 | `world` | 32 | 32 | 12 |
 | `connectors` | 24 | 6 | 0 |
@@ -28941,6 +28941,27 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `distress` |
 | `public_service` |
 
+### `polisyos.ir.observation.contracts.ObservationBatchSummary` { #polisyos-ir-observation-contracts-observationbatchsummary }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.observation.contracts.ObservationRowIssue`
+- Summary: Reconcile full received rows with inspected, accepted, skipped and unread counts.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `accepted_count` | `int` | `yes` | `—` | — |
+| `issues` | `tuple[polisyos.ir.observation.contracts.ObservationRowIssue]` | `no` | `()` | `polisyos.ir.observation.contracts.ObservationRowIssue` |
+| `limitation_codes` | `tuple[str]` | `no` | `()` | — |
+| `read_count` | `int` | `yes` | `—` | — |
+| `received_count` | `int` | `yes` | `—` | — |
+| `skipped_count` | `int` | `yes` | `—` | — |
+| `status` | `Literal[complete, partial]` | `yes` | `—` | — |
+
 ### `polisyos.ir.observation.contracts.ObservationFamily` { #polisyos-ir-observation-contracts-observationfamily }
 
 - Kind: `enum`
@@ -28976,7 +28997,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:ObservationPanel`
 - ABI snapshot: `observation_panel` / `schemas/snapshots/ir/observation_panel.schema.json`
 - Compatibility mode: `—`
-- References: `polisyos.ir.model_layer.types.TimeFrequency`, `polisyos.ir.observation.contracts.ObservationFamily`, `polisyos.ir.observation.contracts.ObservationRecord`
+- References: `polisyos.ir.model_layer.types.TimeFrequency`, `polisyos.ir.observation.contracts.ObservationBatchSummary`, `polisyos.ir.observation.contracts.ObservationFamily`, `polisyos.ir.observation.contracts.ObservationRecord`
 - Summary: Group homogeneous raw observations before compiler and readiness stages.
 
 | Field | Type | Required | Default | IR refs |
@@ -28986,6 +29007,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `panel_id` | `str` | `yes` | `—` | — |
 | `records` | `list[polisyos.ir.observation.contracts.ObservationRecord]` | `yes` | `—` | `polisyos.ir.observation.contracts.ObservationRecord` |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
+| `source_batch_summary` | `polisyos.ir.observation.contracts.ObservationBatchSummary \| NoneType` | `no` | `—` | `polisyos.ir.observation.contracts.ObservationBatchSummary` |
 | `time_grain` | `polisyos.ir.model_layer.types.TimeFrequency` | `yes` | `—` | `polisyos.ir.model_layer.types.TimeFrequency` |
 
 ### `polisyos.ir.observation.contracts.ObservationRecord` { #polisyos-ir-observation-contracts-observationrecord }
@@ -28996,7 +29018,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:ObservationRecord`
 - ABI snapshot: `observation_record` / `schemas/snapshots/ir/observation_record.schema.json`
 - Compatibility mode: `—`
-- References: `polisyos.ir.model_layer.types.TimeFrequency`, `polisyos.ir.observation.contracts.EntityScope`, `polisyos.ir.observation.contracts.IdentificationMode`, `polisyos.ir.observation.contracts.ObservationFamily`, `polisyos.ir.observation.contracts.SourceConfidenceTier`
+- References: `polisyos.ir.model_layer.types.TimeFrequency`, `polisyos.ir.observation.contracts.EntityScope`, `polisyos.ir.observation.contracts.IdentificationMode`, `polisyos.ir.observation.contracts.ObservationFamily`, `polisyos.ir.observation.contracts.SourceConfidenceTier`, `polisyos.ir.observation.contracts.SourceObservationProvenance`
 - Summary: Store one raw normalized measurement and the metadata needed for routing.
 
 | Field | Type | Required | Default | IR refs |
@@ -29025,10 +29047,46 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `shock_mask` | `bool` | `no` | `False` | — |
 | `source_confidence_tier` | `polisyos.ir.observation.contracts.SourceConfidenceTier` | `no` | `<SourceConfidenceTier.VALIDATED: 'validated'>` | `polisyos.ir.observation.contracts.SourceConfidenceTier` |
 | `source_id` | `str` | `yes` | `—` | — |
+| `source_provenance` | `polisyos.ir.observation.contracts.SourceObservationProvenance \| NoneType` | `no` | `—` | `polisyos.ir.observation.contracts.SourceObservationProvenance` |
 | `source_version` | `str` | `yes` | `—` | — |
 | `time_grain` | `polisyos.ir.model_layer.types.TimeFrequency` | `yes` | `—` | `polisyos.ir.model_layer.types.TimeFrequency` |
 | `trust_weight` | `float` | `yes` | `—` | — |
 | `unit` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.observation.contracts.ObservationRowIssue` { #polisyos-ir-observation-contracts-observationrowissue }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: One exact source row or binding refusal from a normalized batch.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `code` | `str` | `yes` | `—` | — |
+| `field_path` | `str \| NoneType` | `no` | `—` | — |
+| `row_index` | `int \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.observation.contracts.ObservationSourceArtifactRef` { #polisyos-ir-observation-contracts-observationsourceartifactref }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Exact selected artifact identity carried by a source observation.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `artifact_id` | `str` | `yes` | `—` | — |
+| `kind` | `Literal[fabric.source_metric_unit_declaration]` | `yes` | `—` | — |
+| `manifest_profile_sha256` | `str` | `yes` | `—` | — |
+| `media_type` | `Literal[application/json]` | `yes` | `—` | — |
 
 ### `polisyos.ir.observation.contracts.SourceConfidenceTier` { #polisyos-ir-observation-contracts-sourceconfidencetier }
 
@@ -29046,6 +29104,46 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `core` |
 | `validated` |
 | `exploratory` |
+
+### `polisyos.ir.observation.contracts.SourceObservationProvenance` { #polisyos-ir-observation-contracts-sourceobservationprovenance }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.observation.contracts.ObservationSourceArtifactRef`
+- Summary: Retain row identity and candidate-only source unit evidence.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `acquisition_permission` | `Literal[not_established]` | `no` | `'not_established'` | — |
+| `canonical_metric_id` | `str` | `yes` | `—` | — |
+| `canonical_unit` | `str` | `yes` | `—` | — |
+| `connector_contract_content_hash` | `str` | `yes` | `—` | — |
+| `denominator_ref` | `str \| NoneType` | `no` | `—` | — |
+| `geography_ref` | `str \| NoneType` | `no` | `—` | — |
+| `limitation_codes` | `tuple[str]` | `no` | `()` | — |
+| `normalized_field` | `str` | `yes` | `—` | — |
+| `population_ref` | `str \| NoneType` | `no` | `—` | — |
+| `raw_field` | `str` | `yes` | `—` | — |
+| `raw_unit` | `str` | `yes` | `—` | — |
+| `schema_content_hash` | `str` | `yes` | `—` | — |
+| `scope_status` | `Literal[complete, partial]` | `yes` | `—` | — |
+| `semantic_authority` | `Literal[not_established]` | `no` | `'not_established'` | — |
+| `source_contract_content_hash` | `str` | `yes` | `—` | — |
+| `source_currentness` | `Literal[not_established]` | `no` | `'not_established'` | — |
+| `source_metric_id` | `str` | `yes` | `—` | — |
+| `source_profile_id` | `str` | `yes` | `—` | — |
+| `source_row_content_sha256` | `str` | `yes` | `—` | — |
+| `source_row_id` | `str` | `yes` | `—` | — |
+| `source_row_index` | `int` | `yes` | `—` | — |
+| `source_unit_declaration_ref` | `polisyos.ir.observation.contracts.ObservationSourceArtifactRef` | `yes` | `—` | `polisyos.ir.observation.contracts.ObservationSourceArtifactRef` |
+| `source_version` | `str` | `yes` | `—` | — |
+| `unit_multiplier` | `str` | `yes` | `—` | — |
+| `unit_status` | `Literal[declared_candidate, reported_consistent_candidate]` | `yes` | `—` | — |
+| `unit_transform_ref` | `str` | `yes` | `—` | — |
 
 ### `polisyos.ir.observation.contracts.StrategicResponseChannel` { #polisyos-ir-observation-contracts-strategicresponsechannel }
 

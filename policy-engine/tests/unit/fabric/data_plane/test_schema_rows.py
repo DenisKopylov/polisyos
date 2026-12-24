@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from typing import TYPE_CHECKING
@@ -12,19 +13,31 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.fabric.connectors.contracts import (
     DataSchema,
     FieldSpec,
+    MeasurementObservationRoleMap,
     SchemaType,
     SchemaVersion,
     SemanticType,
+    SourceContract,
+    SourceContractSemantics,
+    SourceMetricDefinition,
+    SourceMetricUnitDeclaration,
+    build_contract_registry,
+    create_source_metric_unit_declaration,
+    load_source_metric_unit_declaration,
     validate_dataframe_against_schema,
 )
+from polisyos.fabric.connectors.sources._contracts import WDI_GENERIC_CONTRACT
 from polisyos.fabric.data_plane.modes import _sanitize_stream_rows
 from polisyos.fabric.data_plane.quarantine import list_quarantine_records, load_quarantine_payload
 from polisyos.fabric.data_plane.schema_rows import (
     _type_member,
     field_value_violation,
     non_finite_paths,
+    normalize_source_observation_rows,
     row_schema_violations,
 )
+from polisyos.ir.observation.contracts import ObservationFamily
+from polisyos.ir.observation.measurement import MeasurementRegistry, MeasurementTrustTier
 
 
 def test_integer_membership_normalizes_integral_values_without_admitting_out_of_range() -> None:
@@ -172,6 +185,67 @@ def _schema_with_fields(*fields: FieldSpec) -> DataSchema:
         fields=fields,
         required_completeness=0.0,
     )
+
+
+def _source_unit_reader(tmp_path: Path, *, declared_unit: str = "kg"):
+    roles = MeasurementObservationRoleMap(
+        value_field="value",
+        metric_field="indicator_id",
+        metric_value_source="catalog_metric_id",
+        geography_code_system="iso3166_alpha3",
+        unit_field="unit",
+        time_role="observation_time",
+        period_basis="calendar_year",
+    )
+    contract = WDI_GENERIC_CONTRACT.model_copy(update={"measurement_observation_roles": roles})
+    source = SourceContract.from_connector_schema_contract(contract, profile_id="worldbank_wdi")
+    source = source.model_copy(
+        update={
+            "semantics": SourceContractSemantics(
+                domain=source.semantics.domain,
+                metric_definitions=(
+                    SourceMetricDefinition(
+                        metric_id="TEST.A",
+                        unit=declared_unit,
+                        canonical_field="value",
+                    ),
+                ),
+                canonical_ids=source.semantics.canonical_ids,
+            )
+        }
+    )
+    store = FileSystemCAS(tmp_path / "source-unit-cas")
+    ref = create_source_metric_unit_declaration(
+        store,
+        source_contract=source,
+        contract_registry=build_contract_registry((contract,)),
+        connector_contract_id=contract.contract_id,
+        connector_contract_version=str(contract.schema_version),
+        catalog_dataset_id="source-test",
+        catalog_distribution_id="source-test-json",
+        catalog_metric_id="test.metric",
+        request_dataset_id="TEST.A",
+        source_metric_id="TEST.A",
+        raw_field="value",
+        normalized_field="value",
+        metric_selector_field="indicator_id",
+        reported_unit_field="unit",
+    )
+    assert isinstance(load_source_metric_unit_declaration(store, ref), SourceMetricUnitDeclaration)
+    return store, ref
+
+
+def _source_row(*, year: int, value: object, unit: str) -> dict[str, object]:
+    return {
+        "country_code": "USA",
+        "country_name": None,
+        "indicator_id": "TEST.A",
+        "indicator_name": None,
+        "year": year,
+        "value": value,
+        "unit": unit,
+        "decimal": None,
+    }
 
 
 def test_row_schema_violations_distinguish_missing_null_type_and_value() -> None:
@@ -405,3 +479,112 @@ def test_decimal_representation_is_exact_and_finiteness_is_independent() -> None
     assert row_schema_violations({"ordinary": Decimal("NaN")}, default_schema) == {
         "/ordinary": "schema_non_finite"
     }
+
+
+def test_source_rows_materialize_candidate_observations_with_exact_row_outcomes(
+    tmp_path: Path,
+) -> None:
+    store, unit_ref = _source_unit_reader(tmp_path)
+    rows: list[object] = [
+        _source_row(year=2020, value=1.5, unit="KG"),
+        _source_row(year=2021, value=2.0, unit="kg"),
+        _source_row(year=2020, value=3.0, unit="m"),
+        _source_row(year=2020, value=Decimal("NaN"), unit="kg"),
+        {
+            **_source_row(year=2020, value=4.0, unit="kg"),
+            "payload": {"nested": Decimal("Infinity")},
+        },
+        _source_row(year=2020, value=5.0, unit="kg"),
+    ]
+
+    batch = normalize_source_observation_rows(
+        rows,
+        source_unit_reader=store,
+        source_unit_ref=unit_ref,
+        source_version="fixture-wdi-2024",
+        family=ObservationFamily.MACRO_STATE,
+        selected_period_start=date(2020, 1, 1),
+        selected_period_end=date(2020, 12, 31),
+        canonical_unit="g",
+    )
+
+    assert batch.panel is not None
+    assert batch.summary.status == "partial"
+    assert batch.summary.received_count == 6
+    assert batch.summary.read_count == 6
+    assert batch.summary.accepted_count == 1
+    assert batch.summary.skipped_count == 5
+    record = batch.panel.records[0]
+    assert record.period_start == date(2020, 1, 1)
+    assert record.period_end == date(2020, 12, 31)
+    assert record.metric_id == "test.metric"
+    assert record.observed_value == 1500.0
+    assert record.unit == "g"
+    assert record.source_confidence_tier.value == "exploratory"
+    assert record.source_provenance is not None
+    assert record.source_provenance.unit_status == "reported_consistent_candidate"
+    assert record.source_provenance.source_row_index == 0
+    assert record.source_provenance.raw_field == "value"
+    assert record.source_provenance.canonical_unit == "g"
+    assert record.source_provenance.unit_multiplier == "1000"
+    assert record.source_provenance.source_row_content_sha256.startswith("sha256:")
+    assert record.source_provenance.semantic_authority == "not_established"
+    assert record.source_provenance.acquisition_permission == "not_established"
+    assert record.source_provenance.source_currentness == "not_established"
+    assert record.source_provenance.scope_status == "partial"
+    assert batch.panel.source_batch_summary == batch.summary
+    codes = {issue.code for issue in batch.summary.issues}
+    assert "source_observation_outside_selected_period" in codes
+    assert "source_unit_row_unit_mismatch" in codes
+    assert "source_observation_duplicate_row_identity" in codes
+    assert "schema_non_finite" in codes
+    assert MeasurementRegistry.default().tier_for_record(record) is MeasurementTrustTier.WEAK_ANCHOR
+
+
+def test_bounded_source_read_keeps_full_denominator_and_marks_partial(tmp_path: Path) -> None:
+    store, unit_ref = _source_unit_reader(tmp_path)
+    rows = [_source_row(year=year, value=float(year), unit="kg") for year in (2020, 2021, 2022)]
+
+    batch = normalize_source_observation_rows(
+        rows,
+        source_unit_reader=store,
+        source_unit_ref=unit_ref,
+        source_version="fixture-wdi-2024",
+        family=ObservationFamily.MACRO_STATE,
+        selected_period_start=date(2020, 1, 1),
+        selected_period_end=date(2022, 12, 31),
+        canonical_unit="kg",
+        received_count=12,
+        max_read_rows=1,
+    )
+
+    assert batch.panel is not None
+    assert batch.summary.received_count == 12
+    assert batch.summary.read_count == 1
+    assert batch.summary.accepted_count == 1
+    assert batch.summary.skipped_count == 0
+    assert "source_read_was_bounded" in batch.summary.limitation_codes
+    assert batch.panel.records[0].period_start == date(2020, 1, 1)
+
+
+def test_unregistered_or_dimensionally_invalid_unit_transform_fails_closed(
+    tmp_path: Path,
+) -> None:
+    store, unit_ref = _source_unit_reader(tmp_path)
+    rows = [_source_row(year=2020, value=1.0, unit="kg")]
+
+    batch = normalize_source_observation_rows(
+        rows,
+        source_unit_reader=store,
+        source_unit_ref=unit_ref,
+        source_version="fixture-wdi-2024",
+        family=ObservationFamily.MACRO_STATE,
+        selected_period_start=date(2020, 1, 1),
+        selected_period_end=date(2020, 12, 31),
+        canonical_unit="m",
+    )
+
+    assert batch.panel is None
+    assert batch.summary.accepted_count == 0
+    assert batch.summary.skipped_count == 1
+    assert batch.summary.issues[0].code == "source_unit_transform_unresolved"

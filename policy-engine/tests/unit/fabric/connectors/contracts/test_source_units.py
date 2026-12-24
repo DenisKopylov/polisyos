@@ -112,6 +112,44 @@ def test_two_indicators_share_an_unannotated_value_field_without_unit_graft(tmp_
         count.reported_units([{"indicator_id": "TEST.B", "value": 7, "unit": "count"}])
 
 
+def test_acquisition_aliases_keep_the_original_source_spelling(tmp_path: Path) -> None:
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    declaration = load_source_metric_unit_declaration(store, _create(store, metric="TEST.B"))
+    row = {"indicator_id": "TEST.B", "value": 7, "unit": "current USD"}
+    assert declaration.observation_unit_status(row) == "reported_consistent_candidate"
+    assert declaration.reported_units([row]) == ("current USD",)
+    assert declaration.normalize_acquisition_unit("% of GDP") == "percent_gdp"
+    with pytest.raises(ValueError, match="source_unit_row_unit_mismatch"):
+        declaration.reported_units([{**row, "unit": "current LCU"}])
+
+
+def test_reported_unit_status_remains_candidate_and_refuses_mismatches(tmp_path: Path) -> None:
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    declaration = load_source_metric_unit_declaration(store, _create(store))
+
+    assert (
+        declaration.observation_unit_status({"indicator_id": "TEST.A", "value": 7, "unit": "count"})
+        == "reported_consistent_candidate"
+    )
+    assert (
+        declaration.observation_unit_status({"indicator_id": "TEST.A", "value": 7, "unit": ""})
+        == "declared_candidate"
+    )
+    assert (
+        declaration.observation_unit_status({"indicator_id": "TEST.A", "value": 7})
+        == "declared_candidate"
+    )
+    with pytest.raises(ValueError, match="source_unit_row_unit_mismatch"):
+        declaration.observation_unit_status({"indicator_id": "TEST.A", "value": 7, "unit": "usd"})
+    with pytest.raises(ValueError, match="source_unit_row_unit_mismatch"):
+        declaration.reported_units(
+            [
+                {"indicator_id": "TEST.A", "value": 7, "unit": "count"},
+                {"indicator_id": "TEST.A", "value": 8, "unit": "usd"},
+            ]
+        )
+
+
 @pytest.mark.parametrize(
     "field",
     ["source_contract_content_hash", "connector_contract_content_hash", "schema_content_hash"],

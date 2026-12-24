@@ -28,6 +28,65 @@
       "title": "IdentificationMode",
       "type": "string"
     },
+    "ObservationBatchSummary": {
+      "additionalProperties": false,
+      "description": "Reconcile full received rows with inspected, accepted, skipped and unread counts.",
+      "properties": {
+        "accepted_count": {
+          "minimum": 0,
+          "title": "Accepted Count",
+          "type": "integer"
+        },
+        "issues": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ObservationRowIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        },
+        "limitation_codes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitation Codes",
+          "type": "array"
+        },
+        "read_count": {
+          "minimum": 0,
+          "title": "Read Count",
+          "type": "integer"
+        },
+        "received_count": {
+          "minimum": 0,
+          "title": "Received Count",
+          "type": "integer"
+        },
+        "skipped_count": {
+          "minimum": 0,
+          "title": "Skipped Count",
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "received_count",
+        "read_count",
+        "accepted_count",
+        "skipped_count"
+      ],
+      "title": "ObservationBatchSummary",
+      "type": "object"
+    },
     "ObservationFamily": {
       "description": "Classify raw evidence into stable observation families for routing.\n\nFamilies partition raw evidence into domains such as budget flows, firm\nfundamentals, or household distribution so measurement rules, governance\ndefaults, and contract compilers can branch on a stable domain label.",
       "enum": [
@@ -211,6 +270,17 @@
           "title": "Source Id",
           "type": "string"
         },
+        "source_provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceObservationProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "source_version": {
           "maxLength": 120,
           "minLength": 1,
@@ -253,6 +323,84 @@
       "title": "ObservationRecord",
       "type": "object"
     },
+    "ObservationRowIssue": {
+      "additionalProperties": false,
+      "description": "One exact source row or binding refusal from a normalized batch.",
+      "properties": {
+        "code": {
+          "maxLength": 160,
+          "minLength": 1,
+          "title": "Code",
+          "type": "string"
+        },
+        "field_path": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field Path"
+        },
+        "row_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Row Index"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "ObservationRowIssue",
+      "type": "object"
+    },
+    "ObservationSourceArtifactRef": {
+      "additionalProperties": false,
+      "description": "Exact selected artifact identity carried by a source observation.",
+      "properties": {
+        "artifact_id": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Artifact Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "fabric.source_metric_unit_declaration",
+          "title": "Kind",
+          "type": "string"
+        },
+        "manifest_profile_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Manifest Profile Sha256",
+          "type": "string"
+        },
+        "media_type": {
+          "const": "application/json",
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "media_type",
+        "manifest_profile_sha256"
+      ],
+      "title": "ObservationSourceArtifactRef",
+      "type": "object"
+    },
     "SourceConfidenceTier": {
       "description": "Declare the raw provenance tier consumed by measurement trust normalization.\n\n:class:`polisyos.ir.observation.measurement.MeasurementRegistry` maps this\nsource-side tier and coverage metadata into a ``MeasurementTrustTier`` used\nby calibration losses and readiness routing.",
       "enum": [
@@ -262,6 +410,209 @@
       ],
       "title": "SourceConfidenceTier",
       "type": "string"
+    },
+    "SourceObservationProvenance": {
+      "additionalProperties": false,
+      "description": "Retain row identity and candidate-only source unit evidence.",
+      "properties": {
+        "acquisition_permission": {
+          "const": "not_established",
+          "default": "not_established",
+          "title": "Acquisition Permission",
+          "type": "string"
+        },
+        "canonical_metric_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Canonical Metric Id",
+          "type": "string"
+        },
+        "canonical_unit": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Canonical Unit",
+          "type": "string"
+        },
+        "connector_contract_content_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Connector Contract Content Hash",
+          "type": "string"
+        },
+        "denominator_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Denominator Ref"
+        },
+        "geography_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Geography Ref"
+        },
+        "limitation_codes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Limitation Codes",
+          "type": "array"
+        },
+        "normalized_field": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Normalized Field",
+          "type": "string"
+        },
+        "population_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Population Ref"
+        },
+        "raw_field": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Raw Field",
+          "type": "string"
+        },
+        "raw_unit": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Raw Unit",
+          "type": "string"
+        },
+        "schema_content_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Schema Content Hash",
+          "type": "string"
+        },
+        "scope_status": {
+          "enum": [
+            "complete",
+            "partial"
+          ],
+          "title": "Scope Status",
+          "type": "string"
+        },
+        "semantic_authority": {
+          "const": "not_established",
+          "default": "not_established",
+          "title": "Semantic Authority",
+          "type": "string"
+        },
+        "source_contract_content_hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Source Contract Content Hash",
+          "type": "string"
+        },
+        "source_currentness": {
+          "const": "not_established",
+          "default": "not_established",
+          "title": "Source Currentness",
+          "type": "string"
+        },
+        "source_metric_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Source Metric Id",
+          "type": "string"
+        },
+        "source_profile_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Source Profile Id",
+          "type": "string"
+        },
+        "source_row_content_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Source Row Content Sha256",
+          "type": "string"
+        },
+        "source_row_id": {
+          "pattern": "^row_[0-9a-f]{64}$",
+          "title": "Source Row Id",
+          "type": "string"
+        },
+        "source_row_index": {
+          "minimum": 0,
+          "title": "Source Row Index",
+          "type": "integer"
+        },
+        "source_unit_declaration_ref": {
+          "$ref": "#/$defs/ObservationSourceArtifactRef"
+        },
+        "source_version": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Source Version",
+          "type": "string"
+        },
+        "unit_multiplier": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Unit Multiplier",
+          "type": "string"
+        },
+        "unit_status": {
+          "enum": [
+            "declared_candidate",
+            "reported_consistent_candidate"
+          ],
+          "title": "Unit Status",
+          "type": "string"
+        },
+        "unit_transform_ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Unit Transform Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_unit_declaration_ref",
+        "source_contract_content_hash",
+        "connector_contract_content_hash",
+        "schema_content_hash",
+        "source_profile_id",
+        "source_version",
+        "source_metric_id",
+        "canonical_metric_id",
+        "raw_field",
+        "normalized_field",
+        "source_row_id",
+        "source_row_content_sha256",
+        "source_row_index",
+        "raw_unit",
+        "canonical_unit",
+        "unit_status",
+        "unit_transform_ref",
+        "unit_multiplier",
+        "scope_status"
+      ],
+      "title": "SourceObservationProvenance",
+      "type": "object"
     },
     "TimeFrequency": {
       "description": "Time frequencies for simulation.",
@@ -305,6 +656,17 @@
       "pattern": "^\\d+\\.\\d+$",
       "title": "Schema Version",
       "type": "string"
+    },
+    "source_batch_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObservationBatchSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "time_grain": {
       "$ref": "#/$defs/TimeFrequency"

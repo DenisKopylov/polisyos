@@ -2824,14 +2824,13 @@ class CanonicalAcquisitionAuthority:
             )
             try:
                 declaration.validate_raw_metric_rows(raw_rows)
-                reported = declaration.reported_units(normalized_rows)
+                declaration.reported_units(normalized_rows)
             except ValueError as exc:
+                if str(exc) == "source_unit_row_unit_mismatch":
+                    raise AcquisitionAuthorityError("source_unit_reported_unit_mismatch") from exc
                 raise AcquisitionAuthorityError(
                     "source_unit_result_scope_mismatch", str(exc)
                 ) from exc
-            expected = normalize_acquisition_unit(declaration.declared_unit.unit_id)
-            if any(normalize_acquisition_unit(value) != expected for value in reported):
-                raise AcquisitionAuthorityError("source_unit_reported_unit_mismatch")
 
     @staticmethod
     def _reopen_artifact(
@@ -3394,19 +3393,7 @@ def derive_license_disposition(value: str) -> LicenseDisposition:
 def normalize_acquisition_unit(value: str) -> str:
     """Normalize the narrow catalog units admitted by the acquisition owner."""
 
-    text = value.strip().casefold().replace("_", " ").replace("-", " ")
-    text = " ".join(text.split())
-    aliases = {
-        "$": "usd",
-        "current usd": "usd",
-        "current us dollars": "usd",
-        "percent of gdp": "percent_gdp",
-        "% of gdp": "percent_gdp",
-        "lcu": "local_currency",
-        "current lcu": "local_currency",
-        "price index": "index",
-    }
-    return aliases.get(text, text.replace(" ", "_"))
+    return SourceMetricUnitDeclaration.normalize_acquisition_unit(value)
 
 
 def _require_source_unit_scope(

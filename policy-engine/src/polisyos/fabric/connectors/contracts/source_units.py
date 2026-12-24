@@ -242,19 +242,73 @@ class SourceMetricUnitDeclaration(BaseModel):
             if value != self.request_dataset_id:
                 raise ValueError("source_unit_raw_metric_mismatch")
 
+    @staticmethod
+    def normalize_acquisition_unit(value: str) -> str:
+        """Normalize the narrow catalog units admitted by the acquisition owner."""
+
+        text = value.strip().casefold().replace("_", " ").replace("-", " ")
+        text = " ".join(text.split())
+        aliases = {
+            "$": "usd",
+            "current usd": "usd",
+            "current us dollars": "usd",
+            "percent of gdp": "percent_gdp",
+            "% of gdp": "percent_gdp",
+            "lcu": "local_currency",
+            "current lcu": "local_currency",
+            "price index": "index",
+        }
+        return aliases.get(text, text.replace(" ", "_"))
+
+    def observation_unit_status(
+        self,
+        row: Mapping[str, Any],
+    ) -> Literal["declared_candidate", "reported_consistent_candidate"]:
+        """Classify one normalized row's unit evidence without promoting meaning.
+
+        A source declaration remains a candidate even when a row repeats the
+        same normalized unit label. The row label can establish consistency
+        with the declaration; it cannot establish the metric's semantics or
+        grant the declaration source authority.
+
+        Args:
+            row: One normalized row from the declaration's selected metric.
+
+        Returns:
+            Literal["declared_candidate", "reported_consistent_candidate"]:
+                The declaration-only state, optionally strengthened by a
+                matching source-reported unit label.
+
+        Raises:
+            ValueError: If the metric, value, or source-reported unit does not
+                match the selected declaration.
+        """
+        if row.get(self.metric_selector_field) != self.request_dataset_id:
+            raise ValueError("source_unit_row_metric_mismatch")
+        if self.normalized_field not in row:
+            raise ValueError("source_unit_row_value_field_missing")
+        if self.reported_unit_field is None:
+            return "declared_candidate"
+
+        reported = row.get(self.reported_unit_field)
+        if reported in (None, ""):
+            return "declared_candidate"
+        if not isinstance(reported, str):
+            raise ValueError("source_unit_row_unit_type_mismatch")
+        reported_unit = self.normalize_acquisition_unit(reported)
+        declared_unit = self.normalize_acquisition_unit(self.declared_unit.unit_id)
+        if not reported_unit or reported_unit != declared_unit:
+            raise ValueError("source_unit_row_unit_mismatch")
+        return "reported_consistent_candidate"
+
     def reported_units(self, rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
         """Reconcile the selected metric in every row and return explicit labels."""
         units: set[str] = set()
         for row in rows:
-            if row.get(self.metric_selector_field) != self.request_dataset_id:
-                raise ValueError("source_unit_row_metric_mismatch")
-            if self.normalized_field not in row:
-                raise ValueError("source_unit_row_value_field_missing")
+            self.observation_unit_status(row)
             if self.reported_unit_field is not None:
                 value = row.get(self.reported_unit_field)
-                if value not in (None, ""):
-                    if not isinstance(value, str):
-                        raise ValueError("source_unit_row_unit_type_mismatch")
+                if isinstance(value, str) and value:
                     units.add(value)
         return tuple(sorted(units))
 

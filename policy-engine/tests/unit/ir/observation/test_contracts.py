@@ -102,6 +102,19 @@ def test_observation_contracts_serialize_lowercase_enum_values() -> None:
     assert payload["source_confidence_tier"] == "exploratory"
 
 
+def test_legacy_observation_serialization_omits_optional_source_batch_fields() -> None:
+    record = _record(observation_id="obs_legacy_wire")
+    panel = ObservationPanel(
+        panel_id="panel_legacy_wire",
+        family=record.family,
+        time_grain=record.time_grain,
+        records=[record],
+    )
+
+    assert "source_provenance" not in record.model_dump(mode="json")
+    assert "source_batch_summary" not in panel.model_dump(mode="json")
+
+
 def test_supporting_enums_match_blueprint_vocabularies() -> None:
     assert [member.value for member in MultiplexGraphLayerId] == [
         "budget",

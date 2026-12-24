@@ -12,10 +12,10 @@ from __future__ import annotations
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from polisyos.ir._internal.validation import ensure_finite_numeric, ensure_interval_monotonicity
-from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
+from polisyos.ir.kernel.base import ARTIFACT_ID_PATTERN, ID_PATTERN, KernelModel
 
 if TYPE_CHECKING:
     from datetime import date
@@ -131,6 +131,105 @@ class SourceConfidenceTier(str, Enum):
     EXPLORATORY = "exploratory"
 
 
+class ObservationSourceArtifactRef(KernelModel):
+    """Exact selected artifact identity carried by a source observation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN)
+    kind: Literal["fabric.source_metric_unit_declaration"]
+    media_type: Literal["application/json"]
+    manifest_profile_sha256: str = Field(pattern=ARTIFACT_ID_PATTERN)
+
+
+class SourceObservationProvenance(KernelModel):
+    """Retain row identity and candidate-only source unit evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    source_unit_declaration_ref: ObservationSourceArtifactRef
+    source_contract_content_hash: str = Field(pattern=ARTIFACT_ID_PATTERN)
+    connector_contract_content_hash: str = Field(pattern=ARTIFACT_ID_PATTERN)
+    schema_content_hash: str = Field(pattern=ARTIFACT_ID_PATTERN)
+    source_profile_id: str = Field(min_length=1, max_length=256)
+    source_version: str = Field(min_length=1, max_length=120)
+    source_metric_id: str = Field(min_length=1, max_length=256)
+    canonical_metric_id: str = Field(min_length=1, max_length=256)
+    raw_field: str = Field(min_length=1, max_length=256)
+    normalized_field: str = Field(min_length=1, max_length=256)
+    source_row_id: str = Field(pattern=r"^row_[0-9a-f]{64}$")
+    source_row_content_sha256: str = Field(pattern=ARTIFACT_ID_PATTERN)
+    source_row_index: int = Field(ge=0)
+    raw_unit: str = Field(min_length=1, max_length=128)
+    canonical_unit: str = Field(min_length=1, max_length=128)
+    unit_status: Literal["declared_candidate", "reported_consistent_candidate"]
+    semantic_authority: Literal["not_established"] = "not_established"
+    acquisition_permission: Literal["not_established"] = "not_established"
+    source_currentness: Literal["not_established"] = "not_established"
+    unit_transform_ref: str = Field(min_length=1, max_length=256)
+    unit_multiplier: str = Field(min_length=1, max_length=128)
+    population_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    denominator_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    geography_ref: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+    scope_status: Literal["complete", "partial"]
+    limitation_codes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _scope_limitations_are_reconciled(self) -> SourceObservationProvenance:
+        if self.limitation_codes != tuple(sorted(set(self.limitation_codes))):
+            raise ValueError("source_observation_limitation_codes_must_be_sorted_unique")
+        if (self.scope_status == "partial") != bool(self.limitation_codes):
+            raise ValueError("source_observation_scope_status_mismatch")
+        return self
+
+
+class ObservationRowIssue(KernelModel):
+    """One exact source row or binding refusal from a normalized batch."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    row_index: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    code: str = Field(min_length=1, max_length=160)
+    field_path: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class ObservationBatchSummary(KernelModel):
+    """Reconcile full received rows with inspected, accepted, skipped and unread counts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    status: Literal["complete", "partial"]
+    received_count: int = Field(ge=0)
+    read_count: int = Field(ge=0)
+    accepted_count: int = Field(ge=0)
+    skipped_count: int = Field(ge=0)
+    issues: tuple[ObservationRowIssue, ...] = ()
+    limitation_codes: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _counts_and_status_reconcile(self) -> ObservationBatchSummary:
+        if self.read_count > self.received_count:
+            raise ValueError("observation_batch_read_exceeds_received")
+        if self.accepted_count + self.skipped_count != self.read_count:
+            raise ValueError("observation_batch_read_counts_do_not_reconcile")
+        if self.limitation_codes != tuple(sorted(set(self.limitation_codes))):
+            raise ValueError("observation_batch_limitation_codes_must_be_sorted_unique")
+        partial = (
+            self.read_count < self.received_count
+            or self.skipped_count > 0
+            or bool(self.limitation_codes)
+        )
+        if (self.status == "partial") != partial:
+            raise ValueError("observation_batch_status_mismatch")
+        return self
+
+
 class MultiplexGraphLayerId(str, Enum):
     """Select the graph layer consumed by network compilers and interference checks."""
 
@@ -205,6 +304,10 @@ class ObservationRecord(KernelModel):
     source_confidence_tier: SourceConfidenceTier = SourceConfidenceTier.VALIDATED
     proxy_source_id: str | None = Field(None, max_length=120)
     notes_json: dict[str, Any] = Field(default_factory=dict)
+    source_provenance: SourceObservationProvenance | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_observation_record(self) -> ObservationRecord:
@@ -235,6 +338,17 @@ class ObservationRecord(KernelModel):
             raise ValueError("region_code is required for scope=region")
         if self.entity_scope == EntityScope.SECTOR and not self.sector_id:
             raise ValueError("sector_id is required for scope=sector")
+        if self.source_provenance is not None:
+            provenance = self.source_provenance
+            if (
+                self.metric_id != provenance.canonical_metric_id
+                or self.unit != provenance.canonical_unit
+                or self.source_id != provenance.source_profile_id
+                or self.source_version != provenance.source_version
+            ):
+                raise ValueError("source_observation_record_binding_mismatch")
+            if self.source_confidence_tier is not SourceConfidenceTier.EXPLORATORY:
+                raise ValueError("candidate_source_unit_requires_exploratory_confidence")
         return self
 
 
@@ -252,9 +366,18 @@ class ObservationPanel(KernelModel):
     time_grain: TimeFrequency
     records: list[ObservationRecord] = Field(..., min_length=1)
     notes: list[str] = Field(default_factory=list)
+    source_batch_summary: ObservationBatchSummary | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_panel(self) -> ObservationPanel:
+        if (
+            self.source_batch_summary is not None
+            and self.source_batch_summary.accepted_count != len(self.records)
+        ):
+            raise ValueError("observation_panel_source_batch_count_mismatch")
         for record in self.records:
             if record.family != self.family:
                 raise ValueError(
@@ -278,10 +401,14 @@ __all__ = [
     "EntityScope",
     "IdentificationMode",
     "MultiplexGraphLayerId",
+    "ObservationBatchSummary",
     "ObservationFamily",
     "ObservationPanel",
     "ObservationRecord",
+    "ObservationRowIssue",
+    "ObservationSourceArtifactRef",
     "SourceConfidenceTier",
+    "SourceObservationProvenance",
     "StrategicResponseChannel",
     "identification_mode_origin_for_rule",
 ]

@@ -65,6 +65,35 @@ FREE_GROW_MECHANISM = "future_child_benefit_transfer"
 FREE_GROW_SLOT = "household_cells.transfer_intensity"
 
 
+@pytest.fixture(scope="session")
+def _isolated_composed_wmr_builder(tmp_path_factory: pytest.TempPathFactory):
+    """Cache the real composed WMR in a per-run workspace, never the repo tree."""
+
+    from polisyos.runtime.quality import intervention_substrate as owner
+
+    workspace = tmp_path_factory.mktemp("intervention-substrate-wmr")
+
+    @lru_cache(maxsize=4)
+    def build(repo_root: str):
+        return owner.production_composed_world_model_record(repo_root, workspace_dir=workspace)
+
+    return build
+
+
+@pytest.fixture(autouse=True)
+def _isolate_implicit_composed_wmr_workspace(
+    _isolated_composed_wmr_builder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep default owner builds hermetic across repeated local test runs."""
+
+    from polisyos.runtime.quality import intervention_substrate as owner
+
+    monkeypatch.setattr(
+        owner, "_production_composed_world_model_record", _isolated_composed_wmr_builder
+    )
+
+
 def _write_l6_fixture(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(dict(payload), sort_keys=True) + "\n", encoding="utf-8")
@@ -1073,7 +1102,23 @@ class _AmbientEntryPoint:
 
 @lru_cache(maxsize=1)
 def _education_cycle_context() -> tuple[DesignProblem, object]:
-    """Load the committed education evidence through the canonical WMR owner."""
+    """Rebuild candidate evidence from current owners without external acquisition."""
+
+    from polisyos.pdc import gy_content_hash
+
+    current = second_domain_pack.build_live_bundle(REPO_ROOT, current_n10a_inputs_only=True)
+    problem = DesignProblem.model_validate(current["smoke_problem"]["design_problem"])
+    context = current["cycle_substrate_context"]
+    assert context.design_problem_ref == gy_content_hash(problem.model_dump(mode="json"))
+    return problem, context
+
+
+def test_education_pack_cannot_reuse_a_changed_owner_registry() -> None:
+    """Keep the historical projection subject to a full owner comparison."""
+
+    from polisyos.runtime.quality.substrate_registry import (
+        build_substrate_registry_from_existing_catalogs,
+    )
 
     frozen = second_domain_pack._load_frozen_bundle(REPO_ROOT)
     pack = frozen["pack"]
@@ -1090,13 +1135,25 @@ def _education_cycle_context() -> tuple[DesignProblem, object]:
         substrate_registry=registry,
         selected_registry_entry_hashes=selected_hashes,
     )
-    return problem, second_domain_pack.project_second_domain_cycle_substrate_context(
-        frozen,
-        repo_root=REPO_ROOT,
-        design_problem=problem,
-        world_model_record=world,
-        intervention_substrate=load_l6_intervention_substrate(REPO_ROOT),
-    )
+
+    def project() -> Any:
+        return second_domain_pack.project_second_domain_cycle_substrate_context(
+            frozen,
+            repo_root=REPO_ROOT,
+            design_problem=problem,
+            world_model_record=world,
+            intervention_substrate=load_l6_intervention_substrate(REPO_ROOT),
+        )
+
+    current = build_substrate_registry_from_existing_catalogs(REPO_ROOT)
+    if registry.model_dump(mode="json") != current.model_dump(mode="json"):
+        with pytest.raises(
+            ValueError,
+            match=r"^cycle_substrate_pack_invalid:cycle_substrate_registry_owner_rederive_mismatch$",
+        ):
+            project()
+    else:
+        assert project().world_model_record_content_hash == world.content_hash
 
 
 def test_pack_lever_resolution_returns_typed_candidate_unbound() -> None:
@@ -1616,40 +1673,42 @@ def test_family_method_routing_uses_real_manifest_registry_and_python314_blocker
     assert unknown.value.code == "family_route_unresolved"
 
 
+class _AmbientRouteMethod:
+    """Importable fixture for registry executable-identity checks."""
+
+    unit = Unit("dimensionless", "1")
+    signature = MethodSignature(
+        name="ambient_route",
+        namespace="external.method",
+        version="1.0.0",
+        input_slots=frozenset({SlotSpec("x", SlotType.SCALAR, unit)}),
+        output_slots=frozenset({SlotSpec("y", SlotType.SCALAR, unit)}),
+        parameters=(),
+        fidelity=FidelityLevel.LOW,
+        complexity=ComplexityClass.O_1,
+        backend=ComputeBackend.NUMPY,
+        supports_jit=False,
+        supports_vmap=False,
+        supports_grad=False,
+    )
+    metadata = MethodMetadata(description="Ambient route method")
+
+    @staticmethod
+    def pure_step(
+        state: Mapping[str, Any],
+        params: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        del params
+        return {"y": state["x"]}
+
+
 def test_default_method_route_excludes_changed_ambient_entry_points(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A governed route is byte-stable when ambient plugin membership changes."""
 
-    unit = Unit("dimensionless", "1")
-
-    class AmbientRouteMethod:
-        signature = MethodSignature(
-            name="ambient_route",
-            namespace="external.method",
-            version="1.0.0",
-            input_slots=frozenset({SlotSpec("x", SlotType.SCALAR, unit)}),
-            output_slots=frozenset({SlotSpec("y", SlotType.SCALAR, unit)}),
-            parameters=(),
-            fidelity=FidelityLevel.LOW,
-            complexity=ComplexityClass.O_1,
-            backend=ComputeBackend.NUMPY,
-            supports_jit=False,
-            supports_vmap=False,
-            supports_grad=False,
-        )
-        metadata = MethodMetadata(description="Ambient route method")
-
-        @staticmethod
-        def pure_step(
-            state: Mapping[str, Any],
-            params: Mapping[str, Any],
-        ) -> Mapping[str, Any]:
-            del params
-            return {"y": state["x"]}
-
-    plugin = component_for_method(AmbientRouteMethod, domains=["external"])
+    plugin = component_for_method(_AmbientRouteMethod, domains=["external"])
     entry_point = _AmbientEntryPoint(
         name="external.method.ambient_route",
         value="ambient_route_plugin:plugin",
@@ -1673,7 +1732,8 @@ def test_default_method_route_excludes_changed_ambient_entry_points(
         lambda *, group: [entry_point],
     )
     with registry_scope() as explicit_registry:
-        ensure_all_methods_registered(explicit_registry)
+        report = ensure_all_methods_registered(explicit_registry)
+        assert str(plugin.metadata.component_id) in report.registry_fqns
         capsys.readouterr()
         changed_ambient = route_observation_family_method(
             bundle,

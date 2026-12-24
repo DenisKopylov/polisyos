@@ -14,7 +14,7 @@ from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactManifest, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
-from polisyos.core.canon import CanonSpec, to_canonical_bytes
+from polisyos.core.canon import CanonSpec, fingerprint, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.contracts.control import ControlJobResponse
 from polisyos.core.contracts.runtime import RunDetailsResponse
 from polisyos.core.security.quality_gates import (
@@ -57,6 +57,9 @@ from tests._helpers.hds_quality import (
 )
 from tests._helpers.hds_quality import (
     complete_job_payload as _hds_complete_job_payload,
+)
+from tests._helpers.hds_quality import (
+    complete_policy_design_concept_spine,
 )
 from tests._helpers.hds_quality import (
     complete_quality_evidence as _hds_complete_quality_evidence,
@@ -403,6 +406,20 @@ def _typed_runtime_owner_payloads_for_pdc(
     intent["run_id"] = run_id
     intent["job_id"] = job_id
     intent["tenant_id"] = tenant_id
+    # Reissue the fixture's concept resolution for the selected request. Its
+    # earlier capture belongs to a different run, even with identical words.
+    (source_spine,) = case["nodes"]
+    assert source_spine["node_type"] == "concept_spine"
+    case["nodes"] = [
+        complete_policy_design_concept_spine(
+            run_id=run_id,
+            job_id=job_id,
+            tenant_id=tenant_id,
+            policy_intent_ref=fingerprint(
+                intent, prefix=True, canon_spec=CanonSpec(forbid_floats=False)
+            ),
+        )
+    ]
     case.pop("policy_design_case_ref", None)
     case.pop("authority_envelope", None)
 
@@ -3345,7 +3362,7 @@ def test_assemble_canary_evidence_writes_quality_reports_and_blocks_unowned_scor
         }
     )
 
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -3484,8 +3501,28 @@ def test_assemble_canary_evidence_writes_quality_reports_and_blocks_unowned_scor
     assert scorecard["execution_status"] == "completed"
     assert scorecard["quality_status"] == "fail"
     assert scorecard["overall_score"] < 1.0
-    assert scorecard["stage_scores"]["fabric"] == 1.0
-    assert scorecard["stage_scores"]["foundry"] == 1.0
+    # The selected producers must pass their own content checks. A perfect
+    # aggregate would discard both independent ownership refusals and the
+    # missing statistical assessment. Check every contributing gate.
+    for stage, name in (
+        ("fabric", "fabric_retrieval_trace_present"),
+        ("foundry", "foundry_method_evidence_present"),
+    ):
+        expected = [
+            (name, name, "pass", True),
+            (name, "same_input_closure_owner_not_established", "fail", True),
+            (name, "legacy_migration_legacy_used_as_authority", "fail", True),
+        ]
+        if stage == "foundry":
+            validity = "causal_statistical_validity_present"
+            expected.append((validity, validity, "fail", True))
+        actual = [
+            (gate["name"], gate["code"], gate["status"], gate["blocking"])
+            for gate in scorecard["quality_gates"]
+            if gate["stage"] == stage
+        ]
+        assert sorted(actual) == sorted(expected)
+        assert scorecard["stage_scores"][stage] == round(1.0 / len(expected), 6)
     assert (
         scorecard["evidence_refs"]["foundry_method_report"]
         == "quality_evidence/foundry_method_report.json"
@@ -4067,6 +4104,43 @@ def test_assemble_canary_evidence_writes_wave4_i4_pdc_graph_and_closeout(
     )
 
 
+def test_selected_case_reissues_concepts_but_cannot_promote_legacy_inputs(tmp_path: Path) -> None:
+    evidence = _hds_complete_quality_evidence()
+    original = deepcopy(evidence["policy_design_case"])
+    store = FileSystemCAS(tmp_path / "cas")
+    job, run, case, selector = _typed_runtime_owner_payloads_for_pdc(
+        store, evidence=evidence, run_id="R_reissued", job_id="job-reissued", tenant_id="tenant-1"
+    )
+    assert evidence["policy_design_case"] == original
+    raw = store.get_bytes(selector)
+    assert raw == to_canonical_bytes(case, CanonSpec(forbid_floats=False))
+    persisted = from_canonical_bytes(raw)
+    assert canary_evidence_module._verified_policy_design_case_scope(persisted) == (
+        original["case_id"],
+        "R_reissued",
+    )
+    stale = {**persisted, "nodes": original["nodes"]}
+    with pytest.raises(ValueError, match="policy_design_concept_capture_mismatch"):
+        canary_evidence_module.validate_policy_design_case_profile(stale)
+    # The selected case is now internally consistent. Independently check the
+    # exact artifact behind the refusal, not just the absence of an owner.
+    authority = store.get_manifest(selector).authority
+    assert authority is not None
+    envelope_ref = canary_evidence_module.resolve_authority_envelope_ref(store, authority)
+    envelope = canary_evidence_module.deserialize_authority_envelope(
+        from_canonical_bytes(store.get_bytes(envelope_ref))
+    )
+    assert envelope.cas_ref == str(selector.artifact_id)
+    with pytest.raises(ValueError, match="same_input_closure_legacy_not_authoritative"):
+        canary_evidence_module.assert_same_input_closure((envelope,))
+    assert (
+        canary_evidence_module._verified_policy_design_case_owner_scope(
+            job_payload=job, run_payload=run, artifact_store=store
+        )
+        is None
+    )
+
+
 def test_selected_pdc_owner_scope_requires_exact_typed_cas_binding(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -4474,7 +4548,24 @@ def test_live_runtime_get_keeps_i4_limited_when_pdc_producer_is_missing(
         assert not graph_path.exists()
         assert closeout["status"] == "blocked"
         assert closeout["can_closeout"] is False
-        assert closeout["run_id"] == run_model.run.run_id
+        # Closeout is scoped to the stable control job. GET resolves its
+        # completed execution attempt, whose Core trace has a separate ID.
+        from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
+
+        assert job_model.job_id == job_id
+        assert job_model.state == "completed"
+        binding = owner["binding"]
+        attempt = owner["job"].progress["core_run_attempt"]
+        assert type(attempt) is int and attempt >= 1
+        assert binding.control_job_id == job_id
+        assert closeout["run_id"] == job_model.run_id == binding.run_id
+        expected_trace = derive_control_job_core_run_id(
+            job_id=job_id, control_run_id=binding.run_id, attempt=attempt
+        )
+        assert run_model.run.run_id == run_id == expected_trace
+        assert run_model.run.run_id != derive_control_job_core_run_id(
+            job_id=job_id, control_run_id=binding.run_id, attempt=attempt + 1
+        )
 
     finally:
         close_runtime_api_env(env)

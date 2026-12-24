@@ -50,6 +50,7 @@ from .execution_plan import (
     IterationLifecycleState,
     StopReason,
 )
+from .fabric import DataSnapshotRef
 from .feedback import (
     DecisionCompareReport,
     DecisionMonitoringContract,
@@ -2016,6 +2017,10 @@ class BureaucraticRenderRequest(BaseModel):
     )
     temporal_scope: TemporalScope | None = None
     trust_view: bool = False
+    language: Literal["en", "uk", "uk-UA"] = Field(
+        default="uk",
+        description="Document language. `uk-UA` is accepted and canonicalized to `uk`.",
+    )
     include_editable_docx: bool = Field(
         default=False,
         strict=True,
@@ -2026,6 +2031,164 @@ class BureaucraticRenderRequest(BaseModel):
     def _validate_editable_draft_selection(self) -> BureaucraticRenderRequest:
         if self.include_editable_docx and self.manifest_profile_sha256 is None:
             raise ValueError("An editable draft requires an exact manifest profile")
+        if self.language == "uk-UA":
+            self.language = "uk"
+        return self
+
+
+class BureaucraticEditablePath(BaseModel):
+    """One server-authorized text path in a rendered draft."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    block_id: Literal["operator_note"]
+    field: Literal["text"]
+    base_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    language: Literal["en", "uk"]
+
+
+class BureaucraticDraftEdit(BaseModel):
+    """A bounded operator-authored note edit against one exact text digest."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    block_id: Literal["operator_note"]
+    field: Literal["text"]
+    base_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    text: str = Field(max_length=20_000)
+    language: Literal["en", "uk"]
+
+
+class BureaucraticDraftSaveRequest(BaseModel):
+    """Request one append-only operator-note version against an exact source view."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    genre: BureaucraticGenre
+    jurisdiction: str = Field(default="ua", min_length=1)
+    template_version: str | None = None
+    manifest_profile_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    temporal_scope: TemporalScope | None = None
+    trust_view: bool = False
+    language: Literal["en", "uk", "uk-UA"] = "uk"
+    authored_at: AwareDatetime
+    parent_draft_ref: ArtifactRef | None = None
+    edit: BureaucraticDraftEdit
+
+    @model_validator(mode="after")
+    def _validate_draft_edit_language(self) -> BureaucraticDraftSaveRequest:
+        if self.language == "uk-UA":
+            self.language = "uk"
+        if self.edit.language != self.language:
+            raise ValueError("bureaucratic_draft_edit_language_must_match_document")
+        if (
+            self.parent_draft_ref is not None
+            and self.parent_draft_ref.kind != "runtime.bureaucratic_draft"
+        ):
+            raise ValueError("bureaucratic_draft_parent_kind_mismatch")
+        return self
+
+
+class BureaucraticDraftChange(BaseModel):
+    """Content-bound history entry for one operator-authored block field."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    block_id: Literal["operator_note"]
+    field: Literal["text"]
+    before_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    after_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    language: Literal["en", "uk"]
+
+
+class BureaucraticDraftArtifact(BaseModel):
+    """Immutable CAS payload for one author-attributed bureaucratic draft version."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["bureaucratic-draft.v1"] = "bureaucratic-draft.v1"
+    draft_version: int = Field(ge=1)
+    source_ref: ArtifactRef
+    source_packet_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    parent_draft_ref: ArtifactRef | None = None
+    document: BureaucraticDocument
+    template_ref: BureaucraticTemplateRef
+    rule_version_ref: None = None
+    rule_version_status: Literal["not_established"] = "not_established"
+    language: Literal["en", "uk"]
+    actor_sub: str = Field(min_length=1)
+    actor_role: Literal["analyst", "admin"]
+    authored_at: AwareDatetime
+    recheck_status: Literal["selected_source_rechecked"]
+    changed_fields: tuple[BureaucraticDraftChange, ...] = Field(min_length=1, max_length=1)
+
+    @model_validator(mode="after")
+    def _validate_draft_version_bindings(self) -> BureaucraticDraftArtifact:
+        if self.template_ref != self.document.template:
+            raise ValueError("bureaucratic_draft_template_binding_mismatch")
+        if self.language != self.document.language:
+            raise ValueError("bureaucratic_draft_language_binding_mismatch")
+        return self
+
+
+class BureaucraticDraftVersionResponse(BaseModel):
+    """Exact saved draft version and its non-authoritative currentness projection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meta: ApiMeta
+    draft_ref: ArtifactRef
+    draft_version: int = Field(ge=1)
+    schema_version: Literal["bureaucratic-draft.v1"] = "bureaucratic-draft.v1"
+    source_ref: ArtifactRef
+    source_packet_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    parent_draft_ref: ArtifactRef | None = None
+    document: BureaucraticDocument
+    template_ref: BureaucraticTemplateRef
+    rule_version_ref: None = None
+    rule_version_status: Literal["not_established"] = "not_established"
+    changed_fields: tuple[BureaucraticDraftChange, ...] = Field(min_length=1, max_length=1)
+    editable_paths: tuple[BureaucraticEditablePath, ...] = ()
+    actor_sub: str
+    actor_role: Literal["analyst", "admin"]
+    authored_at: AwareDatetime
+    created_at: AwareDatetime
+    currentness: Literal["current", "stale"]
+    currentness_reason: Literal["source_profile_matches", "source_profile_changed"]
+    recheck_status: Literal["selected_source_rechecked", "source_profile_changed"]
+
+
+class BureaucraticDraftExportResponse(BaseModel):
+    """One parity-checked HTML or DOCX rendition of an exact saved draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    meta: ApiMeta
+    draft_ref: ArtifactRef
+    draft_version: int = Field(ge=1)
+    schema_version: Literal["bureaucratic-draft.v1"] = "bureaucratic-draft.v1"
+    source_ref: ArtifactRef
+    source_packet_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    template_ref: BureaucraticTemplateRef
+    rule_version_ref: None = None
+    rule_version_status: Literal["not_established"] = "not_established"
+    changed_fields: tuple[BureaucraticDraftChange, ...] = Field(min_length=1, max_length=1)
+    format: Literal["html", "docx"]
+    content_type: str
+    filename: str
+    content: str | None = None
+    content_base64: str | None = None
+    content_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    byte_size: int = Field(gt=0)
+    currentness: Literal["current"] = "current"
+    recheck_status: Literal["selected_source_rechecked"] = "selected_source_rechecked"
+
+    @model_validator(mode="after")
+    def _validate_export_representation(self) -> BureaucraticDraftExportResponse:
+        if self.format == "html" and (self.content is None or self.content_base64 is not None):
+            raise ValueError("bureaucratic_draft_html_export_representation_invalid")
+        if self.format == "docx" and (self.content_base64 is None or self.content is not None):
+            raise ValueError("bureaucratic_draft_docx_export_representation_invalid")
         return self
 
 
@@ -2051,6 +2214,7 @@ class BureaucraticRenderResponse(BaseModel):
     editable_docx: BureaucraticEditableDocx | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    editable_paths: tuple[BureaucraticEditablePath, ...] = ()
 
 
 class BureaucraticExportResponse(BaseModel):
@@ -4903,6 +5067,41 @@ class RunGenericCycleSimulationN5ResultBody(_RunN5FiniteResultBody):
         return self
 
 
+class RunCandidateSimulationN5EvidenceBoundary(BaseModel):
+    """Display-only receipt and limitation facts for one resolved N5 result."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1"] = (
+        "policyos.runtime.run_candidate_simulation_n5_evidence_boundary.v1"
+    )
+    simulation_receipt_payload_hash: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    simulation_receipt_trajectory_hash: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    simulation_receipt_metrics_hash: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    simulation_receipt_diagnostics_hash: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    simulation_receipt_calibration_status: Literal["content_bound_run_receipt"]
+    simulation_receipt_trajectory_count: StrictInt = Field(ge=1, strict=True)
+    simulation_receipt_authoritative_for: tuple[StrictStr, ...] = ()
+    simulation_receipt_may_not_use_for: tuple[StrictStr, ...] = ()
+    selected_engine_kind: StrictStr = Field(min_length=1)
+    selected_method_fqn: StrictStr | None = Field(default=None, min_length=1)
+    requested_replication_count: StrictInt | None = Field(default=None, ge=1, strict=True)
+    observed_replication_seed_count: StrictInt | None = Field(default=None, ge=0, strict=True)
+    world_uncertainty_relation: Literal["unchanged", "changed", "not_established"]
+    authority_blockers: tuple[StrictStr, ...] = ()
+    unsupported_reason_codes: tuple[StrictStr, ...] = ()
+    refinement_status: Literal[
+        "no_decisions_recorded", "reason_codes_projected", "details_not_established"
+    ] = "no_decisions_recorded"
+    refinement_reason_codes: tuple[StrictStr, ...] = ()
+    acquisition_status: Literal[
+        "no_requests_recorded", "reason_codes_projected", "details_not_established"
+    ] = "no_requests_recorded"
+    acquisition_reason_codes: tuple[StrictStr, ...] = ()
+    projection_authority: Literal["api_display_only"] = "api_display_only"
+    publication_authority: Literal[False] = False
+
+
 class RunCandidateSimulationN5ResultBody(_RunN5FiniteResultBody):
     """Typed N5 result body for one configured candidate observation."""
 
@@ -4913,6 +5112,10 @@ class RunCandidateSimulationN5ResultBody(_RunN5FiniteResultBody):
     outcome_units: dict[str, str] = Field(default_factory=dict)
     unit_provenance: Literal["declared_candidate_model", "not_established"] = "not_established"
     model_declaration_ref: ArtifactRef | None = None
+    evidence_boundary: RunCandidateSimulationN5EvidenceBoundary | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def _bind_declared_units(self) -> RunCandidateSimulationN5ResultBody:
@@ -11401,6 +11604,45 @@ class RunsBatchRequest(BaseModel):
     run_ids: list[str] = Field(default_factory=list, min_length=1, max_length=100)
 
 
+class RunFeedbackMetricCoverage(BaseModel):
+    """Count monitoring metrics with enough observed rows for a verdict."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_metric_count: int = Field(ge=0)
+    sufficient_observation_metric_count: int = Field(ge=0)
+    insufficient_metric_ids: list[str] = Field(default_factory=list)
+    ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class RunFeedbackReadout(BaseModel):
+    """Expose available feedback status and leave unmeasured lifecycle facts unknown."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        "unknown",
+        "current",
+        "stale",
+        "degraded",
+        "review_required",
+        "superseded",
+        "reissued",
+        "withdrawn",
+        "revoked",
+    ] = "unknown"
+    monitoring_subscription_status: Literal["not_established"] = "not_established"
+    last_checked_at: AwareDatetime | None = None
+    next_review_at: AwareDatetime | None = None
+    metric_observation_coverage: RunFeedbackMetricCoverage | None = None
+    affected_metric_ids: list[str] = Field(default_factory=list)
+    affected_claims_status: Literal["not_established"] = "not_established"
+    actual_cost: Decimal | None = None
+    actual_cost_status: Literal["not_established"] = "not_established"
+    next_actions: list[str] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+
+
 class RunFeedbackView(BaseModel):
     """Runtime view of monitoring, compare, and reissue artifacts attached to a run."""
 
@@ -11409,13 +11651,32 @@ class RunFeedbackView(BaseModel):
     run_id: str
     source_kind: SourceKind
     decision_packet_ref: ArtifactRef | None = None
+    monitoring_contract_ref: ArtifactRef | None = None
+    monitoring_report_ref: ArtifactRef | None = None
+    compare_report_ref: ArtifactRef | None = None
+    reissue_plan_ref: ArtifactRef | None = None
     feedback_loop: dict[str, Any] | None = None
     monitoring_contract: DecisionMonitoringContract | None = None
     monitoring_report: DecisionMonitoringReport | None = None
     compare_report: DecisionCompareReport | None = None
     reissue_plan: DecisionReissuePlan | None = None
     decision_validity: dict[str, Any] | None = None
+    readout: RunFeedbackReadout = Field(default_factory=RunFeedbackReadout)
     notes: list[str] = Field(default_factory=list)
+
+
+class ReissueRunRequest(BaseModel):
+    """Submit one separately selected data snapshot as a reissue basis update."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    data_snapshot_ref: DataSnapshotRef
+
+    @model_validator(mode="after")
+    def _require_selected_basis_profile(self) -> ReissueRunRequest:
+        if self.data_snapshot_ref.manifest_profile_sha256 is None:
+            raise ValueError("reissue_basis_selected_profile_required")
+        return self
 
 
 class RunEquilibriaView(BaseModel):
@@ -11756,6 +12017,7 @@ class FeedbackActionResponse(BaseModel):
     monitoring_report_ref: ArtifactRef | None = None
     compare_report_ref: ArtifactRef | None = None
     reissue_plan_ref: ArtifactRef | None = None
+    basis_update_ref: DataSnapshotRef | None = None
     reissued_run_id: str | None = None
     message: str
 
@@ -11784,7 +12046,14 @@ __all__ = [
     "BureaucraticBlockKind",
     "BureaucraticDocument",
     "BureaucraticDocumentStatus",
+    "BureaucraticDraftArtifact",
+    "BureaucraticDraftChange",
+    "BureaucraticDraftEdit",
+    "BureaucraticDraftExportResponse",
+    "BureaucraticDraftSaveRequest",
+    "BureaucraticDraftVersionResponse",
     "BureaucraticEditableDocx",
+    "BureaucraticEditablePath",
     "BureaucraticEpistemicKind",
     "BureaucraticEpistemicSummary",
     "BureaucraticExportFormat",
@@ -11912,11 +12181,13 @@ __all__ = [
     "QuantityCoverageSummary",
     "QuantityUncertainty",
     "QuantityValue",
+    "ReissueRunRequest",
     "ReproducibilityView",
     "RetrievalPhaseTelemetry",
     "RetrievalTelemetryView",
     "RunCandidateSimulationAcquisitionHistoryEntry",
     "RunCandidateSimulationChildProfileBinding",
+    "RunCandidateSimulationN5EvidenceBoundary",
     "RunCandidateSimulationN5Observation",
     "RunCandidateSimulationN5ResultBody",
     "RunCandidateSimulationProjection",
@@ -11934,6 +12205,8 @@ __all__ = [
     "RunEvidencePlanView",
     "RunEvidencePromotionView",
     "RunFailedCandidateSimulationProjection",
+    "RunFeedbackMetricCoverage",
+    "RunFeedbackReadout",
     "RunFeedbackResponse",
     "RunFeedbackView",
     "RunGenericCycleSimulationChildProfileBinding",

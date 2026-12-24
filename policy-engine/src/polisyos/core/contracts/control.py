@@ -148,6 +148,7 @@ ControlJobKind = Literal[
     "natural_language_run",
     "lex_pipeline",
     "acquisition",
+    "decision_monitoring",
 ]
 OperatorProjectionAuthority = Literal["runtime_authority", "projection_only"]
 OperatorProjectionState = Literal[

@@ -13,7 +13,16 @@ def test_control_job_kind_is_canonical_for_both_runtime_consumers() -> None:
     canonical = frozenset(get_args(ControlJobKind))
 
     assert "acquisition" in canonical
+    assert "decision_monitoring" in canonical
     assert canonical == _control_contracts._CONTROL_JOB_KINDS
     assert canonical == control_plane_store._CONTROL_JOB_KINDS
     assert _control_contracts._coerce_control_job_kind("acquisition") == "acquisition"
     assert control_plane_store._coerce_control_job_kind("acquisition") == "acquisition"
+    assert (
+        _control_contracts._coerce_control_job_kind("decision_monitoring")
+        == "decision_monitoring"
+    )
+    assert (
+        control_plane_store._coerce_control_job_kind("decision_monitoring")
+        == "decision_monitoring"
+    )

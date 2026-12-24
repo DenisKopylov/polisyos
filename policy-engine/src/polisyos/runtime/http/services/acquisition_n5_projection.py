@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from polisyos.core.artifacts import (
@@ -9,7 +10,10 @@ from polisyos.core.artifacts import (
     ArtifactRef,
     read_core_manifest_profile,
 )
-from polisyos.core.contracts import RunCandidateSimulationN5ResultBody
+from polisyos.core.contracts import (
+    RunCandidateSimulationN5EvidenceBoundary,
+    RunCandidateSimulationN5ResultBody,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactManifest, CoreJSONArtifactStore
@@ -65,6 +69,7 @@ def build_candidate_n5_result_body(
                 manifest=manifest,
                 result=result,
                 authority_purpose=authority_purpose,
+                include_candidate_evidence_boundary=True,
             ),
             **n5_declared_candidate_units(source, result),
         }
@@ -79,10 +84,13 @@ def build_candidate_simulation_result_payload(
     authority_purpose: str,
     store: CoreJSONArtifactStore | None = None,
     request: JointSimulationRequest | None = None,
+    include_candidate_evidence_boundary: bool = False,
 ) -> dict[str, object]:
     """Project finite numerical fields and selected-slot units when replay establishes them."""
     if ref.manifest_profile_sha256 is None or manifest.artifact_schema is None:
         raise ValueError("candidate_n5_result_body_selected_manifest_view_not_established")
+    if result.receipt.calibration_status != "content_bound_run_receipt" or not result.trajectories:
+        raise ValueError("candidate_n5_result_body_execution_not_successful")
     payload: dict[str, object] = {
         "artifact_ref": ref,
         "artifact_schema_name": manifest.artifact_schema.name,
@@ -115,11 +123,109 @@ def build_candidate_simulation_result_payload(
         "currentness_status": "not_established",
         "publication_authority": False,
     }
+    if include_candidate_evidence_boundary:
+        payload["evidence_boundary"] = _build_n5_evidence_boundary(result).model_dump(mode="json")
     if request is not None:
         if store is None:
             raise ValueError("generic_n5_outcome_units_store_not_established")
         payload.update(_generic_program_graph_outcome_unit_fields(store, request, result))
     return payload
+
+
+def _build_n5_evidence_boundary(
+    result: JointSimulationResult,
+) -> RunCandidateSimulationN5EvidenceBoundary:
+    """Build a display-only projection from one already verified numerical result."""
+    selected = tuple(item for item in result.engine_decisions if item.decision == "selected")
+    if len(selected) != 1 or result.receipt.calibration_status != "content_bound_run_receipt":
+        raise ValueError("candidate_n5_result_body_execution_not_successful")
+
+    raw_blockers = result.promotion_ready_value_packet.get("authority_blockers", ())
+    if not isinstance(raw_blockers, (list, tuple)) or any(
+        not isinstance(item, str) or not item for item in raw_blockers
+    ):
+        raise ValueError("candidate_n5_result_body_authority_blockers_not_established")
+
+    raw_seeds = result.diagnostics.get("replication_seeds")
+    observed_replication_seed_count = (
+        len(raw_seeds)
+        if isinstance(raw_seeds, (list, tuple)) and all(type(seed) is int for seed in raw_seeds)
+        else None
+    )
+    raw_requested = result.diagnostics.get("requested_replications")
+    requested_replication_count = (
+        raw_requested if type(raw_requested) is int and raw_requested >= 1 else None
+    )
+    if result.world_credal_state_before and result.world_credal_state_after:
+        world_uncertainty_relation = (
+            "unchanged"
+            if result.world_credal_state_before == result.world_credal_state_after
+            else "changed"
+        )
+    else:
+        world_uncertainty_relation = "not_established"
+
+    unsupported_reason_codes = _reason_codes(result.diagnostics.get("unsupported_reasons", ()))
+    refinement_reason_codes = _reason_codes(result.refinement_decisions)
+    acquisition_reason_codes = _reason_codes(result.acquisition_requests)
+    return RunCandidateSimulationN5EvidenceBoundary(
+        simulation_receipt_payload_hash=result.receipt.payload_hash,
+        simulation_receipt_trajectory_hash=result.receipt.trajectory_hash,
+        simulation_receipt_metrics_hash=result.receipt.metrics_hash,
+        simulation_receipt_diagnostics_hash=result.receipt.diagnostics_hash,
+        simulation_receipt_calibration_status=result.receipt.calibration_status,
+        simulation_receipt_trajectory_count=result.receipt.trajectory_count,
+        simulation_receipt_authoritative_for=result.receipt.authoritative_for,
+        simulation_receipt_may_not_use_for=result.receipt.may_not_use_for,
+        selected_engine_kind=selected[0].engine_kind,
+        selected_method_fqn=selected[0].method_fqn,
+        requested_replication_count=requested_replication_count,
+        observed_replication_seed_count=observed_replication_seed_count,
+        world_uncertainty_relation=world_uncertainty_relation,
+        authority_blockers=tuple(raw_blockers),
+        unsupported_reason_codes=unsupported_reason_codes,
+        refinement_status=_reason_status(
+            result.refinement_decisions,
+            refinement_reason_codes,
+            empty_status="no_decisions_recorded",
+        ),
+        refinement_reason_codes=refinement_reason_codes,
+        acquisition_status=_reason_status(
+            result.acquisition_requests,
+            acquisition_reason_codes,
+            empty_status="no_requests_recorded",
+        ),
+        acquisition_reason_codes=acquisition_reason_codes,
+    )
+
+
+def _reason_codes(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    codes: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item:
+            codes.append(item)
+        elif isinstance(item, Mapping):
+            for key in ("reason_code", "reason", "code"):
+                code = item.get(key)
+                if isinstance(code, str) and code:
+                    codes.append(code)
+            blockers = item.get("blockers")
+            if isinstance(blockers, (list, tuple)):
+                codes.extend(code for code in blockers if isinstance(code, str) and code)
+    return tuple(dict.fromkeys(codes))
+
+
+def _reason_status(
+    value: object,
+    reason_codes: tuple[str, ...],
+    *,
+    empty_status: str,
+) -> str:
+    if not value:
+        return empty_status
+    return "reason_codes_projected" if reason_codes else "details_not_established"
 
 
 def _generic_program_graph_outcome_unit_fields(

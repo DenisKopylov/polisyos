@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -230,6 +231,105 @@ def test_candidate_n5_projection_refuses_malformed_v3_without_legacy_fallback(
     history.reentry_evaluation.result.diagnostics["candidate_n5_execution_content_observation"] = {}
     service = _service(latest_heads=[history.head])
     assert service._candidate_experiment_n5_result_projection(history) is None
+
+
+def test_candidate_n5_body_keeps_receipt_and_world_uncertainty_separate(
+    tmp_path: Path,
+) -> None:
+    """Fresh candidate projection retains K_sim boundaries when a real effect is removed."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.runtime.http.services.acquisition_n5_projection import (
+        build_candidate_simulation_result_payload,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        HorizonSpec,
+        JointSimulationHorizonController,
+    )
+    from tests.unit.runtime.quality.test_joint_simulation_horizon import _atom, _request
+
+    request = _request().model_copy(update={"horizon": HorizonSpec(start=0, end=0, step=1)})
+    store = FileSystemCAS(tmp_path / "n5-evidence-boundary")
+    controller = JointSimulationHorizonController()
+    baseline = controller.run(request)
+    baseline_ref = persist_joint_simulation_result(baseline, store=store)
+    fresh_baseline = load_joint_simulation_result(
+        baseline_ref, store=store, expected_request=request
+    )
+    baseline_body = RunCandidateSimulationN5ResultBody.model_validate(
+        build_candidate_simulation_result_payload(
+            ref=baseline_ref,
+            manifest=store.get_manifest(baseline_ref),
+            result=fresh_baseline,
+            authority_purpose="candidate_scenario_n5_only",
+            include_candidate_evidence_boundary=True,
+        )
+    )
+    baseline_boundary = baseline_body.evidence_boundary
+    assert baseline_boundary is not None
+    assert baseline_boundary.simulation_receipt_payload_hash == fresh_baseline.receipt.payload_hash
+    assert (
+        baseline_boundary.simulation_receipt_trajectory_hash
+        == fresh_baseline.receipt.trajectory_hash
+    )
+    assert baseline_boundary.simulation_receipt_metrics_hash == fresh_baseline.receipt.metrics_hash
+    assert (
+        baseline_boundary.simulation_receipt_diagnostics_hash
+        == fresh_baseline.receipt.diagnostics_hash
+    )
+    assert baseline_boundary.simulation_receipt_trajectory_count == len(fresh_baseline.trajectories)
+    assert baseline_boundary.selected_engine_kind == fresh_baseline.receipt.engine_kind
+    assert baseline_boundary.requested_replication_count == 1
+    assert baseline_boundary.observed_replication_seed_count == 1
+    assert baseline_boundary.world_uncertainty_relation == "unchanged"
+    assert "simulation_only_k_sim_not_world_evidence" in baseline_boundary.authority_blockers
+    assert "world_credal_state_shrinkage" in baseline_boundary.simulation_receipt_may_not_use_for
+    assert baseline_body.publication_authority is False
+
+    first_atom = request.intervention_atoms[0]
+    removed_atom = _atom(
+        intervention_id=first_atom.intervention_id,
+        causal_variable="agents.income",
+        engine_variable="income_delta",
+        value=0.0,
+        world_model_record_ref=request.world_model_record_ref,
+    )
+    removed_request = request.model_copy(
+        update={"intervention_atoms": (removed_atom, *request.intervention_atoms[1:])}
+    )
+    removed = controller.run(removed_request)
+    removed_ref = persist_joint_simulation_result(removed, store=store)
+    fresh_removed = load_joint_simulation_result(
+        removed_ref, store=store, expected_request=removed_request
+    )
+    removed_body = RunCandidateSimulationN5ResultBody.model_validate(
+        build_candidate_simulation_result_payload(
+            ref=removed_ref,
+            manifest=store.get_manifest(removed_ref),
+            result=fresh_removed,
+            authority_purpose="candidate_scenario_n5_only",
+            include_candidate_evidence_boundary=True,
+        )
+    )
+    assert fresh_removed.atom_ids == fresh_baseline.atom_ids
+    assert removed_ref.artifact_id != baseline_ref.artifact_id
+    assert removed_body.evidence_boundary is not None
+    assert (
+        removed_body.evidence_boundary.simulation_receipt_payload_hash
+        != baseline_boundary.simulation_receipt_payload_hash
+    )
+    assert (
+        fresh_removed.trajectory_for("individual", ("income_subsidy",))
+        .points[0]
+        .outcomes["firm_survival"]
+        == 1.0
+    )
+    assert "simulation_only_k_sim_not_world_evidence" in (
+        removed_body.evidence_boundary.authority_blockers
+    )
 
 
 @pytest.mark.parametrize(

@@ -549,20 +549,21 @@ def test_candidate_registry_enumerates_full_ordered_pair_denominator(tmp_path: P
     assert all(candidate.derivation == "composition" for candidate in pairs)
     assert all(candidate.actions[1].execution_prerequisites == (0,) for candidate in pairs)
     assert all(candidate.source_refs for candidate in registry.candidates)
-    first_page = read_candidate_mechanism_registry_page(
-        case.store, ref, trust=case.trust, offset=0, page_size=10
+    # Read all five pages through the CAS reader, including the short terminal page.
+    pages = tuple(
+        read_candidate_mechanism_registry_page(
+            case.store, ref, trust=case.trust, offset=offset, page_size=10
+        )
+        for offset in range(0, registry.candidate_count, 10)
     )
-    next_page = page_candidate_mechanism_registry(registry, offset=10, page_size=10)
+    assert len(pages) == 5
+    first_page, next_page = pages[:2]
     assert first_page.registry_ref == next_page.registry_ref == ref
     assert first_page.candidate_set_digest == next_page.candidate_set_digest
     assert first_page.candidate_count == next_page.candidate_count == 42
     assert first_page.next_offset == next_page.offset == 10
-    assert next_page.next_offset == 20
-
-    pages = tuple(
-        page_candidate_mechanism_registry(registry, offset=offset, page_size=10)
-        for offset in range(0, registry.candidate_count, 10)
-    )
+    assert pages[-1].offset == 40 and len(pages[-1].candidates) == 2
+    assert pages[-1].next_offset is None
     paged = _collect_verified_registry_pages(registry, pages)
     assert paged == registry.candidates
     with pytest.raises(ValueError, match="candidate_registry_page_chain_incomplete"):
@@ -583,6 +584,14 @@ def test_candidate_registry_enumerates_full_ordered_pair_denominator(tmp_path: P
     )
     with pytest.raises(ValueError, match="candidate_registry_page_content_mismatch"):
         _collect_verified_registry_pages(registry, (pages[0], substituted, *pages[2:]))
+    removed_candidate = pages[1].model_copy(
+        update={
+            "candidates": (pages[1].candidates[0], *pages[1].candidates[2:]),
+            "next_offset": pages[1].offset + len(pages[1].candidates) - 1,
+        }
+    )
+    with pytest.raises(ValueError, match="candidate_registry_page_content_mismatch"):
+        _collect_verified_registry_pages(registry, (pages[0], removed_candidate, *pages[2:]))
     with pytest.raises(ValueError, match="candidate_registry_page_after_terminal"):
         _collect_verified_registry_pages(registry, (*pages, None))
 

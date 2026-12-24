@@ -981,7 +981,14 @@ class GatewayLLMClient:
                         _on_success(_dispatch_identity(_prepared_transport, payload_bytes))
                     if not raw_text:
                         return {}
-                    decoded = json.loads(raw_text, parse_float=_parse_json_float)
+                    from .streaming import _reject_duplicate_object_keys, _reject_json_constant
+
+                    decoded = json.loads(
+                        raw_text,
+                        parse_float=_parse_json_float,
+                        object_pairs_hook=_reject_duplicate_object_keys,
+                        parse_constant=_reject_json_constant,
+                    )
                     if isinstance(decoded, dict):
                         response_headers = {
                             str(key): str(value)
@@ -1067,16 +1074,23 @@ class GatewayLLMClient:
             tool_calls = []
             for tc in raw_tool_calls:
                 fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                args_str = fn.get("arguments", "{}")
+                args_str = fn.get("arguments")
                 error_envelope = None
                 try:
                     if isinstance(args_str, str):
-                        args = json.loads(args_str)
+                        from .streaming import _parse_tool_arguments
+
+                        args, error = _parse_tool_arguments(args_str)
+                        if args is None:
+                            raise ValueError(error)
                     elif isinstance(args_str, dict):
+                        # Providers may return a decoded object instead of a JSON
+                        # string. Neither path may carry a nonfinite number.
+                        freeze_wire_object(args_str)
                         args = args_str
                     else:
-                        args = {}
-                except (json.JSONDecodeError, TypeError) as exc:
+                        raise ValueError("tool_arguments_not_object")
+                except (ValueError, TypeError, RecursionError) as exc:
                     args = {}
                     error_envelope = _gateway_degraded(
                         operation="parse_tool_call_arguments",

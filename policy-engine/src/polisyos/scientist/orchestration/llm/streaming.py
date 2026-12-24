@@ -536,10 +536,14 @@ def _parse_tool_arguments(raw_arguments: str) -> tuple[dict[str, Any] | None, st
             object_pairs_hook=_reject_duplicate_object_keys,
             parse_constant=_reject_json_constant,
         )
-    except (json.JSONDecodeError, ValueError):
+        if not isinstance(parsed_arguments, dict):
+            return None, "not_object"
+        from .prepared_request import freeze_wire_object
+
+        # Exponents such as 1e999 overflow without calling parse_constant.
+        freeze_wire_object(parsed_arguments)
+    except (ValueError, TypeError, RecursionError):
         return None, "invalid_json"
-    if not isinstance(parsed_arguments, dict):
-        return None, "not_object"
     return parsed_arguments, None
 
 

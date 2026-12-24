@@ -367,8 +367,16 @@ class TestIntelligentRetry:
         assert excinfo.value.__cause__.error_code == "insufficient_quota"
         client._session = None
 
+    @pytest.mark.parametrize(
+        "bad_response",
+        [
+            None,
+            '{"choices":[{"message":{"tool_calls":[{"function":{"arguments":{"x":0,"x":7}}}]}}]}',
+            '{"choices":[{"message":{"tool_calls":[{"function":{"arguments":{"x":NaN}}}]}}]}',
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_success_request_id_reads_case_insensitive_provider_header(self):
+    async def test_success_request_id_reads_case_insensitive_provider_header(self, bad_response):
         client = GatewayLLMClient(
             base_url="http://test.local",
             api_key="key",
@@ -381,6 +389,8 @@ class TestIntelligentRetry:
             headers = {"X-Request-ID": "provider-header-id"}
 
             async def text(self):
+                if bad_response is not None:
+                    return bad_response
                 return json.dumps(
                     {
                         "id": "response-body-id-is-not-authority",
@@ -413,6 +423,11 @@ class TestIntelligentRetry:
                 pass
 
         client._session = _FakeSession()
+        if bad_response is not None:
+            with pytest.raises(ValueError, match="duplicate JSON object key|Non-standard JSON"):
+                await client.generate(user="probe")
+            client._session = None
+            return
         response = await client.generate(user="probe")
 
         assert response.request_id == "provider-header-id"
@@ -1134,8 +1149,20 @@ class TestUsageParsing:
         assert response.usage.total_tokens == 15
         assert response.usage.cost_usd == 0.00022
 
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            '{"broken": ',
+            '{"nested":{"value":0,"value":7}}',
+            '{"selection":[NaN]}',
+            '{"selection":[1e999]}',
+            {"selection": [float("inf")]},
+            "[]",
+            None,
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_invalid_tool_call_arguments_surface_error_envelope(self):
+    async def test_invalid_tool_call_arguments_surface_error_envelope(self, arguments):
         client = GatewayLLMClient(
             base_url="http://test.local",
             api_key="key",
@@ -1156,7 +1183,7 @@ class TestUsageParsing:
                                     "id": "tc_1",
                                     "function": {
                                         "name": "search",
-                                        "arguments": '{"broken": ',
+                                        "arguments": arguments,
                                     },
                                 }
                             ],

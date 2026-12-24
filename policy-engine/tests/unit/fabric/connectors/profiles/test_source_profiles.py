@@ -101,6 +101,14 @@ class TestSourceProfileRegistry:
         assert profile is not None
         assert profile.connector_family == "wvs"
 
+    def test_ukons_profile_matches_documented_v1_connector_base(self):
+        from polisyos.fabric.connectors.sources.ukons import UKONSConnector
+
+        profile = SourceProfileRegistry.get_instance().get("ukons_public")
+        assert profile is not None
+        assert profile.base_url == UKONSConnector._BASE_URL
+        assert profile.base_url == "https://api.beta.ons.gov.uk/v1"
+
     def test_get_missing(self):
         reg = SourceProfileRegistry.get_instance()
         assert reg.get("nonexistent") is None
@@ -203,6 +211,28 @@ class TestResolveConnectionConfig:
         assert config.auth_method is None
         assert config.source_profile_fingerprint is not None
         assert config.cache_scope_fingerprint.startswith("sha256:")
+
+    def test_additional_endpoint_scope_is_bound_without_changing_primary_url(self):
+        profile = SourceProfile(
+            profile_id="test",
+            display_name="Test",
+            connector_family="fixture",
+            base_url="https://api.example.test/v1",
+        )
+        scoped = profile.model_copy(
+            update={
+                "additional_endpoint_base_urls": ("https://api.example.test/v2",),
+            }
+        )
+
+        assert "additional_endpoint_base_urls" not in profile.model_dump(mode="json")
+        assert scoped.model_dump(mode="json")["additional_endpoint_base_urls"] == [
+            "https://api.example.test/v2"
+        ]
+        base_config = resolve_connection_config(profile)
+        scoped_config = resolve_connection_config(scoped)
+        assert base_config.url == scoped_config.url == profile.base_url
+        assert base_config.source_profile_fingerprint != scoped_config.source_profile_fingerprint
 
     def test_same_profile_id_with_changed_material_has_distinct_cache_identity(self):
         original = SourceProfile(

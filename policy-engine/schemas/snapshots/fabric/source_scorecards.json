@@ -1267,7 +1267,7 @@
       "evidence": {
         "non_replayable_reason": null,
         "replay_fixture": "tests/_data/fabric/shared/source_contracts/ukons.datasets.generic.replay.json",
-        "source_contract_hash": "sha256:549b9475910888ba09e247fe445a217a1d25ed3c5eb4cf2fd92beb9a3af6ff80"
+        "source_contract_hash": "sha256:da3b1eff49701a445625ab22508b7102e64abd1e9614f865b904f9a568c3afbd"
       },
       "generated_at": "2026-04-27T00:00:00Z",
       "grade": "B",

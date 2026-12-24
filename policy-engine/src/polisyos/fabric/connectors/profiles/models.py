@@ -38,6 +38,15 @@ class SourceProfile(BaseModel):
     description: str = ""
     connector_family: str  # maps to connector namespace, e.g. "sdmx", "ckan"
     base_url: str
+    additional_endpoint_base_urls: tuple[str, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+        description=(
+            "Additional exact HTTP(S) API base paths the connector uses for this profile. "
+            "They are endpoint scopes for source reconciliation and do not change the primary "
+            "connection URL."
+        ),
+    )
     headers: dict[str, str] = Field(default_factory=dict)
     auth_policy: AuthPolicy = "none"
     timeout_seconds: int = 30

@@ -235,6 +235,21 @@ def _profile_endpoint_status(endpoint: str, base_url: str) -> str:
     return "outside_profile_base"
 
 
+def _profile_endpoint_binding(
+    endpoint: str,
+    base_urls: Sequence[str],
+) -> tuple[str, str | None]:
+    """Return the matching exact profile endpoint scope, if one is declared."""
+
+    invalid_scope = False
+    for base_url in base_urls:
+        status = _profile_endpoint_status(endpoint, base_url)
+        if status == "within_profile_base":
+            return status, base_url
+        invalid_scope |= status == "invalid_url"
+    return ("invalid_url" if invalid_scope else "outside_profile_base"), None
+
+
 def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
     """Summarize declared contract evidence without upgrading declarations to authority."""
 
@@ -291,9 +306,7 @@ def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
         "replay": {
             "required": contract.replay.required,
             "fixture_ref": fixture_ref,
-            "fixture_artifact_present": (
-                bool(fixture_ref) and (REPO_ROOT / fixture_ref).is_file()
-            ),
+            "fixture_artifact_present": (bool(fixture_ref) and (REPO_ROOT / fixture_ref).is_file()),
             "non_replayable_reason_present": bool(contract.replay.non_replayable_reason),
         },
         "freshness": {
@@ -319,23 +332,20 @@ def build_catalog_source_contract_reconciliation(
     """Build an exact, read-only reconciliation of catalog sources to profiles/contracts.
 
     A SourceContract is joined only by exact connector and profile identifiers. The configured
-    endpoint is separately checked against that profile's HTTP(S) base URL. Contract source_url
-    is not used as an endpoint, and terms declarations do not establish legal use rights.
+    endpoint is checked against the profile's primary HTTP(S) base URL and any explicitly declared
+    additional endpoint base URLs. Contract source_url is not used as an endpoint, and terms
+    declarations do not establish legal use rights.
     """
 
     catalog_was_provided = catalog_sources is not None
     contracts_were_provided = contracts is not None
     profiles_were_provided = profiles is not None
     catalog_rows = tuple(
-        catalog_sources
-        if catalog_sources is not None
-        else load_catalog_source_registry().sources
+        catalog_sources if catalog_sources is not None else load_catalog_source_registry().sources
     )
     contract_rows = tuple(contracts if contracts is not None else build_source_contracts())
     profile_rows = tuple(
-        profiles
-        if profiles is not None
-        else SourceProfileRegistry.get_instance().snapshot_all()
+        profiles if profiles is not None else SourceProfileRegistry.get_instance().snapshot_all()
     )
 
     source_id_groups: dict[str, list[CatalogSourceRegistryEntry]] = defaultdict(list)
@@ -492,9 +502,7 @@ def build_catalog_source_contract_reconciliation(
 
         contract_group: list[SourceContract] = []
         if source.connector_id and source.profile_id:
-            contract_group = contract_key_groups.get(
-                (source.connector_id, source.profile_id), []
-            )
+            contract_group = contract_key_groups.get((source.connector_id, source.profile_id), [])
         contract: SourceContract | None = None
         if len(contract_group) > 1:
             row_issue(
@@ -525,8 +533,17 @@ def build_catalog_source_contract_reconciliation(
                 )
 
         endpoint_status = "profile_unavailable"
+        endpoint_bound_base_url: str | None = None
+        profile_endpoint_bases = (
+            (profile.base_url, *profile.additional_endpoint_base_urls)
+            if profile is not None
+            else ()
+        )
         if profile is not None:
-            endpoint_status = _profile_endpoint_status(source.endpoint, profile.base_url)
+            endpoint_status, endpoint_bound_base_url = _profile_endpoint_binding(
+                source.endpoint,
+                profile_endpoint_bases,
+            )
             if endpoint_status == "within_profile_base":
                 endpoint_compatible_count += 1
             else:
@@ -534,7 +551,7 @@ def build_catalog_source_contract_reconciliation(
                     "catalog_endpoint_outside_profile_base"
                     if endpoint_status == "outside_profile_base"
                     else "catalog_endpoint_invalid",
-                    "Catalog endpoint is not safely contained by the selected profile base URL.",
+                    "Catalog endpoint is not safely contained by a declared profile endpoint base.",
                 )
 
         if any(item["severity"] == "error" for item in row_findings):
@@ -566,10 +583,10 @@ def build_catalog_source_contract_reconciliation(
             "catalog_enabled": source.enabled,
             "live_availability": "not_checked",
             "endpoint_binding_status": endpoint_status,
+            "profile_endpoint_bases": list(profile_endpoint_bases),
+            "endpoint_bound_base_url": endpoint_bound_base_url,
             "binding_status": binding_status,
-            "contract": (
-                _contract_evidence_summary(contract) if contract is not None else None
-            ),
+            "contract": (_contract_evidence_summary(contract) if contract is not None else None),
             "terms_authority_status": "not_established",
             "issues": row_findings,
         }
@@ -581,9 +598,8 @@ def build_catalog_source_contract_reconciliation(
     error_count = sum(1 for finding in findings if finding["severity"] == "error")
     warning_count = sum(1 for finding in findings if finding["severity"] == "warning")
     info_count = sum(1 for finding in findings if finding["severity"] == "info")
-    structural_binding_complete = (
-        error_count == 0
-        and all(row["binding_status"] == "profile_base_compatible" for row in source_reports)
+    structural_binding_complete = error_count == 0 and all(
+        row["binding_status"] == "profile_base_compatible" for row in source_reports
     )
     payload: dict[str, Any] = {
         "schema_version": "policyos.fabric.catalog_source_contract_reconciliation.v1",
@@ -610,16 +626,21 @@ def build_catalog_source_contract_reconciliation(
                     if not contracts_were_provided
                     else ["provided sequence"]
                 ),
-                "file_types": ["Python", "JSON"] if not contracts_were_provided else ["provided objects"],
+                "file_types": ["Python", "JSON"]
+                if not contracts_were_provided
+                else ["provided objects"],
                 "record_type": "SourceContract v2",
                 "record_count": len(contract_rows),
             },
             {
                 "name": "source_profiles",
-                "root": (
-                    "src/polisyos/fabric/connectors/profiles/builtin_profiles.py::BUILTIN_PROFILES"
+                "roots": (
+                    [
+                        "src/polisyos/fabric/connectors/profiles/models.py::SourceProfile",
+                        "src/polisyos/fabric/connectors/profiles/builtin_profiles.py::BUILTIN_PROFILES",
+                    ]
                     if not profiles_were_provided
-                    else "provided sequence"
+                    else ["provided sequence"]
                 ),
                 "file_type": "Python" if not profiles_were_provided else "provided objects",
                 "record_type": "SourceProfile",

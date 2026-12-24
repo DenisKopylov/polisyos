@@ -2358,7 +2358,7 @@
     },
     "ukons.datasets.generic": {
       "connector_id": "ukons.datasets",
-      "content_hash": "sha256:549b9475910888ba09e247fe445a217a1d25ed3c5eb4cf2fd92beb9a3af6ff80",
+      "content_hash": "sha256:da3b1eff49701a445625ab22508b7102e64abd1e9614f865b904f9a568c3afbd",
       "contract": {
         "deprecation": null,
         "docs": {
@@ -2652,7 +2652,7 @@
           "profile_id": "ukons_public",
           "source_name": "UK Office for National Statistics API",
           "source_organization": "Office for National Statistics",
-          "source_url": "https://api.ons.gov.uk"
+          "source_url": "https://api.beta.ons.gov.uk/v1"
         },
         "source_trust": {
           "calibration_status": "heuristic",
@@ -2667,7 +2667,7 @@
           ],
           "attribution_required": true,
           "disallowed_uses": [],
-          "terms_url": "https://api.ons.gov.uk"
+          "terms_url": "https://api.beta.ons.gov.uk/v1"
         },
         "version": "1.1.0"
       },

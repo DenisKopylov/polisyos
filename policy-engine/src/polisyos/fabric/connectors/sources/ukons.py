@@ -20,6 +20,7 @@ from polisyos.fabric.connectors.sources._contracts.ukons_contracts import UKONS_
 from polisyos.fabric.connectors.sources.http_base import HTTPConnectorBase, HTTPResilienceProfile
 from polisyos.fabric.connectors.sources.http_common import frame_completeness, safe_float, safe_int
 from polisyos.fabric.connectors.types import DatasetDescriptor, FetchError
+from polisyos.fabric.quality.safety import safe_path_segment
 from polisyos.ir.connectors import (
     ConnectorCapability,
     ConnectorMetadataSpec,
@@ -53,7 +54,7 @@ class UKONSConnector(HTTPConnectorBase[pd.DataFrame]):
     namespace: ClassVar[str] = "ukons"
     short_id: ClassVar[str] = "datasets"
     connector_id: ClassVar[str] = f"{namespace}.{short_id}"
-    _BASE_URL: ClassVar[str] = "https://api.ons.gov.uk"
+    _BASE_URL: ClassVar[str] = "https://api.beta.ons.gov.uk/v1"
     resilience_profile: ClassVar[HTTPResilienceProfile] = HTTPResilienceProfile(base_delay=1.5)
 
     capabilities: ClassVar[ConnectorCapability] = (
@@ -82,7 +83,7 @@ class UKONSConnector(HTTPConnectorBase[pd.DataFrame]):
 
     async def health_check(self, handle: ConnectionHandle) -> HealthStatus:
         base_url = self._base_url(handle)
-        url = f"{base_url}/dataset"
+        url = f"{base_url.rstrip('/')}/datasets"
         started = time.monotonic()
         try:
             _body, headers, _raw = await self._resilient_request_json(
@@ -110,7 +111,7 @@ class UKONSConnector(HTTPConnectorBase[pd.DataFrame]):
         handle: ConnectionHandle,
     ) -> AsyncIterator[DatasetDescriptor]:
         base_url = self._base_url(handle)
-        url = f"{base_url}/dataset"
+        url = f"{base_url.rstrip('/')}/datasets"
         payload, _headers, _raw = await self._resilient_request_json(
             handle,
             url,
@@ -142,9 +143,27 @@ class UKONSConnector(HTTPConnectorBase[pd.DataFrame]):
         handle: ConnectionHandle,
         request: FetchRequest,
     ) -> FetchResult[pd.DataFrame]:
-        base_url = self._base_url(handle)
-        dataset_id = request.dataset_id
-        url = f"{base_url}/dataset/{dataset_id}/observations"
+        base_url = self._base_url(handle).rstrip("/")
+        dataset_id = safe_path_segment(request.dataset_id, what="ONS dataset id")
+        edition_groups = [values for key, values in request.filters if key == "edition"]
+        version_groups = [values for key, values in request.filters if key == "version"]
+        if len(edition_groups) != 1 or len(edition_groups[0]) != 1:
+            raise FetchError(
+                message="ONS observations require exactly one edition and one version.",
+                connector_id=self.connector_id,
+                dataset_id=request.dataset_id,
+                request_params={"edition_group_count": len(edition_groups)},
+            )
+        if len(version_groups) != 1 or len(version_groups[0]) != 1:
+            raise FetchError(
+                message="ONS observations require exactly one edition and one version.",
+                connector_id=self.connector_id,
+                dataset_id=request.dataset_id,
+                request_params={"version_group_count": len(version_groups)},
+            )
+        edition = safe_path_segment(edition_groups[0][0], what="ONS edition")
+        version = safe_path_segment(version_groups[0][0], what="ONS version")
+        url = f"{base_url}/datasets/{dataset_id}/editions/{edition}/versions/{version}/observations"
         params = self._build_params(request)
         started = time.monotonic()
 
@@ -188,6 +207,8 @@ class UKONSConnector(HTTPConnectorBase[pd.DataFrame]):
     def _build_params(request: FetchRequest) -> dict[str, str]:
         params: dict[str, str] = {}
         for key, values in request.filters:
+            if key in {"edition", "version"}:
+                continue
             if values:
                 params[key] = ",".join(values)
         if request.date_start is not None and request.date_end is not None and "time" not in params:

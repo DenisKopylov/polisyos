@@ -126,6 +126,39 @@ def test_catalog_reconciliation_rejects_endpoint_and_identity_ambiguity() -> Non
     ) == ["catalog-to-SourceContract reconciliation has unresolved bindings"]
 
 
+def test_catalog_reconciliation_uses_exact_additional_endpoint_scopes() -> None:
+    source, profile, contract = _catalog_reconciliation_fixture()
+    additional_base = "https://api.example.test/v2"
+    scoped_profile = profile.model_copy(
+        update={"additional_endpoint_base_urls": (additional_base,)},
+    )
+    in_scope = source.model_copy(update={"endpoint": f"{additional_base}/records"})
+
+    report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(in_scope,),
+        contracts=(contract,),
+        profiles=(scoped_profile,),
+    )
+    row = report["sources"][0]
+    assert row["binding_status"] == "profile_base_compatible"
+    assert row["profile_endpoint_bases"] == [profile.base_url, additional_base]
+    assert row["endpoint_bound_base_url"] == additional_base
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == []
+
+    outside = in_scope.model_copy(update={"endpoint": "https://api.example.test/v20/records"})
+    outside_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(outside,),
+        contracts=(contract,),
+        profiles=(scoped_profile,),
+    )
+    outside_row = outside_report["sources"][0]
+    assert outside_row["endpoint_binding_status"] == "outside_profile_base"
+    assert outside_row["endpoint_bound_base_url"] is None
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(
+        outside_report
+    ) == ["catalog-to-SourceContract reconciliation has unresolved bindings"]
+
+
 def test_catalog_reconciliation_reports_missing_and_wrong_connector_contracts() -> None:
     source, profile, contract = _catalog_reconciliation_fixture()
     missing_source = source.model_copy(
@@ -136,11 +169,7 @@ def test_catalog_reconciliation_reports_missing_and_wrong_connector_contracts() 
         }
     )
     wrong_connector_contract = contract.model_copy(
-        update={
-            "source": contract.source.model_copy(
-                update={"connector_id": "other.connector"}
-            )
-        },
+        update={"source": contract.source.model_copy(update={"connector_id": "other.connector"})},
         deep=True,
     )
 
@@ -176,14 +205,39 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     assert report["inputs"][1]["record_count"] == 20
     assert report["inputs"][2]["record_count"] == 38
     assert report["summary"]["shared_catalog_endpoint_binding_count"] == 7
+    assert report["summary"]["profile_endpoint_compatible_entry_count"] == 33
+    assert report["summary"]["error_count"] == 24
     assert report["summary"]["structural_binding_complete"] is False
+    rows_by_source = {row["source_id"]: row for row in report["sources"]}
+    for source_id in ("eurostat", "ukons"):
+        row = rows_by_source[source_id]
+        assert row["endpoint_binding_status"] == "within_profile_base"
+        assert row["endpoint_bound_base_url"] in row["profile_endpoint_bases"]
+        assert row["binding_status"] == "profile_base_compatible"
+    assert rows_by_source["ukons"]["endpoint"] == ("https://api.beta.ons.gov.uk/v1/datasets")
+    wvs_row = rows_by_source["wvs"]
+    assert wvs_row["endpoint"] == ("https://www.worldvaluessurvey.org/WVSDocumentationWVL.jsp")
+    assert wvs_row["endpoint_binding_status"] == "outside_profile_base"
+    assert wvs_row["endpoint_bound_base_url"] is None
+    assert wvs_row["binding_status"] != "profile_base_compatible"
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+    from polisyos.fabric.connectors.sources.eurostat import EurostatConnector
+
+    eurostat_profile = SourceProfileRegistry.get_instance().get("eurostat_public")
+    assert eurostat_profile is not None
+    assert eurostat_profile.additional_endpoint_base_urls == (
+        EurostatConnector._SDMX_BASE_URL,
+        EurostatConnector._ASYNC_BASE_URL,
+    )
     assert report["summary"]["rights_use_admissibility"] == "not_established"
     assert report["summary"]["terms_authority_not_established_entry_count"] == 35
     assert len({row["source_id"] for row in report["sources"]}) == 35
-    assert any(
-        finding["code"] == "catalog_endpoint_outside_profile_base"
+    outside_profile_findings = [
+        finding
         for finding in report["findings"]
-    )
+        if finding["code"] == "catalog_endpoint_outside_profile_base"
+    ]
+    assert [finding["source_id"] for finding in outside_profile_findings] == ["wvs"]
     assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == [
         "catalog-to-SourceContract reconciliation has unresolved bindings"
     ]

@@ -179,6 +179,7 @@ def _intervention(
     intervention_id: str,
     rate: str = "0.20",
     kind: str = "tax_subsidy",
+    schedule: ScheduleSpec | None = None,
 ) -> InterventionSpec:
     params = {"rate": Decimal(rate)} if kind in {"tax_subsidy", "income_tax"} else {}
     return InterventionSpec.model_validate(
@@ -190,7 +191,7 @@ def _intervention(
                 operator=SelectorOperator.EQUALS,
                 value="all",
             ),
-            "schedule": ScheduleSpec(start_step=0, duration_steps=4),
+            "schedule": schedule or ScheduleSpec(start_step=0, duration_steps=4),
             "params": params,
             "priority": 1,
             "target_population_type": "wartime_msme",
@@ -241,10 +242,12 @@ def _atom(
     world_model_record_ref: str,
     mechanism_kind: str = "tax_subsidy",
     mechanism_variables: tuple[str, ...] | None = None,
+    schedule: ScheduleSpec | None = None,
 ) -> InterventionAtomBinding:
     intervention = _intervention(
         intervention_id=intervention_id,
         kind=mechanism_kind,
+        schedule=schedule,
     )
     causal = NodeIntervention(
         assignments=(VariableAssignment(variable=causal_variable, value=value),)
@@ -3875,6 +3878,174 @@ def test_system_dynamics_plan_runs_registered_stock_flow_engine() -> None:
     assert len(distinct_states) >= 2
     assert joint.points[-1].outcomes == pytest.approx({"stock0": 11.9, "stock1": 8.1})
     assert result.interaction_terms[0].by_step[2] == pytest.approx(1.9)
+
+
+def test_system_dynamics_replays_weekly_schedule_and_exposes_ordered_load_trace(
+    tmp_path: Path,
+) -> None:
+    """A four-transition schedule keeps action order and each weekly state visible."""
+    from polisyos.runtime.quality.generation_cycle import (
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        _interaction_coverage_for_fields,
+        _scheduled_atoms_by_transition,
+    )
+
+    world = _world_record()
+    atoms = (
+        _atom(
+            intervention_id="first_week_load_a",
+            causal_variable="agents.income",
+            engine_variable="exogenous_inflows.0",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=0, duration_steps=1),
+        ),
+        _atom(
+            intervention_id="first_week_load_b",
+            causal_variable="government.balance",
+            engine_variable="exogenous_inflows.1",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=0, duration_steps=1),
+        ),
+        _atom(
+            intervention_id="stock_transfer",
+            causal_variable="agents.income",
+            engine_variable="exogenous_inflows.0",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=1, duration_steps=1),
+        ),
+    )
+    plan = EnginePlan(
+        engine_kind="system_dynamics",
+        objective_ref="objective://scheduled-stock-flow",
+        variable_map={
+            "agents.income": "exogenous_inflows.0",
+            "government.balance": "exogenous_inflows.1",
+            "stock0": "stock:0",
+            "stock1": "stock:1",
+        },
+        system_dynamics_state={
+            "initial_stocks": [0.0, 0.0],
+            "flow_matrix": [[0.0, 0.0], [0.0, 0.0]],
+            "exogenous_inflows": [0.0, 0.0],
+        },
+        system_dynamics_state_overrides_by_atom={
+            "stock_transfer": {"flow_matrix": [[0.0, 1.0], [0.0, 0.0]]}
+        },
+        system_dynamics_params={"dt": 1.0},
+    )
+    request = JointSimulationRequest(
+        world_model_record_ref=world.world_model_record_id,
+        world_model_record=world,
+        intervention_atoms=atoms,
+        selected_outcomes=("stock0", "stock1"),
+        baseline_state={"stock0": 0.0, "stock1": 0.0},
+        horizon=HorizonSpec(start=0, end=4, step=1),
+        engine_plan=(plan,),
+    )
+
+    forward = JointSimulationHorizonController().run(request)
+    assert forward.engine_decisions[0].decision == "selected", forward.engine_decisions
+    assert forward.trajectories, forward.engine_decisions
+    forward_trace = forward.trajectory_for(
+        "joint", ("first_week_load_a", "first_week_load_b", "stock_transfer")
+    )
+    assert [point.step for point in forward_trace.points] == [0, 1, 2, 3, 4]
+    assert forward_trace.points[1].outcomes == pytest.approx({"stock0": 6.0, "stock1": 6.0})
+    assert forward_trace.points[1].engine_state["active_intervention_ids"] == [
+        "first_week_load_a",
+        "first_week_load_b",
+    ]
+    assert forward_trace.points[2].outcomes == pytest.approx({"stock0": 6.0, "stock1": 12.0})
+    assert forward_trace.points[2].engine_state["active_intervention_ids"] == ["stock_transfer"]
+    assert forward_trace.points[3].outcomes == pytest.approx({"stock0": 6.0, "stock1": 12.0})
+
+    # The explicit fixture capacity is 10 input units per week; week zero has 12.
+    first_week_use = sum(float(atom.causal_do_expr.assignments[0].value) for atom in atoms[:2])
+    assert first_week_use == 12.0 and first_week_use > 10.0
+
+    store = FileSystemCAS(tmp_path / "cas")
+    forward_ref = persist_joint_simulation_result(forward, store=store)
+    cold_forward = load_joint_simulation_result(
+        forward_ref, store=FileSystemCAS(store.root), expected_request=request
+    )
+    cold_trace = cold_forward.trajectory_for(
+        "joint", ("first_week_load_a", "first_week_load_b", "stock_transfer")
+    )
+    assert [point.step for point in cold_trace.points] == [0, 1, 2, 3, 4]
+    assert cold_trace.points[-1].outcomes == forward_trace.points[-1].outcomes
+
+    reverse_atoms = (
+        _atom(
+            intervention_id="first_week_load_a",
+            causal_variable="agents.income",
+            engine_variable="exogenous_inflows.0",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=1, duration_steps=1),
+        ),
+        _atom(
+            intervention_id="first_week_load_b",
+            causal_variable="government.balance",
+            engine_variable="exogenous_inflows.1",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=1, duration_steps=1),
+        ),
+        _atom(
+            intervention_id="stock_transfer",
+            causal_variable="agents.income",
+            engine_variable="exogenous_inflows.0",
+            value=6.0,
+            world_model_record_ref=world.world_model_record_id,
+            schedule=ScheduleSpec(start_step=0, duration_steps=1),
+        ),
+    )
+    reverse = JointSimulationHorizonController().run(
+        request.model_copy(update={"intervention_atoms": reverse_atoms})
+    )
+    reverse_trace = reverse.trajectory_for(
+        "joint", ("first_week_load_a", "first_week_load_b", "stock_transfer")
+    )
+    assert reverse_trace.points[-1].outcomes == pytest.approx({"stock0": 12.0, "stock1": 6.0})
+    assert reverse_trace.points[-1].outcomes != forward_trace.points[-1].outcomes
+
+    incomplete = forward_trace.model_copy(update={"points": forward_trace.points[:-1]})
+    coverage = _interaction_coverage_for_fields(
+        atom_ids=tuple(atom.intervention_id for atom in atoms),
+        selected_outcomes=request.selected_outcomes,
+        expected_steps=request.horizon.steps(),
+        trajectories=(incomplete,),
+    )
+    assert "horizon_incomplete:joint:first_week_load_a,first_week_load_b,stock_transfer" in (
+        coverage.issues
+    )
+    shortened_result = forward.model_copy(
+        update={
+            "trajectories": tuple(
+                trajectory.model_copy(update={"points": trajectory.points[:-1]})
+                for trajectory in forward.trajectories
+            )
+        }
+    )
+    with pytest.raises(JointSimulationControllerError):
+        JointSimulationHorizonController().validate_selected_result(
+            request=request, result=shortened_result
+        )
+    missing_schedule = atoms[0].model_copy(
+        update={
+            "direct_effect_bundle": atoms[0].direct_effect_bundle.model_copy(
+                update={"schedule": {}}
+            )
+        }
+    )
+    with pytest.raises(JointSimulationControllerError, match="intervention_schedule_unestablished"):
+        _scheduled_atoms_by_transition((missing_schedule,), request.horizon.steps())
 
 
 def test_method_registry_estimator_selects_registered_dynamic_method_without_engine_branch() -> (

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from polisyos.core.artifacts import ArtifactRef
+from polisyos.ir.governance.schedule import ScheduleSpec
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchProgram,
     DesignSearchRequest,
@@ -103,3 +104,17 @@ def test_joint_trial_requires_exact_world_and_program_identity() -> None:
         trial, request, renamed_program, ("controlled", "rival")
     )
     assert not _joint_trial_matches_selected_scope(trial, request, program, ("controlled",))
+
+
+@pytest.mark.parametrize(
+    ("schedule", "supported"),
+    [
+        (ScheduleSpec(start_step=0, duration_steps=1), True),
+        (ScheduleSpec(start_step=1, duration_steps=1), False),
+        (ScheduleSpec(start_step=0, duration_steps=2), False),
+    ],
+)
+def test_schedule_spec_mapping_matches_declared_single_native_step_boundary(
+    schedule: ScheduleSpec, supported: bool
+) -> None:
+    assert _supports_single_native_step((schedule.model_dump(mode="json"),)) is supported

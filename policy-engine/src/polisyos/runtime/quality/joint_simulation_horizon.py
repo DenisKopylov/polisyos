@@ -299,6 +299,14 @@ class _MethodSignatureLike(Protocol):
         """Return declared input slot names."""
 
 
+class _SystemDynamicsTransitionMethod(Protocol):
+    """Typed structural slice for a registered one-transition dynamics method."""
+
+    @staticmethod
+    def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Apply one state transition and return the registered result mapping."""
+
+
 class JointSimulationControllerPolicy(_StrictModel):
     """Safe public N5 policy.
 
@@ -5782,6 +5790,28 @@ class JointSimulationHorizonController:
         if decision.method_fqn is None:
             return []
         method = self._registry.get(decision.method_fqn)
+        requested_steps = request.horizon.steps()
+        scheduled_atoms_by_step = _scheduled_atoms_by_transition(
+            request.intervention_atoms, requested_steps
+        )
+        method_entry = self._registry.get_entry(decision.method_fqn)
+        step_transition = (
+            method_entry.metadata.assumptions.get("joint_simulation_step_transition")
+            if method_entry is not None
+            else None
+        )
+        scheduled_sets = tuple(
+            tuple(atom.intervention_id for atom in row) for row in scheduled_atoms_by_step
+        )
+        all_atom_ids = tuple(atom.intervention_id for atom in request.intervention_atoms)
+        if scheduled_sets and (len(set(scheduled_sets)) > 1 or scheduled_sets[0] != all_atom_ids):
+            if step_transition != "stateful_replay.v1":
+                raise JointSimulationControllerError(
+                    "system_dynamics_scheduled_transition_unsupported", decision.method_fqn
+                )
+            return self._run_scheduled_system_dynamics_horizon(
+                request, plan, decision, method, scheduled_atoms_by_step
+            )
 
         def run_once(
             run_level: RunLevel,
@@ -5915,6 +5945,127 @@ class JointSimulationHorizonController:
                 },
             )
 
+        return _run_cached_replicates(
+            request,
+            plan,
+            decision,
+            run_once,
+            producer_budget_observer=self._producer_budget_observer,
+            physical_n5_budget_scope=self._physical_n5_budget_scope,
+        )
+
+    def _run_scheduled_system_dynamics_horizon(
+        self,
+        request: JointSimulationRequest,
+        plan: EnginePlan,
+        decision: EngineDecision,
+        method: _SystemDynamicsTransitionMethod,
+        scheduled_atoms_by_step: tuple[tuple[InterventionAtomBinding, ...], ...],
+    ) -> list[SimulationTrajectory]:
+        """Replay one native state transition per declared action-schedule step."""
+
+        requested_steps = request.horizon.steps()
+
+        def run_once(
+            run_level: RunLevel,
+            subset: tuple[InterventionAtomBinding, ...],
+            replication_seed: int,
+        ) -> SimulationTrajectory:
+            base_state = _system_dynamics_state_for_subset(plan, ())
+            current_stocks = np.asarray(base_state["initial_stocks"], dtype=float)
+            points: list[TrajectoryPoint] = []
+            initial_outcomes = _system_dynamics_outcomes(
+                {"trajectory": [current_stocks.tolist()]},
+                current_stocks,
+                request.selected_outcomes,
+                plan,
+                horizon_length=len(requested_steps),
+            )
+            points.append(
+                TrajectoryPoint(
+                    step=requested_steps[0],
+                    outcomes=initial_outcomes,
+                    effect={
+                        outcome: _effect_for_outcome(request, outcome, value)
+                        for outcome, value in initial_outcomes.items()
+                    },
+                    engine_state={"stock_values": current_stocks.tolist()},
+                )
+            )
+            for index, transition_step in enumerate(requested_steps[:-1]):
+                active_ids = {atom.intervention_id for atom in scheduled_atoms_by_step[index]}
+                active_atoms = tuple(atom for atom in subset if atom.intervention_id in active_ids)
+                state = _system_dynamics_state_for_subset(plan, active_atoms)
+                state["initial_stocks"] = current_stocks.tolist()
+                params = {
+                    **plan.system_dynamics_params,
+                    "n_steps": 1,
+                    "dt": float(request.horizon.step),
+                    "seed": int(replication_seed) + int(transition_step),
+                }
+                output = method.pure_step(state, params)
+                result = _engine_result(output, engine_kind="system_dynamics")
+                raw_trajectory = result.get("trajectory", _MISSING_OUTCOME)
+                if (
+                    isinstance(raw_trajectory, Mapping | str | bytes | bytearray)
+                    or raw_trajectory is _MISSING_OUTCOME
+                    or len(raw_trajectory) != 2
+                ):
+                    raise JointSimulationControllerError(
+                        "system_dynamics_step_transition_incomplete", decision.method_fqn
+                    )
+                initial = np.asarray(raw_trajectory[0], dtype=float)
+                next_stocks = np.asarray(raw_trajectory[1], dtype=float)
+                if (
+                    initial.shape != current_stocks.shape
+                    or next_stocks.shape != current_stocks.shape
+                    or not np.array_equal(initial, current_stocks)
+                    or not np.isfinite(next_stocks).all()
+                ):
+                    raise JointSimulationControllerError(
+                        "system_dynamics_step_transition_basis_mismatch", decision.method_fqn
+                    )
+                outcomes = _system_dynamics_outcomes(
+                    result,
+                    next_stocks,
+                    request.selected_outcomes,
+                    plan,
+                    horizon_length=len(requested_steps),
+                )
+                points.append(
+                    TrajectoryPoint(
+                        step=requested_steps[index + 1],
+                        outcomes=outcomes,
+                        effect={
+                            outcome: _effect_for_outcome(request, outcome, value)
+                            for outcome, value in outcomes.items()
+                        },
+                        engine_state={
+                            "stock_values": next_stocks.tolist(),
+                            "transition_from_step": transition_step,
+                            "active_intervention_ids": sorted(active_ids & set(subset_ids)),
+                        },
+                    )
+                )
+                current_stocks = next_stocks
+            return SimulationTrajectory(
+                run_level=run_level,
+                atom_ids=tuple(atom.intervention_id for atom in subset),
+                engine_kind=decision.engine_kind,
+                method_fqn=decision.method_fqn,
+                objective_ref=plan.objective_ref,
+                points=tuple(points),
+                diagnostics={
+                    "engine": "SystemDynamicsStepReplay",
+                    "horizon_loop": True,
+                    "temporal_capability": "multi_period",
+                    "coverage_status": "complete",
+                    "requested_steps": requested_steps,
+                    "transition_steps": requested_steps[:-1],
+                },
+            )
+
+        subset_ids = {atom.intervention_id for atom in request.intervention_atoms}
         return _run_cached_replicates(
             request,
             plan,
@@ -7784,6 +7935,30 @@ def _system_dynamics_state_for_subset(
                 ".".join(map(str, path)),
             ) from exc
     return state
+
+
+def _scheduled_atoms_by_transition(
+    atoms: Sequence[InterventionAtomBinding], steps: tuple[int, ...]
+) -> tuple[tuple[InterventionAtomBinding, ...], ...]:
+    """Resolve selected atom schedules against every requested state transition."""
+    from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
+
+    if len(steps) < 2:
+        return ()
+    transitions = steps[:-1]
+    parsed: list[tuple[InterventionAtomBinding, int, int]] = []
+    for atom in atoms:
+        try:
+            schedule = ScheduleSpec.model_validate(atom.direct_effect_bundle.schedule)
+        except (TypeError, ValueError) as exc:
+            raise JointSimulationControllerError(
+                "intervention_schedule_unestablished", atom.intervention_id
+            ) from exc
+        start, end = schedule_range(schedule)
+        parsed.append((atom, start, end))
+    return tuple(
+        tuple(atom for atom, start, end in parsed if start <= step <= end) for step in transitions
+    )
 
 
 def _system_dynamics_outcomes(

@@ -102,6 +102,7 @@ from polisyos.scientist.policy_design.output import (
     PolicyBrief,
     PolicyFrontierReport,
     RejectedAlternativesSummary,
+    TranslatorComplianceDiagnosticReport,
     load_champion_policy_dossier,
     load_policy_artifact_bundle,
     load_policy_brief,
@@ -110,6 +111,7 @@ from polisyos.scientist.policy_design.output import (
     load_replayable_audit_bundle,
     persist_policy_frontier_report,
     persist_rejected_alternatives_summary,
+    persist_translator_compliance_diagnostic_report,
 )
 from polisyos.scientist.policy_design.phase3 import Phase3CertificateStatus
 from polisyos.scientist.policy_design.schema import (
@@ -121,7 +123,10 @@ from polisyos.scientist.policy_design.schema import (
     TargetPopulationSpec,
     persist_policy_candidate_schema,
 )
-from polisyos.scientist.policy_design.translator import TranslatorComplianceResult
+from polisyos.scientist.policy_design.translator import (
+    TranslatorCompliancePass,
+    TranslatorComplianceResult,
+)
 
 
 def _bundle() -> TrinityBundle:
@@ -412,21 +417,72 @@ def _policy_brief() -> PolicyBrief:
         title="Policy brief for candidate_policy",
         executive_summary=(
             "Candidate_policy improves the welfare objective, but low-income households "
-            "remain exposed to measurable harm and the budget constraint is near binding."
+            "remain exposed to measurable harm and the budget constraint is near binding. "
+            "Elasticity remains stable in the policy horizon. Human review is required."
         ),
         readiness_level=DecisionReadiness.RECOMMENDATION_READY.value,
         surfaced_assumptions=[
             "Elasticity remains stable in the policy horizon.",
             "Hard constraint near binding: policy_budget_constraint",
         ],
-        uncertainty_highlights=["statistical: 0.200", "structural: 0.300"],
+        uncertainty_highlights=[
+            f"{kind.value}: {estimate.level:.3f}"
+            for kind, estimate in _uncertainty().uncertainties.items()
+        ],
         subgroup_harms=["Low income"],
         hard_constraint_notes=["policy_budget_constraint"],
     )
 
 
-def _translator_compliance() -> TranslatorComplianceResult:
-    return TranslatorComplianceResult(passed=True, findings=[])
+def _translator_compliance(
+    store: FileSystemCAS,
+    source: PolicyArtifactBuildInput,
+) -> TranslatorComplianceResult:
+    builder = PolicyArtifactBuilder()
+    constraint_report = builder._build_constraint_report(source)
+    subgroup_report = builder._build_subgroup_report(source)
+    uncertainty_report = builder._build_uncertainty_report(source)
+    gate_packet = builder._build_governance_gate_packet(source)
+    dossier = builder._build_dossier(
+        source=source,
+        constraint_report=constraint_report,
+        subgroup_report=subgroup_report,
+        uncertainty_report=uncertainty_report,
+        transport_report=builder._build_transportability_report(source),
+        gate_packet=gate_packet,
+        implementation_plan=builder._build_implementation_plan(source),
+    )
+    result = TranslatorCompliancePass().evaluate(
+        source.policy_brief,
+        dossier=dossier,
+        readiness_contract=source.readiness_contract,
+        constraint_report=constraint_report,
+        subgroup_report=subgroup_report,
+        uncertainty_report=uncertainty_report,
+    )
+    assert result.passed, [finding.model_dump(mode="json") for finding in result.findings]
+    diagnostic = TranslatorComplianceDiagnosticReport(
+        run_id=source.run_id,
+        candidate_id=source.candidate.candidate_id,
+        candidate_hash=source.candidate_hash,
+        candidate=source.candidate,
+        candidate_audience=source.policy_brief.audience,
+        outcome="candidate" if result.passed else "blocked",
+        compliance_passed=result.passed,
+        candidate_brief=source.policy_brief,
+        constraint_report=constraint_report,
+        subgroup_report=subgroup_report,
+        uncertainty_report=uncertainty_report,
+        claim_basis=result.claim_basis,
+        candidate_sections=result.candidate_sections,
+        findings=result.findings,
+        source_refs={
+            **({"candidate": source.candidate_ref} if source.candidate_ref else {}),
+            **({"readiness_contract": source.readiness_ref} if source.readiness_ref else {}),
+        },
+    )
+    diagnostic_ref = persist_translator_compliance_diagnostic_report(store, diagnostic)
+    return result.model_copy(update={"diagnostic_artifact_ref": diagnostic_ref})
 
 
 def _phase3_passed(store: FileSystemCAS) -> Phase3CertificateStatus:
@@ -534,28 +590,32 @@ def test_policy_artifact_builder_round_trip(tmp_path) -> None:
         frontiers={"global_feasible": [candidate.candidate_hash()]},
     )
 
+    build_input = PolicyArtifactBuildInput(
+        loop_id="loop_policy",
+        run_id="run_policy",
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        candidate_ref=candidate_ref,
+        evaluation_vector=evaluation,
+        pareto_snapshot=snapshot,
+        judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        phase3_gate=_phase3_passed(store),
+        policy_brief=_policy_brief(),
+        translator_compliance=None,
+        distributional_report=_distributional_report(),
+        cross_graph_profile=_cross_graph_profile(),
+        uncertainty_envelope=_uncertainty(),
+        constraint_findings=["budget_driver"],
+        mutation_hints=["Reduce allocation size or add cheaper fallback variant."],
+    )
+    build_input = build_input.model_copy(
+        update={"translator_compliance": _translator_compliance(store, build_input)}
+    )
     bundle_ref = PolicyArtifactBuilder().build(
         store,
-        PolicyArtifactBuildInput(
-            loop_id="loop_policy",
-            run_id="run_policy",
-            candidate=candidate,
-            candidate_hash=candidate.candidate_hash(),
-            candidate_ref=candidate_ref,
-            evaluation_vector=evaluation,
-            pareto_snapshot=snapshot,
-            judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
-            readiness_contract=readiness,
-            readiness_ref=readiness_ref,
-            phase3_gate=_phase3_passed(store),
-            policy_brief=_policy_brief(),
-            translator_compliance=_translator_compliance(),
-            distributional_report=_distributional_report(),
-            cross_graph_profile=_cross_graph_profile(),
-            uncertainty_envelope=_uncertainty(),
-            constraint_findings=["budget_driver"],
-            mutation_hints=["Reduce allocation size or add cheaper fallback variant."],
-        ),
+        build_input,
         claim_owner=build_default_claim_ledger_owner(store=store),
     )
 
@@ -612,28 +672,32 @@ def test_policy_artifact_builder_surfaces_degraded_evidence_channels(tmp_path) -
         frontiers={"global_feasible": [candidate.candidate_hash()]},
     )
 
+    build_input = PolicyArtifactBuildInput(
+        loop_id="loop_policy",
+        run_id="run_policy",
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        candidate_ref=candidate_ref,
+        evaluation_vector=evaluation,
+        pareto_snapshot=snapshot,
+        judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        phase3_gate=_phase3_passed(store),
+        policy_brief=_policy_brief(),
+        translator_compliance=None,
+        distributional_report=_distributional_report(),
+        cross_graph_profile=_degraded_cross_graph_profile(),
+        uncertainty_envelope=_uncertainty(),
+        constraint_findings=["budget_driver"],
+        mutation_hints=["Reduce allocation size or add cheaper fallback variant."],
+    )
+    build_input = build_input.model_copy(
+        update={"translator_compliance": _translator_compliance(store, build_input)}
+    )
     bundle_ref = PolicyArtifactBuilder().build(
         store,
-        PolicyArtifactBuildInput(
-            loop_id="loop_policy",
-            run_id="run_policy",
-            candidate=candidate,
-            candidate_hash=candidate.candidate_hash(),
-            candidate_ref=candidate_ref,
-            evaluation_vector=evaluation,
-            pareto_snapshot=snapshot,
-            judge_verdict=JudgeVerdict(per_judge={}, composite_decision="promote"),
-            readiness_contract=readiness,
-            readiness_ref=readiness_ref,
-            phase3_gate=_phase3_passed(store),
-            policy_brief=_policy_brief(),
-            translator_compliance=_translator_compliance(),
-            distributional_report=_distributional_report(),
-            cross_graph_profile=_degraded_cross_graph_profile(),
-            uncertainty_envelope=_uncertainty(),
-            constraint_findings=["budget_driver"],
-            mutation_hints=["Reduce allocation size or add cheaper fallback variant."],
-        ),
+        build_input,
         claim_owner=build_default_claim_ledger_owner(store=store),
     )
 

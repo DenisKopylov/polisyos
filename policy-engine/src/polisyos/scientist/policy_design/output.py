@@ -1134,16 +1134,152 @@ class PolicyArtifactBuilder:
             raise ValueError(
                 "Readiness EXTERNAL_BRIEFING and above requires an explicit PolicyBrief."
             )
-        if brief_required and source.translator_compliance is None:
-            raise ValueError(
-                "Readiness EXTERNAL_BRIEFING and above requires TranslatorCompliance output."
-            )
+        if brief_required:
+            if source.translator_compliance is None:
+                raise ValueError(
+                    "Readiness EXTERNAL_BRIEFING and above requires TranslatorCompliance output."
+                )
+            diagnostic = self._verify_translator_compliance(store, source)
+            if not diagnostic.compliance_passed:
+                raise ValueError(
+                    "PolicyBrief failed TranslatorCompliancePass and cannot be bundled."
+                )
+
+    def _verify_translator_compliance(
+        self,
+        store: FileSystemCAS,
+        source: PolicyArtifactBuildInput,
+    ) -> TranslatorComplianceDiagnosticReport:
+        """Resolve and recheck translator evidence against the current bundle inputs.
+
+        Args:
+            store: Artifact store that owns the selected diagnostic view.
+            source: Current policy bundle inputs.
+
+        Returns:
+            The exact report whose content and producer were verified.
+
+        Raises:
+            ValueError: If the result, report, producer, or current source bindings disagree.
+        """
+        from polisyos.scientist.policy_design.translator import (
+            TranslatorCompliancePass,
+            TranslatorComplianceResult,
+        )
+
+        compliance = source.translator_compliance
+        if not isinstance(compliance, TranslatorComplianceResult):
+            raise ValueError("PolicyBrief requires a typed TranslatorCompliance result.")
+        brief = source.policy_brief
+        if not isinstance(brief, PolicyBrief):
+            raise ValueError("PolicyBrief compliance input is not a typed brief.")
+        diagnostic_ref = compliance.diagnostic_artifact_ref
         if (
-            brief_required
-            and source.translator_compliance is not None
-            and not bool(getattr(source.translator_compliance, "passed", False))
+            diagnostic_ref is None
+            or diagnostic_ref.kind != "scientist.translator_compliance_diagnostic"
         ):
-            raise ValueError("PolicyBrief failed TranslatorCompliancePass and cannot be bundled.")
+            raise ValueError("PolicyBrief requires a persisted TranslatorCompliance diagnostic.")
+
+        try:
+            manifest, _ = read_core_manifest_profile(store, diagnostic_ref)
+            report = load_translator_compliance_diagnostic_report(store, diagnostic_ref)
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "PolicyBrief TranslatorCompliance diagnostic could not be resolved."
+            ) from exc
+        expected_schema = SchemaInfo(
+            name="polisyos.scientist.policy_design.TranslatorComplianceDiagnosticReport",
+            version=report.schema_version,
+        )
+        if (
+            artifact_ref_identity_key(artifact_ref_for_manifest(manifest))
+            != artifact_ref_identity_key(diagnostic_ref)
+            or manifest.kind != "scientist.translator_compliance_diagnostic"
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema != expected_schema
+            or manifest.producer is None
+            or manifest.producer.component != "scientist.node_run_translator_compliance"
+        ):
+            raise ValueError(
+                "PolicyBrief TranslatorCompliance diagnostic owner is not established."
+            )
+        expected_manifest_inputs = [
+            input_ref_from_artifact_ref(ref, role=role) for role, ref in report.source_refs.items()
+        ]
+        if manifest.inputs != expected_manifest_inputs:
+            raise ValueError(
+                "PolicyBrief TranslatorCompliance diagnostic inputs do not match its manifest."
+            )
+
+        constraint_report = self._build_constraint_report(source)
+        subgroup_report = self._build_subgroup_report(source)
+        uncertainty_report = self._build_uncertainty_report(source)
+        evaluation = source.evaluation_vector
+        dossier = ChampionPolicyDossier(
+            candidate_id=source.candidate.candidate_id,
+            candidate_hash=source.candidate_hash,
+            readiness_level=source.readiness_contract.readiness_level.value,
+            executive_summary=(
+                f"Candidate {source.candidate.candidate_id} compliance input verification."
+            ),
+            objective_summary={
+                name: channel.value
+                for name, channel in (evaluation.primary.items() if evaluation else [])
+            },
+        )
+        recomputed = TranslatorCompliancePass().evaluate(
+            brief,
+            dossier=dossier,
+            readiness_contract=source.readiness_contract,
+            constraint_report=constraint_report,
+            subgroup_report=subgroup_report,
+            uncertainty_report=uncertainty_report,
+        )
+        expected_source_refs = {
+            role: ref
+            for role, ref in (
+                ("candidate", source.candidate_ref),
+                ("readiness_contract", source.readiness_ref),
+                (
+                    "distributional_report",
+                    source.runtime_artifacts_index.get("distributional_report_ref"),
+                ),
+                (
+                    "frontier_report",
+                    source.runtime_artifacts_index.get("policy_frontier_report_ref"),
+                ),
+            )
+            if ref is not None
+        }
+        source_bindings_match = report.source_refs == expected_source_refs
+        evidence_matches = (
+            report.run_id == source.run_id
+            and report.candidate_id == source.candidate.candidate_id
+            and report.candidate_hash == source.candidate_hash == source.candidate.candidate_hash()
+            and report.candidate == source.candidate
+            and report.candidate_audience == brief.audience
+            and report.candidate_brief == brief
+            and report.publication_status == "not_published"
+            and report.promotion_effect == "none"
+            and report.outcome == ("candidate" if recomputed.passed else "blocked")
+            and report.compliance_passed == recomputed.passed
+            and report.constraint_report == constraint_report
+            and report.subgroup_report == subgroup_report
+            and report.uncertainty_report == uncertainty_report
+            and report.findings == recomputed.findings
+            and report.claim_basis == recomputed.claim_basis
+            and report.candidate_sections == recomputed.candidate_sections
+            and compliance.passed == recomputed.passed
+            and compliance.findings == recomputed.findings
+            and compliance.claim_basis == recomputed.claim_basis
+            and compliance.candidate_sections == recomputed.candidate_sections
+            and source_bindings_match
+        )
+        if not evidence_matches:
+            raise ValueError(
+                "PolicyBrief TranslatorCompliance evidence does not match current inputs."
+            )
+        return report
 
     def _brief_required(
         self,

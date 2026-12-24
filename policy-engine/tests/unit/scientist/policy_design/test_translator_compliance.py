@@ -4,21 +4,56 @@ from types import SimpleNamespace
 
 import pytest
 
+from polisyos.core.artifacts import FileSystemCAS, ProducerInfo
+from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.scientist.methods.search.readiness import (
     DecisionReadiness,
     DecisionReadinessContract,
+    persist_decision_readiness_contract,
+)
+from polisyos.scientist.methods.search.uncertainty import (
+    UncertaintyEnvelope,
+    UncertaintyType,
+)
+from polisyos.scientist.policy_design.objectives import (
+    ConstraintStatus,
+    ObjectiveChannelValue,
+    ObjectiveDirection,
+    ObjectiveKind,
+    PolicyEvaluationVector,
 )
 from polisyos.scientist.policy_design.output import (
     ChampionPolicyDossier,
     ConstraintSatisfactionEntry,
     ConstraintSatisfactionReport,
     PolicyArtifactBuilder,
+    PolicyArtifactBuildInput,
     PolicyBrief,
     SubgroupImpactEntry,
     SubgroupImpactReport,
+    TranslatorComplianceDiagnosticReport,
     UncertaintyReport,
+    load_translator_compliance_diagnostic_report,
+    persist_translator_compliance_diagnostic_report,
 )
-from polisyos.scientist.policy_design.translator import TranslatorCompliancePass
+from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+from polisyos.scientist.policy_design.translator import (
+    TranslatorCompliancePass,
+    TranslatorComplianceResult,
+)
+from tests.unit.scientist.policy_design.test_phase_b_output import (
+    _candidate,
+    _distributional_report,
+    _phase3_passed,
+)
+from tests.unit.scientist.policy_design.test_phase_b_output import (
+    _readiness_contract as _builder_readiness_contract,
+)
+from tests.unit.scientist.policy_design.test_phase_b_output import (
+    _uncertainty as _builder_uncertainty,
+)
 
 
 def _inputs() -> tuple[
@@ -177,6 +212,227 @@ def test_known_semantic_contradictions_fail_and_paraphrases_remain_candidates(
     assert summary.disposition == "candidate"
     assert summary.candidate_text is None
     assert not summary.finding_codes
+
+
+def test_policy_artifact_builder_rechecks_persisted_semantic_evidence(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    builder = PolicyArtifactBuilder()
+    candidate = _candidate().model_copy(update={"candidate_id": "policy_case"})
+    readiness = _builder_readiness_contract()
+    candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
+    readiness_ref = persist_decision_readiness_contract(store, readiness)
+    evaluation = PolicyEvaluationVector(
+        candidate_id=candidate.candidate_id,
+        primary={
+            "policy_value": ObjectiveChannelValue(
+                name="policy_value",
+                kind=ObjectiveKind.PRIMARY,
+                value=1.2,
+                direction=ObjectiveDirection.MAXIMIZE,
+            )
+        },
+        hard_constraints={
+            "eligibility_condition": ObjectiveChannelValue(
+                name="eligibility_condition",
+                kind=ObjectiveKind.HARD_CONSTRAINT,
+                value=0.0,
+                direction=ObjectiveDirection.MINIMIZE,
+                threshold=1.0,
+                status=ConstraintStatus.VIOLATED,
+                source="typed eligibility report",
+            ),
+            "policy_budget_constraint": ObjectiveChannelValue(
+                name="policy_budget_constraint",
+                kind=ObjectiveKind.HARD_CONSTRAINT,
+                value=0.95,
+                direction=ObjectiveDirection.MINIMIZE,
+                threshold=1.0,
+                status=ConstraintStatus.NEAR_BINDING,
+                source="typed budget report",
+            ),
+        },
+        secondary={},
+        penalties={},
+        feasible=False,
+        blocking_reasons=["eligibility_condition_violated"],
+    )
+    base_uncertainty = _builder_uncertainty()
+    uncertainty = UncertaintyEnvelope(
+        uncertainties={
+            kind: estimate.model_copy(update={"level": 0.75})
+            if kind is UncertaintyType.STATISTICAL
+            else estimate
+            for kind, estimate in base_uncertainty.uncertainties.items()
+        }
+    )
+    source = PolicyArtifactBuildInput(
+        run_id="translator_consumer_case",
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        candidate_ref=candidate_ref,
+        readiness_contract=readiness,
+        readiness_ref=readiness_ref,
+        phase3_gate=_phase3_passed(store),
+        evaluation_vector=evaluation,
+        distributional_report=_distributional_report(),
+        uncertainty_envelope=uncertainty,
+    )
+    constraint_report = builder._build_constraint_report(source)
+    subgroup_report = builder._build_subgroup_report(source)
+    uncertainty_report = builder._build_uncertainty_report(source)
+    baseline = PolicyBrief(
+        title="Policy case",
+        audience="decision_maker",
+        executive_summary=(
+            "The eligibility condition is violated. Low income residents experience adverse effects. "
+            "The policy budget constraint remains near binding. Statistical uncertainty remains material. "
+            "Elasticity remains stable in the policy horizon. Human review is required."
+        ),
+        readiness_level=readiness.readiness_level.value,
+        surfaced_assumptions=list(readiness.assumptions_must_be_surfaced),
+        uncertainty_highlights=[
+            f"{name}: {value:.3f}" for name, value in uncertainty_report.uncertainties.items()
+        ],
+        subgroup_harms=[item.label for item in subgroup_report.harmed_subgroups],
+        hard_constraint_notes=[
+            item.constraint_name
+            for item in constraint_report.constraints
+            if item.status in {"near_binding", "violated"}
+        ],
+    )
+
+    def source_with_diagnostic(brief: PolicyBrief) -> PolicyArtifactBuildInput:
+        current = source.model_copy(update={"policy_brief": brief})
+        dossier = ChampionPolicyDossier(
+            candidate_id=candidate.candidate_id,
+            candidate_hash=candidate.candidate_hash(),
+            readiness_level=readiness.readiness_level.value,
+            executive_summary="Candidate policy compliance input.",
+            objective_summary={name: channel.value for name, channel in evaluation.primary.items()},
+        )
+        result = TranslatorCompliancePass().evaluate(
+            brief,
+            dossier=dossier,
+            readiness_contract=readiness,
+            constraint_report=builder._build_constraint_report(current),
+            subgroup_report=builder._build_subgroup_report(current),
+            uncertainty_report=builder._build_uncertainty_report(current),
+        )
+        diagnostic = TranslatorComplianceDiagnosticReport(
+            run_id=current.run_id,
+            candidate_id=candidate.candidate_id,
+            candidate_hash=candidate.candidate_hash(),
+            candidate=candidate,
+            candidate_audience=brief.audience,
+            outcome="candidate" if result.passed else "blocked",
+            compliance_passed=result.passed,
+            candidate_brief=brief,
+            constraint_report=constraint_report,
+            subgroup_report=subgroup_report,
+            uncertainty_report=uncertainty_report,
+            claim_basis=result.claim_basis,
+            candidate_sections=result.candidate_sections,
+            findings=result.findings,
+            source_refs={
+                "candidate": candidate_ref,
+                "readiness_contract": readiness_ref,
+            },
+        )
+        diagnostic_ref = persist_translator_compliance_diagnostic_report(store, diagnostic)
+        result = result.model_copy(update={"diagnostic_artifact_ref": diagnostic_ref})
+        return current.model_copy(update={"translator_compliance": result})
+
+    accepted_source = source_with_diagnostic(baseline)
+    builder._validate_contract_bound_source(store, accepted_source)
+    accepted_packet = builder._build_governance_gate_packet(accepted_source)
+    assert accepted_packet.translator_compliance_passed is True
+
+    caller_asserted_pass = accepted_source.model_copy(
+        update={"translator_compliance": TranslatorComplianceResult(passed=True)}
+    )
+    with pytest.raises(ValueError, match="persisted TranslatorCompliance diagnostic"):
+        builder._validate_contract_bound_source(store, caller_asserted_pass)
+
+    accepted_result = accepted_source.translator_compliance
+    assert isinstance(accepted_result, TranslatorComplianceResult)
+    accepted_ref = accepted_result.diagnostic_artifact_ref
+    assert accepted_ref is not None
+    accepted_report = load_translator_compliance_diagnostic_report(store, accepted_ref)
+    wrong_owner_ref = store.put_json(
+        accepted_report,
+        PutOptions(
+            kind="scientist.translator_compliance_diagnostic",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.scientist.policy_design.TranslatorComplianceDiagnosticReport",
+                version=accepted_report.schema_version,
+            ),
+            producer=ProducerInfo(component="test.untrusted_translator", version="1.0.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    wrong_owner_source = accepted_source.model_copy(
+        update={
+            "translator_compliance": accepted_result.model_copy(
+                update={"diagnostic_artifact_ref": wrong_owner_ref}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="diagnostic owner is not established"):
+        builder._validate_contract_bound_source(store, wrong_owner_source)
+
+    for changed_summary, expected_finding, valid_paraphrase in [
+        (
+            "The eligibility condition is met.",
+            "required_condition_contradicted",
+            "The eligibility condition remains unmet.",
+        ),
+        (
+            "Low income residents benefit from the policy.",
+            "subgroup_harm_reversed",
+            "Low income residents continue to experience adverse effects.",
+        ),
+        (
+            "Elasticity is unstable over the policy horizon.",
+            "assumption_contradicted",
+            "The premise is that elasticity remains stable in the policy horizon.",
+        ),
+        (
+            "The estimates are certain.",
+            "uncertainty_collapsed",
+            "Statistical uncertainty remains material.",
+        ),
+        (
+            "The policy budget constraint has ample margin.",
+            "binding_boundary_removed",
+            "The budget remains close to its limit.",
+        ),
+        (
+            "No human review is required before deployment.",
+            "mandatory_human_gate_bypassed",
+            "A human reviewer must authorize any implementation.",
+        ),
+    ]:
+        changed = baseline.model_copy(update={"executive_summary": changed_summary})
+        changed_source = source_with_diagnostic(changed)
+        changed_result = changed_source.translator_compliance
+        assert isinstance(changed_result, TranslatorComplianceResult)
+        assert changed_result.passed is False
+        assert expected_finding in {finding.code for finding in changed_result.findings}
+        with pytest.raises(ValueError, match="failed TranslatorCompliancePass"):
+            builder._validate_contract_bound_source(store, changed_source)
+
+        stale_source = accepted_source.model_copy(update={"policy_brief": changed})
+        with pytest.raises(ValueError, match="evidence does not match current inputs"):
+            builder._validate_contract_bound_source(store, stale_source)
+
+        paraphrase_source = source_with_diagnostic(
+            baseline.model_copy(update={"executive_summary": valid_paraphrase})
+        )
+        builder._validate_contract_bound_source(store, paraphrase_source)
+        paraphrase_packet = builder._build_governance_gate_packet(paraphrase_source)
+        assert paraphrase_packet.translator_compliance_passed is True
 
 
 def test_claim_basis_comes_from_reports_and_keeps_unknown_scope_visible() -> None:

@@ -31,6 +31,7 @@ from polisyos.fabric.docs.types import DocSourceSpec
 from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseGrant,
     SignedSourceUseRevocation,
+    SourceAccessRefusal,
     SourceDateWindow,
     SourceHolder,
     SourceRecipient,
@@ -334,6 +335,22 @@ def test_native_source_claims_and_current_withdrawal(
         return candidate_ref, review_ref
 
     factual = produce("census", _FACT_TEXT, "official_statistics", _FACT, _FACT)
+    factual_candidate = SourceClaimCandidate.model_validate(
+        load_core_json_artifact(store, factual[0])
+    )
+    shifted_quote = factual_candidate.span.model_copy(
+        update={"quote": factual_candidate.span.quote + " paraphrase"}
+    )
+    with pytest.raises(SourceAccessRefusal, match="document_quote_mismatch"):
+        persist_source_claim_candidate(
+            store,
+            factual_candidate.model_copy(
+                update={"claim_id": "census-with-unanchored-paraphrase", "span": shifted_quote}
+            ),
+            rights=rights,
+            scope=scope,
+        )
+
     causal = produce("trial", effect_text, "peer_reviewed_study", effect, effect)
     law = produce("ordinance", _LAW_TEXT, "statute", _LAW, _LAW)
     participation = produce(
@@ -352,6 +369,14 @@ def test_native_source_claims_and_current_withdrawal(
                 "direction": "none",
             }
         ),
+    )
+    wrong_subject_same_quote = produce(
+        "trial-wrong-subject-same-quote",
+        effect_text,
+        "peer_reviewed_study",
+        effect.model_copy(update={"population": other_population}),
+        effect,
+        verdict="refute",
     )
     unreviewed = produce("law-unreviewed", _LAW_TEXT, "statute", _LAW, _LAW, verdict=None)
     signed_unknown = produce("law-unclear", _LAW_TEXT, "statute", _LAW, None, verdict="unknown")
@@ -447,6 +472,7 @@ def test_native_source_claims_and_current_withdrawal(
     with pytest.raises(ValidationError, match="excluded_group"):
         read(old_open_ordinance)
     assert read(adjacent).support_status is ClaimSupportStatus.REFUTED
+    assert read(wrong_subject_same_quote).support_status is ClaimSupportStatus.REFUTED
     assert read((adjacent[0], causal[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
     assert read((factual[0], law[1])).support_status is ClaimSupportStatus.NOT_EVALUABLE
 
@@ -492,6 +518,7 @@ def test_native_source_claims_and_current_withdrawal(
     assert result(causal, trial.model_copy(update={"horizon_days": 180})) is None
     assert result(causal, trial.model_copy(update={"intervention": "replacement"})) is None
     assert result(adjacent, trial) is None
+    assert result(wrong_subject_same_quote, trial) is None
     assert result(law, ordinance).consequence == _LAW.consequence
     assert result(law, ordinance.model_copy(update={"group": "садові будинки"})) is None
     assert result(law, ordinance.model_copy(update={"is_member_of_excluded_group": True})) is None

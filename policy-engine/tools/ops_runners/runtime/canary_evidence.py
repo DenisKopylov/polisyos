@@ -4722,7 +4722,19 @@ def _cas_report_identity_rejections(
         ref_key = QUALITY_REPORT_RUNTIME_REFS.get(report_key)
         if ref_key is None or ref_key not in refs or not isinstance(report, Mapping):
             continue
-        source_payloads[f"cas_report.{report_key}"] = dict(report)
+        # The shared reader needs the registered body key to distinguish a
+        # schema-owned bundle path from a CAS identity and to check the
+        # producer envelope against that same role.
+        source = f"cas_report.{report_key}"
+        source_payloads[source] = {report_key: dict(report)}
+        # A typed report consumes its own fields and envelope. Preserve the
+        # recursive intake of additional nested references as a separate view,
+        # so a valid local filename cannot hide a contradictory source.
+        nested = {
+            key: value for key, value in report.items() if isinstance(value, (Mapping, list, tuple))
+        }
+        if nested:
+            source_payloads[f"{source}.nested"] = nested
     intake = RuntimeQualityAuthorityRefs.from_sources(source_payloads=source_payloads)
     return _quality_ref_resolution_rejections(intake)
 

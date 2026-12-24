@@ -28,6 +28,10 @@ from polisyos.core.security.quality_gates import (
     SECURITY_SURFACES,
     build_security_assurance_report,
 )
+from polisyos.fabric.catalog.source_selection_audit import build_fabric_source_selection_trace
+from polisyos.foundry.validation.method_quality import build_foundry_method_report
+from polisyos.lex.normpack.applicability_report import build_normative_applicability_report
+from polisyos.lex.normpack.conflict_check import build_policy_conflict_check_report
 from polisyos.runtime.http.services.control.artifacts import write_authority_artifact
 from polisyos.runtime.quality.approval import build_production_approval_packet
 from polisyos.runtime.quality.attestation import (
@@ -40,12 +44,14 @@ from polisyos.runtime.quality.refs import RuntimeQualityAuthorityRefs
 from polisyos.runtime.quality.report_registry import (
     QUALITY_REPORT_FILES,
     quality_report_ref_intake_registry,
+    runtime_quality_report_owner_contract,
 )
 from polisyos.runtime.quality.scorecard import (
     QUALITY_REPORT_RUNTIME_REFS,
     SECURITY_REPORT_INTAKE_FILE,
     SECURITY_REPORT_INTAKE_KEY,
 )
+from polisyos.scientist.validation.policy_grounding import build_policy_grounding_matrix_report
 from tests._helpers.hds_quality import (
     authority_envelope_for as _hds_authority_envelope_for,
 )
@@ -270,7 +276,7 @@ def _put_authority_report(
     *,
     report_key: str,
     payload: dict[str, object],
-    kind: str,
+    kind: str | None = None,
     schema_name: str | None = None,
     schema_version: str = "1.0",
     media_type: str = "application/json",
@@ -285,8 +291,21 @@ def _put_authority_report(
     reader_contract: str = "runtime_quality.scorecard.reader",
     trace_id: str = "trace-canary-test",
     typed_ref_out: list[ArtifactRef] | None = None,
+    packaging_only: bool = False,
     closure_sha256: str | None = "c" * 64,
 ) -> str:
+    # A registered writer profile is necessary for matching a selected
+    # report. It does not attest the fixture's consumed-input closure.
+    producer_component = f"polisyos.runtime.quality.{report_key}"
+    producer_version = "2026.05.15+hds-test"
+    if kind is None:
+        profile = runtime_quality_report_owner_contract(report_key)
+        assert profile is not None
+        kind = profile.artifact_kind
+        schema_name, schema_version = profile.schema_name, profile.schema_version
+        media_type, phase = profile.media_type, profile.phase
+        producer_component = profile.producer_component
+        producer_version = profile.producer_version
     payload_to_write = dict(payload)
     payload_to_write.pop("authority_envelope", None)
     result = write_authority_artifact(
@@ -300,14 +319,14 @@ def _put_authority_report(
                 version=schema_version,
             ),
             producer=ProducerInfo(
-                component=f"polisyos.runtime.quality.{report_key}",
-                version="2026.05.15+hds-test",
+                component=producer_component,
+                version=producer_version,
             ),
         ),
         evidence_id=evidence_id or f"evidence-{report_key}",
-        evidence_class="authority_bearing",
-        authority_role="producer_authority",
-        provenance_kind="runtime_emitted",
+        evidence_class="diagnostic_supporting" if packaging_only else "authority_bearing",
+        authority_role="packaging_only" if packaging_only else "producer_authority",
+        provenance_kind="bundle_packaged" if packaging_only else "runtime_emitted",
         owner=owner,
         reader_contract=reader_contract,
         reader_contract_version="1.0",
@@ -729,6 +748,177 @@ def _complete_quality_evidence() -> dict[str, object]:
         },
         "conflict_check": {"status": "pass", "claims": [], "corpus_constraints": []},
     }
+
+
+_SELECTED_REPORT_KEYS = (
+    "normative_evidence",
+    "fabric_retrieval_trace",
+    "foundry_method_report",
+    "policy_grounding_matrix",
+    "conflict_check",
+)
+
+
+def _assemble_with_selected_reports(
+    *,
+    output_root: Path,
+    job_payload: dict[str, Any],
+    quality_evidence: dict[str, object],
+    **kwargs: Any,
+) -> Path:
+    """Persist reports built by their domain producers before exercising a semantic gate."""
+    store = FileSystemCAS(output_root / "cas")
+    details = job_payload["progress"]["details"]
+    refs: dict[str, str] = {}
+    selectors: dict[str, dict[str, object]] = {}
+    content = dict(quality_evidence)
+    produced_reports: dict[str, dict[str, Any]] = {}
+    scenario = content.get("golden_scenario_contract")
+    expected_contract = (
+        scenario.get("expected_evidence_contract") if isinstance(scenario, dict) else None
+    )
+    expected_contract = expected_contract if isinstance(expected_contract, dict) else {}
+
+    for report_key in _SELECTED_REPORT_KEYS:
+        ref_key = QUALITY_REPORT_RUNTIME_REFS[report_key]
+        body = content.pop(report_key, None)
+        if body is None:
+            continue
+        assert isinstance(body, dict)
+        inputs = dict(body)
+        inputs.pop(ref_key, None)
+
+        if report_key == "normative_evidence":
+            target_context = inputs.get("target_context")
+            target_context = target_context if isinstance(target_context, dict) else {}
+            candidate_norms = (
+                inputs.get("candidate_norms")
+                or inputs.get("applied_norms")
+                or inputs.get("selected_norms")
+                or []
+            )
+            recommendation_claims = (
+                inputs.get("recommendation_claims") or inputs.get("recommendation_coverage") or []
+            )
+            payload = build_normative_applicability_report(
+                target_context=target_context,
+                candidate_norms=candidate_norms if isinstance(candidate_norms, list) else [],
+                recommendation_claims=(
+                    recommendation_claims if isinstance(recommendation_claims, list) else []
+                ),
+            )
+        elif report_key == "fabric_retrieval_trace":
+            selected_sources = inputs.get("selected_sources")
+            selected_sources = selected_sources if isinstance(selected_sources, list) else []
+            candidate_sources = inputs.get("candidate_sources")
+            if not isinstance(candidate_sources, list):
+                candidate_sources = selected_sources
+            selected_source_ids = inputs.get("selected_source_ids")
+            if not isinstance(selected_source_ids, list):
+                selected_source_ids = [
+                    source["source_id"]
+                    for source in selected_sources
+                    if isinstance(source, dict) and isinstance(source.get("source_id"), str)
+                ]
+            rejected_sources = inputs.get("rejected_sources")
+            rejected_sources = rejected_sources if isinstance(rejected_sources, list) else []
+            expected_source_families = inputs.get("expected_source_families")
+            if not isinstance(expected_source_families, list):
+                expected_source_families = expected_contract.get(
+                    "admissible_data_source_families", []
+                )
+            query_intent = inputs.get("query_intent")
+            query_intent = query_intent if isinstance(query_intent, dict) else {}
+            payload = build_fabric_source_selection_trace(
+                query_intent=query_intent,
+                candidate_sources=candidate_sources,
+                selected_source_ids=selected_source_ids,
+                rejected_sources=rejected_sources,
+                expected_source_families=expected_source_families,
+                canary_kind=str(kwargs.get("canary_kind") or "production"),
+                production_data_contract_binding_report=(
+                    inputs.get("production_data_contract_binding_report")
+                    if isinstance(inputs.get("production_data_contract_binding_report"), dict)
+                    else None
+                ),
+            )
+        elif report_key == "foundry_method_report":
+            selected_methods = inputs.get("selected_methods")
+            selected_methods = selected_methods if isinstance(selected_methods, list) else []
+            method_expectations = inputs.get("expected_method_expectations")
+            if not isinstance(method_expectations, list):
+                method_expectations = expected_contract.get("foundry_method_expectations", [])
+            payload = build_foundry_method_report(
+                selected_methods=selected_methods,
+                candidate_methods=(
+                    inputs.get("candidate_methods")
+                    if isinstance(inputs.get("candidate_methods"), list)
+                    else None
+                ),
+                rejected_methods=(
+                    inputs.get("rejected_methods")
+                    if isinstance(inputs.get("rejected_methods"), list)
+                    else None
+                ),
+                expected_method_expectations=method_expectations,
+                canary_kind=str(kwargs.get("canary_kind") or "production"),
+            )
+        elif report_key == "policy_grounding_matrix":
+            claims = inputs.get("claims")
+            payload = build_policy_grounding_matrix_report(
+                claims=claims if isinstance(claims, list) else [],
+                model_variants=(
+                    inputs.get("model_variants")
+                    if isinstance(inputs.get("model_variants"), list)
+                    else None
+                ),
+                adjudication_decision=(
+                    inputs.get("adjudication_decision")
+                    if isinstance(inputs.get("adjudication_decision"), dict)
+                    else None
+                ),
+                normative_evidence=produced_reports.get("normative_evidence"),
+                fabric_retrieval_trace=produced_reports.get("fabric_retrieval_trace"),
+                foundry_method_report=produced_reports.get("foundry_method_report"),
+            )
+        else:
+            policy_claims = inputs.get("policy_claims")
+            corpus_constraints = inputs.get("corpus_constraints")
+            payload = build_policy_conflict_check_report(
+                policy_claims=policy_claims if isinstance(policy_claims, list) else [],
+                corpus_constraints=corpus_constraints
+                if isinstance(corpus_constraints, list)
+                else [],
+            )
+
+        produced_reports[report_key] = payload
+        written: list[ArtifactRef] = []
+        refs[ref_key] = _put_authority_report(
+            store,
+            report_key=report_key,
+            payload=payload,
+            run_id=job_payload["run_id"],
+            job_id=job_payload["job_id"],
+            validation_status=payload["status"],
+            blocking_status="blocking" if payload["status"] == "fail" else "non_blocking",
+            typed_ref_out=written,
+        )
+        (selected,) = written
+        assert selected.manifest_profile_sha256 is not None
+        selectors[ref_key] = selected.model_dump(mode="json")
+
+    for ref_key in QUALITY_REPORT_RUNTIME_REFS.values():
+        details.pop(ref_key, None)
+    details.update(refs)
+    details["runtime_quality_refs"] = refs
+    details["runtime_quality_artifact_refs"] = selectors
+    return assemble_canary_evidence(
+        output_root=output_root,
+        job_payload=job_payload,
+        quality_evidence=content,
+        artifact_store=store,
+        **kwargs,
+    )
 
 
 def _quality_evidence_content_only() -> dict[str, object]:
@@ -1581,25 +1771,25 @@ def test_assemble_canary_evidence_loads_quality_reports_from_runtime_refs(
         "policy_grounding_matrix": "policy_grounding_matrix_ref",
         "conflict_check": "conflict_check_ref",
     }
-    kind_by_report_key = {
-        "normative_evidence": "lex.normative_applicability_report",
-        "fabric_retrieval_trace": "fabric.retrieval_trace",
-        "foundry_method_report": "foundry.method_quality_report",
-        "policy_grounding_matrix": "scientist.policy_grounding_matrix",
-        "conflict_check": "lex.policy_conflict_check",
-    }
     runtime_refs: dict[str, str] = {}
+    selected_reports: dict[str, dict[str, object]] = {}
     for report_key, ref_key in runtime_ref_by_report_key.items():
+        written: list[ArtifactRef] = []
         runtime_refs[ref_key] = _put_authority_report(
             store,
             report_key=report_key,
             payload=complete_evidence[report_key],  # type: ignore[arg-type]
-            kind=kind_by_report_key[report_key],
+            typed_ref_out=written,
         )
+        (selected,) = written
+        assert selected.manifest_profile_sha256 is not None
+        selected_reports[ref_key] = selected.model_dump(mode="json")
 
     job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
+    details["runtime_quality_refs"] = dict(runtime_refs)
+    details["runtime_quality_artifact_refs"] = selected_reports
     details.update(runtime_refs)
 
     output = assemble_canary_evidence(
@@ -2026,7 +2216,7 @@ def test_serious_canary_bundle_writes_provenance_manifest_for_every_file(
 
 def test_runtime_cas_report_cannot_be_upgraded_by_bundle_overlay(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    failed_normative_report = dict(_complete_quality_evidence()["normative_evidence"])  # type: ignore[index]
+    failed_normative_report = dict(_quality_evidence_content_only()["normative_evidence"])  # type: ignore[index]
     failed_normative_report.update(
         {
             "status": "fail",
@@ -2038,18 +2228,24 @@ def test_runtime_cas_report_cannot_be_upgraded_by_bundle_overlay(tmp_path) -> No
             ],
         }
     )
-    ref = store.put_json(
-        failed_normative_report,
-        ArtifactWriteOptions(
-            kind="runtime_quality.normative_applicability_report",
-            media_type="application/json",
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
+    written: list[ArtifactRef] = []
+    runtime_ref = _put_authority_report(
+        store,
+        typed_ref_out=written,
+        report_key="normative_evidence",
+        payload=failed_normative_report,
+        validation_status="fail",
+        blocking_status="blocking",
+        packaging_only=True,
     )
-    runtime_ref = str(ref.artifact_id)
-    job_payload = _completed_quality_job_payload()
+    (ref,) = written
+    job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
+    assert ref.manifest_profile_sha256 is not None
+    details["runtime_quality_artifact_refs"] = {
+        "normative_applicability_report_ref": ref.model_dump(mode="json")
+    }
     details["normative_applicability_report_ref"] = runtime_ref
     runtime_quality_refs = details.setdefault("runtime_quality_refs", {})
     assert isinstance(runtime_quality_refs, dict)
@@ -2078,6 +2274,10 @@ def test_runtime_cas_report_cannot_be_upgraded_by_bundle_overlay(tmp_path) -> No
     manifest_entry = _provenance_entries(output)["quality_evidence/normative_evidence.json"]
 
     assert written_report["status"] == "fail"
+    assert any(
+        issue["code"] == "runtime_normative_applicability_failed"
+        for issue in written_report["issues"]
+    )
     assert scorecard["quality_status"] == "fail"
     assert manifest_entry["source_cas_ref"] == runtime_ref
     assert manifest_entry["allowed_scorecard_authority_role"] == "not_authoritative"
@@ -2284,8 +2484,10 @@ def test_runtime_cas_security_report_cannot_be_upgraded_by_clean_bundle_overlay(
         "ref_key": SECURITY_ASSURANCE_REPORT_REF_KEY,
         "projection": False,
     }
+    written: list[ArtifactRef] = []
     runtime_ref = _put_authority_report(
         store,
+        typed_ref_out=written,
         report_key="security_assurance_report",
         payload=report,
         kind=SECURITY_ASSURANCE_ARTIFACT_KIND,
@@ -2295,13 +2497,16 @@ def test_runtime_cas_security_report_cannot_be_upgraded_by_clean_bundle_overlay(
         validation_status=report["status"],
         blocking_status=("blocking" if report["status"] == "fail" else "non_blocking"),
     )
-    job_payload = _completed_quality_job_payload()
+    job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
+    (selected,) = written
+    assert selected.manifest_profile_sha256 is not None
+    details["runtime_quality_artifact_refs"] = {
+        SECURITY_ASSURANCE_REPORT_REF_KEY: selected.model_dump(mode="json")
+    }
     details[SECURITY_ASSURANCE_REPORT_REF_KEY] = runtime_ref
-    runtime_refs = details.get("runtime_quality_refs")
-    assert isinstance(runtime_refs, dict)
-    runtime_refs[SECURITY_ASSURANCE_REPORT_REF_KEY] = runtime_ref
+    details["runtime_quality_refs"] = {SECURITY_ASSURANCE_REPORT_REF_KEY: runtime_ref}
 
     clean_overlay = _quality_evidence_content_only()
     output = assemble_canary_evidence(
@@ -2385,8 +2590,10 @@ def test_selected_cas_report_identity_mismatch_is_refused(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     runtime_report = dict(_complete_quality_evidence()["normative_evidence"])  # type: ignore[index]
     runtime_report["normative_applicability_report_ref"] = _sha("9")
+    written: list[ArtifactRef] = []
     runtime_ref = _put_authority_report(
         store,
+        typed_ref_out=written,
         report_key="normative_evidence",
         payload=runtime_report,
         kind="runtime_quality.normative_applicability_report",
@@ -2395,6 +2602,11 @@ def test_selected_cas_report_identity_mismatch_is_refused(tmp_path) -> None:
     job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
+    (selected,) = written
+    assert selected.manifest_profile_sha256 is not None
+    details["runtime_quality_artifact_refs"] = {
+        "normative_applicability_report_ref": selected.model_dump(mode="json")
+    }
     details["normative_applicability_report_ref"] = runtime_ref
     details["runtime_quality_refs"] = {"normative_applicability_report_ref": runtime_ref}
 
@@ -2434,8 +2646,10 @@ def test_inline_runtime_quality_projection_cannot_override_selected_cas_content(
     runtime_report["status"] = "fail"
     runtime_report["issues"] = [{"code": "cas_basis_failed", "message": "selected CAS basis"}]
     runtime_report.pop("normative_applicability_report_ref", None)
+    written: list[ArtifactRef] = []
     runtime_ref = _put_authority_report(
         store,
+        typed_ref_out=written,
         report_key="normative_evidence",
         payload=runtime_report,
         kind="runtime_quality.normative_applicability_report",
@@ -2444,6 +2658,11 @@ def test_inline_runtime_quality_projection_cannot_override_selected_cas_content(
     job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
+    (selected,) = written
+    assert selected.manifest_profile_sha256 is not None
+    details["runtime_quality_artifact_refs"] = {
+        "normative_applicability_report_ref": selected.model_dump(mode="json")
+    }
     details["runtime_quality_refs"] = {"normative_applicability_report_ref": runtime_ref}
     candidate = dict(_quality_evidence_content_only()["normative_evidence"])  # type: ignore[index]
     candidate["status"] = "pass"
@@ -2760,7 +2979,7 @@ def test_assemble_canary_evidence_writes_agents_performance_summary(tmp_path) ->
 def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_approval(
     tmp_path,
 ) -> None:
-    job_payload = _completed_quality_job_payload()
+    job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     job_payload.update(
         {
             "submitted_at": "2026-05-13T09:00:00Z",
@@ -2776,7 +2995,7 @@ def test_assemble_canary_evidence_writes_canary_performance_budget_and_blocks_ap
         request_payload={"request": "Evaluate Ukraine MSME support."},
         job_payload=job_payload,
         provider_preflight={"status": "passed"},
-        quality_evidence=_complete_quality_evidence(),
+        quality_evidence=_quality_evidence_content_only(),
         dashboard_evidence={
             "journey": "runtime-dashboard smoke",
             "routes": [
@@ -2863,8 +3082,10 @@ def test_assemble_canary_evidence_writes_security_assurance_report_and_blocks_ab
         now=datetime(2026, 5, 15, tzinfo=UTC),
     )
     security_report.pop(SECURITY_ASSURANCE_REPORT_REF_KEY, None)
+    written: list[ArtifactRef] = []
     runtime_ref = _put_authority_report(
         store,
+        typed_ref_out=written,
         report_key="security_assurance_report",
         payload=security_report,
         kind=SECURITY_ASSURANCE_ARTIFACT_KIND,
@@ -2874,13 +3095,16 @@ def test_assemble_canary_evidence_writes_security_assurance_report_and_blocks_ab
         validation_status=security_report["status"],
         blocking_status=("blocking" if security_report["status"] == "fail" else "non_blocking"),
     )
-    job_payload = _completed_quality_job_payload()
+    job_payload = _completed_quality_job_payload(include_runtime_quality_refs=False)
     details = job_payload["progress"]["details"]  # type: ignore[index]
     assert isinstance(details, dict)
     details[SECURITY_ASSURANCE_REPORT_REF_KEY] = runtime_ref
-    runtime_refs = details.get("runtime_quality_refs")
-    assert isinstance(runtime_refs, dict)
-    runtime_refs[SECURITY_ASSURANCE_REPORT_REF_KEY] = runtime_ref
+    (selected,) = written
+    assert selected.manifest_profile_sha256 is not None
+    details["runtime_quality_refs"] = {SECURITY_ASSURANCE_REPORT_REF_KEY: runtime_ref}
+    details["runtime_quality_artifact_refs"] = {
+        SECURITY_ASSURANCE_REPORT_REF_KEY: selected.model_dump(mode="json")
+    }
     quality_evidence = _quality_evidence_content_only()
     quality_evidence.pop("security_assurance_report", None)
 
@@ -4628,7 +4852,7 @@ def test_assemble_canary_evidence_warns_dev_for_explicitly_optional_runtime_ref(
 def test_assemble_canary_evidence_fails_normative_gate_for_inapplicable_norm(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -4657,7 +4881,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_inapplicable_norm(
                         "policy_domain": "wartime_msme_support",
                         "as_of": "2026-05-12",
                     },
-                    "applied_norms": [
+                    "candidate_norms": [
                         {
                             "norm_id": "norm.de.credit_eligibility",
                             "artifact_id": "sha256:" + "5" * 64,
@@ -4671,7 +4895,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_inapplicable_norm(
                             "relevance_rationale": "Wrong jurisdiction.",
                         }
                     ],
-                    "recommendation_coverage": [
+                    "recommendation_claims": [
                         {
                             "claim_id": "rec_1",
                             "major": True,
@@ -4703,7 +4927,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_inapplicable_norm(
 def test_assemble_canary_evidence_fails_normative_gate_for_expired_norm(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -4732,7 +4956,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_expired_norm(
                         "policy_domain": "wartime_msme_support",
                         "as_of": "2026-05-12",
                     },
-                    "applied_norms": [
+                    "candidate_norms": [
                         {
                             "norm_id": "norm.ua.expired_credit_rule",
                             "artifact_id": "sha256:" + "5" * 64,
@@ -4746,7 +4970,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_expired_norm(
                             "relevance_rationale": "Expired credit rule.",
                         }
                     ],
-                    "recommendation_coverage": [
+                    "recommendation_claims": [
                         {
                             "claim_id": "rec_1",
                             "major": True,
@@ -4765,11 +4989,15 @@ def test_assemble_canary_evidence_fails_normative_gate_for_expired_norm(
     scorecard = json.loads(
         (output / "quality_evidence" / "quality_scorecard.json").read_text(encoding="utf-8")
     )
-    failure = next(
+    failures = [
         item
         for item in scorecard["blocking_quality_failures"]
         if item["gate"] == "normative_evidence_present"
-    )
+    ]
+    # The producer cannot attest its own inputs. This independent failure must
+    # not displace the semantic failure for the expired norm.
+    assert failures[0]["code"] == "same_input_closure_owner_not_established"
+    (failure,) = [item for item in failures if item["phase"] == "normative_applicability"]
     assert scorecard["quality_status"] == "fail"
     assert failure["code"] == "expired_norm"
     assert failure["phase"] == "normative_applicability"
@@ -4779,7 +5007,7 @@ def test_assemble_canary_evidence_fails_normative_gate_for_expired_norm(
 def test_assemble_canary_evidence_fails_fabric_gate_for_fixture_source(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -4880,7 +5108,7 @@ def test_assemble_canary_evidence_fails_fabric_gate_for_fixture_source(
 def test_assemble_canary_evidence_fails_foundry_gate_for_point_estimate_only(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -4998,7 +5226,7 @@ def test_assemble_canary_evidence_fails_foundry_gate_for_point_estimate_only(
 def test_assemble_canary_evidence_fails_policy_grounding_for_unsupported_claim(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -5124,7 +5352,7 @@ def test_assemble_canary_evidence_fails_policy_grounding_for_unsupported_claim(
 def test_assemble_canary_evidence_fails_conflict_gate_for_direct_conflict(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
@@ -5216,15 +5444,20 @@ def test_assemble_canary_evidence_fails_conflict_gate_for_direct_conflict(
                     ],
                 },
                 "conflict_check": {
-                    "status": "pass",
-                    "conflicts": [
+                    "policy_claims": [
                         {
-                            "conflict_id": "c1",
-                            "code": "direct_prohibition_conflict",
-                            "conflict_type": "direct_prohibition",
-                            "severity": "critical",
                             "claim_id": "rec_1",
-                            "norm_refs": ["norm.ua.subsidy_prohibition"],
+                            "text": "Launch an uncapped credit subsidy immediately.",
+                            "action": "uncapped_credit_subsidy",
+                        }
+                    ],
+                    "corpus_constraints": [
+                        {
+                            "constraint_id": "no_uncapped_subsidy",
+                            "constraint_type": "direct_prohibition",
+                            "norm_ref": "norm.ua.subsidy_prohibition",
+                            "prohibited_actions": ["uncapped_credit_subsidy"],
+                            "severity": "critical",
                         }
                     ],
                 },
@@ -5329,7 +5562,7 @@ def test_assemble_canary_evidence_fails_fabric_gate_for_production_schema_drift(
 def test_assemble_canary_evidence_fails_policy_grounding_for_model_disagreement(
     tmp_path,
 ) -> None:
-    output = assemble_canary_evidence(
+    output = _assemble_with_selected_reports(
         output_root=tmp_path,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real", "--multi-model"]},
@@ -5477,7 +5710,7 @@ def test_assemble_canary_evidence_fails_policy_grounding_for_model_disagreement(
 def test_assemble_canary_evidence_writes_privacy_compliance_report_without_raw_records(
     tmp_path,
 ) -> None:
-    complete_evidence = _complete_quality_evidence()
+    complete_evidence = _quality_evidence_content_only()
     complete_evidence["privacy_compliance"] = {
         "production_data_sources": [
             {
@@ -5520,12 +5753,43 @@ def test_assemble_canary_evidence_writes_privacy_compliance_report_without_raw_r
         ],
     }
 
+    from polisyos.data_forge import build_privacy_compliance_report
+
+    config = complete_evidence.pop("privacy_compliance")
+    assert isinstance(config, dict)
+    produced = build_privacy_compliance_report(
+        production_data_sources=config["production_data_sources"],
+        public_artifact_families=config["public_artifact_families"],
+    )
+    assert "owner@example.test" not in json.dumps(produced)
+    assert "raw_records" not in json.dumps(produced)
+    complete_evidence.pop("privacy_compliance_report", None)
+    store = FileSystemCAS(tmp_path / "cas")
+    written: list[ArtifactRef] = []
+    key = QUALITY_REPORT_RUNTIME_REFS["privacy_compliance_report"]
+    produced.pop(key, None)
+    ref = _put_authority_report(
+        store,
+        report_key="privacy_compliance_report",
+        payload=produced,
+        validation_status=produced["status"],
+        blocking_status="blocking" if produced["status"] == "fail" else "non_blocking",
+        typed_ref_out=written,
+    )
+    (selected,) = written
+    assert selected.manifest_profile_sha256 is not None
+    job = _completed_quality_job_payload(include_runtime_quality_refs=False)
+    details = job["progress"]["details"]  # type: ignore[index]
+    assert isinstance(details, dict)
+    details["runtime_quality_refs"] = {key: ref}
+    details["runtime_quality_artifact_refs"] = {key: selected.model_dump(mode="json")}
     output = assemble_canary_evidence(
         output_root=tmp_path,
+        artifact_store=store,
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
         request_payload={"request": "Evaluate Ukraine MSME support."},
-        job_payload=_completed_quality_job_payload(),
+        job_payload=job,
         provider_preflight={"status": "passed"},
         quality_evidence=complete_evidence,
     )
@@ -5566,7 +5830,7 @@ def test_assemble_canary_evidence_writes_privacy_compliance_report_without_raw_r
 def test_assemble_canary_evidence_blocks_license_conflict_before_publication(
     tmp_path,
 ) -> None:
-    complete_evidence = _complete_quality_evidence()
+    complete_evidence = _quality_evidence_content_only()
     complete_evidence["privacy_compliance"] = {
         "production_data_sources": [
             {
@@ -5599,7 +5863,7 @@ def test_assemble_canary_evidence_blocks_license_conflict_before_publication(
         canary_kind="production",
         command_metadata={"argv": ["policyos-canary", "--real"]},
         request_payload={"request": "Evaluate Ukraine MSME support."},
-        job_payload=_completed_quality_job_payload(),
+        job_payload=_completed_quality_job_payload(include_runtime_quality_refs=False),
         provider_preflight={"status": "passed"},
         quality_evidence=complete_evidence,
     )
@@ -5824,6 +6088,18 @@ def test_dev_security_report_intake_preserves_rejected_valid_and_absent_states(
             reports={"security_assurance_report": valid_report},
         )
         == []
+    )
+    nested_conflict = {
+        **valid_report,
+        "details": {"runtime_quality_refs": {SECURITY_ASSURANCE_REPORT_REF_KEY: _sha("b")}},
+    }
+    nested_rejections = canary_evidence_module._cas_report_identity_rejections(
+        refs={SECURITY_ASSURANCE_REPORT_REF_KEY: valid_ref},
+        reports={"security_assurance_report": nested_conflict},
+    )
+    assert any(
+        row["key"] == SECURITY_ASSURANCE_REPORT_REF_KEY and row["reason"] == "conflicting_values"
+        for row in nested_rejections
     )
     contradictory_report = dict(valid_report)
     contradictory_report[SECURITY_ASSURANCE_REPORT_REF_KEY] = _sha("z")

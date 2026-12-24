@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from dataclasses import replace
@@ -1053,6 +1054,31 @@ def test_context_candidate_uses_declared_completion_ceiling(
         "items"
     ]["enum"] == ["span-2", "span-3"]
     candidate = opened.json()
+    witness_output = os.environ.get("POLISYOS_L04_CONTEXT_WITNESS_OUTPUT")
+    if witness_output and route_ceiling == (768,) and expected_cap == 768:
+        if candidate["status"] != "candidate_unverified":
+            raise AssertionError("native context witness is not an unverified candidate")
+        if candidate.get("authoritative_for") != []:
+            raise AssertionError("native context witness must remain non-authoritative")
+        witness_path = Path(witness_output)
+        descriptor = os.open(witness_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as witness_file:
+            witness_file.write(
+                json.dumps(
+                    {
+                        "source": "local_authenticated_runtime_test",
+                        "synthetic": True,
+                        "ref": _response_ref(made.json()),
+                        "candidate": candidate,
+                        "candidate_response_base64": base64.b64encode(opened.content).decode(
+                            "ascii"
+                        ),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
     assert candidate["authoritative_for"] == []
     assert candidate["audit"]["confirmation_sha256"] == confirmed["digest"]
     assert candidate["audit"]["billing_status"] == "unknown"

@@ -465,6 +465,7 @@ class GroundingAdmissionEngine:
 
         cg2_validation = _validate_cg2_binding(cg2_certificate, self.reference)
         cg1_validation = _validate_cg1_binding(cg2_certificate, cg1_certificate)
+        synthetic = _synthetic_admission_input(cg2_certificate, self.reference)
         signature = _signature_from_inputs(cg2_certificate, cg1_certificate)
         stable_unique = self._stable_unique(signature)
         mechanism = self._mechanism_witness(signature)
@@ -484,6 +485,7 @@ class GroundingAdmissionEngine:
             novel_irreducible=novel,
             cg2_validation=cg2_validation,
             cg1_validation=cg1_validation,
+            synthetic=synthetic,
         )
         open_obligations = tuple(
             item.obligation_id for item in obligations if item.status == "open"
@@ -502,7 +504,6 @@ class GroundingAdmissionEngine:
             cg2_validation=cg2_validation,
             cg1_validation=cg1_validation,
         )
-        synthetic = _synthetic_admission_input(cg2_certificate, self.reference)
         patch = None
         if decision == "admit_new_lever":
             patch = self._registry_patch(
@@ -846,11 +847,33 @@ class GroundingAdmissionEngine:
         novel_irreducible: AdmissionObligationCheck,
         cg2_validation: Mapping[str, Any],
         cg1_validation: Mapping[str, Any],
+        synthetic: bool,
     ) -> tuple[AdmissionObligationCheck, ...]:
         target = _first_text(signature.get("X_do") or signature.get("target"))
         op = _first_text(signature.get("op"))
         estimand = _first_text(signature.get("estimand"))
         admissibility = _first_text(signature.get("admissibility"))
+        admissibility_resolution = _l3_admissibility_resolution(signature, self.reference)
+        if synthetic and admissibility == "passed":
+            admissibility_resolution = {
+                "valid": True,
+                "owner": "contract-testing input",
+                "reason": "synthetic_candidate_signal_nonpromotable",
+                "evidence_refs": (),
+                "evidence": {
+                    "candidate_signal": admissibility,
+                    "authority_scope": "contract_testing",
+                },
+            }
+        target_unit = _unit_for_target(self.reference, target)
+        candidate_unit = _first_text(signature.get("unit"))
+        candidate_period = _first_text(signature.get("time"))
+        period_matches = candidate_period == self.reference.as_of
+        unit_matches = bool(
+            target_unit
+            and candidate_unit
+            and _canonical_token(target_unit) == _canonical_token(candidate_unit)
+        )
         actuatability = _target_actuatability(
             self.reference,
             target,
@@ -868,10 +891,22 @@ class GroundingAdmissionEngine:
             novel_irreducible,
             _obligation(
                 "type",
-                _target_is_world_slot(self.reference, target) or _target_acquirable(target),
-                "operator_target_typed_against_world_model",
+                (_target_is_world_slot(self.reference, target) or _target_acquirable(target))
+                and unit_matches
+                and period_matches,
+                "operator_target_unit_and_period_typed_against_current_world_model",
                 "WMR type system",
-                {"target": target, "operator": op},
+                {
+                    "target": target,
+                    "operator": op,
+                    "candidate_unit": candidate_unit,
+                    "current_world_unit": target_unit or None,
+                    "unit_matches": unit_matches,
+                    "candidate_period": candidate_period,
+                    "current_reference_as_of": self.reference.as_of,
+                    "current_reference_epoch": self.reference.reference_epoch,
+                    "period_matches": period_matches,
+                },
             ),
             _obligation(
                 "world_bindable_or_acquirable",
@@ -911,10 +946,20 @@ class GroundingAdmissionEngine:
             ),
             _obligation(
                 "admissibility",
-                bool(admissibility and admissibility not in {"candidate_unverified", "failed"}),
-                "l3_admissibility_closed",
-                "L3/Lex admissibility",
-                {"admissibility": admissibility},
+                admissibility == "passed" and bool(admissibility_resolution.get("valid")),
+                (
+                    "l3_lex_current_owner_evidence_verified"
+                    if admissibility_resolution.get("valid")
+                    else "l3_lex_current_owner_evidence_missing_or_unmatched"
+                ),
+                str(admissibility_resolution.get("owner") or "L3/L6 current owner evidence"),
+                {
+                    "candidate_admissibility": admissibility,
+                    "verified": bool(admissibility_resolution.get("valid")),
+                    "reason": admissibility_resolution.get("reason"),
+                    "evidence_refs": list(admissibility_resolution.get("evidence_refs", ())),
+                    **dict(_mapping(admissibility_resolution.get("evidence"))),
+                },
             ),
             _obligation(
                 "data_trust",
@@ -1433,7 +1478,10 @@ def _target_is_world_slot(reference: CredalReference, target: str) -> bool:
     if not target:
         return False
     return any(
-        edge.modality == "WMR_WORLD_SLOT" and edge.edge_id == target and edge.status == "confirmed"
+        edge.modality == "WMR_WORLD_SLOT"
+        and edge.edge_id == target
+        and edge.status == "confirmed"
+        and _first_text(edge.provenance.get("owner")) == "WMR"
         for edge in reference.essential_edges.values()
     )
 
@@ -1771,9 +1819,200 @@ def _domain_from_signature(
 
 def _unit_for_target(reference: CredalReference, target: str) -> str:
     for edge in reference.essential_edges.values():
-        if edge.modality == "WMR_WORLD_SLOT" and edge.edge_id == target and edge.unit:
+        if (
+            edge.modality == "WMR_WORLD_SLOT"
+            and edge.edge_id == target
+            and edge.status == "confirmed"
+            and _first_text(edge.provenance.get("owner")) == "WMR"
+            and edge.unit
+        ):
             return edge.unit
     return ""
+
+
+def _l3_admissibility_resolution(
+    signature: Mapping[str, Any],
+    reference: CredalReference,
+) -> dict[str, Any]:
+    """Resolve a legal mapping from the current L3/L6/WMR owner snapshot.
+
+    A candidate-provided ``admissibility='passed'`` value is not proof. A
+    passing result requires one exact law token, an active L3 rule record, a
+    confirmed L6 law-to-knob mapping, and a confirmed operator-to-target route
+    in the same content-bound reference.
+    """
+
+    modal_claims = _mapping(signature.get("modal_claims"))
+    l3_claim = _mapping(modal_claims.get("L3"))
+    law_token = _first_text(l3_claim.get("law_token"))
+    if not law_token:
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "candidate_law_token_missing",
+            "evidence_refs": (),
+            "evidence": {"law_token": None},
+        }
+
+    operator = _first_text(signature.get("op"))
+    target = _first_text(signature.get("X_do") or signature.get("target"))
+    l3_version = _first_text(reference.component_versions.get("L3"))
+    l6_version = _first_text(reference.component_versions.get("L6"))
+    wmr_version = _first_text(reference.component_versions.get("WMR"))
+    mapping_edge = reference.essential_edges.get(("L6_LEX_INTERVENTION_MAP", law_token))
+    if mapping_edge is None or mapping_edge.status != "confirmed":
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "current_law_to_knob_mapping_missing_or_unconfirmed",
+            "evidence_refs": (),
+            "evidence": {
+                "law_token": law_token,
+                "mapping_status": mapping_edge.status if mapping_edge else None,
+                "reference_versions": {"L3": l3_version, "L6": l6_version, "WMR": wmr_version},
+            },
+        }
+    if _first_text(mapping_edge.provenance.get("owner")) != "L6":
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "law_to_knob_mapping_owner_mismatch",
+            "evidence_refs": (_edge_key_text(mapping_edge.key),),
+            "evidence": {"law_token": law_token},
+        }
+
+    completions = tuple(
+        item for item in mapping_edge.admissible_completions if item.completion_kind == "fixed"
+    )
+    matches = tuple(
+        item
+        for item in completions
+        if _first_text(item.value.get("knob_id")) == operator
+        and _first_text(item.value.get("law_token")) in {"", law_token}
+    )
+    if len(matches) != 1:
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "law_to_knob_mapping_not_unique_for_candidate",
+            "evidence_refs": (_edge_key_text(mapping_edge.key),),
+            "evidence": {
+                "law_token": law_token,
+                "operator": operator,
+                "mapping_match_count": len(matches),
+            },
+        }
+
+    mapping_value = matches[0].value
+    threshold_id = _first_text(mapping_value.get("threshold_id"))
+    provision_ref = _first_text(mapping_value.get("provision_ref"))
+    if not threshold_id and not provision_ref:
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "l3_rule_reference_missing_from_mapping",
+            "evidence_refs": (_edge_key_text(mapping_edge.key),),
+            "evidence": {"law_token": law_token, "operator": operator},
+        }
+    legal_edge = (
+        reference.essential_edges.get(("L3_RULE_THRESHOLD", threshold_id)) if threshold_id else None
+    )
+    if legal_edge is None and provision_ref:
+        legal_edge = reference.essential_edges.get(("L3_REFERENCE_EDGE", provision_ref))
+        legal_edge = legal_edge or reference.essential_edges.get(("L3_AMENDMENT", provision_ref))
+    if (
+        legal_edge is None
+        or legal_edge.status != "confirmed"
+        or _first_text(legal_edge.provenance.get("owner")) != "L3"
+    ):
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "current_l3_rule_evidence_missing_or_unconfirmed",
+            "evidence_refs": (_edge_key_text(mapping_edge.key),),
+            "evidence": {
+                "law_token": law_token,
+                "threshold_id": threshold_id or None,
+                "provision_ref": provision_ref or None,
+                "legal_status": legal_edge.status if legal_edge else None,
+            },
+        }
+    legal_signals = _mapping(legal_edge.provenance.get("signals"))
+    legal_as_of = _first_text(legal_signals.get("as_of"))
+    if not legal_as_of or legal_as_of != reference.as_of:
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "l3_rule_period_not_bound_to_current_reference",
+            "evidence_refs": (
+                _edge_key_text(mapping_edge.key),
+                _edge_key_text(legal_edge.key),
+            ),
+            "evidence": {
+                "legal_as_of": legal_as_of or None,
+                "current_reference_as_of": reference.as_of,
+            },
+        }
+
+    operator_edge = reference.essential_edges.get(("L6_KNOB_OPERATOR", operator))
+    target_edge = reference.essential_edges.get(("L6_KNOB_WORLD_SLOT", operator))
+    target_slots: set[str] = set()
+    if target_edge is not None:
+        for item in target_edge.admissible_completions:
+            target_slots.update(
+                str(value)
+                for value in _sequence(item.value.get("target_world_slots"))
+                if str(value)
+            )
+    if (
+        not operator
+        or not target
+        or operator_edge is None
+        or operator_edge.status != "confirmed"
+        or _first_text(operator_edge.provenance.get("owner")) != "L6"
+        or target_edge is None
+        or target_edge.status != "confirmed"
+        or _first_text(target_edge.provenance.get("owner")) != "L6"
+        or target not in target_slots
+        or not _target_is_world_slot(reference, target)
+        or not all((l3_version, l6_version, wmr_version))
+    ):
+        return {
+            "valid": False,
+            "owner": "L3/L6 current owner evidence",
+            "reason": "confirmed_operator_target_owner_route_missing",
+            "evidence_refs": (
+                _edge_key_text(mapping_edge.key),
+                _edge_key_text(legal_edge.key),
+            ),
+            "evidence": {
+                "operator": operator,
+                "target": target,
+                "mapped_targets": sorted(target_slots),
+                "operator_status": operator_edge.status if operator_edge else None,
+                "target_route_status": target_edge.status if target_edge else None,
+                "reference_versions": {"L3": l3_version, "L6": l6_version, "WMR": wmr_version},
+            },
+        }
+    return {
+        "valid": True,
+        "owner": "L3/L6/WMR current owner evidence",
+        "reason": "exact_current_law_operator_target_route_verified",
+        "evidence_refs": (
+            _edge_key_text(mapping_edge.key),
+            _edge_key_text(legal_edge.key),
+            _edge_key_text(operator_edge.key),
+            _edge_key_text(target_edge.key),
+        ),
+        "evidence": {
+            "law_token": law_token,
+            "operator": operator,
+            "target": target,
+            "threshold_id": threshold_id or None,
+            "provision_ref": provision_ref or None,
+            "reference_versions": {"L3": l3_version, "L6": l6_version, "WMR": wmr_version},
+        },
+    }
 
 
 def _lever_key(signature: Mapping[str, Any], target: str) -> str:

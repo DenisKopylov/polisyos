@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from polisyos.runtime.quality import grounding_benchmark as gb
 from polisyos.runtime.quality.grounding_benchmark import (
     GroundingBenchmarkCase,
     GroundingBenchmarkDecision,
     GroundingBenchmarkScoreboard,
     build_grounding_benchmark_reference_for_contract_testing,
+    recompute_grounding_benchmark_scoreboard_hash,
     run_grounding_benchmark_for_contract_testing,
     validate_grounding_benchmark_payload,
 )
@@ -181,6 +185,27 @@ def test_scoreboard_requires_growth_headline_and_self_verifying_hash() -> None:
     assert report["status"] == "fail"
     assert "grounding_benchmark_headline_growth_missing" in report["issue_codes"]
     assert "grounding_benchmark_content_hash_mismatch" in report["issue_codes"]
+
+
+def test_structural_scoreboard_validation_does_not_establish_authority() -> None:
+    artifact_path = (
+        Path(__file__).resolve().parents[4]
+        / "architecture/policy_design_case/grounding_benchmark_scoreboard.json"
+    )
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    self_consistent_candidate = dict(artifact["scoreboard"])
+    self_consistent_candidate["findings"] = ["candidate-authored claim"]
+    content_hash = recompute_grounding_benchmark_scoreboard_hash(self_consistent_candidate)
+    self_consistent_candidate["content_hash"] = content_hash
+    self_consistent_candidate["benchmark_id"] = (
+        f"cg6_benchmark_{content_hash.removeprefix('sha256:')[:16]}"
+    )
+
+    report = validate_grounding_benchmark_payload(self_consistent_candidate)
+
+    assert report["status"] == "pass"
+    assert report["validation_scope"] == "structural_only"
+    assert report["authority_status"] == "not_established"
 
 
 def test_exact_match_baseline_keeps_alias_table_and_detects_config_drift() -> None:

@@ -455,7 +455,12 @@ def build_grounding_benchmark_reference_for_contract_testing() -> CredalReferenc
 
 
 def validate_grounding_benchmark_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a scoreboard payload and return stable issue codes."""
+    """Validate scoreboard structure and return stable, non-authorizing diagnostics.
+
+    This validator checks the serialized shape and self-hashes. It does not
+    replay a benchmark run or establish benchmark authority; the contract
+    checker owns live regeneration and drift comparison.
+    """
 
     issues: list[str] = []
     try:
@@ -510,6 +515,8 @@ def validate_grounding_benchmark_payload(payload: Mapping[str, Any]) -> dict[str
             issues.append("grounding_benchmark_latency_bound_not_asserted")
     return {
         "status": "pass" if not issues else "fail",
+        "validation_scope": "structural_only",
+        "authority_status": "not_established",
         "issue_codes": sorted(set(issues)),
     }
 

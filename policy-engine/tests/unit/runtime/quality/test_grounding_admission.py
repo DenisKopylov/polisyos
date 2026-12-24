@@ -58,6 +58,68 @@ def test_real_novel_lever_admits_and_records_content_addressed_patch() -> None:
     assert admission.delta_adm_ledger.within_budget is True
 
 
+@pytest.mark.parametrize(
+    "status",
+    [
+        "candidate_unverified",
+        "warn",
+        "partial",
+        "near_binding",
+        "limitation",
+        "contested",
+        "review_required",
+        "blocked",
+        "failed",
+    ],
+)
+def test_nonpassing_admissibility_statuses_remain_open(status: str) -> None:
+    reference = _reference(include_mechanism=True)
+    probe = _novel_transfer_probe()
+    signature = dict(probe["signature"])  # type: ignore[index]
+    signature["admissibility"] = status
+    cg1, cg2 = _cg2_novel(reference, {**probe, "signature": signature})
+
+    admission = GroundingAdmissionEngine(reference).decide(cg2, cg1_certificate=cg1)
+
+    obligation = next(
+        item for item in admission.obligations if item.obligation_id == "admissibility"
+    )
+    assert obligation.status == "open"
+    assert admission.registry_patch is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("unit", "usd"), ("time", "2020-01-01")],
+)
+def test_wrong_unit_or_stale_period_does_not_close_world_type(field: str, value: str) -> None:
+    reference = _reference(include_mechanism=True)
+    probe = _novel_transfer_probe()
+    signature = dict(probe["signature"])  # type: ignore[index]
+    signature[field] = value
+    cg1, cg2 = _cg2_novel(reference, {**probe, "signature": signature})
+
+    admission = GroundingAdmissionEngine(reference).decide(cg2, cg1_certificate=cg1)
+
+    obligation = next(item for item in admission.obligations if item.obligation_id == "type")
+    assert obligation.status == "open"
+    assert admission.registry_patch is None
+
+
+def test_reference_epoch_identifier_does_not_stand_in_for_a_period() -> None:
+    reference = _reference(include_mechanism=True)
+    probe = _novel_transfer_probe()
+    signature = dict(probe["signature"])  # type: ignore[index]
+    signature["time"] = reference.reference_epoch
+    cg1, cg2 = _cg2_novel(reference, {**probe, "signature": signature})
+
+    admission = GroundingAdmissionEngine(reference).decide(cg2, cg1_certificate=cg1)
+
+    obligation = next(item for item in admission.obligations if item.obligation_id == "type")
+    assert obligation.status == "open"
+    assert admission.registry_patch is None
+
+
 def test_unknown_or_missing_proof_acquires_and_never_rejects() -> None:
     reference = _reference(include_mechanism=False)
     cg1, cg2 = _cg2_novel(reference, _novel_transfer_probe())
@@ -191,6 +253,77 @@ def test_contract_testing_admit_is_scoped_and_non_promotable() -> None:
     assert admission.production_promotable is False
     assert admission.registry_patch is not None
     assert admission.registry_patch.authority_scope == "contract_testing"
+
+
+def test_l3_admissibility_requires_exact_current_owner_route() -> None:
+    from polisyos.runtime.quality.grounding_admission import _l3_admissibility_resolution
+
+    reference = _reference(include_mechanism=True)
+    legal_reference_id = "cooling_subsidy_rule"
+    threshold = CredalReferenceEdge(
+        modality="L3_RULE_THRESHOLD",
+        edge_id="threshold.cooling_subsidy",
+        status="confirmed",
+        admissible_completions=(
+            AdmissibleCompletion(
+                "fixed",
+                {"law_token": legal_reference_id, "operator": "emergency_cooling_subsidy"},
+                "unit_l3_rule",
+            ),
+        ),
+        provenance={"owner": "L3", "signals": {"as_of": reference.as_of}},
+    ).with_content_hash()
+    mapping = CredalReferenceEdge(
+        modality="L6_LEX_INTERVENTION_MAP",
+        edge_id=legal_reference_id,
+        status="confirmed",
+        admissible_completions=(
+            AdmissibleCompletion(
+                "fixed",
+                {
+                    "law_token": legal_reference_id,
+                    "knob_id": "emergency_cooling_subsidy",
+                    "threshold_id": "threshold.cooling_subsidy",
+                    "provision_ref": "threshold.cooling_subsidy",
+                },
+                "unit_l6_mapping",
+            ),
+        ),
+        provenance={"owner": "L6"},
+    ).with_content_hash()
+    reference = _with_edges(
+        reference,
+        threshold,
+        mapping,
+        _operator_edge("emergency_cooling_subsidy", minimum=0.0, maximum=1.0, unit="ratio"),
+        _target_edge("emergency_cooling_subsidy", "household_cells.transfer_intensity"),
+    )
+    probe = _novel_transfer_probe()
+    signature = dict(probe["signature"])  # type: ignore[index]
+    signature["modal_claims"] = {
+        **dict(signature["modal_claims"]),  # type: ignore[index]
+        "L3": {"law_token": legal_reference_id},
+    }
+
+    verified = _l3_admissibility_resolution(signature, reference)
+    shifted = _l3_admissibility_resolution(
+        {**signature, "modal_claims": {**signature["modal_claims"], "L3": {"law_token": "other"}}},
+        reference,
+    )
+    unowned_route_edge = _target_edge(
+        "emergency_cooling_subsidy",
+        "household_cells.transfer_intensity",
+        owner="candidate",
+    )
+    unowned_route = _l3_admissibility_resolution(
+        signature,
+        _with_edges(reference, unowned_route_edge),
+    )
+
+    assert verified["valid"] is True
+    assert verified["reason"] == "exact_current_law_operator_target_route_verified"
+    assert shifted["valid"] is False
+    assert unowned_route["valid"] is False
 
 
 def test_admission_certificate_is_deterministic_and_hash_checked() -> None:
@@ -623,7 +756,7 @@ def _operator_edge(op: str, *, minimum: float, maximum: float, unit: str) -> Cre
     ).with_content_hash()
 
 
-def _target_edge(op: str, target: str) -> CredalReferenceEdge:
+def _target_edge(op: str, target: str, *, owner: str = "L6") -> CredalReferenceEdge:
     return CredalReferenceEdge(
         modality="L6_KNOB_WORLD_SLOT",
         edge_id=op,
@@ -639,7 +772,7 @@ def _target_edge(op: str, target: str) -> CredalReferenceEdge:
                 "unit_test_target",
             ),
         ),
-        provenance={"owner": "L6", "source": "unit"},
+        provenance={"owner": owner, "source": "unit"},
     ).with_content_hash()
 
 
@@ -852,6 +985,7 @@ def _novel_transfer_probe() -> dict[str, object]:
             "x_do": {"rate": 0.4},
             "scope": "households",
             "population": "households",
+            "time": "2026-06-29",
             "unit": "ratio",
             "outcome": ["household_cells.disposable_income"],
             "effect_path": [

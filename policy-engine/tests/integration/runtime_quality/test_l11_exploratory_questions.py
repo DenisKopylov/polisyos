@@ -440,9 +440,26 @@ def test_native_cli_emits_voi_bound_deduplicated_o2_questions(tmp_path: Path) ->
         "coverage-gap",
         "queue-delay",
     }
+    from polisyos.runtime.quality.candidate_firewall import (
+        CandidateFirewallError,
+        assert_no_candidate_authority_laundering,
+    )
+    from polisyos.runtime.quality.hypothesis_ledger import HypothesisLedger
+
+    persisted_ledger = HypothesisLedger.model_validate(ledger)
     for entry in entries:
         assert entry["admission_state"] == "candidate_unverified"
         assert "operative_world_write" in entry["authority_envelope"]["may_not_use_for"]
+        for slot in ("posterior_write", "operative_world_write"):
+            with pytest.raises(
+                CandidateFirewallError, match="candidate_firewall_candidate_unverified"
+            ):
+                assert_no_candidate_authority_laundering(
+                    {"candidate_ref": entry["candidate_ref"]},
+                    hypothesis_ledger=persisted_ledger,
+                    authority_slots=(slot,),
+                    surface=slot,
+                )
         evidence = entry["content"]["natively_recomputed_measurement_value"]
         assert evidence["objective"]["next_action"] == "request_measurement"
         assert evidence["objective"]["net_value"] > 0

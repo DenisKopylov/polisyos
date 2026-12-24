@@ -81,6 +81,33 @@ def test_candidate_ref_without_runtime_ledger_fails_closed() -> None:
     assert {issue["code"] for issue in issues} == {"candidate_firewall_hypothesis_ledger_missing"}
 
 
+@pytest.mark.parametrize(
+    "legacy_ref",
+    [
+        "research-question:coverage-gap:" + "4" * 64,
+        "a" * 64 + ":1:coverage-mechanism",
+    ],
+)
+def test_typed_candidate_refs_keep_historical_forms_fail_closed(legacy_ref: str) -> None:
+    """Typed candidate fields keep legacy refs visible without banning source hashes."""
+    assert candidate_refs_from_payload({"candidate_ref": legacy_ref}) == (legacy_ref,)
+    assert candidate_refs_from_payload({"source_refs": [legacy_ref]}) == ()
+
+    with pytest.raises(
+        CandidateFirewallError, match="candidate_firewall_hypothesis_ledger_missing"
+    ):
+        assert_no_candidate_authority_laundering(
+            {"candidate_ref": legacy_ref}, authority_slots=("posterior_write",), surface="posterior"
+        )
+    with pytest.raises(CandidateFirewallError, match="candidate_firewall_candidate_unknown"):
+        assert_no_candidate_authority_laundering(
+            {"candidate_ref": legacy_ref},
+            hypothesis_ledger=_ledger(),
+            authority_slots=("operative_world_write",),
+            surface="world_model",
+        )
+
+
 def test_authority_candidate_inventory_uses_firewall_rows_and_blocks_promotion() -> None:
     rows = build_authority_candidate_inventory_rows(
         [

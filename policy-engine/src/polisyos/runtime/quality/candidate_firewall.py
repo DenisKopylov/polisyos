@@ -873,9 +873,10 @@ def _collect_candidate_refs(value: object, refs: list[str]) -> None:
                 "hypothesis_candidate_id",
                 "hypothesis_candidate_ref",
             }:
-                for ref in _refs_from_value(item):
-                    if _looks_like_candidate_ref(ref):
-                        refs.append(ref)
+                # These field names are themselves a typed candidate context.
+                # Historical identifiers may predate the current URI prefix, so
+                # retain them for exact ledger lookup and fail closed if absent.
+                refs.extend(ref for ref in _refs_from_value(item) if ref)
                 continue
             if lowered in {
                 "candidate_refs",

@@ -12,6 +12,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactID, FileSystemCAS, load_core_json_artifact
+from polisyos.ir import NormPack, stable_world_id_from_canon
+from polisyos.ir.world import WorldEvent
 from polisyos.runtime.quality.ddm_monitoring import (
     ImplementationMonitoringEvaluationError,
     validate_implementation_monitoring_evaluation_record,
@@ -504,6 +507,8 @@ def build_lifecycle_reissue_report(
     rule_evolution_replay_context: Mapping[str, Any] | None = None,
     claim_requirement_bindings: Mapping[str, Iterable[str]] | None = None,
     legal_authority_report: Mapping[str, Any] | None = None,
+    norm_pack_replay_context: Mapping[str, Any] | None = None,
+    norm_pack_cas: FileSystemCAS | None = None,
     source_events: Iterable[Mapping[str, Any]] = (),
     participation_events: Iterable[Mapping[str, Any]] = (),
     policy_context_events: Iterable[Mapping[str, Any]] = (),
@@ -514,9 +519,10 @@ def build_lifecycle_reissue_report(
     """Build the W4.C scoped lifecycle and partial-reissue report.
 
     The report is a runtime reader over existing DDM, legal, source,
-    participation, policy-context, and rule-evolution evidence. It deliberately
-    maps events to claim ids and emits a fail-closed issue when an event lacks
-    claim scope, instead of rewriting an entire closed case.
+    participation, policy-context, and rule-evolution evidence. NormPack snapshots
+    are resolved from CAS by artifact id during this read; inline event payloads are
+    refused. It deliberately maps events to claim ids and emits a fail-closed issue
+    when an event lacks claim scope, instead of rewriting an entire closed case.
     """
 
     generated = _iso_time(generated_at)
@@ -539,6 +545,16 @@ def build_lifecycle_reissue_report(
             issues=issues,
         )
     )
+    norm_pack_impact = _norm_pack_change_lifecycle_impact(
+        norm_pack_replay_context,
+        cas=norm_pack_cas,
+        claim_ids=known_claim_ids,
+        claim_requirement_bindings=claim_requirement_bindings or {},
+        generated_at=generated,
+        issues=issues,
+    )
+    if norm_pack_impact is not None:
+        impacts.append(norm_pack_impact)
     impacts.extend(
         _event_lifecycle_impacts(
             source_events,
@@ -637,11 +653,24 @@ def build_lifecycle_reissue_report(
             "typed_contract": LIFECYCLE_REISSUE_CONTRACT_ID,
             "producer": "polisyos.runtime.quality.case_lifecycle.build_lifecycle_reissue_report",
             "artifact": report_ref,
-            "orchestration_bridge": "DDM/legal/source/participation/rule events -> claim ids",
+            "capability_state": "implemented_but_not_orchestrated",
+            "orchestration_bridge": (
+                "caller-supplied event/pack refs resolved and verified by CAS during the read; "
+                "no automatic event-to-case dispatcher"
+            ),
             "consumer": "validate_policy_design_lifecycle_records",
-            "verification": "tests/unit/runtime/quality/test_policy_design_case_lifecycle.py",
-            "surface": "public_export.semantic_audit.public_revision_states",
-            "semantic_test": "unscoped lifecycle event cannot rewrite whole case",
+            "verification": (
+                "tests/unit/runtime/quality/test_case_lifecycle.py and "
+                "tests/unit/runtime/quality/test_policy_design_case_lifecycle.py"
+            ),
+            "surface": (
+                "public_export.semantic_audit.public_revision_states; NormPack lineage "
+                "details are not exposed by that projection"
+            ),
+            "semantic_test": (
+                "CAS-backed reviewed-scope change reissues only its bound claim; "
+                "independent claim stays current; incomplete scope fails closed"
+            ),
         },
     }
     return validate_lifecycle_reissue_report(payload)
@@ -1238,6 +1267,414 @@ def _legal_lifecycle_impacts(
         if impact is not None:
             impacts.append(impact)
     return impacts
+
+
+def _norm_pack_change_lifecycle_impact(
+    replay_context: Mapping[str, Any] | None,
+    *,
+    cas: FileSystemCAS | None,
+    claim_ids: list[str],
+    claim_requirement_bindings: Mapping[str, Iterable[str]],
+    generated_at: str,
+    issues: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Compare two exact NormPack assembly-event reads and scope their delta to claims.
+
+    Coverage is accepted only for the declared, fully reviewed profile. An unknown
+    profile or negative selection never implies that a case is unaffected.
+    """
+    if not isinstance(replay_context, Mapping):
+        return None
+    if cas is None:
+        issues.append(
+            _lifecycle_reissue_issue(
+                code="policy_design_norm_pack_cas_unavailable",
+                message="NormPack replay requires the CAS used to resolve its event and pack refs.",
+                field="norm_pack_cas",
+                event_id="norm-pack-replay-unresolved",
+                event_family="norm_pack",
+                evidence_ref=_text(replay_context.get("current_event_ref")),
+            )
+        )
+        return None
+    if "original_event" in replay_context or "current_event" in replay_context:
+        issues.append(
+            _lifecycle_reissue_issue(
+                code="policy_design_norm_pack_inline_snapshot_refused",
+                message="NormPack event payloads must be resolved from CAS, not supplied inline.",
+                field="norm_pack_replay_context",
+                event_id="norm-pack-replay-unresolved",
+                event_family="norm_pack",
+                evidence_ref=_text(replay_context.get("current_event_ref")),
+            )
+        )
+        return None
+
+    def blocked(code: str, message: str) -> None:
+        current_event = replay_context.get("current_event")
+        event_id = (
+            _text(current_event.get("event_id")) if isinstance(current_event, Mapping) else None
+        ) or "norm-pack-replay-unresolved"
+        evidence_ref = _text(replay_context.get("current_event_ref"))
+        issues.append(
+            _lifecycle_reissue_issue(
+                code=code,
+                message=message,
+                field="norm_pack_replay_context",
+                event_id=event_id,
+                event_family="norm_pack",
+                evidence_ref=evidence_ref,
+            )
+        )
+
+    def snapshot(side: str) -> dict[str, Any] | None:
+        event_ref = _text(replay_context.get(f"{side}_event_ref"))
+        expected_pack_ref = _text(replay_context.get(f"{side}_norm_pack_ref"))
+        if event_ref is None or expected_pack_ref is None:
+            return None
+        try:
+            event_id = ArtifactID.model_validate(event_ref)
+            event_manifest = cas.get_manifest(event_id)
+            if event_manifest.kind != "fabric.world.event" or not cas.verify(event_id).ok:
+                return None
+            event_payload = load_core_json_artifact(cas, event_id)
+            event = WorldEvent.model_validate(event_payload).model_dump(mode="json")
+        except (OSError, TypeError, ValueError):
+            return None
+        if event.get("event_kind") != "assemble_norm_pack" or not _text(event.get("event_id")):
+            return None
+        props = event.get("props")
+        if (
+            not isinstance(props, Mapping)
+            or props.get("norm_pack_replay_lineage_version") != "norm_pack_requirement_lineage.v1"
+        ):
+            return None
+        pack_ref = _text(props.get("norm_pack_artifact_ref"))
+        if pack_ref != expected_pack_ref:
+            return None
+        try:
+            pack_id = ArtifactID.model_validate(pack_ref)
+            pack_manifest = cas.get_manifest(pack_id)
+            if pack_manifest.kind != "lex.norm_pack" or not cas.verify(pack_id).ok:
+                return None
+            pack_payload = load_core_json_artifact(cas, pack_id)
+            norm_pack = NormPack.model_validate(pack_payload)
+        except (OSError, TypeError, ValueError):
+            return None
+        event_manifest_inputs = {
+            (str(item.artifact_id), item.role) for item in event_manifest.inputs
+        }
+        if (pack_ref, "world_object") not in event_manifest_inputs:
+            return None
+        coverage = props.get("selection_coverage")
+        if not isinstance(coverage, Mapping):
+            return None
+        review = coverage.get("legal_corpus_review")
+        docs = coverage.get("documents")
+        provisions = coverage.get("provisions")
+        if (
+            norm_pack.jurisdiction != props.get("jurisdiction")
+            or norm_pack.effective_date != props.get("as_of")
+            or norm_pack.metadata.get("domain") != props.get("domain")
+            or norm_pack.metadata.get("selection_coverage") != coverage
+            or props.get("norm_pack_review_completeness") != "complete"
+            or coverage.get("source_census_status") != "complete"
+            or coverage.get("source_census_basis") != "legal_corpus_review"
+            or not isinstance(docs, Mapping)
+            or docs.get("status") != "complete"
+            or not isinstance(provisions, Mapping)
+            or provisions.get("status") != "complete"
+            or not isinstance(review, Mapping)
+        ):
+            return None
+        review_ref_identity = review.get("review_ref_identity")
+        if not isinstance(review_ref_identity, list | tuple) or len(review_ref_identity) != 4:
+            return None
+        pack_manifest_inputs = {(str(item.artifact_id), item.role) for item in pack_manifest.inputs}
+        if (str(review_ref_identity[0]), "legal_corpus_review") not in pack_manifest_inputs:
+            return None
+        expected = _dedupe_texts(review.get("expected_requirement_ids"))
+        if not expected or expected != sorted(expected):
+            return None
+        action_coverage = review.get("action_coverage")
+        action_ids = _dedupe_texts(review.get("action_ids"))
+        if (
+            len(_text_values(review.get("verified_requirement_ids"))) != len(expected)
+            or _dedupe_texts(review.get("verified_requirement_ids")) != expected
+            or len(_text_values(review.get("selected_requirement_ids"))) != len(expected)
+            or _dedupe_texts(review.get("selected_requirement_ids")) != expected
+            or bool(review.get("unverified_requirements"))
+            or not isinstance(action_coverage, list | tuple)
+            or not action_coverage
+            or sorted(
+                _text(row[0])
+                for row in action_coverage
+                if isinstance(row, list | tuple) and len(row) == 2
+            )
+            != action_ids
+            or any(
+                not isinstance(row, list | tuple)
+                or len(row) != 2
+                or row[1] != "verified_source_basis"
+                for row in action_coverage
+            )
+        ):
+            return None
+        rows = _mapping_rows(props.get("norm_pack_requirement_lineage"))
+        requirement_ids = [_text(row.get("requirement_id")) for row in rows]
+        if sorted(requirement_ids) != expected or len(set(requirement_ids)) != len(expected):
+            return None
+        review_rows = _mapping_rows(review.get("reviewed_provisions"))
+        reviewed_ids = [_text(row.get("requirement_id")) for row in review_rows]
+        if sorted(reviewed_ids) != expected or len(set(reviewed_ids)) != len(expected):
+            return None
+        rule_rows = _mapping_rows(props.get("norm_rule_lineage"))
+        rule_ids = [_text(row.get("norm_id")) for row in rule_rows]
+        norm_rule_refs = {
+            rule.norm_id: stable_world_id_from_canon(
+                prefix="normrule",
+                payload=rule.model_dump(mode="json"),
+            )
+            for rule in norm_pack.norms
+        }
+        if (
+            any(value is None for value in rule_ids)
+            or len(set(rule_ids)) != len(rule_ids)
+            or len(norm_rule_refs) != len(norm_pack.norms)
+            or set(rule_ids) != set(norm_rule_refs)
+            or any(
+                row.get("rule_content_ref") != norm_rule_refs.get(_text(row.get("norm_id")))
+                for row in rule_rows
+            )
+        ):
+            return None
+        rules_by_fragment_version: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        unresolved_norms_by_fragment: dict[str, set[str]] = {}
+        for rule in rule_rows:
+            norm_id = _text(rule.get("norm_id"))
+            rule_content_ref = _text(rule.get("rule_content_ref"))
+            if (
+                norm_id is None
+                or rule_content_ref is None
+                or re.fullmatch(r"normrule\.sha256_[0-9a-f]{64}", rule_content_ref) is None
+            ):
+                return None
+            for citation in _mapping_rows(rule.get("source_citations")):
+                fragment = _text(citation.get("fragment_id"))
+                version = _text(citation.get("doc_version_id"))
+                if fragment is not None and version is not None and norm_id is not None:
+                    rules_by_fragment_version.setdefault((fragment, version), set()).add(
+                        (norm_id, rule_content_ref)
+                    )
+                elif fragment is not None and norm_id is not None:
+                    unresolved_norms_by_fragment.setdefault(fragment, set()).add(norm_id)
+        reviewed_by_id = {
+            _text(row.get("requirement_id")): row
+            for row in review_rows
+            if _text(row.get("requirement_id")) is not None
+        }
+        normalized_rows: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            requirement_id = _text(row.get("requirement_id"))
+            if requirement_id is None:
+                return None
+            reviewed = reviewed_by_id[requirement_id]
+            fragments = _dedupe_texts(row.get("selected_fragment_ids"))
+            source_version = _text(row.get("doc_version_id"))
+            applied_norm_lineage = sorted(
+                (
+                    {"norm_id": norm_id, "rule_content_ref": rule_content_ref}
+                    for fragment in fragments
+                    if source_version is not None
+                    for norm_id, rule_content_ref in rules_by_fragment_version.get(
+                        (fragment, source_version), set()
+                    )
+                ),
+                key=lambda item: (item["norm_id"], item["rule_content_ref"]),
+            )
+            applied = sorted({item["norm_id"] for item in applied_norm_lineage})
+            unresolved_norm_ids = sorted(
+                {
+                    norm_id
+                    for fragment in fragments
+                    for norm_id in unresolved_norms_by_fragment.get(fragment, set())
+                }
+            )
+            if (
+                row.get("doc_source_id") != reviewed.get("doc_source_id")
+                or row.get("doc_version_id") != reviewed.get("doc_version_id")
+                or row.get("target_provision_id") != reviewed.get("target_provision_id")
+                or row.get("relation_ref_identity") != reviewed.get("relation_ref_identity")
+                or row.get("span_offset_start") != reviewed.get("span_offset_start")
+                or row.get("span_offset_end") != reviewed.get("span_offset_end")
+                or _dedupe_texts(row.get("candidate_fragment_ids"))
+                != _dedupe_texts(reviewed.get("candidate_fragment_ids"))
+                or _dedupe_texts(row.get("selected_fragment_ids"))
+                != _dedupe_texts(reviewed.get("selected_fragment_ids"))
+                or row.get("reason_code") != reviewed.get("reason_code")
+            ):
+                return None
+            expected_disposition = "not_established"
+            if reviewed.get("status") == "verified" and row.get("reviewed_status") == "verified":
+                if applied:
+                    expected_disposition = "applied"
+                elif not unresolved_norm_ids:
+                    expected_disposition = "reviewed_no_norm_rule_emitted"
+            if expected_disposition == "not_established":
+                return None
+            if (
+                row.get("reviewed_status") != reviewed.get("status")
+                or _dedupe_texts(row.get("selected_fragment_ids"))
+                != _dedupe_texts(reviewed.get("selected_fragment_ids"))
+                or sorted(_text_values(row.get("applied_norm_ids"))) != applied
+                or _mapping_rows(row.get("applied_norm_lineage")) != applied_norm_lineage
+                or sorted(_text_values(row.get("unresolved_norm_ids"))) != unresolved_norm_ids
+                or row.get("disposition") != expected_disposition
+            ):
+                return None
+            if expected_disposition == "reviewed_no_norm_rule_emitted":
+                negative = row.get("negative_basis")
+                if (
+                    not isinstance(negative, Mapping)
+                    or negative.get("status") != "scoped_complete_review"
+                    or _dedupe_texts(negative.get("expected_requirement_ids")) != expected
+                    or negative.get("review_ref_identity") != review.get("review_ref_identity")
+                    or negative.get("profile_ref_identity") != review.get("profile_ref_identity")
+                    or _dedupe_texts(negative.get("selected_fragment_ids")) != fragments
+                    or negative.get("reviewed_provision_status") != reviewed.get("status")
+                ):
+                    return None
+            elif row.get("negative_basis") is not None:
+                return None
+            normalized_rows[requirement_id] = dict(row)
+        return {
+            "event": event,
+            "event_ref": event_ref,
+            "pack_ref": pack_ref,
+            "props": props,
+            "coverage": coverage,
+            "review": review,
+            "expected_requirement_ids": expected,
+            "rows": normalized_rows,
+        }
+
+    original = snapshot("original")
+    current = snapshot("current")
+    if original is None or current is None:
+        blocked(
+            "policy_design_norm_pack_replay_scope_not_established",
+            "Both NormPack assembly events must carry the same complete, verified "
+            "profile denominator and replay lineage.",
+        )
+        return None
+    original_review = original["review"]
+    current_review = current["review"]
+    scope_fields = (
+        "profile_ref_identity",
+        "jurisdiction",
+        "domain",
+        "territory",
+        "population",
+        "purpose",
+        "audience",
+        "expected_requirement_ids",
+    )
+    if any(original_review.get(field) != current_review.get(field) for field in scope_fields):
+        blocked(
+            "policy_design_norm_pack_replay_scope_changed",
+            "NormPack reissue requires the exact same reviewed profile and named "
+            "requirement denominator on both sides.",
+        )
+        return None
+    if set(claim_requirement_bindings) != set(claim_ids):
+        blocked(
+            "policy_design_norm_pack_claim_dependency_map_incomplete",
+            "Every claim in the closed case must have an explicit requirement dependency "
+            "row before a NormPack delta can mark claims unaffected.",
+        )
+        return None
+    bindings: dict[str, list[str]] = {}
+    for claim_id in claim_ids:
+        requirements = _dedupe_texts(claim_requirement_bindings.get(claim_id))
+        if not requirements or set(requirements).difference(original["expected_requirement_ids"]):
+            blocked(
+                "policy_design_norm_pack_claim_dependency_map_invalid",
+                "Claim requirement bindings must be nonempty and contained in the exact "
+                "reviewed denominator.",
+            )
+            return None
+        bindings[claim_id] = requirements
+    changed_requirements = [
+        requirement_id
+        for requirement_id in original["expected_requirement_ids"]
+        if original["rows"][requirement_id] != current["rows"][requirement_id]
+    ]
+    if not changed_requirements:
+        return None
+    changed_set = set(changed_requirements)
+    affected_claims = [
+        claim_id for claim_id in claim_ids if changed_set.intersection(bindings[claim_id])
+    ]
+    if not affected_claims:
+        return None
+    event_seed = {
+        "original_event_ref": original["event_ref"],
+        "current_event_ref": current["event_ref"],
+        "changed_requirement_ids": changed_requirements,
+        "claim_requirement_bindings": bindings,
+    }
+    digest = _stable_ref(event_seed).split(":", 1)[1]
+    event = {
+        "event_id": f"normpack-reissue:{digest[:24]}",
+        "event_type": "norm_pack_requirement_change",
+        "affected_claim_ids": affected_claims,
+        "lifecycle_action": "partial_reissue",
+        "reason": (
+            "A content-bound NormPack requirement lineage changed for a claim in the "
+            "complete reviewed profile."
+        ),
+        "evidence_ref": current["pack_ref"],
+        "runtime_event_ref": f"event://lex/normpack-reissue/{digest[:24]}",
+        "valid_time": current["props"].get("as_of"),
+        "detected_at": replay_context.get("detected_at"),
+        "occurred_at": replay_context.get("occurred_at"),
+    }
+    impact = _event_lifecycle_impact(
+        event,
+        event_family="norm_pack",
+        claim_ids=claim_ids,
+        generated_at=generated_at,
+        issues=issues,
+    )
+    if impact is None:
+        return None
+    impact["affected_requirement_ids"] = changed_requirements
+    impact["norm_pack_lineage"] = {
+        "status": "candidate_replay_lineage",
+        "provenance_class": "consumer_asserted",
+        "original_event_ref": original["event_ref"],
+        "current_event_ref": current["event_ref"],
+        "original_norm_pack_ref": original["pack_ref"],
+        "current_norm_pack_ref": current["pack_ref"],
+        "profile_ref_identity": current_review.get("profile_ref_identity"),
+        "verified_requirement_denominator": original["expected_requirement_ids"],
+        "claim_requirement_bindings": bindings,
+        "changed_requirements": [
+            {
+                "requirement_id": requirement_id,
+                "original": original["rows"][requirement_id],
+                "current": current["rows"][requirement_id],
+            }
+            for requirement_id in changed_requirements
+        ],
+        "negative_basis_status": "scoped_complete_review",
+        "may_not_use_for": [
+            "legal_effect",
+            "claim_evidence_authority",
+            "publication_authority",
+        ],
+    }
+    return impact
 
 
 def _event_lifecycle_impacts(

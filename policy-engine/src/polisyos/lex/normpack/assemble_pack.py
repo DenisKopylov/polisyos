@@ -1469,6 +1469,8 @@ def emit_norm_pack_assemble_event(
     provision_index_artifact_ids: list[str],
     conflict_resolution_artifact_ids: list[str],
     norm_pack_world_id: str,
+    norm_pack_artifact_id: str,
+    norm_rules: list[NormRule],
     semantic_facts: list[Any],
     segment_name: str | None,
     counts: dict[str, int],
@@ -1504,9 +1506,163 @@ def emit_norm_pack_assemble_event(
     if legal_corpus_review_ref is not None:
         inputs.append(WorldObjectRef(artifact_id=str(legal_corpus_review_ref.artifact_id)))
 
-    outputs = [WorldObjectRef(world_id=norm_pack_world_id)]
+    outputs = [WorldObjectRef(world_id=norm_pack_world_id, artifact_id=norm_pack_artifact_id)]
+    unresolved_norms_by_fragment: dict[str, set[str]] = {}
+    rule_lineage_by_fragment_version: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    norm_rule_lineage: list[dict[str, Any]] = []
+    for rule in norm_rules:
+        rule_content_ref = stable_world_id_from_canon(
+            prefix="normrule", payload=rule.model_dump(mode="json")
+        )
+        citations: list[dict[str, Any]] = []
+        for provision in rule.provision_refs:
+            citations_for_provision = provision.citations or [None]
+            for citation in citations_for_provision:
+                if citation is None:
+                    citation_row = {
+                        "provision_id": provision.provision_id,
+                        "doc_id": provision.source_document,
+                        "doc_version_id": provision.version,
+                        "doc_version_ref": None,
+                        "fragment_id": provision.provision_id,
+                        "text_hash": None,
+                        "evidence_ref": None,
+                        "provenance_ref": None,
+                    }
+                else:
+                    citation_row = {
+                        "provision_id": provision.provision_id,
+                        "doc_id": citation.doc.doc_id,
+                        "doc_version_id": citation.doc.doc_version_id,
+                        "doc_version_ref": citation.doc.doc_version_ref,
+                        "fragment_id": citation.fragment_id,
+                        "text_hash": citation.text_hash,
+                        "evidence_ref": citation.evidence_ref,
+                        "provenance_ref": citation.provenance_ref,
+                    }
+                citations.append(citation_row)
+                fragment_id = citation_row["fragment_id"]
+                source_version = citation_row["doc_version_id"]
+                if fragment_id and source_version:
+                    rule_lineage_by_fragment_version.setdefault(
+                        (fragment_id, source_version), set()
+                    ).add((rule.norm_id, rule_content_ref))
+                elif fragment_id:
+                    unresolved_norms_by_fragment.setdefault(fragment_id, set()).add(rule.norm_id)
+        citations.sort(
+            key=lambda row: (
+                str(row["doc_version_id"] or row["doc_version_ref"] or ""),
+                str(row["fragment_id"] or ""),
+                str(row["text_hash"] or ""),
+                str(row["evidence_ref"] or ""),
+                str(row["provenance_ref"] or ""),
+                str(row["provision_id"]),
+            )
+        )
+        norm_rule_lineage.append(
+            {
+                "norm_id": rule.norm_id,
+                "rule_type": rule.rule_type.value,
+                "rule_content_ref": rule_content_ref,
+                "source_citations": citations,
+                "source_citation_count": len(citations),
+            }
+        )
+    norm_rule_lineage.sort(key=lambda row: str(row["norm_id"]))
+    coverage = selection_coverage
+    review = coverage.legal_corpus_review if coverage is not None else None
+    complete_review = bool(
+        coverage is not None
+        and coverage.documents.status == "complete"
+        and coverage.provisions.status == "complete"
+        and coverage.source_census_status == "complete"
+        and review is not None
+        and review.expected_requirement_ids
+        and len(review.expected_requirement_ids) == len(set(review.expected_requirement_ids))
+        and review.action_ids
+        and tuple(action for action, _ in review.action_coverage) == review.action_ids
+        and all(status == "verified_source_basis" for _, status in review.action_coverage)
+        and set(review.expected_requirement_ids) == set(review.verified_requirement_ids)
+        and set(review.expected_requirement_ids) == set(review.selected_requirement_ids)
+        and not review.unverified_requirements
+        and {row.requirement_id for row in review.reviewed_provisions}
+        == set(review.expected_requirement_ids)
+        and all(row.status == "verified" for row in review.reviewed_provisions)
+    )
+    requirement_lineage = []
+    if review is not None:
+        for row in sorted(review.reviewed_provisions, key=lambda item: item.requirement_id):
+            applied_norm_lineage = sorted(
+                (
+                    {"norm_id": norm_id, "rule_content_ref": rule_content_ref}
+                    for fragment_id in row.selected_fragment_ids
+                    for source_version in (row.doc_version_id,)
+                    if source_version is not None
+                    for norm_id, rule_content_ref in rule_lineage_by_fragment_version.get(
+                        (fragment_id, source_version), set()
+                    )
+                ),
+                key=lambda item: (item["norm_id"], item["rule_content_ref"]),
+            )
+            applied_norm_ids = sorted({item["norm_id"] for item in applied_norm_lineage})
+            unresolved_norm_ids = sorted(
+                {
+                    norm_id
+                    for fragment_id in row.selected_fragment_ids
+                    for norm_id in unresolved_norms_by_fragment.get(fragment_id, set())
+                }
+            )
+            if complete_review and applied_norm_ids:
+                disposition = "applied"
+                negative_basis = None
+            elif complete_review and unresolved_norm_ids:
+                disposition = "not_established"
+                negative_basis = None
+            elif complete_review:
+                disposition = "reviewed_no_norm_rule_emitted"
+                negative_basis = {
+                    "status": "scoped_complete_review",
+                    "reason": "No emitted NormRule cites this reviewed provision's selected fragments.",
+                    "review_ref_identity": list(review.review_ref_identity),
+                    "profile_ref_identity": list(review.profile_ref_identity),
+                    "expected_requirement_ids": list(review.expected_requirement_ids),
+                    "selected_fragment_ids": list(row.selected_fragment_ids),
+                    "reviewed_provision_status": row.status,
+                }
+            else:
+                disposition = "not_established"
+                negative_basis = None
+            requirement_lineage.append(
+                {
+                    "requirement_id": row.requirement_id,
+                    "doc_source_id": row.doc_source_id,
+                    "doc_version_id": row.doc_version_id,
+                    "target_provision_id": row.target_provision_id,
+                    "relation_ref_identity": (
+                        list(row.relation_ref_identity)
+                        if row.relation_ref_identity is not None
+                        else None
+                    ),
+                    "span_offset_start": row.span_offset_start,
+                    "span_offset_end": row.span_offset_end,
+                    "candidate_fragment_ids": list(row.candidate_fragment_ids),
+                    "selected_fragment_ids": list(row.selected_fragment_ids),
+                    "reviewed_status": row.status,
+                    "reason_code": row.reason_code,
+                    "applied_norm_ids": applied_norm_ids,
+                    "applied_norm_lineage": applied_norm_lineage,
+                    "unresolved_norm_ids": unresolved_norm_ids,
+                    "disposition": disposition,
+                    "negative_basis": negative_basis,
+                }
+            )
     props = {
         "pipeline": ASSEMBLY_PIPELINE_ID,
+        "norm_pack_replay_lineage_version": "norm_pack_requirement_lineage.v1",
+        "norm_pack_artifact_ref": str(norm_pack_artifact_id),
+        "norm_rule_lineage": norm_rule_lineage,
+        "norm_pack_requirement_lineage": requirement_lineage,
+        "norm_pack_review_completeness": "complete" if complete_review else "not_established",
         "jurisdiction": jurisdiction_norm,
         "as_of": as_of_norm,
         "domain": domain_norm,
@@ -2188,6 +2344,8 @@ def assemble_norm_pack(
         provision_index_artifact_ids=provision_index_artifact_ids,
         conflict_resolution_artifact_ids=conflict_resolution_artifact_ids,
         norm_pack_world_id=norm_pack_world_id,
+        norm_pack_artifact_id=norm_pack_artifact_id,
+        norm_rules=norm_pack.norms,
         semantic_facts=semantic_facts,
         segment_name=segment_name or f"lex_normpack_assemble_{run_suffix}",
         counts=counts,

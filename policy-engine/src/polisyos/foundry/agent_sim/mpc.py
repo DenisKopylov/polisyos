@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any, NamedTuple
+from dataclasses import dataclass, field
+from hashlib import sha256
+from typing import Any, Literal, NamedTuple
 
 import chex
 import jax
@@ -15,6 +18,205 @@ from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.rewards import compute_agent_reward
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
+from polisyos.ir.analytics.uncertainty import (
+    PosteriorSamplesCarrier,
+    UncertaintyCompatibilityError,
+    UncertaintyJoinHandoff,
+    load_uncertainty_envelope,
+)
+from polisyos.ir.artifacts.contracts import ArtifactStore
+
+
+@dataclass(frozen=True)
+class ProgramEffectComposer:
+    """Declared join-method identity and its per-sample program composition."""
+
+    consumer_node_id: str
+    consumer_method_fqn: str
+    consumer_method_version: str
+    consumer_abi_digest: str
+    compose: Callable[[tuple[float, ...]], float] = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not all(
+            (
+                self.consumer_node_id,
+                self.consumer_method_fqn,
+                self.consumer_method_version,
+                self.consumer_abi_digest,
+            )
+        ):
+            raise ValueError("program_effect_composer_identity_must_be_complete")
+        if not callable(self.compose):
+            raise TypeError("program_effect_composer_must_be_callable")
+
+
+@dataclass(frozen=True)
+class JointProgramEffectCandidate:
+    """Limited, source-linked paired effects for local planning only.
+
+    ``candidate_ref`` fingerprints these bytes; it is not a persisted artifact or
+    an authority-bearing joint-uncertainty record. The limitations retain the
+    missing seed, sample-manifest verification, and persisted program semantics.
+    """
+
+    status: Literal["limited_candidate"]
+    sampling_run_ref: str
+    sample_ids: tuple[str, ...]
+    source_binding_refs: tuple[str, ...]
+    source_envelope_refs: tuple[str, ...]
+    source_sample_ids: tuple[tuple[str, ...], ...]
+    source_samples: tuple[tuple[float, ...], ...]
+    joint_effect_samples: tuple[float, ...]
+    joint_effect_spread: float
+    candidate_ref: str
+    limitation_codes: tuple[str, ...]
+
+
+def build_joint_program_effect_candidate(
+    handoff: UncertaintyJoinHandoff,
+    store: ArtifactStore,
+    composer: ProgramEffectComposer,
+) -> JointProgramEffectCandidate:
+    """Build a limited paired-sample candidate from owner-admitted source envelopes.
+
+    The source envelopes are freshly loaded through their owner. Pairing is only
+    attempted when every branch names the same explicit sample IDs and sampling
+    run, and a declared downstream join composer matches their consumer method
+    identity. This does not verify the sample manifest against the source run,
+    establish a seed, persist a joint record, or deduplicate shared-shock values.
+    """
+    if handoff.status != "limited_unknown_dependence" or handoff.joint_record_ref is not None:
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_handoff_without_joint_record"
+        )
+    sample_ids = handoff.shared_sample_ids
+    if len(sample_ids) < 2:
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_multiple_shared_samples"
+        )
+    if handoff.shared_shock_ids:
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_shared_shock_decomposition"
+        )
+
+    run_refs = {source.sampling_run_ref for source in handoff.sources}
+    if len(run_refs) != 1 or None in run_refs:
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_one_declared_sampling_run"
+        )
+    sampling_run_ref = next(iter(run_refs))
+    consumer_identities = {
+        (
+            source.binding.consumer_node_id,
+            source.binding.consumer_method_fqn,
+            source.binding.consumer_method_version,
+            source.binding.consumer_abi_digest,
+        )
+        for source in handoff.sources
+    }
+    composer_identity = (
+        composer.consumer_node_id,
+        composer.consumer_method_fqn,
+        composer.consumer_method_version,
+        composer.consumer_abi_digest,
+    )
+    if consumer_identities != {composer_identity}:
+        raise UncertaintyCompatibilityError("joint_effect_composer_does_not_match_bound_consumer")
+
+    source_ids: list[tuple[str, ...]] = []
+    source_samples: list[tuple[float, ...]] = []
+    aligned_columns: list[dict[str, float]] = []
+    for source in handoff.sources:
+        envelope = load_uncertainty_envelope(store, source.envelope_ref)
+        if source.envelope_schema_version != envelope.schema_version:
+            raise UncertaintyCompatibilityError(
+                "joint_effect_candidate_source_schema_version_mismatch"
+            )
+        payload = envelope.distribution_payload
+        if not isinstance(payload, PosteriorSamplesCarrier):
+            raise UncertaintyCompatibilityError("joint_effect_candidate_requires_posterior_samples")
+        if payload.sample_axis != "draw" or payload.weights is not None:
+            raise UncertaintyCompatibilityError(
+                "joint_effect_candidate_requires_unweighted_draw_samples"
+            )
+        if len(source.sample_ids) != len(payload.samples):
+            raise UncertaintyCompatibilityError(
+                "joint_effect_candidate_sample_manifest_length_mismatch"
+            )
+        if source.sample_size is not None and source.sample_size != len(payload.samples):
+            raise UncertaintyCompatibilityError(
+                "joint_effect_candidate_declared_sample_size_mismatch"
+            )
+        if envelope.sample_size is not None and envelope.sample_size != len(payload.samples):
+            raise UncertaintyCompatibilityError(
+                "joint_effect_candidate_envelope_sample_size_mismatch"
+            )
+        source_ids.append(source.sample_ids)
+        source_samples.append(payload.samples)
+        aligned_columns.append(dict(zip(source.sample_ids, payload.samples, strict=True)))
+
+    if any(not set(sample_ids).issubset(column) for column in aligned_columns):
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_shared_sample_missing_from_source"
+        )
+    joint_effect_samples: list[float] = []
+    for sample_id in sample_ids:
+        branch_values = tuple(column[sample_id] for column in aligned_columns)
+        effect = composer.compose(branch_values)
+        if isinstance(effect, bool) or not isinstance(effect, (float, int)):
+            raise UncertaintyCompatibilityError("joint_effect_composer_must_return_finite_scalar")
+        effect_value = float(effect)
+        if not math.isfinite(effect_value):
+            raise UncertaintyCompatibilityError("joint_effect_composer_must_return_finite_scalar")
+        joint_effect_samples.append(effect_value)
+
+    effect_values = tuple(joint_effect_samples)
+    spread = max(effect_values) - min(effect_values)
+    if not math.isfinite(spread):
+        raise UncertaintyCompatibilityError("joint_effect_spread_not_finite")
+    binding_refs = tuple(source.binding.binding_ref for source in handoff.sources)
+    envelope_refs = tuple(source.envelope_ref.artifact_id.root for source in handoff.sources)
+    limitation_codes = (
+        "joint_uncertainty_record_missing",
+        "sample_manifest_not_independently_verified",
+        "sampling_seed_provenance_missing",
+        "program_effect_implementation_not_persisted",
+        "shared_shock_decomposition_unavailable",
+    )
+    fingerprint_payload = {
+        "schema": "joint_program_effect_candidate.v1",
+        "sampling_run_ref": sampling_run_ref,
+        "sample_ids": list(sample_ids),
+        "source_binding_refs": list(binding_refs),
+        "source_envelope_refs": list(envelope_refs),
+        "source_sample_ids": [list(ids) for ids in source_ids],
+        "source_samples": [list(values) for values in source_samples],
+        "composer_identity": list(composer_identity),
+        "joint_effect_samples": list(effect_values),
+        "limitation_codes": list(limitation_codes),
+    }
+    fingerprint = sha256(
+        json.dumps(
+            fingerprint_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return JointProgramEffectCandidate(
+        status="limited_candidate",
+        sampling_run_ref=sampling_run_ref,
+        sample_ids=sample_ids,
+        source_binding_refs=binding_refs,
+        source_envelope_refs=envelope_refs,
+        source_sample_ids=tuple(source_ids),
+        source_samples=tuple(source_samples),
+        joint_effect_samples=effect_values,
+        joint_effect_spread=spread,
+        candidate_ref=f"candidate-joint-effect:sha256:{fingerprint}",
+        limitation_codes=limitation_codes,
+    )
 
 
 class HybridActionDecision(NamedTuple):
@@ -121,6 +323,20 @@ class HybridPlanner:
     mpc_planner: MPCPlanner
     mpc_threshold: float = 0.1
     mpc_signal_provider: Callable[[Any, int], float | jax.Array | None] | None = None
+    joint_candidate_provider: Callable[[Any, int], JointProgramEffectCandidate | None] | None = None
+
+    def __post_init__(self) -> None:
+        if self.mpc_signal_provider is not None and self.joint_candidate_provider is not None:
+            raise ValueError("hybrid_planner_signal_providers_are_mutually_exclusive")
+
+    def _resolve_signal(self, state: Any, agent_idx: int) -> float | jax.Array | None:
+        """Resolve a local planner signal, preserving unknown candidates as absent."""
+        if self.joint_candidate_provider is not None:
+            candidate = self.joint_candidate_provider(state, agent_idx)
+            return None if candidate is None else candidate.joint_effect_spread
+        if self.mpc_signal_provider is not None:
+            return self.mpc_signal_provider(state, agent_idx)
+        return None
 
     def get_action(self, state, agent_idx: int, rng_key: chex.PRNGKey) -> jnp.ndarray:
         """Return an action, using MPC only when a measured signal is available."""
@@ -139,15 +355,7 @@ class HybridPlanner:
         obs = build_temporal_observations(state, horizon=self.mpc_planner.horizon)
         action_out, _ = self.actor_critic(obs[agent_idx : agent_idx + 1], deterministic=True)
         base_action = action_out.squeeze(0)
-        if self.mpc_signal_provider is None:
-            return HybridActionDecision(
-                base_action,
-                None,
-                jnp.asarray(False),
-                jnp.asarray(False),
-            )
-
-        raw_signal = self.mpc_signal_provider(state, agent_idx)
+        raw_signal = self._resolve_signal(state, agent_idx)
         if raw_signal is None:
             return HybridActionDecision(
                 base_action,

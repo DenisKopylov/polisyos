@@ -1,15 +1,26 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import cast
+
 import jax
 import jax.numpy as jnp
+import pytest
 
+from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.analysis import BehaviorAnalyzer
 from polisyos.foundry.agent_sim.distributions import DistributionConfig
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.graph_executor import GraphAwareExecutor
 from polisyos.foundry.agent_sim.mechanism import Mechanism, MechanismSpec
-from polisyos.foundry.agent_sim.mpc import HybridPlanner, MPCPlanner
+from polisyos.foundry.agent_sim.mpc import (
+    HybridPlanner,
+    MPCPlanner,
+    ProgramEffectComposer,
+    build_joint_program_effect_candidate,
+)
 from polisyos.foundry.agent_sim.population import (
     LifecycleConfig,
     PopulationConfig,
@@ -19,6 +30,18 @@ from polisyos.foundry.agent_sim.population_executor import PopulationAwareExecut
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
 from polisyos.foundry.contracts.fidelity import FidelityLevel
+from polisyos.ir.analytics.uncertainty import (
+    DistributionFamily,
+    MethodOutputBindingIdentity,
+    PosteriorSamplesCarrier,
+    PropagationMethod,
+    UncertaintyCompatibilityError,
+    UncertaintyEnvelope,
+    UncertaintyJoinSource,
+    UncertaintySource,
+    persist_uncertainty_envelope,
+    prepare_uncertainty_join,
+)
 
 
 class _NoOpMechanism(Mechanism):
@@ -38,6 +61,131 @@ class _NoOpMechanism(Mechanism):
     def apply(self, state, rng_key, fidelity):
         del rng_key, fidelity
         return state, {}
+
+
+def _joint_candidate_inputs(
+    tmp_path: Path,
+    right_samples: tuple[float, float],
+    *,
+    sample_ids: tuple[str, ...] = ("draw-a", "draw-b"),
+    missing_samples_for: int | None = None,
+):
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    sample_values = ((0.0, 4.0), right_samples)
+    sources = []
+    for index, samples in enumerate(sample_values):
+        payload = None if index == missing_samples_for else PosteriorSamplesCarrier(samples=samples)
+        envelope = UncertaintyEnvelope(
+            point_estimate=2.0,
+            confidence_interval=(0.0, 4.0),
+            source=UncertaintySource.BOOTSTRAP,
+            distribution_family=DistributionFamily.BOOTSTRAP,
+            propagation_method=PropagationMethod.MONTE_CARLO,
+            distribution_payload=payload,
+            sample_size=2,
+        )
+        envelope_ref = persist_uncertainty_envelope(store, envelope)
+        sources.append(
+            UncertaintyJoinSource(
+                binding=MethodOutputBindingIdentity(
+                    producer_node_id=f"branch-{index}",
+                    producer_method_fqn=f"test.method.branch_{index}@1.0.0",
+                    producer_method_version="1.0.0",
+                    producer_abi_digest=f"branch-abi-{index}",
+                    producer_output_slot_id="effect",
+                    consumer_node_id="joint-consumer",
+                    consumer_method_fqn="test.method.joint_effect@1.0.0",
+                    consumer_method_version="1.0.0",
+                    consumer_abi_digest="joint-effect-abi",
+                    consumer_input_slot_id=f"branch_{index}",
+                ),
+                envelope_ref=envelope_ref,
+                envelope_schema_version=envelope.schema_version,
+                sample_size=2,
+                sample_ids=sample_ids,
+                sampling_run_ref="sha256:" + "c" * 64,
+            )
+        )
+    handoff = prepare_uncertainty_join(tuple(sources))
+    composer = ProgramEffectComposer(
+        consumer_node_id="joint-consumer",
+        consumer_method_fqn="test.method.joint_effect@1.0.0",
+        consumer_method_version="1.0.0",
+        consumer_abi_digest="joint-effect-abi",
+        compose=lambda branch_values: sum(branch_values),
+    )
+    return store, handoff, composer
+
+
+def test_joint_uncertainty_candidate_pairs_source_samples_and_preserves_marginals(
+    tmp_path: Path,
+) -> None:
+    aligned_dir = tmp_path / "aligned"
+    opposed_dir = tmp_path / "opposed"
+    aligned_dir.mkdir()
+    opposed_dir.mkdir()
+    aligned_store, aligned_handoff, composer = _joint_candidate_inputs(aligned_dir, (0.0, 4.0))
+    opposed_store, opposed_handoff, opposed_composer = _joint_candidate_inputs(
+        opposed_dir, (4.0, 0.0)
+    )
+
+    aligned = build_joint_program_effect_candidate(aligned_handoff, aligned_store, composer)
+    opposed = build_joint_program_effect_candidate(opposed_handoff, opposed_store, opposed_composer)
+
+    assert aligned.status == opposed.status == "limited_candidate"
+    assert aligned.source_samples == ((0.0, 4.0), (0.0, 4.0))
+    assert opposed.source_samples == ((0.0, 4.0), (4.0, 0.0))
+    assert tuple(sorted(aligned.source_samples[1])) == tuple(sorted(opposed.source_samples[1]))
+    assert aligned.joint_effect_samples == (0.0, 8.0)
+    assert opposed.joint_effect_samples == (4.0, 4.0)
+    assert aligned.joint_effect_spread == 8.0
+    assert opposed.joint_effect_spread == 0.0
+    assert aligned.candidate_ref != opposed.candidate_ref
+    assert "sampling_seed_provenance_missing" in aligned.limitation_codes
+    assert "joint_uncertainty_record_missing" in aligned.limitation_codes
+
+
+def test_joint_uncertainty_candidate_refuses_overflow_from_finite_samples(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store, handoff, composer = _joint_candidate_inputs(tmp_path, (0.0, 4.0))
+    extreme = replace(composer, compose=lambda values: -1e308 if values[0] == 0 else 1e308)
+    with pytest.raises(UncertaintyCompatibilityError, match="joint_effect_spread_not_finite"):
+        build_joint_program_effect_candidate(handoff, store, extreme)
+
+
+def test_joint_uncertainty_candidate_refuses_missing_source_samples(tmp_path: Path) -> None:
+    store, handoff, composer = _joint_candidate_inputs(tmp_path, (0.0, 4.0), missing_samples_for=1)
+
+    with pytest.raises(
+        UncertaintyCompatibilityError,
+        match="joint_effect_candidate_requires_posterior_samples",
+    ):
+        build_joint_program_effect_candidate(handoff, store, composer)
+
+
+def test_hybrid_planner_consumes_joint_candidate_as_local_signal(tmp_path: Path) -> None:
+    store, handoff, composer = _joint_candidate_inputs(tmp_path, (0.0, 4.0))
+    candidate = build_joint_program_effect_candidate(handoff, store, composer)
+    planner = HybridPlanner(
+        actor_critic=cast("ActorCritic", object()),
+        mpc_planner=cast("MPCPlanner", object()),
+        mpc_threshold=1.0,
+        joint_candidate_provider=lambda _state, _agent_idx: candidate,
+    )
+
+    assert planner._resolve_signal(None, 0) == 8.0
+
+
+def test_hybrid_planner_keeps_unknown_joint_candidate_unavailable() -> None:
+    planner = HybridPlanner(
+        actor_critic=cast("ActorCritic", object()),
+        mpc_planner=cast("MPCPlanner", object()),
+        mpc_threshold=-1.0,
+        joint_candidate_provider=lambda _state, _agent_idx: None,
+    )
+
+    assert planner._resolve_signal(None, 0) is None
 
 
 def test_graph_aware_executor_run_is_jit_safe(simple_state) -> None:

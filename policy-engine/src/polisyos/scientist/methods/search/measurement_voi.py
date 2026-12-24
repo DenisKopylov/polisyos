@@ -19,6 +19,7 @@ from polisyos.core.artifacts import (
     PutOptions,
     SchemaInfo,
     artifact_ref_for_manifest,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
     read_core_manifest_profile,
     validate_core_model_json_artifact,
@@ -141,6 +142,38 @@ class MeasurementExperiment(_Record):
     signal_probability_intervals: (
         dict[Nonempty, dict[Nonempty, tuple[Probability, Probability]]] | None
     ) = None
+    # Component observations are a portfolio; the conditional law above is joint.
+    # It is never reconstructed by multiplying marginal source laws.
+    component_sources: dict[Nonempty, ArtifactRef] = Field(default_factory=dict)
+    component_scopes: dict[Nonempty, MeasurementScope] = Field(default_factory=dict)
+    signal_components: dict[Nonempty, dict[Nonempty, Nonempty]] | None = None
+
+    @model_validator(mode="after")
+    def _validate_joint_components(self) -> MeasurementExperiment:
+        if not self.component_sources:
+            if self.component_scopes:
+                raise ValueError("measurement_component_scopes_require_source_components")
+            if self.signal_components is not None:
+                raise ValueError("measurement_signal_components_require_source_components")
+            return self
+        if len(self.component_sources) < 2:
+            raise ValueError("measurement_portfolio_requires_multiple_sources")
+        component_ids = [artifact_ref_identity_key(ref) for ref in self.component_sources.values()]
+        if len(set(component_ids)) != len(component_ids):
+            raise ValueError("measurement_portfolio_duplicate_source")
+        if artifact_ref_identity_key(self.source) in set(component_ids):
+            raise ValueError("measurement_portfolio_bundle_is_not_a_component")
+        if self.signal_components is not None:
+            law = self.signal_probabilities or {}
+            law_signals = next(iter(law.values()), {}).keys()
+            if not law_signals or self.signal_components.keys() != law_signals:
+                raise ValueError("measurement_joint_signal_outcomes_mismatch")
+            if any(
+                outcomes.keys() != self.component_sources.keys()
+                for outcomes in self.signal_components.values()
+            ):
+                raise ValueError("measurement_joint_signal_component_mismatch")
+        return self
 
 
 class MeasurementCostBasis(_Record):
@@ -176,6 +209,9 @@ class SignalDecision(_Record):
     probability: float
     options: tuple[str, ...]
     risk: float
+    component_signals: dict[str, str] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MeasurementRequest(_Record):
@@ -190,6 +226,12 @@ class MeasurementRequest(_Record):
     source: ArtifactRef
     addressee: str
     changes: tuple[SignalDecision, ...]
+    component_sources: dict[str, ArtifactRef] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    component_scopes: dict[str, MeasurementScope] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MeasurementObjectiveResult(_Record):
@@ -402,7 +444,10 @@ def _source_inputs(
         case MeasurementDecisionBasis():
             return value.current_evidence
         case MeasurementExperiment():
-            return (value.source,)
+            return (
+                value.source,
+                *(value.component_sources[key] for key in sorted(value.component_sources)),
+            )
         case MeasurementCostBasis():
             return (value.experiment_ref,)
 
@@ -481,18 +526,42 @@ def _experiment_limits(
         reasons.append("measure_estimand_horizon_or_denominator_changed")
     if experiment.decision_id != basis.decision_id:
         reasons.append("measurement_decision_basis_mismatch")
+    if experiment.component_sources and not _valid_joint_component_mapping(experiment):
+        reasons.append("measurement_joint_signal_mapping_unestablished")
+    if experiment.component_sources and (
+        basis.scope is None
+        or experiment.component_scopes.keys() != experiment.component_sources.keys()
+        or any(scope != experiment.scope for scope in experiment.component_scopes.values())
+        or experiment.component_scopes
+        != dict.fromkeys(experiment.component_sources, experiment.scope)
+    ):
+        reasons.append("measurement_component_scope_unestablished")
     if experiment.signal_probability_intervals is not None:
         reasons.append("interval_signal_law_requires_a_supported_decision_rule")
     elif not _valid_signal_law(basis, experiment):
         reasons.append("expected_signal_effect_unestablished")
+
+    source_refs = (experiment.source, *experiment.component_sources.values())
+    component_ancestries = [
+        resolve_measurement_source_ancestry(store, (ref,))
+        for ref in experiment.component_sources.values()
+    ]
+    if any(ancestry is None for ancestry in component_ancestries) or any(
+        left & right
+        for index, left in enumerate(component_ancestries)
+        for right in component_ancestries[index + 1 :]
+        if left is not None and right is not None
+    ):
+        reasons.append("measurement_source_independence_unestablished")
+
+    source_ancestry = resolve_measurement_source_ancestry(store, source_refs)
     if basis.current_evidence:
-        source_ancestry = resolve_measurement_source_ancestry(store, (experiment.source,))
         admitted_ancestry = resolve_measurement_source_ancestry(store, basis.current_evidence)
         if source_ancestry is None or admitted_ancestry is None:
             reasons.append("measurement_source_independence_unestablished")
         elif source_ancestry & admitted_ancestry:
             reasons.append("measurement_source_already_counted")
-    elif resolve_measurement_source_ancestry(store, (experiment.source,)) is None:
+    elif source_ancestry is None:
         reasons.append("measurement_source_unresolved")
     return reasons
 
@@ -505,6 +574,20 @@ def _valid_signal_law(basis: MeasurementDecisionBasis, experiment: MeasurementEx
     return bool(signals) and all(
         probabilities.keys() == signals and _normalized(probabilities.values())
         for probabilities in law.values()
+    )
+
+
+def _valid_joint_component_mapping(experiment: MeasurementExperiment) -> bool:
+    mapping = experiment.signal_components
+    law = experiment.signal_probabilities or {}
+    signals = next(iter(law.values()), {}).keys()
+    return (
+        bool(mapping)
+        and bool(signals)
+        and mapping.keys() == signals
+        and all(
+            outcomes.keys() == experiment.component_sources.keys() for outcomes in mapping.values()
+        )
     )
 
 
@@ -622,7 +705,17 @@ def _signal_options(
             posterior = {state: weight / probability for state, weight in joint.items()}
             risk, options = _best(_risks(losses, posterior))
             choices.append(
-                SignalDecision(signal=signal, probability=probability, options=options, risk=risk)
+                SignalDecision(
+                    signal=signal,
+                    probability=probability,
+                    options=options,
+                    risk=risk,
+                    component_signals=(
+                        experiment.signal_components.get(signal)
+                        if experiment is not None and experiment.signal_components is not None
+                        else None
+                    ),
+                )
             )
     return tuple(choices)
 
@@ -668,6 +761,8 @@ def _rank_request(
                 source=experiment.source,
                 addressee=experiment.source_addressee,
                 changes=changes,
+                component_sources=(experiment.component_sources or None),
+                component_scopes=(experiment.component_scopes or None),
             ),
         }
     )

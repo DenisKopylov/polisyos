@@ -681,6 +681,23 @@ def _checks(
     return tuple(checks)
 
 
+def _joint_trial_matches_selected_scope(
+    trial: _JointTrial,
+    request: DesignSearchRequest,
+    program: DesignSearchProgram,
+    model_ids: tuple[str, ...],
+) -> bool:
+    """Require one persisted trial to match the exact selected world and program views."""
+    return (
+        trial.registry_ref == request.registry_ref
+        and trial.decision_ref == request.decision_ref
+        and trial.worlds == request.model_worlds
+        and trial.candidate_id == program.candidate_id
+        and trial.compile_reports == program.compile_reports
+        and tuple(row.model_id for row in trial.attempts) == model_ids
+    )
+
+
 def _read_trial(
     store: FileSystemCAS,
     request: DesignSearchRequest,
@@ -690,14 +707,7 @@ def _read_trial(
 ) -> FiniteProgramOutcome:
     trial = _load_joint_trial(store, ref)
     _verify_inputs(store, ref, _trial_inputs(trial))
-    if (
-        trial.registry_ref != request.registry_ref
-        or trial.decision_ref != request.decision_ref
-        or trial.worlds != request.model_worlds
-        or trial.candidate_id != program.candidate_id
-        or trial.compile_reports != program.compile_reports
-        or tuple(row.model_id for row in trial.attempts) != tuple(prepared.worlds)
-    ):
+    if not _joint_trial_matches_selected_scope(trial, request, program, tuple(prepared.worlds)):
         raise ValueError("design_search_joint_trial_scope_mismatch")
     values = {}
     reasons: list[str] = []

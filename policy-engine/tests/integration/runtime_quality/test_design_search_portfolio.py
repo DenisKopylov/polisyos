@@ -20,6 +20,9 @@ from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchRead,
     DesignSearchRequest,
+    _portfolio_inputs,
+    _PortfolioRecord,
+    _put,
     execute_design_search_portfolio,
     read_design_search_portfolio,
 )
@@ -312,6 +315,37 @@ def test_missing_held_world_completion_cannot_promote_partial_point(tmp_path: Pa
     assert full_trials[rare].model_values["rival"][FLOOR] == 0
     assert full_trials[rare].status == "infeasible"
     assert set(complete.native_result_refs[rare]) == {"controlled", "rival"}
+
+    # Reissue a CAS portfolio record whose request maps the same two model IDs
+    # to the other selected worlds and matching compile reports. Its retained
+    # trials still carry the original world map and must fail on cold readback.
+    retained = _PortfolioRecord(request=complete.request, run=complete.run)
+    selected_worlds = retained.request.model_worlds
+    reassigned_worlds = {
+        "controlled": selected_worlds["rival"],
+        "rival": selected_worlds["controlled"],
+    }
+    reassigned_programs = tuple(
+        row.model_copy(
+            update={
+                "compile_reports": {
+                    "controlled": row.compile_reports["rival"],
+                    "rival": row.compile_reports["controlled"],
+                }
+            }
+        )
+        if set(row.compile_reports) == {"controlled", "rival"}
+        else row
+        for row in retained.request.programs
+    )
+    reassigned_request = retained.request.model_copy(
+        update={"model_worlds": reassigned_worlds, "programs": reassigned_programs}
+    )
+    reassigned_record = retained.model_copy(update={"request": reassigned_request})
+    reassigned_ref = _put(case.store, reassigned_record, _portfolio_inputs(reassigned_record))
+    assert reassigned_ref != complete_ref
+    with pytest.raises(ValueError, match=r"^design_search_joint_trial_scope_mismatch$"):
+        read_design_search_portfolio(case.store, reassigned_ref, trust=case.trust)
 
     partial_programs = tuple(
         row.model_copy(

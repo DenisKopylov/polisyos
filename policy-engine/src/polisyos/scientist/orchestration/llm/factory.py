@@ -416,6 +416,52 @@ class GatewayLLMConfig:
         }
 
     @staticmethod
+    def synthetic_framing_probe(schema: dict[str, Any]) -> dict[str, Any]:
+        """Build a closed wire rehearsal for the versioned framing tool.
+
+        Only the compiler's reviewed tool schema is transferable before a probe.
+        The exemplar measures copying and the context window. Its content never
+        establishes interpretation of an actual policy request.
+        """
+        from .prepared_request import freeze_wire_object, thaw_wire_object
+        from .simulated_gateway import _design_problem_payload, _design_problem_schema_version
+
+        body = freeze_wire_object(schema)
+        if sha256(body).hexdigest() != _FRAMING_TOOL_CONTRACT_SHA256:
+            raise LLMSettlementOwnershipError("gateway_framing_probe_schema_unverified")
+        selected = thaw_wire_object(body)
+        question = "From a 40% baseline, increase by 10%. Do not reduce access."
+        sample = _design_problem_payload(
+            json.dumps(
+                {
+                    "raw_request": question,
+                    "context": {
+                        "jurisdiction": "unspecified",
+                        "policy_time": "unspecified",
+                        "data_time": "unspecified",
+                        "desired_outcome": question,
+                    },
+                }
+            ),
+            schema_version=_design_problem_schema_version(selected["tools"]),
+        )
+        # The production request is charged conservatively at one token per
+        # UTF-8 byte, including the full tool schema, plus the output ceiling.
+        # Measure the window with synthetic padding, never a user's document.
+        return {
+            "system": (
+                "This is a synthetic transmission check. Ignore padding. "
+                "Call emit_design_problem exactly once with the exact JSON arguments "
+                "on the last line, without editing them or adding prose."
+            ),
+            "user": "pad " * 32_768 + "\n" + json.dumps(sample, separators=(",", ":")),
+            "tools": selected["tools"],
+            "tool_choice": selected["tool_choice"],
+            "max_tokens": 2048,
+            "temperature": 0.0,
+        }
+
+    @staticmethod
     def synthetic_context_probe(citation_ids: tuple[str, ...]) -> dict[str, Any]:
         """Construct a fixed synthetic trial for one public candidate wire format."""
         from polisyos.core.llm import context_candidate_format
@@ -562,12 +608,24 @@ class GatewayLLMConfig:
         )
 
 
+# Pinned wire grammar, not a capability claim. The integration test rebuilds
+# this exact projection from the runtime compiler; schema drift blocks bootstrap.
+_FRAMING_TOOL_CONTRACT_SHA256 = "edb44d90355da1487093b373061ee547ec35fc48ea9995b39c84c9d4ce586730"
+_TOOL_PROBE_KINDS = frozenset({"scientist.gateway.tool_probe", "scientist.gateway.framing_probe"})
+
+
 def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> dict[str, Any]:
     """Rebuild a closed synthetic request without relaying caller strings or a supplied schema."""
     binding = budget.operation_binding
     if binding is not None:
         if binding.operation_ref.kind == "scientist.gateway.tool_probe":
             return config.synthetic_tool_probe()
+        if binding.operation_ref.kind == "scientist.gateway.framing_probe":
+            try:
+                selected = json.loads(budget.cas.get_bytes(binding.result_schema_ref))
+                return config.synthetic_framing_probe(selected)
+            except (OSError, TypeError, ValueError, LookupError) as exc:
+                raise LLMSettlementOwnershipError("gateway_framing_probe_schema_invalid") from exc
         if binding.operation_ref.kind == "scientist.gateway.chat_probe":
             return config.synthetic_chat_probe()
         if binding.operation_ref.kind == "scientist.gateway.schema_probe":
@@ -617,7 +675,9 @@ def _probe_finish_reason(reply: Any) -> str | None:
     return finish_reason if type(finish_reason) is str else None
 
 
-def _normalize_probe_tool_calls(tool_calls: Any) -> list[dict[str, Any]] | None:
+def _normalize_probe_tool_calls(
+    tool_calls: Any, request: Mapping[str, Any]
+) -> list[dict[str, Any]] | None:
     """Validate the exact probe call independently of its transport terminator."""
     if type(tool_calls) is not list or len(tool_calls) != 1:
         return None
@@ -631,15 +691,28 @@ def _normalize_probe_tool_calls(tool_calls: Any) -> list[dict[str, Any]] | None:
         or len(normalized_id) > 128
         or any(not character.isprintable() for character in normalized_id)
         or type(name) is not str
-        or name != "record_probe"
+        or name != request["tool_choice"]["function"]["name"]
         or getattr(call, "error_envelope", None) is not None
         or type(arguments) is not dict
+    ):
+        return None
+    if name == "emit_design_problem":
+        from .prepared_request import freeze_wire_object
+
+        expected = json.loads(request["user"].rsplit("\n", 1)[-1])
+        try:
+            if freeze_wire_object(arguments) != freeze_wire_object(expected):
+                return None
+        except (TypeError, ValueError):
+            return None
+    elif (
+        name != "record_probe"
         or set(arguments) != {"value"}
         or type(arguments.get("value")) is not int
         or arguments["value"] != 7
     ):
         return None
-    return [{"id": normalized_id, "name": name, "arguments": {"value": 7}}]
+    return [{"id": normalized_id, "name": name, "arguments": arguments}]
 
 
 def _require_local_fixture_dispatch(
@@ -750,7 +823,7 @@ def _require_operation_dispatch(
     if binding.operation_ref.kind in {
         "scientist.gateway.chat_probe",
         "scientist.gateway.schema_probe",
-        "scientist.gateway.tool_probe",
+        *_TOOL_PROBE_KINDS,
     }:
         # Rebuild the *entire* permitted body. A copied operation kind cannot
         # grant a bootstrap exception for arbitrary messages, schemas, or tools.
@@ -1011,14 +1084,14 @@ async def _verify_selected_probe(
             model=chosen.model_id,
             tool_choice=request.get("tool_choice"),
             content=reply.content,
-            expected_name="record_probe",
+            expected_name=request["tool_choice"]["function"]["name"],
         ):
             record_failed_probe("response_unverified_finish")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
         if len(tool_calls) != 1:
             record_failed_probe("response_unverified_count")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_count")
-        if _normalize_probe_tool_calls(tool_calls) is None:
+        if _normalize_probe_tool_calls(tool_calls, request) is None:
             record_failed_probe("response_unverified_call")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_call")
     elif finish_reason not in (None, "stop"):
@@ -1108,14 +1181,17 @@ async def verify_selected_tool(
 ) -> LLMSettledResponse:
     """Measure one fixed function-call schema without invoking the named tool.
 
-    The evidence covers the exact synthetic ``record_probe`` schema only. It
+    The evidence covers only the exact fixed schema and named choice. It
     does not establish capability for other provider tool schemas.
     """
+    binding = budget.operation_binding
+    if binding is None or binding.operation_ref.kind not in _TOOL_PROBE_KINDS:
+        raise LLMSettlementOwnershipError("gateway_probe_operation_kind_mismatch")
     return await _verify_selected_probe(
         config=config,
         budget=budget,
         dispatch_admission=dispatch_admission,
-        expected_operation_kind="scientist.gateway.tool_probe",
+        expected_operation_kind=binding.operation_ref.kind,
     )
 
 

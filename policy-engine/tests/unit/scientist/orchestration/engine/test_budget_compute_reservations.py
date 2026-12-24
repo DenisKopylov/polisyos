@@ -192,6 +192,7 @@ def test_compute_settlement_reopens_exact_selected_receipt_once(tmp_path: Path) 
         "scientist.gateway.chat_probe",
         "scientist.gateway.schema_probe",
         "scientist.gateway.tool_probe",
+        "scientist.gateway.framing_probe",
     ],
 )
 def test_synthetic_probe_observation_pin_survives_unknown_and_settlement(

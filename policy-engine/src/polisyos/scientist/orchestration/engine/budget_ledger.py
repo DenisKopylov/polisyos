@@ -42,6 +42,7 @@ _PROVIDER_OBSERVATION_OPERATION_KINDS = frozenset(
         "scientist.gateway.chat_probe",
         "scientist.gateway.schema_probe",
         "scientist.gateway.tool_probe",
+        "scientist.gateway.framing_probe",
     }
 )
 _LEDGER_THREAD_GATES = tuple(threading.RLock() for _ in range(64))

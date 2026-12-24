@@ -748,3 +748,29 @@ def test_context_probe_requires_typed_complete_answer_and_exact_labels(
 
     request = GatewayLLMConfig.synthetic_context_probe(("span-1", "span-2"))
     assert _probe_answer_failure(request, reply) == expected
+
+
+def test_framing_probe_cannot_forward_an_arbitrary_schema() -> None:
+    """Refuse caller text in the closed bootstrap before creating any gateway."""
+    from polisyos.core.llm import LLMSettlementOwnershipError
+
+    with pytest.raises(LLMSettlementOwnershipError, match="framing_probe_schema_unverified"):
+        GatewayLLMConfig.synthetic_framing_probe(
+            {
+                "tools": [{"function": {"name": "emit_design_problem", "description": "case"}}],
+                "tool_choice": {"type": "function", "function": {"name": "emit_design_problem"}},
+            }
+        )
+
+
+@pytest.mark.parametrize("value", [True, 1.0, "1", None])
+def test_framing_probe_keeps_wire_types_distinct(value: object) -> None:
+    """Equal-looking JSON values cannot substitute for the measured argument."""
+    from polisyos.scientist.orchestration.llm.factory import _normalize_probe_tool_calls
+
+    name = "emit_design_problem"
+    request = {"tool_choice": {"function": {"name": name}}, "user": 'pad\n{"a":1}'}
+    correct = GatewayToolCall(id="test", name=name, arguments={"a": 1})
+    changed = GatewayToolCall(id="test", name=name, arguments={"a": value})
+    assert _normalize_probe_tool_calls([correct], request) is not None
+    assert _normalize_probe_tool_calls([changed], request) is None

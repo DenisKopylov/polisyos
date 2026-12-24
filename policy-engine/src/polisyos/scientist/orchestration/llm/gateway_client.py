@@ -308,6 +308,7 @@ def _is_complete_tool_finish(
         and provider == "gonka"
         and base_url == "https://proxy.gonka.gg/v1"
         and model == "deepseek-ai/DeepSeek-V4-Flash-0731"
+        and isinstance(content, str)
         and not content.strip()
         and bool(expected_name)
         and tool_choice == {"type": "function", "function": {"name": expected_name}}

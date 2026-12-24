@@ -341,9 +341,9 @@ class GatewayRouteBudget:
                 model=event.model,
                 tool_choice=request.get("tool_choice"),
                 content=observed.synthetic_answer,
-                expected_name="record_probe",
+                expected_name=request["tool_choice"]["function"]["name"],
             )
-            and _normalize_probe_tool_calls(observed.tool_calls) is not None
+            and _normalize_probe_tool_calls(observed.tool_calls, request) is not None
             and expected_structured_digest is not None
             and event.structured_response_digest == expected_structured_digest
             if tools
@@ -411,20 +411,22 @@ class GatewayRouteBudget:
             or reply.usage.prompt_tokens + reply.usage.completion_tokens != reply.usage.total_tokens
         ):
             raise ValueError("gateway_capability_reply_invalid")
-        from .factory import _normalize_probe_tool_calls, _probe_finish_reason
+        from .factory import _TOOL_PROBE_KINDS, _probe_finish_reason
 
-        is_tool_probe = binding.operation_ref.kind == "scientist.gateway.tool_probe"
+        is_tool_probe = binding.operation_ref.kind in _TOOL_PROBE_KINDS
         finish_reason = _probe_finish_reason(reply)
         if not is_tool_probe:
             if finish_reason not in (None, "stop"):
                 raise ValueError("gateway_capability_reply_invalid")
             finish_reason = None
-        normalized_tool_calls = (
-            _normalize_probe_tool_calls(reply.tool_calls) if is_tool_probe else []
-        )
-        if (is_tool_probe and normalized_tool_calls is None) or (
-            not is_tool_probe and reply.tool_calls
-        ):
+        # The same exact schema and argument check is applied to this observed
+        # record and to every subsequent cold read below.
+        if is_tool_probe:
+            if type(reply.tool_calls) is not list or len(reply.tool_calls) != 1:
+                raise ValueError("gateway_capability_reply_invalid")
+            if getattr(reply.tool_calls[0], "error_envelope", None) is not None:
+                raise ValueError("gateway_capability_reply_invalid")
+        elif reply.tool_calls:
             raise ValueError("gateway_capability_reply_invalid")
         event = reply.settlement.event
         verify_producer_operation_binding(event, binding)

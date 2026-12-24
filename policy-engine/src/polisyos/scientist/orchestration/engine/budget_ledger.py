@@ -72,6 +72,7 @@ __all__ = [
     "BudgetLedgerCacheReuseAdmission",
     "BudgetLedgerProducerRunBinding",
     "BudgetLedgerSettlementOutcomeUnknownError",
+    "BudgetLedgerProducerOperationReplayReadbackRequiredError",
     "FileBudgetLedger",
     "recompute_settled_producer_prefix",
 ]
@@ -486,6 +487,33 @@ class BudgetLedgerSettlementOutcomeUnknownError(RuntimeError):
         super().__init__(
             f"budget settlement outcome unknown for event {event_id!r}; "
             "resolve or retry the same event before assuming any charge outcome"
+        )
+
+
+class BudgetLedgerProducerOperationReplayReadbackRequiredError(RuntimeError):
+    """A physical replay matched an exact bound producer event already in the ledger.
+
+    Read the prior_event_id and call BudgetMiddleware.resolve_producer_event_safe
+    before deciding whether the consumer has the original result. The ledger retains
+    response digests and charge status, not response bodies; a missing consumer result
+    therefore requires a new independently bound operation before physical redispatch.
+    """
+
+    code = "node.budget_producer_operation_replay_readback_required"
+
+    def __init__(
+        self,
+        prior_event_id: str,
+        binding_digest: str,
+        prior_status: Literal["pending", "committed"],
+    ) -> None:
+        self.prior_event_id = prior_event_id
+        self.binding_digest = binding_digest
+        self.prior_status = prior_status
+        super().__init__(
+            f"physical producer dispatch refused for an exact bound operation; "
+            f"read back event {prior_event_id!r} (status={prior_status}) with "
+            "resolve_producer_event_safe before retrying"
         )
 
 
@@ -3005,7 +3033,10 @@ class FileBudgetLedger:
 
         The predicate is owned by the middleware and reads its live registry at
         admission time. A different process cannot assert that its pending row
-        is active: absent local ownership, the outcome stays unresolved.
+        is active: absent local ownership, the outcome stays unresolved. Guarded
+        physical begins also reject a prior pending or committed event with the
+        same run, exact operation binding, and request digest. Verified cache
+        reuse has no physical admission predicate and remains eligible to replay.
         """
         event_id = _normalize_public_event_id(event_id)
         with self._thread_lock:
@@ -3023,6 +3054,22 @@ class FileBudgetLedger:
                             continue
                         if prior.run_binding != run_binding:
                             raise ValueError("producer_spend_owner_binding_conflict")
+                        if (
+                            prior.event_id != event_id
+                            and prior.status in {"pending", "committed"}
+                            and operation_binding is not None
+                            and binding_digest is not None
+                            and prior.operation_binding == operation_binding
+                            and prior.binding_digest == binding_digest
+                            and prior.request_digest == request_digest
+                            and prior.model == model
+                            and prior.provider == provider
+                        ):
+                            raise BudgetLedgerProducerOperationReplayReadbackRequiredError(
+                                prior.event_id,
+                                binding_digest,
+                                prior.status,
+                            )
                         if prior.status == "committed":
                             continue
                         if (

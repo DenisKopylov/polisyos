@@ -20,6 +20,7 @@ from polisyos.scientist.orchestration.engine import budget_ledger as ledger_modu
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerCacheReuseAdmission,
+    BudgetLedgerProducerOperationReplayReadbackRequiredError,
     BudgetLedgerProducerRecord,
     BudgetLedgerProducerRunBinding,
     BudgetLedgerSettlementOutcomeUnknownError,
@@ -1159,3 +1160,172 @@ def test_cache_reuse_admission_rechecks_structured_digest_and_omits_legacy_none(
         structured_admission.model_copy(
             update={"structured_response_digest": _dig("changed-structure")}
         ).validate_edge(receiver, source)
+
+
+def test_exact_bound_physical_replay_requires_ledger_readback(tmp_path: Path) -> None:
+    path = tmp_path / "bound-operation-replay.json"
+    middleware = _middleware(path)
+    owner = BudgetLedgerProducerRunBinding(
+        run_id="run-bound-operation-replay",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="research",
+        control_job_id="job-bound-operation-replay",
+    )
+    key = f"nl-run:{owner.run_id}"
+    binding, digest = _operation_binding("same-operation")
+    request_digest = _dig("same-exact-request")
+
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=1):
+        with middleware._scoped_producer_admission(required=True):
+            started = middleware.begin_producer_event_safe(
+                "bound-source",
+                request_digest,
+                key=key,
+                model="m",
+                provider="p",
+                operation_binding=binding,
+                binding_digest=digest,
+            )
+        settled = middleware.settle_producer_event_safe(
+            started.event_id,
+            request_digest,
+            _dig("same-operation-response"),
+            key=key,
+            model="m",
+            provider="p",
+            amount=Decimal("0.04"),
+            cost_origin="reported",
+            operation_binding=binding,
+            binding_digest=digest,
+        )
+
+    assert settled.status == "committed"
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=2):
+        with middleware._scoped_producer_admission(required=True):
+            with pytest.raises(BudgetLedgerProducerOperationReplayReadbackRequiredError) as caught:
+                middleware.begin_producer_event_safe(
+                    "bound-replay",
+                    request_digest,
+                    key=key,
+                    model="m",
+                    provider="p",
+                    operation_binding=binding,
+                    binding_digest=digest,
+                )
+
+    assert caught.value.prior_event_id == "bound-source"
+    assert caught.value.binding_digest == digest
+    assert caught.value.prior_status == "committed"
+    readback = middleware.resolve_producer_event_safe(
+        caught.value.prior_event_id, expected_binding_digest=caught.value.binding_digest
+    )
+    assert readback == settled
+    replayed_begin = FileBudgetLedger(path).begin_producer_event(
+        "bound-source",
+        request_digest,
+        key,
+        "m",
+        "p",
+        run_binding=owner,
+        control_job_attempt=1,
+        operation_binding=binding,
+        binding_digest=digest,
+    )
+    assert replayed_begin == settled
+    assert set(FileBudgetLedger(path).snapshot().producer_settlements) == {"bound-source"}
+
+
+def test_exact_bound_physical_replay_is_blocked_while_same_attempt_is_live(
+    tmp_path: Path,
+) -> None:
+    middleware = _middleware(tmp_path / "bound-operation-pending-replay.json")
+    owner = BudgetLedgerProducerRunBinding(
+        run_id="run-bound-operation-pending",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="research",
+        control_job_id="job-bound-operation-pending",
+    )
+    key = f"nl-run:{owner.run_id}"
+    binding, digest = _operation_binding("same-live-operation")
+    request_digest = _dig("same-live-request")
+
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=1):
+        with middleware._scoped_producer_admission(required=True):
+            started = middleware.begin_producer_event_safe(
+                "live-source",
+                request_digest,
+                key=key,
+                model="m",
+                provider="p",
+                operation_binding=binding,
+                binding_digest=digest,
+            )
+        with middleware._scoped_producer_admission(required=True):
+            with pytest.raises(BudgetLedgerProducerOperationReplayReadbackRequiredError) as caught:
+                middleware.begin_producer_event_safe(
+                    "live-duplicate",
+                    request_digest,
+                    key=key,
+                    model="m",
+                    provider="p",
+                    operation_binding=binding,
+                    binding_digest=digest,
+                )
+
+    assert started.status == caught.value.prior_status == "pending"
+    assert caught.value.prior_event_id == started.event_id
+
+
+def test_bound_physical_calls_with_distinct_request_or_operation_remain_admissible(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "bound-operation-independent-calls.json"
+    middleware = _middleware(path)
+    owner = BudgetLedgerProducerRunBinding(
+        run_id="run-bound-operation-independent",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="research",
+        control_job_id="job-bound-operation-independent",
+    )
+    key = f"nl-run:{owner.run_id}"
+    binding, digest = _operation_binding("first-operation")
+
+    def begin_and_settle(event_id, request_digest, selected_binding, selected_digest, attempt):
+        with middleware.producer_run_binding_scope(owner, control_job_attempt=attempt):
+            with middleware._scoped_producer_admission(required=True):
+                started = middleware.begin_producer_event_safe(
+                    event_id,
+                    request_digest,
+                    key=key,
+                    model="m",
+                    provider="p",
+                    operation_binding=selected_binding,
+                    binding_digest=selected_digest,
+                )
+            return middleware.settle_producer_event_safe(
+                started.event_id,
+                request_digest,
+                _dig(f"response-{event_id}"),
+                key=key,
+                model="m",
+                provider="p",
+                amount=Decimal("0.01"),
+                cost_origin="reported",
+                operation_binding=selected_binding,
+                binding_digest=selected_digest,
+            )
+
+    request_a = _dig("same-request")
+    request_b = _dig("different-request")
+    first = begin_and_settle("first-operation-event", request_a, binding, digest, 1)
+    independent_binding, independent_digest = _operation_binding("second-operation")
+    second = begin_and_settle(
+        "second-operation-same-request", request_a, independent_binding, independent_digest, 2
+    )
+    third = begin_and_settle("same-operation-different-request", request_b, binding, digest, 3)
+
+    assert (first.status, second.status, third.status) == ("committed",) * 3
+    assert len(FileBudgetLedger(path).snapshot().producer_settlements) == 3

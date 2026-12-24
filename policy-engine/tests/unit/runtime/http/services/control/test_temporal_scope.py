@@ -17,8 +17,10 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.control import NaturalLanguageRunRequest
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.services.control.temporal_scope import (
+    materialize_temporal_scope_for_job,
     read_authored_joint_request_payload,
     read_nl_job_payload,
+    resolve_temporal_scope_for_job,
 )
 from polisyos.runtime.http.services.control_plane_store import ControlJobExecutionScope
 from polisyos.scientist.orchestration.memory.authority import AuthorizedNLAdvisoryMemoryRequest
@@ -505,5 +507,102 @@ async def test_worker_carries_advisory_request_and_records_its_exact_ref_once(
         assert request.job_run_id == launch.run_id
         assert core_run_id != request.job_run_id
         assert inputs.count(selected_ref) == 1
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_same_job_temporal_scope_drift_refuses_old_scope_replay(tmp_path: Path) -> None:
+    """A changed date cannot reuse the old job's selected temporal artifact."""
+    service = _build_control_service(tmp_path)
+    original_scope = {"valid_at": "2026-06-01T00:00:00Z", "branch": "current"}
+    try:
+        request = NaturalLanguageRunRequest.model_validate(
+            {
+                "request": "Use the selected date for this candidate comparison.",
+                "llm_model": "simulated-qwen",
+                "context": {
+                    "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
+                        mode="json"
+                    ),
+                    "protected_constraint": "Do not broaden the eligible population.",
+                },
+                "temporal_scope": original_scope,
+            },
+            strict=True,
+        )
+        claims = _fixture_claims()
+        launch = await service.launch_nl_run(
+            request,
+            principal=RuntimePrincipal.from_user_claims(claims),
+            authorization_proof=bound_nl_authorization_proof(claims, request),
+        )
+        created = service._control_store.get_job_created_event_payload(launch.job_id)
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None
+        payload = read_nl_job_payload(
+            store=service._artifact_store,
+            job=job,
+            created=created,
+            legacy_reader=service._load_payload_ref,
+        )
+        scope_payload = created["execution_scope"]
+        scope = ControlJobExecutionScope(
+            status=scope_payload["status"],
+            tenant_id=scope_payload["tenant_id"],
+            cell_id=scope_payload["cell_id"],
+            actor_subject=scope_payload["actor_subject"],
+            actor_authenticated=scope_payload["actor_authenticated"],
+            actor_roles=tuple(scope_payload["actor_roles"]),
+        )
+        binding = materialize_temporal_scope_for_job(
+            store=service._artifact_store,
+            job=job,
+            scope=scope,
+            created=created,
+            payload=payload,
+        )
+        selected = resolve_temporal_scope_for_job(
+            store=service._artifact_store,
+            job=job,
+            scope=scope,
+            created=created,
+            payload=payload,
+            binding=binding,
+        )
+        assert selected["valid_at"].startswith("2026-06-01")
+        assert selected["branch"] == "current"
+
+        changed_payload = dict(payload)
+        changed_payload["temporal_scope"] = {
+            **original_scope,
+            "valid_at": "2026-09-01T00:00:00Z",
+        }
+        assert changed_payload["context"] == payload["context"]
+        assert changed_payload["context"]["protected_constraint"] == (
+            "Do not broaden the eligible population."
+        )
+        with pytest.raises(ValueError, match="nl_authorized_request_payload_mismatch"):
+            resolve_temporal_scope_for_job(
+                store=service._artifact_store,
+                job=job,
+                scope=scope,
+                created=created,
+                payload=changed_payload,
+                binding=binding,
+            )
+
+        # The old binding remains readable for its own immutable request.
+        assert (
+            resolve_temporal_scope_for_job(
+                store=service._artifact_store,
+                job=job,
+                scope=scope,
+                created=created,
+                payload=payload,
+                binding=binding,
+            )
+            == selected
+        )
     finally:
         service.close()

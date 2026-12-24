@@ -36,7 +36,10 @@ from polisyos.scientist.orchestration.engine import (
     BudgetLedgerProducerRunBinding,
 )
 from polisyos.scientist.orchestration.engine.budget import BudgetState
-from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerSettlementOutcomeUnknownError,
+    FileBudgetLedger,
+)
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 from polisyos.scientist.orchestration.llm.factory import (
     GatewayLLMConfig,
@@ -482,3 +485,61 @@ async def test_scoped_spend_admission_refuses_a_lost_attempt_before_any_write_or
                 await client.generate(user="same", temperature=0)
             assert not client.unwrap().calls
     assert not FileBudgetLedger(ledger_path).snapshot().producer_settlements
+
+
+@pytest.mark.asyncio
+async def test_reopened_nl_attempt_refuses_unresolved_provider_begin_before_dispatch(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """A restarted worker cannot dispatch while a prior provider begin is unresolved."""
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    ledger_path = tmp_path / "unresolved-attempt.json"
+    owner = _binding()
+    first_worker = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
+    request_digest = "a" * 64
+    with first_worker.producer_run_binding_scope(owner, control_job_attempt=1):
+        token = first_worker._scoped_producer_begin.set("physical")
+        try:
+            prior = first_worker.begin_producer_event_safe(
+                "prior-attempt-begin",
+                request_digest,
+                key=f"nl-run:{owner.run_id}",
+                model="simulated-qwen",
+                provider="fixture",
+            )
+        finally:
+            first_worker._scoped_producer_begin.reset(token)
+    assert prior.status == "pending"
+    assert prior.control_job_attempt == 1
+
+    # A new middleware instance models process restart: it has no local proof that
+    # the prior pending begin is still the active attempt. The next physical begin
+    # must therefore stop before the traced client reaches its provider transport.
+    restarted_worker = BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(ledger_path))
+    with (
+        restarted_worker.producer_run_binding_scope(owner, control_job_attempt=2),
+        _gateway_cache_reuse_scope(
+            authorizer=None,
+            principal=None,
+            context=None,
+            cache=None,
+            run_id=owner.run_id,
+            settlement_store=restarted_worker,
+            reuse_guard=lambda operation: operation(),
+            validate_admission=lambda: None,
+        ),
+    ):
+        client = create_traced_gateway_client(
+            model_name="simulated-qwen",
+            config=GatewayLLMConfig(
+                base_url="http://fixture.invalid", api_key="fixture", cache_maxsize=0
+            ),
+        )
+        assert client is not None
+        with pytest.raises(BudgetLedgerSettlementOutcomeUnknownError):
+            await client.generate(user="same admitted request", temperature=0)
+        assert not client.unwrap().calls
+
+    records = restarted_worker.list_producer_events_for_run_safe(owner)
+    assert [record.event_id for record in records] == ["prior-attempt-begin"]
+    assert records[0].status in {"pending", "unknown"}

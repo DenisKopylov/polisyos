@@ -33,6 +33,7 @@ from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.orchestration.engine import budget_ledger as ledger_module
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerProducerOperationReplayReadbackRequiredError,
     BudgetLedgerProducerRunBinding,
     BudgetLedgerSettlementOutcomeUnknownError,
     FileBudgetLedger,
@@ -248,9 +249,7 @@ def test_structured_response_digest_commits_to_exact_parsed_tool_facts() -> None
     assert digest != producer_structured_response_digest(
         "same answer", [GatewayToolCall("call-1", "record_probe", {"value": 8})], "tool_calls"
     )
-    assert digest != producer_structured_response_digest(
-        "same answer", [call], "stop"
-    )
+    assert digest != producer_structured_response_digest("same answer", [call], "stop")
     assert producer_structured_response_digest("same answer", None, None) is None
     assert (
         producer_structured_response_digest(
@@ -286,9 +285,12 @@ def test_content_only_event_retains_historic_payload_digest() -> None:
     }
 
     assert event.structured_response_digest is None
-    assert event.payload_digest == hashlib.sha256(
-        json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    assert (
+        event.payload_digest
+        == hashlib.sha256(
+            json.dumps(legacy_payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    )
 
 
 @pytest.mark.asyncio
@@ -1248,9 +1250,7 @@ async def test_nested_settlement_refuses_changed_tool_call_with_same_content(
                 provider=original.provider,
                 raw={"choices": [{"finish_reason": "tool_calls"}]},
                 tool_calls=[
-                    GatewayToolCall(
-                        id="call-changed", name="record_probe", arguments={"value": 7}
-                    )
+                    GatewayToolCall(id="call-changed", name="record_probe", arguments={"value": 7})
                 ],
             )
             return LLMSettledResponse(changed, envelope.settlement)
@@ -2530,3 +2530,176 @@ async def test_reuse_begin_failure_and_diagnostic_fault_preserve_response_withou
     assert len(fresh.producer_settlements) == len(fresh.spend_receipts) == 1
     assert fresh.state.spent["run"] == Decimal("0.02")
     assert diagnostics
+
+
+@pytest.mark.asyncio
+async def test_exact_bound_physical_replay_requires_readback_before_second_provider_call(
+    tmp_path: Path,
+) -> None:
+    owner = BudgetLedgerProducerRunBinding(
+        run_id="run-llm-operation-replay",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="research",
+        control_job_id="job-llm-operation-replay",
+    )
+    middleware = _middleware(tmp_path / "traced-operation-replay.json")
+    provider = _PhysicalProvider(
+        cost=0.03,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    binding = _operation_binding()
+
+    def client(selected_binding: LLMProducerOperationBinding) -> TracedLLMClient:
+        return TracedLLMClient(
+            provider,
+            model_name="fixture-model",
+            tracer=_Tracer(),
+            metrics=_Metrics(),
+            producer_settlement_store=middleware,
+            producer_budget_key=f"nl-run:{owner.run_id}",
+            producer_operation_binding=selected_binding,
+        )
+
+    first_client = client(binding)
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=1):
+        first = await first_client.generate(user="same policy", temperature=0)
+
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=2):
+        with pytest.raises(BudgetLedgerProducerOperationReplayReadbackRequiredError) as caught:
+            await first_client.generate(user="same policy", temperature=0)
+
+    assert provider.calls == 1
+    assert caught.value.prior_event_id == first.settlement.event.event_id
+    readback = middleware.resolve_producer_event_safe(
+        caught.value.prior_event_id,
+        expected_binding_digest=caught.value.binding_digest,
+    )
+    assert readback is not None and readback.status == "committed"
+    assert readback.payload_digest == first.settlement.event.payload_digest
+
+    # A new, independently bound operation may legitimately send the same prompt.
+    provider.physical_attempt_id = "2" * 32
+    distinct_binding = binding.model_copy(
+        update={
+            "operation_id": "fixture-operation-second",
+            "spend_identity": "fixture-spend-second",
+        }
+    )
+    second_client = client(distinct_binding)
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=3):
+        second = await second_client.generate(user="same policy", temperature=0)
+
+    assert provider.calls == 2
+    assert second.settlement.ack.status == "committed"
+    assert second.settlement.event.binding_digest != first.settlement.event.binding_digest
+
+
+@pytest.mark.asyncio
+async def test_bound_cache_replay_stays_unsettled_when_source_identity_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    from polisyos.scientist.orchestration.llm.prompt_cache import (
+        CacheReuseDecision,
+        CacheReusePrincipal,
+    )
+
+    class CurrentOwner:
+        def authorize_reuse(self, request):
+            assert request.evidence[0].content == b"fixed local fixture"
+            return CacheReuseDecision(
+                issuer="local-test-owner",
+                epoch="epoch-1",
+                actor_id=request.actor_id,
+                tenant=request.tenant,
+                scope=request.scope,
+                purpose=request.purpose,
+                model=request.model,
+                parameters_digest=request.parameters_digest,
+                evidence=request.evidence,
+            )
+
+    owner = BudgetLedgerProducerRunBinding(
+        run_id="run-bound-cache-replay",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="research",
+        control_job_id="job-bound-cache-replay",
+    )
+    path = tmp_path / "bound-cache-replay.json"
+    middleware = _middleware(path)
+    cache = InMemoryPromptCache(maxsize=2, default_ttl_s=30)
+    provider = _PhysicalProvider(
+        cost=0.03,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    context = {
+        "tenant": "tenant-a",
+        "scope": "tenant-a/cell-a",
+        "purpose": "fixture-policy",
+        "snapshot": {
+            "ref": "artifact://local-fixture",
+            "version": "v1",
+            "immutable": True,
+            "content": b"fixed local fixture",
+            "content_hash": "sha256:" + hashlib.sha256(b"fixed local fixture").hexdigest(),
+        },
+    }
+    binding = _operation_binding()
+    cached = CachingLLMClient(
+        provider,
+        cache=cache,
+        model="fixture-model",
+        ttl_s=30,
+        reuse_authorizer=CurrentOwner(),
+        reuse_principal=CacheReusePrincipal("actor-a", "tenant-a", "tenant-a/cell-a"),
+        reuse_context=context,
+        require_reuse_authorization=True,
+        reuse_guard=lambda operation: operation(),
+    )
+    traced = TracedLLMClient(
+        cached,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        metrics=_Metrics(),
+        producer_settlement_store=middleware,
+        producer_budget_key=f"nl-run:{owner.run_id}",
+        producer_operation_binding=binding,
+    )
+    settlement_errors = []
+    real_settle = middleware.settle_producer_event_safe
+
+    def capture_settle_error(*args, **kwargs):
+        try:
+            return real_settle(*args, **kwargs)
+        except Exception as exc:
+            settlement_errors.append(exc)
+            raise
+
+    middleware.settle_producer_event_safe = capture_settle_error
+
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=1):
+        source = await traced.generate(user="same policy", temperature=0)
+    with middleware.producer_run_binding_scope(owner, control_job_attempt=2):
+        reused = await traced.generate(user="same policy", temperature=0)
+
+    snapshot = FileBudgetLedger(path).snapshot()
+    source_record = snapshot.producer_settlements[source.settlement.event.event_id]
+    reuse_record = snapshot.producer_settlements[reused.settlement.event.event_id]
+    assert provider.calls == 1
+    assert source_record.status == "committed"
+    assert reused.settlement.event.cost_origin == "reuse"
+    assert reused.settlement.ack.status == "unknown"
+    assert reused.settlement.ack.durability == "none"
+    assert len(settlement_errors) == 1
+    assert str(settlement_errors[0]) == "producer_reuse_admission_payload_mismatch"
+    assert reuse_record.status == "pending"
+    assert reuse_record.cost_origin == "unknown"
+    assert reuse_record.payload_digest is None
+    assert reuse_record.amount is None
+    assert reuse_record.binding_digest == source_record.binding_digest
+    assert source_record.run_binding == reuse_record.run_binding == owner

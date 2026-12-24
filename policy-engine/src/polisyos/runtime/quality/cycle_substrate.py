@@ -102,6 +102,8 @@ CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA = "policyos.runtime.cycle_substrate_contex
 CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA_VERSION = "5.0"
 CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA = "policyos.runtime.cycle_substrate_context_job_artifact.v6"
 CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA_VERSION = "6.0"
+CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA = "policyos.runtime.cycle_substrate_context_job_artifact.v7"
+CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA_VERSION = "7.0"
 _HASH_PATTERN = r"^sha256:[0-9a-f]{64}$"
 _CONTEXT_JOB_CANON = canon.CanonSpec(forbid_floats=False, exclude_none=False)
 _REQUIRED_AUTHORITY_DENIALS = frozenset(
@@ -1707,6 +1709,146 @@ class CycleSubstrateContextJobArtifactV6(_StrictModel):
         return self
 
 
+def _context_job_projection_schema(
+    problem: DesignProblem, verified_context: CycleSubstrateContext
+) -> str:
+    """Select the frozen problem, source and world projection independently of L6."""
+    uses_v2_projection = _uses_cycle_job_v2_problem_projection(problem)
+    wmr_schema_version = verified_context.world_model_record.schema_version
+    if _problem_has_query_coordinates(problem):
+        schema_version = CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA
+    elif verified_context.schema_version == CANDIDATE_CYCLE_SUBSTRATE_CONTEXT_SCHEMA_VERSION:
+        if (
+            wmr_schema_version
+            not in {
+                "policyos.runtime.world_model_record.v1",
+                WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
+            }
+            or not uses_v2_projection
+        ):
+            raise CycleSubstrateContextOwnerError(
+                "cycle_substrate_context_job_v5_owner_schema_unsupported"
+            )
+        schema_version = CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA
+    elif wmr_schema_version == WORLD_MODEL_RECORD_SCHEMA_V2_VERSION:
+        if not uses_v2_projection:
+            raise CycleSubstrateContextOwnerError(
+                "cycle_substrate_context_job_v3_design_problem_required"
+            )
+        graph_ref = (
+            verified_context.transport_context.causal_graph_ref
+            if verified_context.transport_context is not None
+            else None
+        )
+        schema_version = (
+            CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA
+            if graph_ref is not None
+            else CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA
+        )
+    elif (
+        verified_context.transport_context is not None
+        and verified_context.transport_context.causal_graph_ref is not None
+    ):
+        raise CycleSubstrateContextOwnerError(
+            "cycle_substrate_context_job_v4_world_model_schema_unsupported",
+            str(wmr_schema_version),
+        )
+    elif wmr_schema_version == "policyos.runtime.world_model_record.v1":
+        schema_version = (
+            CYCLE_SUBSTRATE_CONTEXT_JOB_V2_SCHEMA
+            if uses_v2_projection
+            else CYCLE_SUBSTRATE_CONTEXT_JOB_SCHEMA
+        )
+    else:
+        raise CycleSubstrateContextOwnerError(
+            "cycle_substrate_context_job_world_model_schema_unsupported",
+            str(wmr_schema_version),
+        )
+    return schema_version
+
+
+def _job_release_limitations(context: object) -> Mapping[str, str]:
+    if isinstance(context, CycleSubstrateContext):
+        bundle = context.intervention_substrate
+        return bundle.release_limitations if bundle is not None else {}
+    if isinstance(context, Mapping):
+        raw = context.get("intervention_substrate")
+        if isinstance(raw, InterventionSubstrateBundle):
+            return raw.release_limitations
+        if isinstance(raw, Mapping) and isinstance(raw.get("release_limitations"), Mapping):
+            return raw["release_limitations"]
+    return {}
+
+
+class CycleSubstrateContextJobArtifactV7(_StrictModel):
+    """Carry nonempty L6 release limitations without widening historical job records."""
+
+    schema_version: Literal["policyos.runtime.cycle_substrate_context_job_artifact.v7"] = (
+        "policyos.runtime.cycle_substrate_context_job_artifact.v7"
+    )
+    authority_purpose: Literal["cycle_input_candidate_only"] = "cycle_input_candidate_only"
+    status: Literal["candidate_limited"] = "candidate_limited"
+    profile_admission_status: Literal["not_established"] = "not_established"
+    s8_status: Literal["blocked"] = "blocked"
+    run_id: str = Field(..., min_length=1)
+    job_id: str = Field(..., min_length=1)
+    tenant_id: str = Field(..., min_length=1)
+    cell_id: str = Field(..., min_length=1)
+    design_problem_ref: str = Field(..., pattern=_HASH_PATTERN)
+    problem: DesignProblem
+    context: CycleSubstrateContext
+    limitation_codes: tuple[str, ...]
+    content_hash: str = Field(..., pattern=_HASH_PATTERN)
+
+    @field_validator("limitation_codes")
+    @classmethod
+    def _required_profile_limits(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return CycleSubstrateContextJobArtifactV6._required_profile_limits(value)
+
+    @model_validator(mode="after")
+    def _validate_job_artifact(self) -> CycleSubstrateContextJobArtifactV7:
+        if (
+            type(self.problem) is not DesignProblem
+            or type(self.context) is not CycleSubstrateContext
+        ):
+            raise ValueError("cycle_substrate_context_job_v7_owner_unregistered")
+        context = revalidate_cycle_substrate_context(self.context)
+        if not _job_release_limitations(context):
+            raise ValueError("cycle_substrate_context_job_v7_release_limitations_missing")
+        projection = _context_job_projection_schema(self.problem, context)
+        world = context.world_model_record
+        if (
+            world.schema_version == WORLD_MODEL_RECORD_SCHEMA_V2_VERSION
+            and world.artifact_views is None
+        ):
+            raise ValueError("cycle_substrate_context_job_v7_world_model_views_missing")
+        transport = context.transport_context
+        if (
+            projection
+            in {
+                CYCLE_SUBSTRATE_CONTEXT_JOB_SCHEMA,
+                CYCLE_SUBSTRATE_CONTEXT_JOB_V2_SCHEMA,
+                CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA,
+            }
+            and transport is not None
+            and "causal_graph_ref" in transport.model_fields_set
+        ):
+            raise ValueError("cycle_substrate_context_job_v7_graph_ref_schema_unsupported")
+        if projection == CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA and (
+            transport is None
+            or transport.causal_graph_ref is None
+            or transport.causal_graph_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("cycle_substrate_context_job_v7_causal_graph_profile_missing")
+        problem_ref = cycle_job_design_problem_ref(self.problem)
+        if self.design_problem_ref != problem_ref or context.design_problem_ref != problem_ref:
+            raise ValueError("cycle_substrate_context_job_context_problem_mismatch")
+        _validate_problem_world_match(self.problem, context)
+        if self.content_hash != cycle_substrate_context_job_content_hash(self):
+            raise ValueError("cycle_substrate_context_job_content_hash_mismatch")
+        return self
+
+
 _CONTEXT_JOB_ARTIFACT_TYPES_BY_SCHEMA: dict[str, type[BaseModel]] = {
     CYCLE_SUBSTRATE_CONTEXT_JOB_SCHEMA: CycleSubstrateContextJobArtifact,
     CYCLE_SUBSTRATE_CONTEXT_JOB_V2_SCHEMA: CycleSubstrateContextJobArtifactV2,
@@ -1714,6 +1856,7 @@ _CONTEXT_JOB_ARTIFACT_TYPES_BY_SCHEMA: dict[str, type[BaseModel]] = {
     CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA: CycleSubstrateContextJobArtifactV4,
     CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA: CycleSubstrateContextJobArtifactV5,
     CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA: CycleSubstrateContextJobArtifactV6,
+    CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA: CycleSubstrateContextJobArtifactV7,
 }
 
 
@@ -1730,7 +1873,11 @@ def is_supported_cycle_substrate_context_job_artifact(value: object) -> bool:
 
 def is_candidate_source_profile_context_job_artifact(
     artifact: object,
-) -> TypeGuard[CycleSubstrateContextJobArtifactV5 | CycleSubstrateContextJobArtifactV6]:
+) -> TypeGuard[
+    CycleSubstrateContextJobArtifactV5
+    | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
+]:
     """Check the source-profile role of an already owner-resolved context job.
 
     This predicate is not an admission proof. The canonical context owner must
@@ -1740,11 +1887,14 @@ def is_candidate_source_profile_context_job_artifact(
     schemas = {
         CycleSubstrateContextJobArtifactV5: CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA,
         CycleSubstrateContextJobArtifactV6: CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA,
+        CycleSubstrateContextJobArtifactV7: CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA,
     }
     if type(artifact) not in schemas:
         return False
     typed = cast(
-        "CycleSubstrateContextJobArtifactV5 | CycleSubstrateContextJobArtifactV6", artifact
+        "CycleSubstrateContextJobArtifactV5 | CycleSubstrateContextJobArtifactV6 | "
+        "CycleSubstrateContextJobArtifactV7",
+        artifact,
     )
     return (
         typed.schema_version == schemas[type(typed)]
@@ -2047,16 +2197,22 @@ _CONTEXT_JOB_V6_ROOT_SCALAR_TYPES = _CONTEXT_JOB_V5_ROOT_SCALAR_TYPES
 
 def _problem_has_query_coordinates(problem: object) -> bool:
     """Identify opt-in semantics, including supplied historical-codec payloads."""
+    # A model constructed from a raw payload may still have a mapping
+    # outcome. Leave schema rejection to the selected frozen reader.
+    outcome: object
     if isinstance(problem, DesignProblem):
         outcome = problem.outcome_of_interest
-        return bool(outcome.conditioning_variables) or outcome.measurement_unit is not None
-    if isinstance(problem, Mapping):
+    elif isinstance(problem, Mapping):
         outcome = problem.get("outcome_of_interest")
-        if isinstance(outcome, Mapping):
-            return (
-                bool(outcome.get("conditioning_variables"))
-                or outcome.get("measurement_unit") is not None
-            )
+    else:
+        return False
+    if isinstance(outcome, (OutcomeOfInterest, _QualifiedOutcomeOfInterestV3)):
+        return bool(outcome.conditioning_variables) or outcome.measurement_unit is not None
+    if isinstance(outcome, Mapping):
+        return (
+            bool(outcome.get("conditioning_variables"))
+            or outcome.get("measurement_unit") is not None
+        )
     return False
 
 
@@ -2469,6 +2625,7 @@ def _serialize_cycle_substrate_context_job_artifact(
     | CycleSubstrateContextJobArtifactV4
     | CycleSubstrateContextJobArtifactV5
     | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
     | Mapping[str, Any],
 ) -> dict[str, Any]:
     """Dispatch to the frozen byte serializer for the artifact's schema version."""
@@ -2478,7 +2635,68 @@ def _serialize_cycle_substrate_context_job_artifact(
         if isinstance(artifact, BaseModel)
         else artifact.get("schema_version")
     )
-    problem = artifact.problem if isinstance(artifact, BaseModel) else artifact.get("problem")
+    context = (
+        getattr(artifact, "context", None)
+        if isinstance(artifact, BaseModel)
+        else artifact.get("context")
+    )
+    if schema_version != CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA:
+        if _job_release_limitations(context):
+            raise CycleSubstrateContextOwnerError(
+                "cycle_substrate_context_job_release_limitations_require_v7"
+            )
+        return _serialize_frozen_context_job(artifact)
+
+    if isinstance(artifact, BaseModel) and type(artifact) is not CycleSubstrateContextJobArtifactV7:
+        raise CycleSubstrateContextOwnerError("cycle_substrate_context_job_v7_owner_unregistered")
+    fields = _CONTEXT_JOB_V6_EXACT_MODEL_FIELDS[CycleSubstrateContextJobArtifactV6]
+    values = (
+        {name: getattr(artifact, name) for name in fields}
+        if isinstance(artifact, BaseModel)
+        else {name: artifact[name] for name in fields if name in artifact}
+    )
+    problem = DesignProblem.model_validate(values["problem"])
+    typed_context = CycleSubstrateContext.model_validate(context)
+    limits = _job_release_limitations(typed_context)
+    if not limits:
+        raise CycleSubstrateContextOwnerError(
+            "cycle_substrate_context_job_v7_release_limitations_missing"
+        )
+    # Use the same frozen field tree as the corresponding unrestricted job.
+    # Only V7 commits the conflict map, already covered by the inner L6 hash.
+    values.update(
+        problem=problem,
+        context=typed_context,
+        schema_version=_context_job_projection_schema(problem, typed_context),
+    )
+    payload = _serialize_frozen_context_job(values)
+    payload["schema_version"] = schema_version
+    payload["context"]["intervention_substrate"]["release_limitations"] = dict(limits)
+    return payload
+
+
+def _serialize_frozen_context_job(
+    artifact: CycleSubstrateContextJobArtifact
+    | CycleSubstrateContextJobArtifactV2
+    | CycleSubstrateContextJobArtifactV3
+    | CycleSubstrateContextJobArtifactV4
+    | CycleSubstrateContextJobArtifactV5
+    | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
+    | Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project the V1 through V6 field trees without changing their byte contracts."""
+
+    schema_version = (
+        artifact.schema_version
+        if isinstance(artifact, BaseModel)
+        else artifact.get("schema_version")
+    )
+    problem = (
+        getattr(artifact, "problem", None)
+        if isinstance(artifact, BaseModel)
+        else artifact.get("problem")
+    )
     if (
         _problem_has_query_coordinates(problem)
         and schema_version != CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA
@@ -2780,6 +2998,7 @@ def parse_cycle_substrate_context_job_artifact(
     | CycleSubstrateContextJobArtifactV4
     | CycleSubstrateContextJobArtifactV5
     | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
 ):
     """Parse a persisted context-job payload using its exact outer schema."""
 
@@ -2802,7 +3021,8 @@ def parse_cycle_substrate_context_job_artifact(
     return cast(
         "CycleSubstrateContextJobArtifact | CycleSubstrateContextJobArtifactV2 | "
         "CycleSubstrateContextJobArtifactV3 | CycleSubstrateContextJobArtifactV4 | "
-        "CycleSubstrateContextJobArtifactV5 | CycleSubstrateContextJobArtifactV6",
+        "CycleSubstrateContextJobArtifactV5 | CycleSubstrateContextJobArtifactV6 | "
+        "CycleSubstrateContextJobArtifactV7",
         model_type.model_validate(payload),
     )
 
@@ -2814,6 +3034,7 @@ def cycle_substrate_context_job_content_hash(
     | CycleSubstrateContextJobArtifactV4
     | CycleSubstrateContextJobArtifactV5
     | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
     | Mapping[str, Any],
 ) -> str:
     """Hash the frozen, schema-dispatched job-context payload without its hash."""
@@ -2837,6 +3058,7 @@ def _build_cycle_substrate_context_job_artifact(
     | CycleSubstrateContextJobArtifactV4
     | CycleSubstrateContextJobArtifactV5
     | CycleSubstrateContextJobArtifactV6
+    | CycleSubstrateContextJobArtifactV7
 ):
     """Build candidate handoff from the current persisted control-job record.
 
@@ -2861,57 +3083,9 @@ def _build_cycle_substrate_context_job_artifact(
             "cycle_substrate_context_job_context_problem_mismatch"
         )
     _validate_problem_world_match(problem, verified_context)
-    uses_v2_projection = _uses_cycle_job_v2_problem_projection(problem)
-    wmr_schema_version = verified_context.world_model_record.schema_version
-    if _problem_has_query_coordinates(problem):
-        schema_version = CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA
-    elif verified_context.schema_version == CANDIDATE_CYCLE_SUBSTRATE_CONTEXT_SCHEMA_VERSION:
-        if (
-            wmr_schema_version
-            not in {
-                "policyos.runtime.world_model_record.v1",
-                WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
-            }
-            or not uses_v2_projection
-        ):
-            raise CycleSubstrateContextOwnerError(
-                "cycle_substrate_context_job_v5_owner_schema_unsupported"
-            )
-        schema_version = CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA
-    elif wmr_schema_version == WORLD_MODEL_RECORD_SCHEMA_V2_VERSION:
-        if not uses_v2_projection:
-            raise CycleSubstrateContextOwnerError(
-                "cycle_substrate_context_job_v3_design_problem_required"
-            )
-        graph_ref = (
-            verified_context.transport_context.causal_graph_ref
-            if verified_context.transport_context is not None
-            else None
-        )
-        schema_version = (
-            CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA
-            if graph_ref is not None
-            else CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA
-        )
-    elif (
-        verified_context.transport_context is not None
-        and verified_context.transport_context.causal_graph_ref is not None
-    ):
-        raise CycleSubstrateContextOwnerError(
-            "cycle_substrate_context_job_v4_world_model_schema_unsupported",
-            str(wmr_schema_version),
-        )
-    elif wmr_schema_version == "policyos.runtime.world_model_record.v1":
-        schema_version = (
-            CYCLE_SUBSTRATE_CONTEXT_JOB_V2_SCHEMA
-            if uses_v2_projection
-            else CYCLE_SUBSTRATE_CONTEXT_JOB_SCHEMA
-        )
-    else:
-        raise CycleSubstrateContextOwnerError(
-            "cycle_substrate_context_job_world_model_schema_unsupported",
-            str(wmr_schema_version),
-        )
+    schema_version = _context_job_projection_schema(problem, verified_context)
+    if _job_release_limitations(verified_context):
+        schema_version = CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA
     payload: dict[str, Any] = {
         "schema_version": schema_version,
         "authority_purpose": "cycle_input_candidate_only",
@@ -2928,6 +3102,8 @@ def _build_cycle_substrate_context_job_artifact(
         "limitation_codes": tuple(sorted(_REQUIRED_CONTEXT_JOB_LIMITATIONS)),
     }
     payload["content_hash"] = cycle_substrate_context_job_content_hash(payload)
+    if schema_version == CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA:
+        return CycleSubstrateContextJobArtifactV7.model_validate(payload)
     if schema_version == CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA:
         return CycleSubstrateContextJobArtifactV6.model_validate(payload)
     if schema_version == CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA:
@@ -2949,6 +3125,7 @@ def _context_job_write_options(
         | CycleSubstrateContextJobArtifactV4
         | CycleSubstrateContextJobArtifactV5
         | CycleSubstrateContextJobArtifactV6
+        | CycleSubstrateContextJobArtifactV7
     ),
 ) -> artifacts.ArtifactWriteOptions:
     """Build the exact tenant and job manifest profile for this artifact."""
@@ -2967,6 +3144,7 @@ def _context_job_write_options(
         CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA: CYCLE_SUBSTRATE_CONTEXT_JOB_V4_SCHEMA_VERSION,
         CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA: CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA_VERSION,
         CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA: CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA_VERSION,
+        CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA: CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA_VERSION,
     }[schema_name]
     return artifacts.ArtifactWriteOptions(
         kind=CYCLE_SUBSTRATE_CONTEXT_JOB_KIND,
@@ -3145,6 +3323,7 @@ class CycleSubstrateContextArtifactOwner:
         | CycleSubstrateContextJobArtifactV4
         | CycleSubstrateContextJobArtifactV5
         | CycleSubstrateContextJobArtifactV6
+        | CycleSubstrateContextJobArtifactV7
     ):
         """Verify a ref against the persisted job authorized by the active lease."""
         from polisyos.core.artifacts import load_core_json_artifact
@@ -3262,6 +3441,7 @@ class CycleSubstrateContextArtifactOwner:
         | CycleSubstrateContextJobArtifactV4
         | CycleSubstrateContextJobArtifactV5
         | CycleSubstrateContextJobArtifactV6
+        | CycleSubstrateContextJobArtifactV7
     ):
         """Replay a persisted context-job artifact without requiring its old lease.
 
@@ -4109,6 +4289,7 @@ def _has_context_job_owner_profile(
         | CycleSubstrateContextJobArtifactV4
         | CycleSubstrateContextJobArtifactV5
         | CycleSubstrateContextJobArtifactV6
+        | CycleSubstrateContextJobArtifactV7
     ),
 ) -> bool:
     """Require the full declared owner profile on the selected artifact view."""
@@ -5021,6 +5202,8 @@ __all__ = [
     "CYCLE_SUBSTRATE_CONTEXT_JOB_V5_SCHEMA_VERSION",
     "CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA",
     "CYCLE_SUBSTRATE_CONTEXT_JOB_V6_SCHEMA_VERSION",
+    "CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA",
+    "CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA_VERSION",
     "CYCLE_SUBSTRATE_CONTEXT_SCHEMA_VERSION",
     "CandidateCycleSubstrateSourceProfile",
     "CandidateCycleSubstrateSourceProfileSelection",
@@ -5033,6 +5216,7 @@ __all__ = [
     "CycleSubstrateContextJobArtifactV4",
     "CycleSubstrateContextJobArtifactV5",
     "CycleSubstrateContextJobArtifactV6",
+    "CycleSubstrateContextJobArtifactV7",
     "CycleSubstrateContextOwnerError",
     "TransportContextEvidence",
     "TransportCovariateObservation",

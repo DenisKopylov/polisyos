@@ -272,14 +272,19 @@ def test_v6_plain_context_preserves_supported_world_schemas_without_source_role(
         CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA,
         CycleSubstrateContextArtifactOwner,
         CycleSubstrateContextJobArtifactV6,
+        CycleSubstrateContextJobArtifactV7,
         cycle_job_design_problem_ref,
         is_candidate_source_profile_context_job_artifact,
+    )
+    from polisyos.runtime.quality.intervention_substrate import (
+        replace_intervention_substrate_bundle,
     )
     from tests.unit.runtime.quality.test_cycle_substrate import (
         _authenticated_tenant_scope,
         _cycle_context,
         _fixture_world_with_persisted_substrate_registry,
         _hash,
+        _intervention_bundle,
         _qualified_v3_design_problem,
         _registry,
         _TestCurrentJobExecutionOwner,
@@ -333,6 +338,21 @@ def test_v6_plain_context_preserves_supported_world_schemas_without_source_role(
             legacy_context, problem=legacy_problem, return_selected_profile=True
         )
         legacy = owner.resolve_for_current_job(legacy_ref, problem=legacy_problem)
+        limited_bundle = replace_intervention_substrate_bundle(
+            _intervention_bundle(),
+            update={
+                "release_limitations": {"intervention_knob_dictionary": "release_bytes_mismatch"}
+            },
+        )
+        limited_context = _cycle_context(
+            registry=registry,
+            world_model_record=world,
+            design_problem_ref=cycle_job_design_problem_ref(problem),
+            intervention_substrate=limited_bundle,
+        )
+        limited_ref = owner.persist_for_current_job(
+            limited_context, problem=problem, return_selected_profile=True
+        )
         fresh_store = FileSystemCAS(
             cas_root, ownership_enforced=True, ownership_requires_scope=True
         )
@@ -346,6 +366,22 @@ def test_v6_plain_context_preserves_supported_world_schemas_without_source_role(
             expected_tenant_id=tenant_id,
             expected_cell_id=cell_id,
         )
+        limited = fresh_owner.resolve_historical_job_artifact(
+            limited_ref,
+            problem=problem,
+            expected_job_id=job_id,
+            expected_run_id=run_id,
+            expected_tenant_id=tenant_id,
+            expected_cell_id=cell_id,
+        )
+    assert type(limited) is CycleSubstrateContextJobArtifactV7
+    assert limited_ref.artifact_id != selected_ref.artifact_id
+    assert limited.problem == problem
+    assert limited.context.world_model_record == world
+    assert limited.context.intervention_substrate == limited_bundle
+    assert not is_candidate_source_profile_context_job_artifact(limited)
+    assert limited.profile_admission_status == "not_established"
+    assert limited.s8_status == "blocked"
     assert type(fresh) is CycleSubstrateContextJobArtifactV6
     assert historical == fresh
     assert fresh.problem == problem

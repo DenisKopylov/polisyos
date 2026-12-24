@@ -2266,6 +2266,114 @@ def test_cycle_substrate_context_job_v3_binds_wmr_v2_selected_views(
     assert cycle_substrate_context_job_content_hash(sibling_payload) != (resolved.content_hash)
 
 
+def test_cycle_substrate_context_job_v7_preserves_release_limitations_and_rejects_removal(
+    tmp_path: Any,
+) -> None:
+    """V7 preserves nonempty L6 limitations while empty limitations keep the V3 wire shape."""
+
+    from polisyos.runtime.quality.cycle_substrate import (
+        CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA,
+        CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA,
+        CycleSubstrateContextJobArtifactV7,
+        cycle_job_design_problem_ref,
+        cycle_substrate_context_job_content_hash,
+    )
+    from polisyos.runtime.quality.intervention_substrate import (
+        replace_intervention_substrate_bundle,
+    )
+
+    problem = _qualified_v3_design_problem()
+    problem_ref = cycle_job_design_problem_ref(problem)
+    registry = _registry("education")
+    tenant_id = "tenant-context-v7-owner"
+    cell_id = "cell-context-v7-owner"
+    store = FileSystemCAS(
+        tmp_path / "cycle-context-v7-cas",
+        ownership_enforced=True,
+        ownership_requires_scope=True,
+    )
+    declared_world = _world_record(
+        "education",
+        registry,
+        region_or_jurisdiction=problem.jurisdiction_time.region,
+        policy_slot_ids=("education.teaching_method", "education.learning_outcomes"),
+    )
+    with _authenticated_tenant_scope(tenant_id=tenant_id, cell_id=cell_id):
+        substrate_registry_artifact_ref, declared_world = (
+            _fixture_world_with_persisted_substrate_registry(
+                store,
+                registry,
+                declared_world,
+            )
+        )
+    world = _world_record_with_selected_views(
+        declared_world,
+        substrate_registry_artifact_ref=substrate_registry_artifact_ref,
+        selected_profile=_hash("selected-view-v7"),
+    )
+    base_bundle = _intervention_bundle()
+    limitation = {"intervention_knob_dictionary": "release_bytes_mismatch"}
+    limited_bundle = replace_intervention_substrate_bundle(
+        base_bundle,
+        update={"release_limitations": limitation},
+    )
+    assert limited_bundle.release_limitations == limitation
+    assert limited_bundle.content_hash != base_bundle.content_hash
+
+    def context_for(bundle: InterventionSubstrateBundle) -> CycleSubstrateContext:
+        return _cycle_context(
+            design_problem_ref=problem_ref,
+            registry=registry,
+            world_model_record=world,
+            intervention_substrate=bundle,
+        )
+
+    def owner_for(job_suffix: str) -> CycleSubstrateContextArtifactOwner:
+        return CycleSubstrateContextArtifactOwner(
+            store=store,
+            control_store=_TestCurrentJobExecutionOwner(
+                f"job-context-v7-{job_suffix}",
+                f"run-context-v7-{job_suffix}",
+            ),
+        )
+
+    with _authenticated_tenant_scope(tenant_id=tenant_id, cell_id=cell_id):
+        v3_owner = owner_for("empty")
+        v3_ref = v3_owner.persist_for_current_job(context_for(base_bundle), problem=problem)
+        v3 = v3_owner.resolve_for_current_job(v3_ref, problem=problem)
+        v3_payload = canon.from_canonical_bytes(store.get_bytes(v3_ref))
+
+        v7_owner = owner_for("limited")
+        v7_ref = v7_owner.persist_for_current_job(context_for(limited_bundle), problem=problem)
+        v7 = v7_owner.resolve_for_current_job(v7_ref, problem=problem)
+        v7_payload = canon.from_canonical_bytes(store.get_bytes(v7_ref))
+
+    assert type(v3) is CycleSubstrateContextJobArtifactV3
+    assert v3.schema_version == CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA
+    assert "release_limitations" not in v3_payload["context"]["intervention_substrate"]
+    assert cycle_substrate_context_job_content_hash(v3_payload) == v3_payload["content_hash"]
+
+    assert type(v7) is CycleSubstrateContextJobArtifactV7
+    assert v7.schema_version == CYCLE_SUBSTRATE_CONTEXT_JOB_V7_SCHEMA
+    assert v7.status == "candidate_limited"
+    assert v7.authority_purpose == "cycle_input_candidate_only"
+    assert v7.profile_admission_status == "not_established"
+    assert v7.s8_status == "blocked"
+    assert v7.context.intervention_substrate is not None
+    assert v7.context.intervention_substrate.release_limitations == limitation
+    assert v7.context.intervention_substrate.content_hash == limited_bundle.content_hash
+    assert v7_payload["context"]["intervention_substrate"]["release_limitations"] == limitation
+    assert cycle_substrate_context_job_content_hash(v7_payload) == v7_payload["content_hash"]
+
+    with pytest.raises(ValueError, match="release_limitations_require_v7"):
+        cycle_substrate_context_job_content_hash(
+            {**v7_payload, "schema_version": CYCLE_SUBSTRATE_CONTEXT_JOB_V3_SCHEMA}
+        )
+    v7_payload["context"]["intervention_substrate"].pop("release_limitations")
+    with pytest.raises(ValueError, match="intervention_substrate_bundle_content_hash_mismatch"):
+        CycleSubstrateContextJobArtifactV7.model_validate(v7_payload)
+
+
 def test_cycle_substrate_context_job_v3_artifact_id_scalar_and_strictness() -> None:
     """V3 emits the core ArtifactID wire string and keeps unknown roots closed."""
 

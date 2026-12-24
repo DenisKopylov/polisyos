@@ -13013,8 +13013,7 @@ class GenerationCycleController:
             )
             acquisition_receipt: AcquisitionReceipt | None = None
             blocked_candidate_snapshot_read = (
-                n9_terminal_disposition(terminal_status)
-                is N9TerminalDisposition.TERMINAL_BLOCKED
+                n9_terminal_disposition(terminal_status) is N9TerminalDisposition.TERMINAL_BLOCKED
                 and _n7_candidate_blocked_retained_read_selected(
                     cycle,
                     blocked_reason=blocked_reason,
@@ -15166,9 +15165,7 @@ class GenerationCycleController:
         )
         if candidate_only_retained_read != (
             planned_route is not None
-            and planned_route.acquisition_request.get(
-                _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
-            )
+            and planned_route.acquisition_request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
             is True
         ):
             raise GenerationCycleError("n7_candidate_selected_snapshot_request_unbound")
@@ -15234,12 +15231,9 @@ class GenerationCycleController:
                 not isinstance(owner_gateway, RealAcquisitionOwnerGateway)
                 or binding is None
                 or owner_gateway._measurement_root_execution_binding is not binding
-                or owner_gateway._selected_data_snapshot_ref
-                != binding.selected_data_snapshot_ref
+                or owner_gateway._selected_data_snapshot_ref != binding.selected_data_snapshot_ref
             ):
-                raise GenerationCycleError(
-                    "n7_candidate_selected_snapshot_gateway_not_established"
-                )
+                raise GenerationCycleError("n7_candidate_selected_snapshot_gateway_not_established")
         artifact_store = self._n7_runtime_artifact_store()
         if planner_report is not None and (planner_report_ref is None or artifact_store is None):
             raise GenerationCycleError("n7_planner_report_persistence_unavailable")
@@ -15270,9 +15264,7 @@ class GenerationCycleController:
                     useful_design_rate_before=(
                         0.0
                         if candidate_only_retained_read
-                        else float(
-                            problem.runtime_hints.get("n7_useful_design_rate_before") or 0.0
-                        )
+                        else float(problem.runtime_hints.get("n7_useful_design_rate_before") or 0.0)
                     ),
                     generated_at=(
                         planner_report.generated_at
@@ -15452,9 +15444,7 @@ class GenerationCycleController:
                     basis.routed_compiler_gaps[0].compiled_requirement_ref
                 )
             else:
-                raise GenerationCycleError(
-                    "candidate_acquisition_intent_requirement_not_unique"
-                )
+                raise GenerationCycleError("candidate_acquisition_intent_requirement_not_unique")
         candidate_scope_refusal = (
             basis.routing_limitation_code
             if basis.routing_limitation_code in _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS
@@ -15724,10 +15714,13 @@ class GenerationCycleController:
     ) -> bool:
         """Require one completed N5 and this job's selected retained snapshot."""
 
-        return self._n7_candidate_selected_snapshot_read_limitation(
-            problem,
-            cycle=cycle,
-        ) is None
+        return (
+            self._n7_candidate_selected_snapshot_read_limitation(
+                problem,
+                cycle=cycle,
+            )
+            is None
+        )
 
     def _n7_candidate_selected_snapshot_read_limitation(
         self,
@@ -15850,8 +15843,7 @@ class GenerationCycleController:
             or receipt.grounding_rederivations
             or receipt.grown_world_before_ref != receipt.grown_world_after_ref
             or receipt.grown_world_added_slots
-            or receipt.acquisition_request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
-            is not True
+            or receipt.acquisition_request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY) is not True
             or len(receipt.owner_artifacts) != 1
             or receipt.useful_design_rate_before != 0.0
             or receipt.useful_design_rate_after != 0.0
@@ -15912,8 +15904,7 @@ class GenerationCycleController:
             != "fabric_selected_measurement_root_snapshot"
             or owner_response.get("candidate_only") is not True
             or owner_response.get("authority_scope") != "selected_measurement_root_custody_only"
-            or owner_response.get("source_agreement_status")
-            != "not_replayed_at_n7_consumption"
+            or owner_response.get("source_agreement_status") != "not_replayed_at_n7_consumption"
         ):
             raise GenerationCycleError("n7_candidate_selected_snapshot_receipt_owner_mismatch")
 
@@ -16158,9 +16149,7 @@ class GenerationCycleController:
                 or not isinstance(constructs[0], str)
                 or not constructs[0].strip()
             ):
-                candidate_intent_limitation = (
-                    "candidate_acquisition_intent_scope_incomplete"
-                )
+                candidate_intent_limitation = "candidate_acquisition_intent_scope_incomplete"
             else:
                 selected_construct = constructs[0].strip()
                 if families and families != (selected_construct,):
@@ -16374,12 +16363,10 @@ class GenerationCycleController:
                         )
                     else:
                         try:
-                            routed_compiler_gaps = (
-                                _candidate_selected_snapshot_requirement_gaps(
-                                    data_requirement_specs=tuple(report.specs),
-                                    complete_gap_projection=routed_compiler_gaps,
-                                    selected_requirement_ref=matching_specs[0].requirement_id,
-                                )
+                            routed_compiler_gaps = _candidate_selected_snapshot_requirement_gaps(
+                                data_requirement_specs=tuple(report.specs),
+                                complete_gap_projection=routed_compiler_gaps,
+                                selected_requirement_ref=matching_specs[0].requirement_id,
                             )
                         except (TypeError, ValueError):
                             routed_compiler_gaps = ()
@@ -17902,13 +17889,8 @@ class GenerationCycleController:
 
         from polisyos.runtime.quality.cycle_substrate import (
             CycleSubstrateContextArtifactOwner,
-            CycleSubstrateContextJobArtifact,
-            CycleSubstrateContextJobArtifactV2,
-            CycleSubstrateContextJobArtifactV3,
-            CycleSubstrateContextJobArtifactV4,
-            CycleSubstrateContextJobArtifactV5,
-            CycleSubstrateContextJobArtifactV6,
             VerifiedNLJobScope,
+            is_supported_cycle_substrate_context_job_artifact,
             revalidate_cycle_substrate_context,
         )
 
@@ -17941,16 +17923,8 @@ class GenerationCycleController:
                 "n7_acq01_prior_context_owner_refused",
                 str(getattr(exc, "code", None) or exc),
             ) from exc
-        supported_prior_jobs = (
-            CycleSubstrateContextJobArtifact,
-            CycleSubstrateContextJobArtifactV2,
-            CycleSubstrateContextJobArtifactV3,
-            CycleSubstrateContextJobArtifactV4,
-            CycleSubstrateContextJobArtifactV5,
-            CycleSubstrateContextJobArtifactV6,
-        )
         if (
-            type(resolved_prior_job) not in supported_prior_jobs
+            not is_supported_cycle_substrate_context_job_artifact(resolved_prior_job)
             or resolved_prior_job.problem.model_dump(mode="json") != problem.model_dump(mode="json")
             or resolved_prior_job.context.model_dump(mode="json")
             != prior_context.model_dump(mode="json")
@@ -18284,15 +18258,10 @@ class GenerationCycleController:
         from polisyos.runtime.quality.cycle_substrate import (
             CycleSubstrateContext,
             CycleSubstrateContextArtifactOwner,
-            CycleSubstrateContextJobArtifact,
-            CycleSubstrateContextJobArtifactV2,
-            CycleSubstrateContextJobArtifactV3,
-            CycleSubstrateContextJobArtifactV4,
-            CycleSubstrateContextJobArtifactV5,
-            CycleSubstrateContextJobArtifactV6,
             CycleSubstrateContextOwnerError,
             VerifiedNLJobScope,
             is_candidate_source_profile_context_job_artifact,
+            is_supported_cycle_substrate_context_job_artifact,
         )
 
         if type(context) is not CycleSubstrateContext:
@@ -18352,15 +18321,7 @@ class GenerationCycleController:
             resolved_job
         ):
             raise GenerationCycleError("n4_candidate_source_profile_owner_readback_mismatch")
-        supported_job_artifacts = (
-            CycleSubstrateContextJobArtifact,
-            CycleSubstrateContextJobArtifactV2,
-            CycleSubstrateContextJobArtifactV3,
-            CycleSubstrateContextJobArtifactV4,
-            CycleSubstrateContextJobArtifactV5,
-            CycleSubstrateContextJobArtifactV6,
-        )
-        if type(resolved_job) not in supported_job_artifacts:
+        if not is_supported_cycle_substrate_context_job_artifact(resolved_job):
             raise GenerationCycleError("generation_cycle_context_rebind_owner_readback_untyped")
         resolved_context = resolved_job.context
         if (
@@ -19046,9 +19007,7 @@ class GenerationCycleController:
                 json.dumps(receipt_issues, sort_keys=True),
             )
         request = acquisition_receipt.acquisition_request
-        candidate_only_retained_read = request.get(
-            _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY
-        )
+        candidate_only_retained_read = request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
         if _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY in request and (
             candidate_only_retained_read is not True
         ):
@@ -19104,25 +19063,18 @@ class GenerationCycleController:
                 raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             specs = basis.specs
             capability_resolutions = basis.capability_resolutions
-            if (
-                tuple(
-                    spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
-                    for spec in specs
-                )
-                != acquisition_receipt.compiled_requirement_specs
-                or (
-                    candidate_only_retained_read is True
-                    and capability_resolutions
-                    != acquisition_receipt.capability_requirement_resolutions
-                )
+            if tuple(
+                spec.model_dump(mode="json") if isinstance(spec, BaseModel) else dict(spec)
+                for spec in specs
+            ) != acquisition_receipt.compiled_requirement_specs or (
+                candidate_only_retained_read is True
+                and capability_resolutions != acquisition_receipt.capability_requirement_resolutions
             ):
                 raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             source_gap = basis.routed_source_gap
             replay_gaps = basis.routed_compiler_gaps
             if candidate_only_retained_read is True:
-                selected_requirement_ref = request.get(
-                    _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY
-                )
+                selected_requirement_ref = request.get(_N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY)
                 try:
                     replay_gaps = _candidate_selected_snapshot_requirement_gaps(
                         data_requirement_specs=specs,
@@ -19133,14 +19085,11 @@ class GenerationCycleController:
                         selected_requirement_ref=selected_requirement_ref,
                     )
                 except (TypeError, ValueError) as exc:
-                    raise GenerationCycleError(
-                        "n7_planner_report_request_basis_mismatch"
-                    ) from exc
+                    raise GenerationCycleError("n7_planner_report_request_basis_mismatch") from exc
                 if (
                     len(basis.routed_compiler_gaps) != 1
                     or basis.routed_compiler_gaps != replay_gaps
-                    or selected_requirement_ref
-                    != replay_gaps[0].compiled_requirement_ref
+                    or selected_requirement_ref != replay_gaps[0].compiled_requirement_ref
                 ):
                     raise GenerationCycleError("n7_planner_report_request_basis_mismatch")
             if source_gap is not None:
@@ -19261,15 +19210,18 @@ class GenerationCycleController:
                 cycle=cycle,
                 receipt=acquisition_receipt,
             )
-            if _n7_rederived_grounding_for_candidate(
-                acquisition_receipt,
-                candidate_id=cycle.selected_candidate_ref,
-                candidate_content_hash=cycle.selected_candidate_content_hash,
-                prior_candidate=self._n7_candidate_bindings.get(
-                    (cycle.selected_candidate_ref, cycle.selected_candidate_content_hash)
-                ),
-                allow_grounding_unavailable=True,
-            ) is not None:
+            if (
+                _n7_rederived_grounding_for_candidate(
+                    acquisition_receipt,
+                    candidate_id=cycle.selected_candidate_ref,
+                    candidate_content_hash=cycle.selected_candidate_content_hash,
+                    prior_candidate=self._n7_candidate_bindings.get(
+                        (cycle.selected_candidate_ref, cycle.selected_candidate_content_hash)
+                    ),
+                    allow_grounding_unavailable=True,
+                )
+                is not None
+            ):
                 raise GenerationCycleError(
                     "n7_candidate_selected_snapshot_receipt_grounding_mismatch"
                 )
@@ -24795,9 +24747,7 @@ def _resolve_n7_substrate_registry(
                     require_catalog_source_registry_binding,
                 )
 
-                require_catalog_source_registry_binding(
-                    repo_root, registry, catalog_serving_source
-                )
+                require_catalog_source_registry_binding(repo_root, registry, catalog_serving_source)
                 return registry
             except SubstrateRegistryError:
                 raise

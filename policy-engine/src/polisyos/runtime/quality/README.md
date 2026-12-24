@@ -895,6 +895,14 @@ an explicit override must match that bound source. Missing family scope remains
 an honest refusal for ambiguous source routes. Explicit null source is invalid,
 and the private omission sentinel is preserved through configuration forwarding.
 
+A context job with supplier release discrepancies uses the v7 envelope.
+It preserves the selected problem and world projection, including query
+coordinates and exact artifact views. It carries the nonempty L6
+`release_limitations` map under the original bundle hash. A missing or changed
+limitation invalidates that binding. Jobs without these discrepancies keep their
+existing v1–v6 encodings. The new envelope remains candidate-only and cannot
+grant source admission or lift the S8 block.
+
 Bundle, knob and route records retain lift v2. Law-resolution records use v3;
 the current S3 report uses v4 and independently requires its own synthetic
 marker. The strangle packet uses v2. Foundry's

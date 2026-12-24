@@ -2009,6 +2009,7 @@ def test_pareto_advisor_calibrated_probabilistic_certificate_confidence() -> Non
                     "bound_type": "CALIBRATED_PROBABILISTIC_BOUND",
                     "coverage_confidence": 0.95,
                     "calibration_scope": "unit-test",
+                    "delta": 0.05,
                 },
             )
         ],
@@ -2018,6 +2019,7 @@ def test_pareto_advisor_calibrated_probabilistic_certificate_confidence() -> Non
         snapshot,
         MethodAdvisorQuery(
             criteria=MethodSelectionCriteria(preferred_family="policy.calibrated"),
+            cost_calibration_scope="unit-test",
             cost_budget={"max_total_ms": 100.0},
             risk_delta=0.05,
         ),
@@ -2029,6 +2031,23 @@ def test_pareto_advisor_calibrated_probabilistic_certificate_confidence() -> Non
     assert certificate.confidence == pytest.approx(0.95)
     assert certificate.delta == pytest.approx(0.05)
     assert certificate.calibration_scope == "unit-test"
+    assert certificate.estimated_cost_upper == pytest.approx(85.0)
+    for scope, budget, risk in (
+        ("other", 100.0, 0.05),
+        ("unit-test", 80.0, 0.05),
+        ("unit-test", 100.0, 0.01),
+    ):
+        refused = pareto_advise_methods(
+            snapshot,
+            MethodAdvisorQuery(
+                criteria=MethodSelectionCriteria(preferred_family="policy.calibrated"),
+                cost_calibration_scope=scope,
+                cost_budget={"max_total_ms": budget},
+                risk_delta=risk,
+            ),
+        )
+        assert not refused.success
+        assert not refused.pareto_front
 
 
 def test_robust_pareto_keeps_candidate_when_uncertainty_overlaps() -> None:
@@ -2044,6 +2063,9 @@ def test_robust_pareto_keeps_candidate_when_uncertainty_overlaps() -> None:
                     "lower_ms": 35.0,
                     "upper_ms": 45.0,
                     "bound_type": "CALIBRATED_PROBABILISTIC_BOUND",
+                    "coverage_confidence": 0.95,
+                    "delta": 0.05,
+                    "calibration_scope": "overlap",
                 },
                 advisor_accuracy={
                     "accuracy": 0.80,
@@ -2060,6 +2082,9 @@ def test_robust_pareto_keeps_candidate_when_uncertainty_overlaps() -> None:
                     "lower_ms": 39.0,
                     "upper_ms": 50.0,
                     "bound_type": "CALIBRATED_PROBABILISTIC_BOUND",
+                    "coverage_confidence": 0.95,
+                    "delta": 0.05,
+                    "calibration_scope": "overlap",
                 },
                 advisor_accuracy={
                     "accuracy": 0.78,
@@ -2075,6 +2100,7 @@ def test_robust_pareto_keeps_candidate_when_uncertainty_overlaps() -> None:
         MethodAdvisorQuery(
             criteria=MethodSelectionCriteria(preferred_family="policy.robust"),
             cost_budget={"max_total_ms": 100.0},
+            cost_calibration_scope="overlap",
             dominance_mode="point",
         ),
     )
@@ -2083,6 +2109,7 @@ def test_robust_pareto_keeps_candidate_when_uncertainty_overlaps() -> None:
         MethodAdvisorQuery(
             criteria=MethodSelectionCriteria(preferred_family="policy.robust"),
             cost_budget={"max_total_ms": 100.0},
+            cost_calibration_scope="overlap",
             dominance_mode="robust",
         ),
     )
@@ -2205,7 +2232,7 @@ def test_cross_method_consensus_marks_estimand_mismatch_not_disagreement() -> No
     )
 
     assert consensus.status == "not_comparable"
-    assert consensus.recommendation_allowed is True
+    assert consensus.recommendation_allowed is False
     assert consensus.likely_misspecification.status == "estimand_mismatch"
     assert consensus.global_cmd_score == 0.0
 
@@ -2709,6 +2736,26 @@ encoded = json.dumps(
 payload["content_hash"] = "sha256:" + hashlib.sha256(encoded).hexdigest()
 receipt = MethodSelectionReceipt.model_validate(payload)
 assert receipt.model_dump(mode="json") == payload
+v4 = {
+    **payload,
+    "schema_version": "policyos.foundry.method_selection_receipt.v4",
+    "discovery_scope": "registry_snapshot",
+    "member_dispositions": [],
+    "method_catalog_hash": "sha256:" + "1" * 64,
+    "selected_method_signature_digest": "2" * 64,
+    "selected_method_preconditions": [],
+    "selected_precondition_outcomes": [],
+}
+v4.pop("content_hash")
+v4["content_hash"] = "sha256:" + hashlib.sha256(
+    json.dumps(v4, sort_keys=True, separators=(",", ":")).encode("utf-8")
+).hexdigest()
+try:
+    MethodSelectionReceipt.model_validate(v4)
+except ValueError as error:
+    assert "precondition_contracts_unavailable" in str(error), str(error)
+else:
+    raise AssertionError("A history-only reader admitted an unsupported v4 record")
 assert "polisyos.foundry.methods.selection.advisor" not in sys.modules
 print("receipt_leaf_validated")
 """

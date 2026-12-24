@@ -139,18 +139,18 @@ class CostEstimate(BaseModel):
         assert self.upper is not None
         return float(self.upper)
 
-    def upper_bound(self, delta: float | None = None) -> float:
+    def upper_bound(self, delta: float | None = None, *, scope: str | None = None) -> float:
         """Return a scalar for legacy display; use ``qualified_upper_bound`` for gates."""
-        qualified = self.qualified_upper_bound(delta=delta)
+        qualified = self.qualified_upper_bound(delta=delta, scope=scope)
         if qualified is not None:
             return qualified
         if self.point is not None:
             return float(self.point)
         return float(self.estimated_total_ms)
 
-    def lower_bound(self, delta: float | None = None) -> float:
+    def lower_bound(self, delta: float | None = None, *, scope: str | None = None) -> float:
         """Return a qualified lower bound, or zero when cost is not bounded below."""
-        if self.has_qualified_upper_bound(delta=delta) and self.lower is not None:
+        if self.has_qualified_upper_bound(delta=delta, scope=scope) and self.lower is not None:
             return float(self.lower)
         return 0.0
 
@@ -165,13 +165,15 @@ class CostEstimate(BaseModel):
             return None
         return self.qualified_upper_bound(delta=delta, scope=scope)
 
-    def compute_upper_bound(self, delta: float | None = None) -> float:
+    def compute_upper_bound(self, delta: float | None = None, *, scope: str | None = None) -> float:
         """Return a legacy scalar estimate; use the qualified form for budget gates."""
         if self.unit == "ms":
-            return self.upper_bound(delta=delta)
+            return self.upper_bound(delta=delta, scope=scope)
         return float(self.estimated_total_ms)
 
-    def resource_vector(self, delta: float | None = None) -> dict[str, float]:
+    def resource_vector(
+        self, delta: float | None = None, *, scope: str | None = None
+    ) -> dict[str, float]:
         """Return machine-readable resource costs for multi-resource budget checks."""
         vector = {
             "compile_ms": float(self.estimated_compile_ms),
@@ -181,7 +183,7 @@ class CostEstimate(BaseModel):
             "flops": float(self.estimated_flops),
         }
         vector.update({str(key): float(value) for key, value in self.components.items()})
-        vector["total_ms_upper"] = float(self.compute_upper_bound(delta))
+        vector["total_ms_upper"] = float(self.compute_upper_bound(delta, scope=scope))
         return vector
 
     def supports_budget(

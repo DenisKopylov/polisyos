@@ -5,15 +5,28 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from importlib.util import find_spec
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from polisyos.common import serialization
-from polisyos.core.contracts import MethodPreconditionOutcome, MethodPreconditionSpec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+
+# Historical N6 exports intentionally carry only the receipt leaf and serializer.
+# An installed but broken contract package must fail its import, never fall back.
+_HAS_PRECONDITION_MODELS = find_spec("polisyos.core") is not None
+if TYPE_CHECKING or _HAS_PRECONDITION_MODELS:
+    from polisyos.core.contracts import MethodPreconditionOutcome, MethodPreconditionSpec
+
+    _Specs = tuple[MethodPreconditionSpec, ...]
+    _Outcomes = tuple[MethodPreconditionOutcome, ...]
+else:
+    _Specs = tuple[()]
+    _Outcomes = tuple[()]
 
 
 class MethodSelectionAlternative(BaseModel):
@@ -80,8 +93,8 @@ class MethodSelectionReceipt(BaseModel):
         pattern=r"^sha256:[0-9a-f]{64}$",
     )
     selected_method_signature_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    selected_method_preconditions: tuple[MethodPreconditionSpec, ...] = ()
-    selected_precondition_outcomes: tuple[MethodPreconditionOutcome, ...] = ()
+    selected_method_preconditions: _Specs = ()
+    selected_precondition_outcomes: _Outcomes = ()
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
@@ -98,6 +111,8 @@ class MethodSelectionReceipt(BaseModel):
 
     @model_validator(mode="after")
     def _verify_selection_trace(self) -> MethodSelectionReceipt:
+        if self.schema_version.endswith(".v4") and not _HAS_PRECONDITION_MODELS:
+            raise ValueError("value_method_selection_precondition_contracts_unavailable")
         if self.schema_version.endswith(".v2"):
             if {
                 "discovery_scope",

@@ -286,6 +286,7 @@ class MethodAdvisorQuery:
     require_declared_accuracy_estimate: bool = False
     require_cross_method_consensus: bool = False
     minimum_consensus_methods: int = 2
+    cost_calibration_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2733,7 +2734,9 @@ def _candidate_score_from_entry(
 ) -> CandidateScore:
     cost = _estimate_method_cost(entry, query=query, method_cost_model=method_cost_model)
     bound_type = _normalize_bound_type(cost.bound_type)
-    qualified_upper = cost.qualified_upper_bound(delta=query.risk_delta)
+    qualified_upper = cost.qualified_upper_bound(
+        delta=query.risk_delta, scope=query.cost_calibration_scope
+    )
     cost_known = qualified_upper is not None and math.isfinite(qualified_upper)
     cost_out_of_scope = _cost_estimate_out_of_scope(cost)
     accuracy, accuracy_lower, accuracy_upper, accuracy_known = _advisor_accuracy_interval(
@@ -2741,10 +2744,18 @@ def _candidate_score_from_entry(
         advisor_score,
         require_declared=query.require_declared_accuracy_estimate,
     )
-    compute_upper = float(cost.compute_upper_bound(delta=query.risk_delta))
-    compute_lower = _compute_lower_bound(cost, delta=query.risk_delta)
-    spend_upper = _spend_upper(cost, budget=budget, delta=query.risk_delta)
-    spend_lower = _spend_lower(cost, budget=budget, delta=query.risk_delta)
+    compute_upper = float(
+        cost.compute_upper_bound(delta=query.risk_delta, scope=query.cost_calibration_scope)
+    )
+    compute_lower = _compute_lower_bound(
+        cost, delta=query.risk_delta, scope=query.cost_calibration_scope
+    )
+    spend_upper = _spend_upper(
+        cost, budget=budget, delta=query.risk_delta, scope=query.cost_calibration_scope
+    )
+    spend_lower = _spend_lower(
+        cost, budget=budget, delta=query.risk_delta, scope=query.cost_calibration_scope
+    )
     budget_slack = None
     violations: list[str] = []
     constraint_violations: dict[str, float] = {}
@@ -2773,7 +2784,7 @@ def _candidate_score_from_entry(
         if violation > 0.0:
             violations.append("compute_limit")
             constraint_violations["compute_limit"] = float(violation)
-    vector = cost.resource_vector(delta=query.risk_delta)
+    vector = cost.resource_vector(delta=query.risk_delta, scope=query.cost_calibration_scope)
     for label, limit, actual_key in (
         ("run_limit", budget.run_limit_ms, "run_ms"),
         ("compile_limit", budget.compile_limit_ms, "compile_ms"),
@@ -3044,23 +3055,27 @@ def _budget_float(budget: Any, *names: str) -> float | None:
         return None
 
 
-def _spend_upper(cost: CostEstimate, *, budget: _ResolvedAdvisorBudget, delta: float) -> float:
-    upper = float(cost.upper_bound(delta=delta))
+def _spend_upper(
+    cost: CostEstimate, *, budget: _ResolvedAdvisorBudget, delta: float, scope: str | None
+) -> float:
+    upper = float(cost.upper_bound(delta=delta, scope=scope))
     if budget.spend_unit.upper() == "USD" and cost.unit == "ms":
         return upper * float(budget.cost_per_ms)
     return upper
 
 
-def _spend_lower(cost: CostEstimate, *, budget: _ResolvedAdvisorBudget, delta: float) -> float:
-    lower = float(cost.lower_bound(delta=delta))
+def _spend_lower(
+    cost: CostEstimate, *, budget: _ResolvedAdvisorBudget, delta: float, scope: str | None
+) -> float:
+    lower = float(cost.lower_bound(delta=delta, scope=scope))
     if budget.spend_unit.upper() == "USD" and cost.unit == "ms":
         return lower * float(budget.cost_per_ms)
     return lower
 
 
-def _compute_lower_bound(cost: CostEstimate, *, delta: float) -> float:
+def _compute_lower_bound(cost: CostEstimate, *, delta: float, scope: str | None) -> float:
     if cost.unit == "ms":
-        return float(cost.lower_bound(delta=delta))
+        return float(cost.lower_bound(delta=delta, scope=scope))
     return float(cost.estimated_total_ms)
 
 
@@ -4058,6 +4073,11 @@ def _query_fingerprint(query: MethodAdvisorQuery) -> str:
             "cost_policy": query.cost_policy,
             "cost_budget": _jsonable(query.cost_budget),
             "risk_delta": query.risk_delta,
+            **(
+                {"cost_calibration_scope": query.cost_calibration_scope}
+                if query.cost_calibration_scope is not None
+                else {}
+            ),
             "return_certificate": query.return_certificate,
             "dominance_mode": query.dominance_mode,
             "allow_heuristic_cost_estimate": query.allow_heuristic_cost_estimate,

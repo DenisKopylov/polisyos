@@ -428,6 +428,7 @@ def _build_voi_section(
         report,
         report_ref=ref,
         run_id=ctx.run.run_manifest.run_id,
+        evaluated_at=ctx.run.run_manifest.started_at,
         selected_inputs={
             key: artifacts_index[key]
             for key in (MEASUREMENT_BASIS_REF, MEASUREMENT_EXPERIMENT_REF, MEASUREMENT_COST_REF)

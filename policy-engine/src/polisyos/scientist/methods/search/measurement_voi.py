@@ -351,8 +351,13 @@ def read_measurement_decision(
     report_ref: ArtifactRef,
     run_id: str,
     selected_inputs: dict[str, ArtifactRef],
+    evaluated_at: datetime | None = None,
 ) -> MeasurementProjection | None:
-    """Recompute from the packet's selected inputs and verify the retained VOI record."""
+    """Recompute the selected measurement advice and expire requests past their deadline.
+
+    ``evaluated_at`` is the owning run's recorded start time. Callers that do not
+    own a decision-packet projection may omit it and retain the source-time view.
+    """
     records = [row for row in report.decisions if row.decision_type is VOIDecisionType.MEASUREMENT]
     if not records and not selected_inputs:
         return None
@@ -376,6 +381,31 @@ def read_measurement_decision(
             ),
             "measurement_voi_record_or_inputs_changed",
         )
+    if evaluated_at is not None:
+        expired = any(
+            objective.request is not None and objective.request.deadline <= evaluated_at
+            for objective in recalculated.objectives
+        )
+        if expired:
+            return _limit(
+                recalculated.model_copy(
+                    update={
+                        "objectives": tuple(
+                            objective.model_copy(
+                                update={
+                                    "next_action": "continue_current",
+                                    "next_addressee": recalculated.decision_owner
+                                    or objective.next_addressee,
+                                    "limitation": "measurement_deadline_expired",
+                                    "request": None,
+                                }
+                            )
+                            for objective in recalculated.objectives
+                        )
+                    }
+                ),
+                "measurement_deadline_expired",
+            )
     return recalculated
 
 

@@ -170,7 +170,11 @@ def store(tmp_path: Path) -> FileSystemCAS:
 @pytest.fixture
 def run(store: FileSystemCAS) -> RunContext:
     registry = build_default_registry_bundle(store).bundle_ref
-    return RunContext.start(store=store, registry_bundle=registry, run_id=_RUN_ID)
+    run_context = RunContext.start(store=store, registry_bundle=registry, run_id=_RUN_ID)
+    run_context.run_manifest = run_context.run_manifest.model_copy(
+        update={"started_at": datetime(2026, 4, 1, tzinfo=UTC)}
+    )
+    return run_context
 
 
 @pytest.fixture
@@ -250,8 +254,15 @@ def _produce(store: FileSystemCAS, inputs: dict[str, ArtifactRef]) -> ArtifactRe
 
 
 def _reopen(
-    store: FileSystemCAS, run: RunContext, inputs: dict[str, ArtifactRef], report_ref: ArtifactRef
+    store: FileSystemCAS,
+    run: RunContext,
+    inputs: dict[str, ArtifactRef],
+    report_ref: ArtifactRef,
+    *,
+    evaluated_at: datetime | None = None,
 ) -> dict[str, Any]:
+    if evaluated_at is not None:
+        run.run_manifest = run.run_manifest.model_copy(update={"started_at": evaluated_at})
     ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger(__name__))
     state = ExperimentState(
         run_id=_RUN_ID,
@@ -380,6 +391,48 @@ def test_fresh_decision_packet_reproduces_net_value_and_consumes_request(
     assert request["source"] == experiment.source.model_dump(mode="json")
     assert request["addressee"] == "Panel measurement owner"
     assert request["changes"] == [{"signal": "+", "probability": 0.5, "options": ["A"], "risk": 38}]
+
+
+def test_packet_removes_measurement_request_when_run_starts_at_its_deadline(
+    store: FileSystemCAS,
+    run: RunContext,
+    basis: MeasurementDecisionBasis,
+    experiment: MeasurementExperiment,
+) -> None:
+    inputs = _version_inputs(store, basis, experiment)
+    report_ref = _produce(store, inputs)
+
+    before_deadline = _reopen(store, run, inputs, report_ref)
+    assert before_deadline["status"] == "available"
+    assert before_deadline["objectives"][0]["request"] is not None
+
+    at_deadline = _reopen(store, run, inputs, report_ref, evaluated_at=experiment.deliver_by)
+    (row,) = at_deadline["objectives"]
+    assert at_deadline["status"] == "limited"
+    assert at_deadline["reasons"] == ["measurement_deadline_expired"]
+    assert row["next_action"] == "continue_current"
+    assert row["limitation"] == "measurement_deadline_expired"
+    assert row["request"] is None
+
+
+def test_packet_recomputes_when_policy_rule_version_changes(
+    store: FileSystemCAS,
+    run: RunContext,
+    basis: MeasurementDecisionBasis,
+    experiment: MeasurementExperiment,
+) -> None:
+    inputs = _version_inputs(store, basis, experiment)
+    report_ref = _produce(store, inputs)
+    versioned_basis = basis.model_copy(update={"policy_rule": "coverage-trial-policy/4"})
+    inputs[MEASUREMENT_BASIS_REF] = persist_measurement_input(store, versioned_basis)
+
+    view = _reopen(store, run, inputs, report_ref)
+    (row,) = view["objectives"]
+    assert view["status"] == "limited"
+    assert view["policy_rule"] == "coverage-trial-policy/4"
+    assert "measurement_voi_record_or_inputs_changed" in view["reasons"]
+    assert row["request"] is None
+    assert row["next_action"] == "continue_current"
 
 
 def test_packet_readback_preserves_unbound_advisory_without_promoting_it(

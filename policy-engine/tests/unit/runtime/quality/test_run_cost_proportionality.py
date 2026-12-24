@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -242,9 +243,7 @@ def test_run_cost_ledger_is_projected_from_runtime_quality_context() -> None:
     assert validated["evidence_depth_budget"]["authority_level"] == "production"
     assert validated["foundry_cost_model"]["actual_cost_usd"] == pytest.approx(2.25)
     assert validated["provider_cost"]["actual_cost_usd"] == pytest.approx(1.5)
-    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(
-        120000.0
-    )
+    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(120000.0)
     assert validated["elapsed_time_budget"]["actual_seconds"] == pytest.approx(120.0)
     assert validated["human_review_burden"]["actual_reviewer_hours"] == pytest.approx(1.25)
     assert validated["evidence_depth_budget"]["required_effective_independent_evidence_count"] == 3
@@ -268,8 +267,7 @@ def _run_performance_projection_inputs(
         },
         "public_impact": "medium",
         "evidence_lines": [
-            {"line_id": f"line-{index}", "evidence_ref": sha(str(index))}
-            for index in range(1, 5)
+            {"line_id": f"line-{index}", "evidence_ref": sha(str(index))} for index in range(1, 5)
         ],
         "synthesis_reports": [
             {
@@ -357,9 +355,7 @@ def test_run_cost_projection_uses_selected_wall_timestamps_not_phase_subtotal() 
     )
     validated = validate_run_cost_proportionality_ledger(ledger)
 
-    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(
-        12000.0
-    )
+    assert validated["runtime_performance_budget"]["actual_duration_ms"] == pytest.approx(12000.0)
     assert validated["elapsed_time_budget"]["actual_seconds"] == pytest.approx(12.0)
     assert validated["elapsed_seconds"] == pytest.approx(12.0)
 
@@ -404,9 +400,7 @@ def test_run_cost_projection_refuses_phase_only_elapsed_evidence(
 
 def test_run_cost_projection_preserves_observed_zero_wall_duration() -> None:
     quality_evidence, job_payload, run_payload = _run_performance_projection_inputs(
-        summary={
-            "phase_budgets": [{"phase": "planner", "duration_ms": 11, "budget_ms": 100}]
-        },
+        summary={"phase_budgets": [{"phase": "planner", "duration_ms": 11, "budget_ms": 100}]},
         job_times={
             "started_at": "2026-12-02T10:00:00Z",
             "finished_at": "2026-12-02T10:00:00Z",
@@ -423,6 +417,79 @@ def test_run_cost_projection_preserves_observed_zero_wall_duration() -> None:
 
     assert validated["runtime_performance_budget"]["actual_duration_ms"] == 0.0
     assert validated["elapsed_time_budget"]["actual_seconds"] == 0.0
+
+
+@pytest.mark.parametrize("decision", ["continue", "stop"])
+def test_run_cost_projection_preserves_zero_support_over_conflicting_fallbacks(
+    decision: str,
+) -> None:
+    quality, job, run = _run_performance_projection_inputs(summary={"status": "pass"})
+    case = quality["policy_design_case"]
+    assert isinstance(case, dict)
+    case["effective_independent_evidence_count"] = 8
+    synthesis = case["synthesis_reports"][0]
+    synthesis["effective_independent_evidence_count"] = 0
+    synthesis["effective_independent_count"] = 20
+    synthesis["stopping_decision"] = decision
+
+    def project() -> dict[str, Any]:
+        return build_run_cost_proportionality_ledger_from_quality_context(
+            quality_evidence=quality, job_payload=job, run_payload=run, canary_kind="research"
+        )
+
+    if decision == "stop":
+        with pytest.raises(
+            RunCostProportionalityError, match="policy_design_run_cost_evidence_depth_under_budget"
+        ):
+            project()
+    else:
+        ledger = project()
+        depth = ledger["evidence_depth_budget"]
+        assert depth["effective_independent_evidence_count"] == 0
+        assert depth["required_effective_independent_evidence_count"] > 0
+        assert depth["stopping_decision"] == "continue"
+        depth["effective_independent_count"] = 20
+        assert (
+            validate_run_cost_proportionality_ledger(ledger)["evidence_depth_budget"][
+                "effective_independent_evidence_count"
+            ]
+            == 0
+        )
+
+
+@pytest.mark.parametrize("invalid_count", [None, True, 0.5])
+def test_present_invalid_effective_count_cannot_select_alias(invalid_count: object) -> None:
+    ledger = _ledger()
+    depth = ledger["evidence_depth_budget"]
+    assert isinstance(depth, dict)
+    depth["effective_independent_evidence_count"] = invalid_count
+    depth["effective_independent_count"] = 9
+    with pytest.raises(
+        RunCostProportionalityError,
+        match="policy_design_run_cost_evidence_depth_effective_count_missing",
+    ):
+        validate_run_cost_proportionality_ledger(ledger)
+
+
+def test_present_report_categories_cannot_supply_effective_evidence_depth() -> None:
+    quality, job, run = _run_performance_projection_inputs(summary={"status": "pass"})
+    case = quality["policy_design_case"]
+    assert isinstance(case, dict)
+    case.pop("evidence_lines")
+    quality.update(
+        {
+            "normative_evidence": {"status": "pass"},
+            "fabric_retrieval_trace": {"status": "pass"},
+            "policy_grounding_matrix": {"status": "pass"},
+        }
+    )
+
+    with pytest.raises(
+        RunCostProportionalityError, match="policy_design_run_cost_evidence_depth_not_established"
+    ):
+        build_run_cost_proportionality_ledger_from_quality_context(
+            quality_evidence=quality, job_payload=job, run_payload=run, canary_kind="research"
+        )
 
 
 def test_run_cost_ledger_contract_has_schema_and_reference_docs() -> None:

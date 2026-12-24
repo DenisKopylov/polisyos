@@ -1452,6 +1452,48 @@ Its scan report and redaction receipt are retained in `semantic_audit` and `reda
 the emitted bundle is checked again after those receipts are attached. The export remains a
 projection-only audit surface and cannot satisfy scorecard, approval, or closeout authority gates.
 
+## Initial Policy Design Case assembly replay
+
+The NL worker assembles the initial Policy Design Case from four selected
+Core manifest views. They carry the policy intent, capability duties, concept
+spine, and jurisdiction spine. The worker persists those ordered inputs and a
+v2 consumed-input closure. The selected reports, their authority envelopes, and
+their diagnostic events must agree on job, run, tenant, cell, profile, and
+lineage. The three derived reports must retain the exact intent input. The closure records
+the verified worker attempt alongside these inputs. The canary reader checks the
+derived Core run separately from the stable control run and refuses a case
+carried from an earlier attempt.
+
+`verify_policy_design_case_assembly` reopens the selected case in the current
+tenant and cell, reruns the initial case and record-family builders, and
+compares canonical bytes and the v2 closure. The latest source write time
+anchors the historical normalization of missing Data Forge evidence. Aging
+checks and publication decisions have separate owners. A changed body,
+missing input, foreign scope, or legacy closure fails this verification.
+
+The purpose is `policy_design_case_assembly_only`. The case remains a
+`runtime_blocker` for promotion. Generic authority and reuse consumers refuse
+the assembly verification result. Separate producers must establish applied
+law, scientific validity, currentness, and final publication.
+
+## Claim dossier after the Scientist run
+
+The NL worker retains the initial case and adds a separate selected claim
+dossier when the native final-claims artifact is available. The claim
+registry names both the initial case and that exact claims profile. Dossier
+readback reopens the initial assembly for the same attempt, compares those
+registry edges, reconciles the claim ID sets, and recomputes the diagnostic
+graph and its closure. Sibling manifest profiles of identical claim bytes
+remain distinct. A deterministic rehearsal claim report has a separate
+producer identity and cannot enter this dossier.
+
+The graph records candidate claims and unresolved relations named by their
+registry rows. A registry failure blocks the source case. A remaining case
+stays limited and the graph stays incomplete. Its independent evidence
+portfolio, lifecycle result, and publication each require their own
+producer. The dossier-only verification result cannot satisfy general
+authority gates.
+
 ## Nested lineage quality refs
 
 Registered role hints on lineage nodes identify the candidate ref role; the node

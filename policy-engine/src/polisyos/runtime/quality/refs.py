@@ -21,6 +21,8 @@ from polisyos.runtime.quality.report_registry import (
     QUALITY_REF_HINTS as _QUALITY_REF_HINTS,
 )
 
+SECURITY_REPORT_INTAKE_SCHEMA_VERSION = "policyos.runtime.security_report_intake.v1"
+
 _KNOWN_QUALITY_REF_KEY_SET = set(KNOWN_QUALITY_REF_KEYS)
 _UNSCOPED_QUALITY_REF_REJECTION_KEYS = frozenset(
     {"runtime_quality_refs", "runtime_quality_artifact_refs"}
@@ -806,7 +808,11 @@ def strip_rejected_quality_ref_inputs(
                 body_ref_key = report_body_ref_keys.get(key)
                 if key in rejected or body_ref_key in rejected:
                     continue
-                cleaned = strip(item)
+                cleaned = (
+                    dict(item)
+                    if _is_security_intake_manifest_identity(value, key, item)
+                    else strip(item)
+                )
                 if cleaned is not removed:
                     admitted[raw_key] = cleaned
             return admitted
@@ -1131,6 +1137,20 @@ def _iter_quality_ref_matches(
                 known_ref_keys=known_ref_keys,
                 report_body_ref_keys=body_roles,
             )
+
+
+def _is_security_intake_manifest_identity(
+    diagnostic: Mapping[Any, Any], field: str, value: object
+) -> bool:
+    """Recognize manifest identity fields that carry no artifact or ref values."""
+    return (
+        field in {"expected_manifest", "observed_manifest"}
+        and diagnostic.get("schema_version") == SECURITY_REPORT_INTAKE_SCHEMA_VERSION
+        and diagnostic.get("status") == "rejected"
+        and isinstance(value, Mapping)
+        and set(value) == {"kind", "media_type", "schema_name", "schema_version"}
+        and all(item is None or isinstance(item, str) for item in value.values())
+    )
 
 
 def _is_safe_quality_ref_rejection_record(value: Mapping[Any, Any]) -> bool:

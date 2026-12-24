@@ -21,14 +21,12 @@ from polisyos.core.artifacts import (
     ArtifactManifest,
     ArtifactReader,
     ArtifactRef,
-    ArtifactSameInputClosureInfo,
     ArtifactStore,
     artifact_manifest_profile_sha256,
-    resolve_authority_envelope_ref,
+    load_core_json_artifact,
 )
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import from_canonical_bytes
-from polisyos.core.components.ids import ComponentId
 from polisyos.core.contracts.control import ControlJobResponse, policy_authority_profile_mapping
 from polisyos.core.contracts.runtime import RunDetailsResponse
 from polisyos.core.security.quality_gates import (
@@ -45,6 +43,7 @@ from polisyos.data_forge import build_privacy_compliance_report
 from polisyos.foundry.validation.causal_validity import (
     build_causal_statistical_validity_report,
 )
+from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
 from polisyos.runtime.http.services.control.artifacts import (
     _runtime_quality_evidence_from_payloads,
 )
@@ -55,10 +54,6 @@ from polisyos.runtime.quality.assurance_case import (
 from polisyos.runtime.quality.attestation import (
     build_required_production_attestations,
     serialize_attestation_record,
-)
-from polisyos.runtime.quality.authority import (
-    assert_same_input_closure,
-    deserialize_authority_envelope,
 )
 from polisyos.runtime.quality.case_lifecycle import build_lifecycle_reissue_report
 from polisyos.runtime.quality.closeout_compatibility import (
@@ -117,6 +112,14 @@ from polisyos.runtime.quality.nl_replay_orchestration import (
 from polisyos.runtime.quality.performance_budget import (
     build_canary_performance_budget,
     measure_cas_round_trip_samples,
+)
+from polisyos.runtime.quality.policy_design_case_assembly import (
+    POLICY_DESIGN_CASE_ASSEMBLY_PURPOSE,
+    POLICY_DESIGN_CASE_DOSSIER_PURPOSE,
+    POLICY_DESIGN_CASE_DOSSIER_REF_KEY,
+    PolicyDesignCaseAssemblyScope,
+    verify_policy_design_case_assembly,
+    verify_policy_design_case_dossier,
 )
 from polisyos.runtime.quality.producer_pipeline import (
     merge_producer_pipeline_quality_evidence_surfaces,
@@ -184,6 +187,14 @@ class _SecurityReportManifestIdentity(TypedDict):
     schema_version: str | None
 
 
+class _VerifiedPolicyDesignCaseDossier(TypedDict):
+    """Content and closure for the exact job-selected claim dossier."""
+
+    payload: dict[str, Any]
+    selector: ArtifactRef
+    closure_sha256: str
+
+
 class _RuntimeOwnedPolicyDesignCaseScope(TypedDict):
     """CAS-selected PDC case joined to its typed runtime job and run owner."""
 
@@ -193,7 +204,8 @@ class _RuntimeOwnedPolicyDesignCaseScope(TypedDict):
     job_id: str
     tenant_id: str
     selector: ArtifactRef
-    authority_envelope: dict[str, Any]
+    assembly_closure_sha256: str | None
+    dossier: _VerifiedPolicyDesignCaseDossier | None
 
 
 class _RuntimeQualityReportSourceIdentity(TypedDict):
@@ -3256,170 +3268,124 @@ def _verified_policy_design_case_owner_scope(
     run_payload: dict[str, Any] | None,
     artifact_store: ArtifactStore | None,
 ) -> _RuntimeOwnedPolicyDesignCaseScope | None:
-    """Join a selected PDC artifact to the typed run and control-job owner."""
-    if not isinstance(job_payload, dict) or not isinstance(run_payload, dict):
-        return None
-    try:
-        job = ControlJobResponse.model_validate(job_payload)
-        run_response = RunDetailsResponse.model_validate_json(json.dumps(run_payload))
-    except (TypeError, ValueError):
-        return None
-
-    run = run_response.run
-    run_id = run.run_id.strip()
-    job_id = job.job_id.strip()
-    tenant_id = run.tenant_id.strip() if isinstance(run.tenant_id, str) else ""
+    """Verify a selected initial case within the caller's active tenant and cell."""
     if (
-        not run_id
-        or not job_id
-        or not tenant_id
-        or not isinstance(job.run_id, str)
-        or job.run_id.strip() != run_id
-        or run.control_job_id != job_id
+        not isinstance(job_payload, dict)
+        or not isinstance(run_payload, dict)
         or not isinstance(artifact_store, ArtifactStore)
     ):
         return None
-
-    selected_refs = RuntimeQualityAuthorityRefs.from_runtime_payloads(
-        job_payload=job_payload,
-        run_payload=run_payload,
-    )
-    selector = selected_refs.get_selected_ref("policy_design_case_ref")
-    if (
-        selector is None
-        or selected_refs.selected_sources.get("policy_design_case_ref")
-        != "job.progress.details.runtime_quality_artifact_refs"
-        or selector.kind != "runtime.policy_design_case"
-        or selector.media_type != "application/json"
-        or selector.manifest_profile_sha256 is None
-    ):
-        return None
-
     try:
-        manifest = artifact_store.get_manifest(selector)
-        body_bytes = artifact_store.get_bytes(selector)
-    except (OSError, TypeError, ValueError):
-        return None
-    schema = manifest.artifact_schema
-    producer = manifest.producer
-    if producer is None:
-        return None
-    producer_component = (
-        producer.component.root
-        if isinstance(producer.component, ComponentId)
-        else producer.component
-    )
-    if (
-        manifest.artifact_id != selector.artifact_id
-        or manifest.kind != selector.kind
-        or manifest.media_type != selector.media_type
-        or schema is None
-        or schema.name != "polisyos.runtime.PolicyDesignCase"
-        or schema.version != "1.0"
-        or manifest.integrity.sha256 != selector.artifact_id.hex
-        or hashlib.sha256(body_bytes).hexdigest() != manifest.integrity.sha256
-        or artifact_manifest_profile_sha256(manifest) != selector.manifest_profile_sha256
-        or producer_component != "polisyos.runtime.quality.policy_design_case"
-    ):
-        return None
-    try:
-        loaded_case = from_canonical_bytes(body_bytes)
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(loaded_case, Mapping):
-        return None
-    case = dict(loaded_case)
-    case_scope = _verified_policy_design_case_scope(case)
-    if case_scope is None:
-        return None
-    case_id, case_run_id = case_scope
-    if (
-        case_run_id != run_id
-        or case.get("job_id") != job_id
-        or case.get("tenant_id") != tenant_id
-        or (
-            case.get("policy_design_case_ref") is not None
-            and case.get("policy_design_case_ref") != str(selector.artifact_id)
-        )
-    ):
-        return None
-
-    authority = manifest.authority
-    if authority is None:
-        return None
-    try:
-        envelope_ref = resolve_authority_envelope_ref(artifact_store, authority)
-        if envelope_ref.manifest_profile_sha256 is None:
-            return None
-        envelope_manifest = artifact_store.get_manifest(envelope_ref)
-        envelope_bytes = artifact_store.get_bytes(envelope_ref)
+        job = ControlJobResponse.model_validate(job_payload)
+        run = RunDetailsResponse.model_validate_json(json.dumps(run_payload)).run
+        control_run_id = job.run_id
         if (
-            hashlib.sha256(envelope_bytes).hexdigest() != envelope_manifest.integrity.sha256
-            or artifact_manifest_profile_sha256(envelope_manifest)
-            != envelope_ref.manifest_profile_sha256
+            job.state != "completed"
+            or job.kind != "natural_language_run"
+            or run.control_job_id != job.job_id
+            or run.tenant_id is None
+            or control_run_id is None
+            or (
+                run.execution_profile is not None
+                and run.execution_profile != job.effective_execution_profile
+            )
         ):
             return None
-        envelope_payload = from_canonical_bytes(envelope_bytes)
-        envelope = deserialize_authority_envelope(envelope_payload)
-        same_input_closure = assert_same_input_closure((envelope,))
-    except (OSError, TypeError, ValueError):
-        return None
-    manifest_same_input_closure = manifest.same_input_closure
-    if manifest_same_input_closure is None:
-        return None
-    expected_manifest_same_input_closure = ArtifactSameInputClosureInfo(
-        closure_id=same_input_closure.closure_id,
-        status=same_input_closure.status,
-        closure_sha256=same_input_closure.closure_sha256,
-        run_id=same_input_closure.run_id,
-        job_id=same_input_closure.job_id,
-        tenant_id=same_input_closure.tenant_id,
-        cell_id=same_input_closure.cell_id,
-        evidence_input_refs=same_input_closure.evidence_input_refs,
-    )
-    if manifest_same_input_closure != expected_manifest_same_input_closure:
-        return None
-    envelope_dict = envelope.model_dump(mode="json")
-    # This is a selected CAS artifact, so bind its authority to the producer's
-    # declared CAS identity above and to the same runtime owner below. The generic
-    # quality report-family validator compares a logical report key/schema_version;
-    # that is a different identity plane from this CAS manifest's kind/schema.
-    if (
-        envelope.evidence_id != "runtime_quality_ref#policy_design_case_ref"
-        or envelope.artifact_ref != str(selector.artifact_id)
-        or envelope.cas_ref != str(selector.artifact_id)
-        or envelope.artifact_kind != selector.kind
-        or envelope.schema_name != schema.name
-        or envelope.schema_version != schema.version
-        or envelope.producer_component != producer_component
-        or envelope.owner != "team-runtime"
-        or envelope.reader_contract != "runtime_quality.policy_design_case.v1"
-        or envelope.reader_contract_version != "1.0"
-        or envelope.phase != "policy_design_case_profile"
-        or envelope.evidence_class != "authority_bearing"
-        or envelope.authority_role != "producer_authority"
-        or envelope.provenance_kind != "runtime_emitted"
-        or envelope.validation_status != "pass"
-        or envelope.blocking_status != "non_blocking"
-        or envelope.run_id != run_id
-        or envelope.job_id != job_id
-        or envelope.tenant_id != tenant_id
-        or envelope.payload_sha256 != manifest.integrity.sha256
-        or same_input_closure.run_id != run_id
-        or same_input_closure.job_id != job_id
-        or same_input_closure.tenant_id != tenant_id
-    ):
+        attempt = job.progress.get("core_run_attempt")
+        if type(attempt) is not int or attempt < 1:
+            return None
+        expected_core_run_id = derive_control_job_core_run_id(
+            job_id=job.job_id, control_run_id=control_run_id, attempt=attempt
+        )
+        if (
+            run.run_id != expected_core_run_id
+            or job.progress.get("core_run_id") != expected_core_run_id
+        ):
+            return None
+        selected_refs = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+            job_payload=job_payload, run_payload=run_payload
+        )
+        selector = selected_refs.get_selected_ref("policy_design_case_ref")
+        if (
+            selector is None
+            or selected_refs.selected_sources.get("policy_design_case_ref")
+            != "job.progress.details.runtime_quality_artifact_refs"
+        ):
+            return None
+        scope = PolicyDesignCaseAssemblyScope(
+            run_id=control_run_id,
+            job_id=job.job_id,
+            tenant_id=run.tenant_id,
+            cell_id=run.cell_id,
+            execution_profile=job.effective_execution_profile,
+            attempt=attempt,
+        )
+        verified = verify_policy_design_case_assembly(artifact_store, selector, scope=scope)
+        closure_sha256 = verified.closure.closure_sha256
+        if not closure_sha256:
+            return None
+        loaded_case = load_core_json_artifact(artifact_store, selector)
+        if not isinstance(loaded_case, dict):
+            return None
+        case_scope = _verified_policy_design_case_scope(loaded_case)
+        if case_scope is None:
+            return None
+        case_id, case_run_id = case_scope
+        if (
+            case_run_id != control_run_id
+            or loaded_case.get("job_id") != job.job_id
+            or loaded_case.get("tenant_id") != run.tenant_id
+        ):
+            return None
+    except (AttributeError, OSError, TypeError, ValueError):
         return None
 
     return {
-        "case": case,
+        "case": loaded_case,
         "case_id": case_id,
-        "run_id": run_id,
-        "job_id": job_id,
-        "tenant_id": tenant_id,
+        "run_id": control_run_id,
+        "job_id": job.job_id,
+        "tenant_id": run.tenant_id,
         "selector": selector,
-        "authority_envelope": envelope_dict,
+        "assembly_closure_sha256": closure_sha256,
+        "dossier": _verified_policy_design_case_dossier(
+            artifact_store,
+            selected_refs=selected_refs,
+            initial_selector=selector,
+            scope=scope,
+        ),
     }
+
+
+def _verified_policy_design_case_dossier(
+    store: ArtifactStore,
+    *,
+    selected_refs: RuntimeQualityAuthorityRefs,
+    initial_selector: ArtifactRef,
+    scope: PolicyDesignCaseAssemblyScope,
+) -> _VerifiedPolicyDesignCaseDossier | None:
+    key = POLICY_DESIGN_CASE_DOSSIER_REF_KEY
+    selector = selected_refs.get_selected_ref(key)
+    if (
+        selector is None
+        or selected_refs.selected_sources.get(key)
+        != "job.progress.details.runtime_quality_artifact_refs"
+    ):
+        return None
+    try:
+        verified = verify_policy_design_case_dossier(store, selector, scope=scope)
+        digest = verified.closure.closure_sha256
+        payload = load_core_json_artifact(store, selector)
+        if (
+            not digest
+            or not isinstance(payload, dict)
+            or payload.get("initial_policy_design_case_selected_ref")
+            != initial_selector.model_dump(mode="json")
+        ):
+            return None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return {"selector": selector, "closure_sha256": digest, "payload": payload}
 
 
 def _with_policy_design_case_run_scope_not_established(
@@ -3470,6 +3436,40 @@ def _with_wave4_i4_policy_design_case_outputs(
     job_id = owner_scope["job_id"]
     case_id = owner_scope["case_id"]
     selected_source_ref = str(owner_scope["selector"].artifact_id)
+    assembly_closure_sha256 = owner_scope["assembly_closure_sha256"]
+    if owner_scope["dossier"] is not None:
+        return _with_wave4_i4_dossier_outputs(
+            evidence=quality_evidence_payload,
+            owner_scope=owner_scope,
+            dossier=owner_scope["dossier"],
+        )
+    if assembly_closure_sha256 is not None:
+        return {
+            **quality_evidence_payload,
+            "policy_design_case": source_case,
+            "policy_design_case_i4_graph": _wave4_i4_not_established_record(
+                {
+                    "schema_version": "polisyos.runtime.policy_design_case.wave4_i4_graph.v1",
+                    "case_id": case_id,
+                    "run_id": run_id,
+                    "job_id": job_id,
+                    "source_artifact_ref": selected_source_ref,
+                    "source_manifest_profile_sha256": owner_scope[
+                        "selector"
+                    ].manifest_profile_sha256,
+                    "verified_source_purpose": POLICY_DESIGN_CASE_ASSEMBLY_PURPOSE,
+                    "assembly_closure_sha256": assembly_closure_sha256,
+                },
+                issue=_wave4_i4_issue(
+                    code="policy_design_case_assembly_only",
+                    message=(
+                        "The verified inputs establish initial assembly. I4 requires separately "
+                        "verified evidence, lifecycle and publication outputs."
+                    ),
+                    severity="incomplete",
+                ),
+            ),
+        }
     claims = _wave4_i4_claim_rows(source_case)
     if not claims:
         return quality_evidence_payload
@@ -3528,6 +3528,101 @@ def _with_wave4_i4_policy_design_case_outputs(
         case_id=case_id,
     )
     publication_issue = _wave4_i4_publication_source_missing_issue()
+    projection, projection_contract, projection_publication_state = (
+        _wave4_i4_unpublished_projection(
+            source_case,
+            selected_source_ref=selected_source_ref,
+            publication_issue=publication_issue,
+        )
+    )
+    portfolio_effective_support = _wave4_i4_portfolio_effective_support(
+        independence_map=independence_map,
+        synthesis_report=synthesis_report,
+        run_id=run_id,
+    )
+    i4_graph = _wave4_i4_graph(
+        case=source_case,
+        case_id=case_id,
+        selected_source_ref=selected_source_ref,
+        portfolio_effective_support=portfolio_effective_support,
+        lifecycle_report=lifecycle_report,
+        projection_contract=projection_contract,
+        projection_publication_state=projection_publication_state,
+        run_id=run_id,
+        job_id=job_id,
+        issue=publication_issue,
+    )
+
+    # Do not enrich or restamp the selected source case with derived I4 claims.
+    enriched["policy_design_case"] = source_case
+    enriched["policy_design_case_i4_graph"] = i4_graph
+    enriched["policy_design_portfolio_effective_support"] = portfolio_effective_support
+    enriched["lifecycle_reissue_report"] = lifecycle_report
+    if projection:
+        enriched["policy_design_case_projection"] = projection
+    enriched["projection_publication_state"] = projection_publication_state
+    enriched["policy_design_case_projection_contract_fixture"] = projection_contract
+    return enriched
+
+
+def _with_wave4_i4_dossier_outputs(
+    *,
+    evidence: dict[str, Any],
+    owner_scope: _RuntimeOwnedPolicyDesignCaseScope,
+    dossier: _VerifiedPolicyDesignCaseDossier,
+) -> dict[str, Any]:
+    """Surface a reopened diagnostic graph without granting publication authority."""
+    payload = dossier["payload"]
+    source_selector = owner_scope["selector"]
+    dossier_selector = dossier["selector"]
+    dossier_ref = str(dossier_selector.artifact_id)
+    publication_issue = _wave4_i4_publication_source_missing_issue()
+    projection, projection_contract, publication_state = _wave4_i4_unpublished_projection(
+        payload, selected_source_ref=dossier_ref, publication_issue=publication_issue
+    )
+    claim_graph = payload["claim_evidence_graph"]
+    i4_graph = _wave4_i4_not_established_record(
+        {
+            "schema_version": "policyos.runtime.policy_design_case.wave4_i4_graph.v1",
+            "case_id": owner_scope["case_id"],
+            "run_id": owner_scope["run_id"],
+            "job_id": owner_scope["job_id"],
+            "source_artifact_ref": str(source_selector.artifact_id),
+            "source_manifest_profile_sha256": source_selector.manifest_profile_sha256,
+            "source_case_status": owner_scope["case"].get("status"),
+            "dossier_artifact_ref": dossier_ref,
+            "dossier_manifest_profile_sha256": dossier_selector.manifest_profile_sha256,
+            "dossier_status": payload["status"],
+            "verified_source_purpose": POLICY_DESIGN_CASE_DOSSIER_PURPOSE,
+            "dossier_closure_sha256": dossier["closure_sha256"],
+            "claim_evidence_graph": claim_graph,
+            "diagnostic_sibling_statuses": {
+                "portfolio_effective_support": "not_established",
+                "lifecycle_reissue": "not_established",
+                "projection_consumer_contract": projection_contract["status"],
+                "projection_publication_state": publication_state["status"],
+            },
+        },
+        issue=publication_issue,
+    )
+    enriched = {
+        **evidence,
+        "policy_design_case": deepcopy(owner_scope["case"]),
+        "policy_design_case_i4_graph": i4_graph,
+        "policy_design_case_projection_contract_fixture": projection_contract,
+        "projection_publication_state": publication_state,
+    }
+    if projection:
+        enriched["policy_design_case_projection"] = projection
+    return enriched
+
+
+def _wave4_i4_unpublished_projection(
+    source_case: dict[str, Any],
+    *,
+    selected_source_ref: str,
+    publication_issue: _Wave4I4Issue,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     publication_gap = {
         "gap_code": publication_issue["code"],
         "gap_family": "publication_source",
@@ -3551,6 +3646,7 @@ def _with_wave4_i4_policy_design_case_outputs(
     source_payload = {
         "authority_role": "projection_only",
         "publishability": "not_established",
+        "source_ref": selected_source_ref,
         "projection_gaps": [publication_gap],
     }
     try:
@@ -3592,34 +3688,7 @@ def _with_wave4_i4_policy_design_case_outputs(
         projection_contract=projection_contract,
         issue=publication_issue,
     )
-    portfolio_effective_support = _wave4_i4_portfolio_effective_support(
-        independence_map=independence_map,
-        synthesis_report=synthesis_report,
-        run_id=run_id,
-    )
-    i4_graph = _wave4_i4_graph(
-        case=source_case,
-        case_id=case_id,
-        selected_source_ref=selected_source_ref,
-        portfolio_effective_support=portfolio_effective_support,
-        lifecycle_report=lifecycle_report,
-        projection_contract=projection_contract,
-        projection_publication_state=projection_publication_state,
-        run_id=run_id,
-        job_id=job_id,
-        issue=publication_issue,
-    )
-
-    # Do not enrich or restamp the selected source case with derived I4 claims.
-    enriched["policy_design_case"] = source_case
-    enriched["policy_design_case_i4_graph"] = i4_graph
-    enriched["policy_design_portfolio_effective_support"] = portfolio_effective_support
-    enriched["lifecycle_reissue_report"] = lifecycle_report
-    if projection:
-        enriched["policy_design_case_projection"] = projection
-    enriched["projection_publication_state"] = projection_publication_state
-    enriched["policy_design_case_projection_contract_fixture"] = projection_contract
-    return enriched
+    return projection, projection_contract, projection_publication_state
 
 
 def _with_wave4_i4_closeout_reader_records(
@@ -3631,6 +3700,16 @@ def _with_wave4_i4_closeout_reader_records(
     job_id: str,
 ) -> dict[str, Any]:
     if owner_scope is None:
+        return quality_evidence_payload
+    if owner_scope["dossier"] is not None:
+        return {
+            **quality_evidence_payload,
+            "audit_verifier_ingestion": _wave4_i4_not_established_record(
+                {"schema_version": "policyos.runtime.audit_verifier.v1"},
+                issue=_wave4_i4_publication_source_missing_issue(),
+            ),
+        }
+    if owner_scope["assembly_closure_sha256"] is not None:
         return quality_evidence_payload
     enriched = dict(quality_evidence_payload)
     case = owner_scope["case"]

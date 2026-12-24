@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from copy import deepcopy
-
 import pytest
 
 from tests._helpers.hds_quality import (
@@ -38,9 +36,9 @@ def test_bundle_local_quality_evidence_paths_do_not_satisfy_runtime_ref_gates() 
 
 def test_report_embedded_ref_must_match_runtime_cas_ref() -> None:
     evidence = complete_quality_evidence()
-    evidence["policy_grounding_matrix"]["policy_grounding_matrix_ref"] = sha("0")
+    ref_key = "policy_grounding_matrix_ref"
+    evidence["policy_grounding_matrix"][ref_key] = sha("0")
     runtime_refs = runtime_cas_refs()
-    runtime_refs["policy_grounding_matrix_ref"] = sha("8")
 
     scorecard = scorecard_for(
         job_payload=complete_job_payload(runtime_refs=runtime_refs),
@@ -49,40 +47,95 @@ def test_report_embedded_ref_must_match_runtime_cas_ref() -> None:
     )
 
     assert scorecard["quality_status"] == "fail"
-    assert "hds_ref_identity_mismatch" in blocking_codes(scorecard)
+    assert "hds_source_truth_conflict" in blocking_codes(scorecard)
+    (conflict,) = [
+        row for row in scorecard["source_truth_conflicts"] if ref_key in row["lost_fields"]
+    ]
+    assert conflict["failure_code"] == "hds_runtime_ref_authority_conflict"
+    assert set(conflict["cas_refs"]) == {runtime_refs[ref_key], sha("0")}
+    (grounding_gate,) = [
+        gate
+        for gate in scorecard["quality_gates"]
+        if gate["name"] == "policy_grounding_matrix_present"
+    ]
+    assert grounding_gate["status"] == "fail"
+    assert grounding_gate["blocking"] is True
 
 
 @pytest.mark.parametrize("canary_kind", ["research", "governed", "production"])
 def test_fixture_only_authority_envelope_blocks_serious_closeout(canary_kind: str) -> None:
+    from polisyos.runtime.quality.report_registry import runtime_quality_report_owner_contract
+
+    report_key = "policy_grounding_matrix"
+    contract = runtime_quality_report_owner_contract(report_key)
+    assert contract is not None
+    refs = runtime_cas_refs()
+    runtime_ref = refs[contract.ref_key]
     evidence = complete_quality_evidence()
-    fixture_envelope = {
+    envelope = authority_envelope_for(
+        report_key=report_key, ref_key=contract.ref_key, ref_value=runtime_ref
+    )
+    envelope.update(
+        artifact_kind=contract.artifact_kind,
+        schema_name=contract.schema_name,
+        schema_version=contract.schema_version,
+        producer_component=contract.producer_component,
+        producer_version=contract.producer_version,
+        phase=contract.phase,
+        provenance_kind="fixture_input",
+        requested_execution_profile=canary_kind,
+        effective_execution_profile=canary_kind,
+    )
+    evidence[report_key]["authority_envelope"] = envelope
+    evidence[report_key][contract.ref_key] = runtime_ref
+    if evidence[report_key].get("runtime_event_ref") is not None:
+        envelope["runtime_event_ref"] = evidence[report_key]["runtime_event_ref"]
+
+    scorecard = scorecard_for(
+        canary_kind=canary_kind,
+        job_payload=complete_job_payload(runtime_refs=refs),
+        quality_evidence=evidence,
+        normalize=False,
+    )
+
+    assert scorecard["quality_status"] == "fail"
+    (failure,) = [
+        row
+        for row in scorecard["blocking_quality_failures"]
+        if row["code"] == "hds_unknown_provenance"
+        and row.get("first_failing_artifact_ref") == runtime_ref
+    ]
+    assert failure["authority_failure_code"] == "fixture_input_disallowed_for_serious_profile"
+    assert failure["root_cause_class"] == "missing_provenance"
+
+
+def test_malformed_fixture_envelope_is_quarantined_at_ref_intake() -> None:
+    from polisyos.runtime.quality.refs import RuntimeQualityAuthorityRefs
+
+    case = "policy_grounding_matrix"
+    ref_key = "policy_grounding_matrix_ref"
+    evidence = complete_quality_evidence()
+    evidence[case]["authority_envelope"] = {
         "authority_kind": "fixture_only",
         "provenance_kind": "fixture",
         "producer": "tests.fixtures.runtime_quality",
         "runtime_event_ref": None,
         "cas_ref": None,
     }
-    for value in evidence.values():
-        if isinstance(value, dict):
-            value["authority_envelope"] = deepcopy(fixture_envelope)
-
-    scorecard = scorecard_for(
-        canary_kind=canary_kind,
-        job_payload=complete_job_payload(),
-        quality_evidence=evidence,
-        normalize=False,
+    job = complete_job_payload()
+    refs = RuntimeQualityAuthorityRefs.from_runtime_payloads(
+        job_payload=job, quality_evidence=evidence
     )
-
+    assert refs.get(ref_key) is None
+    assert any(
+        issue.key == ref_key
+        and issue.path == "$.policy_grounding_matrix.authority_envelope"
+        and issue.reason == "malformed_authority_envelope"
+        for issue in refs.rejections
+    )
+    scorecard = scorecard_for(job_payload=job, quality_evidence=evidence, normalize=False)
     assert scorecard["quality_status"] == "fail"
-    assert "hds_unknown_provenance" in blocking_codes(scorecard)
-
-    failure = next(
-        item
-        for item in scorecard["blocking_quality_failures"]
-        if item["code"] == "hds_unknown_provenance"
-    )
-    assert failure["root_cause_class"] == "missing_provenance"
-    assert failure["first_failing_artifact_ref"]
+    assert "policy_grounding_matrix_present" in blocking_codes(scorecard)
 
 
 def test_packaging_only_manifest_cannot_satisfy_producer_authority() -> None:
@@ -193,23 +246,33 @@ def test_every_runtime_ref_scorecard_gate_requires_authority_envelope_identity()
     assert "hds_unknown_provenance" in blocking_codes(scorecard)
 
 
-def test_security_assurance_owner_matches_exact_runtime_artifact_identity() -> None:
+def _selected_security_assurance_envelope() -> dict[str, str]:
+    """Use the physical CAS contract for the registered report owner check."""
     from polisyos.core.security.quality_gates import (
         SECURITY_ASSURANCE_ARTIFACT_KIND,
         SECURITY_ASSURANCE_ARTIFACT_SCHEMA_NAME,
     )
+    from polisyos.runtime.quality.report_registry import RUNTIME_QUALITY_OWNER_PRODUCER_VERSION
+
+    return {
+        "artifact_kind": SECURITY_ASSURANCE_ARTIFACT_KIND,
+        "schema_name": SECURITY_ASSURANCE_ARTIFACT_SCHEMA_NAME,
+        "schema_version": "1.0",
+        "producer_component": "polisyos.runtime.quality.security_assurance_report",
+        "producer_version": RUNTIME_QUALITY_OWNER_PRODUCER_VERSION,
+        "phase": "security_assurance_report",
+        "validation_status": "pass",
+    }
+
+
+def test_security_assurance_owner_matches_exact_runtime_artifact_identity() -> None:
     from polisyos.runtime.quality.authority import authority_envelope_ownership_issues
 
     report = {
         "schema_version": "policyos.security_assurance_report.v1",
         "status": "pass",
     }
-    valid = {
-        "artifact_kind": SECURITY_ASSURANCE_ARTIFACT_KIND,
-        "schema_name": SECURITY_ASSURANCE_ARTIFACT_SCHEMA_NAME,
-        "phase": "security_assurance_report",
-        "validation_status": "pass",
-    }
+    valid = _selected_security_assurance_envelope()
 
     assert (
         authority_envelope_ownership_issues(
@@ -243,10 +306,7 @@ def test_authority_event_profile_must_match_report_and_reject_malformed_present_
         "runtime_event_manifest_profile_sha256": event_profile,
     }
     envelope = {
-        "artifact_kind": "security_assurance_report",
-        "schema_name": "polisyos.runtime.SecurityAssuranceReport",
-        "phase": "security_assurance_report",
-        "validation_status": "pass",
+        **_selected_security_assurance_envelope(),
         "runtime_event_ref": event_id,
         "runtime_event_manifest_profile_sha256": event_profile,
     }

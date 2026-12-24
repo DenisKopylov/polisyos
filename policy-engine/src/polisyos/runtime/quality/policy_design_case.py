@@ -15,7 +15,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -2690,7 +2693,7 @@ _RUNTIME_RESIDUAL_BOUNDARY_KEYS_BY_FAMILY: dict[str, tuple[str, ...]] = {
 
 
 def compile_policy_design_case_runtime_record_families(
-    case: Mapping[str, Any],
+    case: Mapping[str, Any], *, observed_at: datetime | None = None
 ) -> dict[str, Any]:
     """Compile minimum SDD record families from runtime-owned PDC surfaces.
 
@@ -2698,13 +2701,20 @@ def compile_policy_design_case_runtime_record_families(
     `status=pass` as authority. Families with no runtime producer surface become
     typed blockers or out-of-scope rows, so downstream readiness gates can read a
     concrete family ledger instead of inferring from summary status.
+
+    Args:
+        case: Selected case payload to compile.
+        observed_at: Observation time of the source snapshot for historical
+            replay. Current analysis uses the reader clock when omitted.
     """
 
     if not isinstance(case, Mapping):
         raise TypeError("Policy Design Case compilation requires a mapping payload.")
 
     compiled = dict(case)
-    compiled.update(_policy_design_case_residual_boundary_records(compiled))
+    compiled.update(
+        _policy_design_case_residual_boundary_records(compiled, observed_at=observed_at)
+    )
     case_id = _text_field(compiled.get("case_id")) or "policy-design-case"
     run_id = _text_field(compiled.get("run_id")) or "run-unknown"
     job_id = _text_field(compiled.get("job_id")) or "job-unknown"
@@ -2839,6 +2849,8 @@ def compile_policy_design_case_runtime_record_families(
 
 def _policy_design_case_residual_boundary_records(
     case: Mapping[str, Any],
+    *,
+    observed_at: datetime | None,
 ) -> dict[str, Any]:
     from polisyos.runtime.quality.data_forge_binding import (
         normalize_data_forge_snapshot_binding_report,
@@ -2858,7 +2870,7 @@ def _policy_design_case_residual_boundary_records(
     data_forge_report = case.get("data_forge_snapshot_binding")
     data_forge_boundary = _data_forge_snapshot_boundary_record(
         normalize_data_forge_snapshot_binding_report(
-            data_forge_report if isinstance(data_forge_report, Mapping) else None
+            data_forge_report if isinstance(data_forge_report, Mapping) else None, now=observed_at
         )
     )
     scholar_report = case.get("scholar_academic_evidence") or case.get("scholar_evidence")

@@ -8,6 +8,10 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from polisyos.core.artifacts import (
+    load_core_json_artifact,
+    resolve_authority_envelope_ref,
+)
 from polisyos.core.contracts.control import POLICY_AUTHORITY_PROFILES
 from polisyos.core.security import (
     SECURITY_ASSURANCE_REPORT_REF_KEY,
@@ -24,7 +28,7 @@ from polisyos.lex.normpack.applicability_report import (
 from polisyos.lex.normpack.conflict_check import normalize_policy_conflict_check_report
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.artifacts import ArtifactRef, ArtifactStore
 
 from polisyos.runtime.quality.acquisition_planner import (
     acquisition_planner_reports_from_quality_evidence,
@@ -58,6 +62,7 @@ from polisyos.runtime.quality.authority import (
     deserialize_authority_envelope,
     runtime_quality_report_cas_admission_issues,
 )
+from polisyos.runtime.quality.authority_reconciliation import resolve_authority_diagnostic_event_ref
 from polisyos.runtime.quality.calibration_ledger import (
     calibration_behavior_deficit_records,
     calibration_behavior_scorecard_gates,
@@ -192,12 +197,15 @@ from polisyos.runtime.quality.prompt_tool_ledger import (
     validate_prompt_tool_parser_authority,
 )
 from polisyos.runtime.quality.refs import (
+    SECURITY_REPORT_INTAKE_SCHEMA_VERSION,
     RuntimeQualityAuthorityRefs,
     strip_rejected_quality_ref_inputs,
 )
 from polisyos.runtime.quality.report_registry import (
     QUALITY_REPORT_FILES,
     QUALITY_REPORT_RUNTIME_REFS,
+    _build_runtime_quality_report_publication_basis,
+    _runtime_quality_report_publication_view,
     quality_report_ref_intake_registry,
 )
 from polisyos.runtime.quality.run_cost_proportionality import (
@@ -248,7 +256,6 @@ from polisyos.scientist.validation.policy_grounding import (
 
 SECURITY_REPORT_INTAKE_KEY = "security_assurance_report_intake"
 SECURITY_REPORT_INTAKE_FILE = "security_assurance_report_intake.json"
-SECURITY_REPORT_INTAKE_SCHEMA_VERSION = "policyos.runtime.security_report_intake.v1"
 
 QUALITY_REPORT_GATE_METADATA: dict[str, tuple[str, str, str]] = {
     "production_data_quality": (
@@ -1996,6 +2003,90 @@ def _payload_without_authority_envelope(payload: Any) -> Any:
     return sanitized
 
 
+def _verified_selected_runtime_blocker(
+    *,
+    artifact_store: ArtifactStore | None,
+    selected_ref: ArtifactRef | None,
+    runtime_ref: str | None,
+    report_key: str,
+    ref_key: str,
+    job_payload: dict[str, Any] | None,
+) -> tuple[dict[str, Any], EvidenceAuthorityEnvelope] | None:
+    """Verify a recorded failure for this job without consuming it as positive authority."""
+    if (
+        artifact_store is None
+        or selected_ref is None
+        or selected_ref.manifest_profile_sha256 is None
+        or runtime_ref != str(selected_ref.artifact_id)
+        or not isinstance(job_payload, dict)
+    ):
+        return None
+    try:
+        manifest = artifact_store.get_manifest(selected_ref)
+        link = manifest.authority
+        if link is None or link.diagnostic_event_manifest_profile_sha256 is None:
+            return None
+        exact_envelope = load_core_json_artifact(
+            artifact_store, resolve_authority_envelope_ref(artifact_store, link)
+        )
+        validated = deserialize_authority_envelope(exact_envelope)
+        if (
+            validated.authority_role != "runtime_blocker"
+            or validated.provenance_kind != "runtime_blocker"
+            or validated.evidence_class != "authority_bearing"
+            or validated.validation_status not in {"fail", "blocked"}
+            or validated.blocking_status != "blocking"
+            or validated.job_id != job_payload.get("job_id")
+            or validated.run_id != job_payload.get("run_id")
+        ):
+            return None
+        report = load_core_json_artifact(artifact_store, selected_ref)
+        if _quality_report_status(report) != "fail":
+            return None
+        event_ref = resolve_authority_diagnostic_event_ref(artifact_store, link)
+        event = load_core_json_artifact(artifact_store, event_ref)
+        if (
+            not isinstance(event, dict)
+            or event.get("payload_ref") != runtime_ref
+            or event.get("blocking_status") != "blocking"
+            or event.get("job_id") != validated.job_id
+            or event.get("run_id") != validated.run_id
+            or event.get("tenant_id") != validated.tenant_id
+            or event.get("cell_id") != (validated.cell_id or "")
+            or event.get("producer_component") != validated.producer_component
+            or event.get("producer_version") != validated.producer_version
+            or event.get("phase") != validated.phase
+        ):
+            return None
+        view = _runtime_quality_report_publication_view(
+            _build_runtime_quality_report_publication_basis(
+                report_key=report_key,
+                ref_key=ref_key,
+                report_payload=report,
+                artifact_ref=selected_ref.model_dump(mode="json"),
+                runtime_event_ref=str(event_ref.artifact_id),
+                runtime_event_manifest_profile_sha256=link.diagnostic_event_manifest_profile_sha256,
+                authority_envelope_ref=link.authority_envelope_ref,
+                authority_envelope=exact_envelope,
+                manifest_ref=link.manifest_ref,
+                payload_sha256=link.payload_sha256,
+            )
+        )
+        if runtime_quality_report_cas_admission_issues(
+            artifact_store=artifact_store,
+            selected_ref=selected_ref,
+            runtime_ref=runtime_ref,
+            report_key=report_key,
+            ref_key=ref_key,
+            report=view,
+            envelope=exact_envelope,
+        ):
+            return None
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+    return report, validated
+
+
 def _authority_contract_gates(
     quality_evidence: dict[str, Any],
     *,
@@ -2112,6 +2203,35 @@ def _authority_contract_gates(
             )
 
         envelope = _report_authority_envelope(report)
+        if isinstance(envelope, dict) and envelope.get("authority_role") == "runtime_blocker":
+            selected_blocker = _verified_selected_runtime_blocker(
+                artifact_store=artifact_store,
+                selected_ref=selected_ref,
+                runtime_ref=runtime_ref,
+                report_key=report_key,
+                ref_key=ref_key,
+                job_payload=job_payload,
+            )
+            if selected_blocker is not None:
+                selected_report, blocker = selected_blocker
+                domain_code = _domain_failure_code_for_report(
+                    report_key=report_key, report=selected_report
+                )
+                append_failure(
+                    domain_code,
+                    "The selected runtime report recorded a domain failure.",
+                    envelope=blocker.model_dump(mode="json"),
+                    domain_failure_code=domain_code,
+                    first_failing_artifact_ref=runtime_ref,
+                    owner=blocker.owner,
+                    next_action=_domain_next_action_for_report(
+                        report=selected_report,
+                        default="Repair the selected producer report and repeat the check.",
+                    ),
+                    phase=_domain_phase_for_report(report_key=report_key, report=selected_report),
+                )
+                continue
+
         cas_issues = runtime_quality_report_cas_admission_issues(
             artifact_store=artifact_store,
             selected_ref=selected_ref,

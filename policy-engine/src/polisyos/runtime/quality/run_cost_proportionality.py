@@ -333,32 +333,29 @@ def build_run_cost_proportionality_ledger_from_quality_context(
         job_payload=job_payload,
         run_payload=run_payload,
     )
-    if performance_budget_source == "canary_performance_budget":
+    wall_duration_ms = _selected_wall_duration_ms(
+        job_payload=job_payload,
+        run_payload=run_payload,
+    )
+    if wall_duration_ms is not None:
+        actual_duration_ms = wall_duration_ms
+        elapsed_seconds = wall_duration_ms / 1000.0
+    elif performance_budget_source == "canary_performance_budget":
         actual_duration_ms = _performance_actual_ms(performance_budget)
-        elapsed_seconds = _elapsed_seconds(
-            performance_budget=performance_budget,
-            job_payload=job_payload,
-            run_payload=run_payload,
+        elapsed_seconds = actual_duration_ms / 1000.0
+    elif _rows(performance_budget.get("phase_budgets")):
+        raise RunCostProportionalityError(
+            "policy_design_run_cost_elapsed_time_not_established",
+            (
+                "Run performance phase durations do not establish the complete wall-clock "
+                "duration; a same-record runtime timestamp pair is required."
+            ),
+            "elapsed_time_budget.actual_seconds",
         )
     else:
-        wall_duration_ms = _selected_wall_duration_ms(
-            job_payload=job_payload,
-            run_payload=run_payload,
-        )
-        if wall_duration_ms is None and _rows(performance_budget.get("phase_budgets")):
-            raise RunCostProportionalityError(
-                "policy_design_run_cost_elapsed_time_not_established",
-                (
-                    "Run performance phase durations do not establish the complete wall-clock "
-                    "duration; a same-record runtime timestamp pair is required."
-                ),
-                "elapsed_time_budget.actual_seconds",
-            )
-        # Run summary phases are independent measurements and can overlap. Only a
-        # selected runtime timestamp pair establishes their enclosing wall time.
-        # Keep the historical empty-evidence default for records with no phase rows.
-        actual_duration_ms = 0.0 if wall_duration_ms is None else wall_duration_ms
-        elapsed_seconds = actual_duration_ms / 1000.0
+        # Preserve the empty-evidence default for historical records with no timing rows.
+        actual_duration_ms = 0.0
+        elapsed_seconds = 0.0
     performance_ref = _source_ref(
         refs,
         ("performance_budget_ref", "canary_performance_budget_ref", "quality_report_ref"),
@@ -458,7 +455,6 @@ def build_run_cost_proportionality_ledger_from_quality_context(
         ),
         "evidence_depth_budget": _evidence_depth_budget(
             case_payload,
-            quality_evidence=quality_evidence,
             synthesis=synthesis,
             authority_level=authority_level,
             public_impact=public_impact,
@@ -834,35 +830,9 @@ def _human_review_burden_component(
     }
 
 
-def _elapsed_seconds(
-    *,
-    performance_budget: Mapping[str, Any],
-    job_payload: Mapping[str, Any] | None,
-    run_payload: Mapping[str, Any] | None,
-) -> float:
-    actual_ms = _performance_actual_ms(performance_budget)
-    if actual_ms:
-        return actual_ms / 1000.0
-    for payload in (job_payload, run_payload):
-        started_at = _timestamp(
-            _nested_get(payload, "started_at")
-            or _nested_get(payload, "created_at")
-            or _nested_get(payload, "submitted_at")
-        )
-        finished_at = _timestamp(
-            _nested_get(payload, "finished_at")
-            or _nested_get(payload, "completed_at")
-            or _nested_get(payload, "updated_at")
-        )
-        if started_at is not None and finished_at is not None:
-            return max(0.0, (finished_at - started_at).total_seconds())
-    return 0.0
-
-
 def _evidence_depth_budget(
     case: Mapping[str, Any],
     *,
-    quality_evidence: Mapping[str, Any],
     synthesis: Mapping[str, Any],
     authority_level: str,
     public_impact: str,
@@ -877,7 +847,6 @@ def _evidence_depth_budget(
     )
     effective_count = _effective_independent_evidence_count(
         case,
-        quality_evidence=quality_evidence,
         synthesis=synthesis,
     )
     required_count = _required_independent_count(
@@ -904,24 +873,17 @@ def _evidence_depth_budget(
 def _effective_independent_evidence_count(
     case: Mapping[str, Any],
     *,
-    quality_evidence: Mapping[str, Any],
     synthesis: Mapping[str, Any],
 ) -> int:
-    explicit = _first_number(
-        synthesis,
-        (
-            "effective_independent_evidence_count",
-            "effective_independent_count",
-        ),
-    ) or _first_number(
-        case,
-        (
-            "effective_independent_evidence_count",
-            "effective_independent_count",
-        ),
-    )
-    if explicit is not None:
-        return int(explicit)
+    count_fields = ("effective_independent_evidence_count", "effective_independent_count")
+    for source in (synthesis, case):
+        for field in count_fields:
+            if field in source:
+                return _required_int(
+                    source[field],
+                    "evidence_depth_budget.effective_independent_evidence_count",
+                    "policy_design_run_cost_evidence_depth_effective_count_missing",
+                )
     evidence_lines = _rows(case.get("evidence_lines"))
     if evidence_lines:
         return len(
@@ -931,19 +893,11 @@ def _effective_independent_evidence_count(
                 if _text(line.get("source_ref") or line.get("evidence_ref") or line.get("line_id"))
             }
         )
-    present_reports = [
-        key
-        for key in (
-            "normative_evidence",
-            "fabric_retrieval_trace",
-            "foundry_method_report",
-            "policy_grounding_matrix",
-            "human_review_calibration",
-            "provider_model_quality_ledger",
-        )
-        if isinstance(quality_evidence.get(key), Mapping)
-    ]
-    return len(present_reports)
+    raise RunCostProportionalityError(
+        "policy_design_run_cost_evidence_depth_not_established",
+        "No evidence-depth count or evidence lines were available to the cost projection.",
+        "evidence_depth_budget.effective_independent_evidence_count",
+    )
 
 
 def _proportionality_evidence_from_synthesis(
@@ -1116,7 +1070,7 @@ def _validate_evidence_depth_budget(
     row["public_impact"] = row_impact
     row["observed_heterogeneity"] = _heterogeneity_label(row.get("observed_heterogeneity"))
     effective_count = _required_int(
-        row.get("effective_independent_evidence_count") or row.get("effective_independent_count"),
+        row.get("effective_independent_evidence_count", row.get("effective_independent_count")),
         "evidence_depth_budget.effective_independent_evidence_count",
         "policy_design_run_cost_evidence_depth_effective_count_missing",
     )
@@ -1466,7 +1420,7 @@ def _optional_float(value: object) -> float | None:
 
 
 def _required_int(value: object, field: str, code: str) -> int:
-    number = _optional_float(value)
+    number = None if isinstance(value, bool) else _optional_float(value)
     if number is None or int(number) != number:
         raise RunCostProportionalityError(
             code,

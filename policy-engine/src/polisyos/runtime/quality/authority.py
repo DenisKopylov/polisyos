@@ -50,6 +50,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.artifacts import (
         AuthorityArtifactIdentityContext,
     )
+    from polisyos.runtime.quality.policy_design_case_assembly import (
+        _PolicyDesignCaseAssemblyOwner,
+    )
     from polisyos.runtime.quality.technical_inspection_evidence import VerifiedTechnicalInspection
 
 
@@ -1392,6 +1395,13 @@ def _closure_snapshot_json(closure: SameInputClosure) -> str:
 
 
 _VERIFIED_CLOSURE_KEY = object()
+_RESTRICTED_INPUT_CLOSURE_PURPOSES = frozenset(
+    {
+        "execution_input_identity_only",
+        "policy_design_case_assembly_only",
+        "policy_design_case_dossier_only",
+    }
+)
 
 
 class VerifiedSameInputClosure:
@@ -1405,7 +1415,7 @@ class VerifiedSameInputClosure:
         closure: SameInputClosure,
         identity: tuple[str | None, ...],
         contract: SameInputClosureContract,
-        resolver: SameInputClosureResolver,
+        resolver: SameInputClosureResolver | _PolicyDesignCaseAssemblyOwner,
     ) -> None:
         if key is not _VERIFIED_CLOSURE_KEY:
             raise TypeError("verified closure results can only be created by the verifier")
@@ -1481,48 +1491,50 @@ def verify_same_input_closure(
     closure: SameInputClosure,
     *,
     contract: SameInputClosureContract,
-    resolver: SameInputClosureResolver,
+    resolver: SameInputClosureResolver | _PolicyDesignCaseAssemblyOwner,
     expected_run_id: str,
     expected_job_id: str,
     expected_tenant_id: str,
     expected_cell_id: str | None,
 ) -> VerifiedSameInputClosure:
-    """Refuse protected admission from caller-supplied contracts and callbacks.
+    """Verify v2 identity through a concrete, purpose-specific runtime owner.
 
-    The current registered report owners define output identities, but no owner
-    establishes a complete, purpose-specific consumed-input law. Successful
-    candidate comparison is therefore not an authority admission. The retained
-    v2 reader is available before any v2 authority writer is enabled.
+    Caller-supplied contracts and callbacks support candidate comparison.
+    Registered owners re-enter their own input selection and scope.
     """
-    # The only positive owner in this slice is the installed, narrowly scoped
-    # Runtime execution replay. Caller-created contracts/callbacks remain
-    # candidate-only; even the exact owner type must independently replay.
     from polisyos.runtime.quality.owned_execution_identity import (
         _RestrictedExecutionIdentityOwner,
+    )
+    from polisyos.runtime.quality.policy_design_case_assembly import (
+        _PolicyDesignCaseAssemblyOwner,
     )
 
     if type(resolver) is _RestrictedExecutionIdentityOwner:
         replayed = resolver.replay()
-        if (
-            replayed.contract != contract
-            or replayed.closure != closure
-            or (closure.run_id, closure.job_id, closure.tenant_id, closure.cell_id)
-            != (expected_run_id, expected_job_id, expected_tenant_id, expected_cell_id)
-        ):
-            raise AuthorityEnvelopeError("same_input_closure_owned_replay_mismatch")
-        return VerifiedSameInputClosure(
-            _VERIFIED_CLOSURE_KEY, closure, closure.identity_tuple(), contract, resolver
+        actual_contract, actual_closure = replayed.contract, replayed.closure
+    elif type(resolver) is _PolicyDesignCaseAssemblyOwner:
+        actual_contract, actual_closure = resolver.replay()
+    else:
+        compare_same_input_closure_candidate(
+            closure,
+            contract=contract,
+            resolver=resolver,
+            expected_run_id=expected_run_id,
+            expected_job_id=expected_job_id,
+            expected_tenant_id=expected_tenant_id,
+            expected_cell_id=expected_cell_id,
         )
-    compare_same_input_closure_candidate(
-        closure,
-        contract=contract,
-        resolver=resolver,
-        expected_run_id=expected_run_id,
-        expected_job_id=expected_job_id,
-        expected_tenant_id=expected_tenant_id,
-        expected_cell_id=expected_cell_id,
+        raise AuthorityEnvelopeError("same_input_closure_owner_not_established")
+    if (
+        actual_contract != contract
+        or actual_closure != closure
+        or (closure.run_id, closure.job_id, closure.tenant_id, closure.cell_id)
+        != (expected_run_id, expected_job_id, expected_tenant_id, expected_cell_id)
+    ):
+        raise AuthorityEnvelopeError("same_input_closure_owned_replay_mismatch")
+    return VerifiedSameInputClosure(
+        _VERIFIED_CLOSURE_KEY, closure, closure.identity_tuple(), contract, resolver
     )
-    raise AuthorityEnvelopeError("same_input_closure_owner_not_established")
 
 
 def _same_input_closure_projection_sha256(
@@ -1989,7 +2001,7 @@ def assert_same_input_closure(
         for envelope, result in zip(validated, verified_items, strict=True):
             if (
                 type(result) is VerifiedSameInputClosure
-                and result._contract.purpose == "execution_input_identity_only"
+                and result._contract.purpose in _RESTRICTED_INPUT_CLOSURE_PURPOSES
             ):
                 raise AuthorityEnvelopeError("same_input_closure_purpose_mismatch")
             if type(result) is not VerifiedSameInputClosure or not result._revalidate(
@@ -2228,7 +2240,7 @@ def _assert_closed_consumed_input_closure(
         raise AuthorityEnvelopeError("same_input_closure_legacy_not_authoritative")
     if (
         type(verified_closure) is VerifiedSameInputClosure
-        and verified_closure._contract.purpose == "execution_input_identity_only"
+        and verified_closure._contract.purpose in _RESTRICTED_INPUT_CLOSURE_PURPOSES
     ):
         raise AuthorityEnvelopeError("same_input_closure_purpose_mismatch")
     if type(verified_closure) is not VerifiedSameInputClosure or not verified_closure._revalidate(

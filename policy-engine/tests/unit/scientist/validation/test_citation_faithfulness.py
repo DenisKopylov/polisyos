@@ -254,7 +254,7 @@ def test_checker_reports_residual_risk_and_false_pass_limits() -> None:
     assert "metadata_omission_can_hide_scope_mismatch" in report["false_pass_limits"]
 
 
-def test_span_claim_support_uses_injected_agent_judge_not_lexical_containment() -> None:
+def test_span_claim_support_keeps_agent_judgment_candidate_only() -> None:
     non_entailing_client = _DeterministicSpanSupportClient(
         decision="neutral",
         confidence=0.96,
@@ -271,23 +271,57 @@ def test_span_claim_support_uses_injected_agent_judge_not_lexical_containment() 
 
     assert non_entailing_client.calls
     assert rejected["status"] == "fail"
-    assert rejected["label"] == "irrelevant"
-    assert "span_support_agent_neutral" in rejected["reason_codes"]
+    assert rejected["label"] == "unverifiable"
+    assert "span_support_agent_neutral_candidate" in rejected["reason_codes"]
+    assert rejected["agent_judgment_disposition"] == "candidate_unverified"
 
     paraphrase_client = _DeterministicSpanSupportClient(
         decision="entails",
         confidence=0.91,
     )
-    accepted = evaluate_span_claim_entailment(
+    candidate = evaluate_span_claim_entailment(
         claim=_causal_claim("School attendance improved after the stipend program."),
         evidence=_span("We find that the program raised student participation."),
         client=paraphrase_client,
     )
 
-    assert accepted["status"] == "pass"
-    assert accepted["label"] == "supports"
-    assert accepted["score"] == pytest.approx(0.91)
-    assert "span_support_agent_entails_claim" in accepted["reason_codes"]
+    assert candidate["status"] == "fail"
+    assert candidate["label"] == "unverifiable"
+    assert candidate["score"] == pytest.approx(0.91)
+    assert candidate["agent_judgment"]["decision"] == "entails"
+    assert candidate["agent_judgment_disposition"] == "candidate_unverified"
+    assert "span_support_agent_entails_candidate" in candidate["reason_codes"]
+    assert candidate["grounded_result_or_abstention"]["outcome"] == "g5_grounded_abstention"
+
+
+def test_span_support_requires_present_unchanged_citation_ref_before_judging() -> None:
+    client = _DeterministicSpanSupportClient(decision="entails", confidence=0.99)
+    claim = _causal_claim("School attendance improved after the stipend program.")
+    claim.pop("citation_refs")
+
+    missing = evaluate_span_claim_entailment(
+        claim=claim,
+        evidence=_span("The program raised student participation."),
+        client=client,
+    )
+
+    assert missing["status"] == "fail"
+    assert missing["label"] == "unverifiable"
+    assert "claim_citation_ref_missing" in missing["reason_codes"]
+    assert not client.calls
+
+    changed_claim = _causal_claim("School attendance improved after the stipend program.")
+    changed_claim["citation_refs"] = ["span.changed"]
+    changed = evaluate_span_claim_entailment(
+        claim=changed_claim,
+        evidence=_span("The program raised student participation."),
+        client=client,
+    )
+
+    assert changed["status"] == "fail"
+    assert changed["label"] == "unverifiable"
+    assert "claim_citation_ref_mismatch" in changed["reason_codes"]
+    assert not client.calls
 
 
 def test_span_claim_support_content_judge_parses_think_prefixed_json() -> None:
@@ -305,8 +339,10 @@ def test_span_claim_support_content_judge_parses_think_prefixed_json() -> None:
         client=_ContentSpanSupportClient(content),
     )
 
-    assert result["status"] == "pass"
+    assert result["status"] == "fail"
+    assert result["label"] == "unverifiable"
     assert result["score"] == pytest.approx(0.93)
+    assert result["agent_judgment_disposition"] == "candidate_unverified"
 
 
 def test_span_claim_support_content_judge_abstains_on_invalid_response() -> None:
@@ -368,8 +404,9 @@ def test_span_claim_support_default_path_constructs_gateway_client(
     assert client.calls
     assert client.calls[0]["temperature"] == 0.0
     assert client.calls[0]["seed"] == 0
-    assert result["status"] == "pass"
-    assert result["label"] == "supports"
+    assert result["status"] == "fail"
+    assert result["label"] == "unverifiable"
+    assert result["agent_judgment_disposition"] == "candidate_unverified"
     assert result["agent_judgment"]["model_id"] == "test-raw-gateway-model"
     assert result["agent_judgment"]["provider"] == "test-gateway-provider"
     assert result["agent_judgment"]["request_id"] == "test-gateway-request"
@@ -397,7 +434,9 @@ def test_span_claim_support_default_path_honors_gateway_model_override(
 
     assert created[0]["model_name"] == "custom/live-model"
     assert created[0]["model_variant_id"] == "layer3-gy-span-support-judge-v1"
-    assert result["status"] == "pass"
+    assert result["status"] == "fail"
+    assert result["label"] == "unverifiable"
+    assert result["agent_judgment_disposition"] == "candidate_unverified"
 
 
 @pytest.mark.parametrize(

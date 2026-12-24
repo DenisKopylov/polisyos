@@ -309,27 +309,29 @@ def evaluate_span_claim_entailment(
     confidence_threshold: float = SPAN_SUPPORT_CONFIDENCE_THRESHOLD,
     timeout_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Return an agent-judged entailment decision for one claim/span pair.
+    """Return a diagnostic agent judgment for one source-bound claim/span pair.
 
     Claim-support predicates and lexical checks are reject-only prefilters.
-    Positive support is granted only when the bounded-agent judge returns a
-    high-confidence entailment decision for this exact span and claim. When no
-    production agent is configured, the function fails closed; deterministic
-    clients are accepted only through explicit test injection.
+    A bounded-agent judgment remains a candidate and never grants support.
+    Citation references must resolve to the exact supplied span before a judge
+    is called. When no production agent is configured, the function fails
+    closed; deterministic clients are accepted only through explicit test
+    injection.
     """
 
     claim_id = _claim_id(claim, 0)
     claim_text = _claim_text(claim)
     evidence_text = _evidence_text(evidence)
-    evidence_ref = _evidence_ref(evidence) or _to_trimmed_text(evidence.get("ref_id")) or "span"
+    evidence_ref = _evidence_ref(evidence) or _to_trimmed_text(evidence.get("ref_id"))
+    assessment_evidence_ref = evidence_ref or "span"
     support_assessment = _evaluate_claim_support_assessment(
         {
             **dict(claim),
             "claim_id": claim_id,
             "claim_family": claim.get("claim_family") or "causal",
-            "data_refs": claim.get("data_refs") or [evidence_ref],
-            "source_attribution": claim.get("source_attribution") or evidence_ref,
-            "method_refs": claim.get("method_refs") or [evidence_ref],
+            "data_refs": claim.get("data_refs") or [assessment_evidence_ref],
+            "source_attribution": claim.get("source_attribution") or assessment_evidence_ref,
+            "method_refs": claim.get("method_refs") or [assessment_evidence_ref],
             "identification_strategy": claim.get("identification_strategy")
             or claim.get("design_family")
             or "source_bound_claim_span",
@@ -343,6 +345,20 @@ def evaluate_span_claim_entailment(
         "claim_support_issues": [dict(issue) for issue in support_assessment.issues],
     }
     support_strength = _support_strength_value(support_assessment)
+    citation_refs = _citation_refs(claim)
+    if not citation_refs:
+        return _span_support_abstention_result(
+            base,
+            reason_code="claim_citation_ref_missing",
+            claim_id=claim_id,
+        )
+    if not evidence_ref or evidence_ref not in citation_refs:
+        return _span_support_abstention_result(
+            base,
+            reason_code="claim_citation_ref_mismatch",
+            claim_id=claim_id,
+        )
+
     reject = _span_support_reject_prefilter(
         claim=claim,
         evidence=evidence,
@@ -676,41 +692,25 @@ def _span_support_result_from_agent_judgment(
 ) -> dict[str, Any]:
     decision = _normal_token(judgment.get("decision"))
     confidence = max(0.0, min(1.0, float(judgment.get("confidence") or 0.0)))
-    projection = _span_support_grounded_projection(
-        claim_id=claim_id,
-        supported=decision == "entails" and confidence >= confidence_threshold,
-        issue_codes=(),
-    )
     if decision == "entails" and confidence >= confidence_threshold:
-        return {
-            **base,
-            "label": "supports",
-            "status": "pass",
-            "score": confidence,
-            "reason_codes": ["span_support_agent_entails_claim"],
-            "agent_judgment": dict(judgment),
-            "grounded_result_or_abstention": projection,
-        }
-    if decision == "contradicts":
-        label = "contradicts"
-        reason_code = "span_support_agent_contradicts_claim"
+        reason_code = "span_support_agent_entails_candidate"
     elif decision == "entails":
-        label = "unverifiable"
-        reason_code = "span_support_agent_low_confidence"
+        reason_code = "span_support_agent_low_confidence_candidate"
+    elif decision == "contradicts":
+        reason_code = "span_support_agent_contradicts_candidate"
     elif decision == "neutral":
-        label = "irrelevant"
-        reason_code = "span_support_agent_neutral"
+        reason_code = "span_support_agent_neutral_candidate"
     else:
-        label = "unverifiable"
         reason_code = "span_support_agent_abstained"
     return {
         **base,
-        "label": label,
+        "label": "unverifiable",
         "status": "fail",
         "score": confidence,
         "reason_codes": [reason_code],
         "blocker_codes": [SPAN_SUPPORT_BLOCKER_CODE],
         "agent_judgment": dict(judgment),
+        "agent_judgment_disposition": "candidate_unverified",
         "grounded_result_or_abstention": _span_support_grounded_projection(
             claim_id=claim_id,
             supported=False,

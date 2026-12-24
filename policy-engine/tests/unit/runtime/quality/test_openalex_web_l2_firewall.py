@@ -101,7 +101,7 @@ def test_l2_claim_authority_blocks_self_attested_grounding(payload: dict[str, ob
         assert_l2_claim_authority_span_grounded(payload, surface="l2_skg_ingest")
 
 
-def test_validated_span_grounded_claim_can_satisfy_l2_claim_authority_after_resolution() -> None:
+def test_entailing_span_judge_remains_candidate_for_l2_claim_authority() -> None:
     payload = {
         "claim_authority": {
             "source_kind": "openalex_span_grounded_claim",
@@ -131,15 +131,16 @@ def test_validated_span_grounded_claim_can_satisfy_l2_claim_authority_after_reso
         }
 
     client = _DeterministicSpanSupportClient(decision="entails", confidence=0.93)
-    assert (
+    with pytest.raises(
+        CandidateFirewallError,
+        match="l2_claim_authority_grounding_unvalidated",
+    ):
         assert_l2_claim_authority_span_grounded(
             payload,
             surface="l2_skg_ingest",
             grounding_resolver=_resolve,
             span_support_client=client,
         )
-        == payload
-    )
     assert client.calls
 
 

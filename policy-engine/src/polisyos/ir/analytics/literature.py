@@ -1215,24 +1215,15 @@ def extract_span_grounded_claims_from_openalex_work(
     max_claims: int = 3,
     span_support_client: _SpanSupportClient | None = None,
 ) -> list[CausalClaim]:
-    """Extract source-bound candidates without assigning semantic authority.
+    """Extract source-bound candidates without model-based filtering.
 
-    An explicitly supplied semantic client retains the existing optional filter.
-    Current candidate extraction and its instrument do not request that authority.
+    The optional client parameter remains for call compatibility. Agent judgments
+    are diagnostic candidates and cannot remove or promote extracted claims.
     """
 
+    del span_support_client
     _require_openalex_source_content(work)
-    candidates = _extract_openalex_source_candidates(work, query=query, max_claims=max_claims)
-    if span_support_client is None:
-        return candidates
-    return [
-        claim
-        for claim in candidates
-        if validate_causal_claim_span_grounding(
-            work, claim, span_support_client=span_support_client
-        ).status
-        == "validated_supporting"
-    ]
+    return _extract_openalex_source_candidates(work, query=query, max_claims=max_claims)
 
 
 def _require_openalex_source_content(work: OpenAlexWorkText) -> None:

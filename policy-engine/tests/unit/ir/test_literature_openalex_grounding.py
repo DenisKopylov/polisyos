@@ -23,6 +23,9 @@ GOLD_PATH = (
 
 
 class _DeterministicSpanSupportClient:
+    def __init__(self) -> None:
+        self.calls = 0
+
     async def generate(
         self,
         *,
@@ -32,6 +35,7 @@ class _DeterministicSpanSupportClient:
         seed: int | None = None,
     ) -> SimpleNamespace:
         del messages, tools, temperature, seed
+        self.calls += 1
         return SimpleNamespace(
             content="",
             tool_calls=[
@@ -56,7 +60,7 @@ def _fixture_work(fixture_name: str, openalex_id: str) -> OpenAlexWorkText:
     return OpenAlexWorkText.from_openalex_work(work_payload)
 
 
-def test_span_grounding_requires_resolving_supporting_source_text() -> None:
+def test_span_grounding_keeps_judge_output_candidate_after_source_resolution() -> None:
     client = _DeterministicSpanSupportClient()
     work = _fixture_work(
         "minimum_wage_employment.json",
@@ -68,14 +72,17 @@ def test_span_grounding_requires_resolving_supporting_source_text() -> None:
         span_support_client=client,
     )
     assert claims
+    assert client.calls == 0
 
-    positive = validate_causal_claim_span_grounding(
+    judge_candidate = validate_causal_claim_span_grounding(
         work,
         claims[0],
         span_support_client=client,
     )
-    assert positive.status == "validated_supporting"
-    assert positive.authority_tier == "design_tier_l2"
+    assert judge_candidate.status == "rejected_non_supporting"
+    assert judge_candidate.authority_tier == "candidate_unverified"
+    assert "span_support_agent_entails_candidate" in judge_candidate.reason
+    assert client.calls == 1
 
     poisoned_claim = claims[0].model_copy(
         update={
@@ -99,6 +106,23 @@ def test_span_grounding_requires_resolving_supporting_source_text() -> None:
     )
     assert rejected.status == "rejected_unresolved_span"
     assert rejected.authority_tier == "candidate_unverified"
+
+    stale_hash_claim = claims[0].model_copy(
+        update={
+            "supporting_spans": [
+                claims[0]
+                .supporting_spans[0]
+                .model_copy(update={"content_sha256": "sha256:stale-source"})
+            ]
+        }
+    )
+    stale_hash = validate_causal_claim_span_grounding(
+        work,
+        stale_hash_claim,
+        span_support_client=client,
+    )
+    assert stale_hash.status == "rejected_hash_mismatch"
+    assert stale_hash.authority_tier == "candidate_unverified"
 
     title_span = work.title
     non_supporting_claim = claims[0].model_copy(

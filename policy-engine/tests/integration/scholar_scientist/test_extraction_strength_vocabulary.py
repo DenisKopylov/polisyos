@@ -170,40 +170,130 @@ def _adjudication_fixture(claim_id: str) -> dict[str, object]:
 
 
 def _write_activated_graph(db_path: Path) -> None:
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.data_forge.domains.academic.batch.admitted_claim_adjudications import (
+        load_verified_claim_adjudication_rows,
+    )
+    from polisyos.data_forge.domains.academic.batch.article_extractor import _to_work_record
+    from polisyos.data_forge.domains.academic.batch.claim_adjudicator import (
+        materialize_claim_adjudication_result,
+        produce_claim_adjudication_input,
+    )
+    from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
     from polisyos.data_forge.domains.academic.batch.graph_builder import build_graph
-    from polisyos.data_forge.domains.academic.knowledge.types import WorkRecord
+    from polisyos.ir.analytics.literature import (
+        ArticleExtractionResult,
+        CausalClaim,
+        CausalDirection,
+        ClaimExplicitness,
+        ClaimType,
+        DesignFamily,
+        EvidenceSpan,
+        EvidenceStrength,
+        SourceBasis,
+    )
+    from polisyos.scientist.methods.autotune import ChampionRegistry
+    from polisyos.scientist.methods.autotune.claim_adjudication_runtime import (
+        ClaimAdjudicationRuntime,
+    )
+    from tests._helpers.academic_claim_evidence import evidence_fixture
+    from tests.unit.scientist.methods.autotune.test_claim_adjudication_runtime import _FakeClient
 
-    transports = (
-        _claim_transport(
-            claim_id="claim-typed",
-            cause="policy.tax_credit",
-            effect="economic.employment",
-            with_axes=True,
-        ),
-        _claim_transport(
-            claim_id="claim-absent",
-            cause="policy.training",
-            effect="economic.wages",
-            with_axes=False,
-        ),
+    typed_claim = CausalClaim(
+        claim_id="claim-typed",
+        cause_variable="policy.tax_credit",
+        effect_variable="economic.employment",
+        direction=CausalDirection.POSITIVE,
+        claim_text="A tax credit increased employment.",
+        claim_type=ClaimType.CAUSAL_ASSERTION,
+        claim_explicitness=ClaimExplicitness.EXPLICIT,
+        design_family_hint=DesignFamily.RCT,
+        evidence_strength=EvidenceStrength.OBSERVATIONAL,
+        source_basis=SourceBasis.FULLTEXT,
+        supporting_spans=[EvidenceSpan(text="The tax credit increased employment.")],
+        method_spans=[EvidenceSpan(text="Firms were randomly assigned to tax credit eligibility.")],
+        claim_extraction_confidence=0.37,
+    )
+    absent_claim = CausalClaim(
+        claim_id="claim-absent",
+        cause_variable="policy.training",
+        effect_variable="economic.wages",
+        direction=CausalDirection.POSITIVE,
+        claim_text="Training changed wages.",
+        claim_type=ClaimType.CAUSAL_ASSERTION,
+        claim_explicitness=ClaimExplicitness.EXPLICIT,
+        design_family_hint=DesignFamily.UNCLEAR,
+        source_basis=SourceBasis.FULLTEXT,
+        supporting_spans=[EvidenceSpan(text="Training changed wages.")],
+        method_spans=[EvidenceSpan(text="Workers were randomly assigned to training.")],
+        claim_extraction_confidence=0.5,
+    )
+    articles = [
+        ArticleExtractionResult(
+            openalex_id=f"work-{index}",
+            title=f"Task 4 work {index}",
+            methodology="randomized trial",
+            source_basis=SourceBasis.FULLTEXT,
+            causal_claims=[claim],
+            extraction_model="task4-verified-fixture",
+            extraction_timestamp="2026-12-15T00:00:00Z",
+            extraction_confidence=confidence,
+        )
+        for index, claim, confidence in (
+            (1, typed_claim, 0.37),
+            (2, absent_claim, 0.5),
+        )
+    ]
+    config = AcademicBatchConfig(snapshot_root=db_path.parent / "verified-claim-adjudications")
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        "".join(f"{article.model_dump_json()}\n" for article in articles),
+        encoding="utf-8",
+    )
+    store = FileSystemCAS(config.claim_adjudication_cas_root)
+    raw_ref = produce_claim_adjudication_input(config, store=store)
+    registry = ChampionRegistry(root=config.claim_adjudication_registry_root, store=store)
+    fixture = evidence_fixture(store, registry, config.claim_adjudication_registry_root, raw_ref)
+    runtime = ClaimAdjudicationRuntime(
+        store=store,
+        registry=registry,
+        verifier=fixture.verifier,
+        evaluation_receipt_ref=fixture.evaluation_receipt_ref,
+        execution_receipt_ref=fixture.execution_receipt_ref,
+    )
+    import asyncio
+
+    outcome = asyncio.run(
+        runtime.adjudicate(raw_ref, client=_FakeClient(fixture.client_payload), model="fixture")
+    )
+    assert outcome.status == "completed", outcome
+    assert outcome.result_ref is not None
+    materialize_claim_adjudication_result(
+        config,
+        outcome.result_ref,
+        store=store,
+        verifier=fixture.verifier,
+    )
+    verified_rows = load_verified_claim_adjudication_rows(
+        config,
+        store=store,
+        verifier=fixture.verifier,
     )
     records = [
-        WorkRecord(
-            id=f"work-{index}",
-            title=f"Task 4 work {index}",
-            year=2025,
-            trust_score=0.8,
-            causal_claims=[transport],
+        _to_work_record(
+            result=article,
+            raw_work={},
+            topic_ids=[],
+            topic_display_names=[],
+            run_id="task4-verified-graph",
+            pass_name="resolve_extract",  # noqa: S106 - pipeline stage, not a credential.
         )
-        for index, transport in enumerate(transports, start=1)
+        for article in articles
     ]
     build_graph(
         records=records,
         db_path=db_path,
-        admitted_claim_adjudications={
-            claim_id: _adjudication_fixture(claim_id)
-            for claim_id in ("claim-typed", "claim-absent")
-        },
+        admitted_claim_adjudications=verified_rows,
     )
 
 
@@ -438,6 +528,44 @@ def _is_strength_node(node: ast.AST) -> bool:
     )
 
 
+def _is_enum_value_identity_alias_node(
+    node: ast.AST,
+    parents: dict[int, ast.AST],
+) -> bool:
+    """Recognize a dict comprehension that maps each enum value to itself."""
+
+    if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+        return False
+    value_access = parents.get(id(node))
+    if not (
+        isinstance(value_access, ast.Attribute)
+        and value_access.value is node
+        and value_access.attr == "value"
+    ):
+        return False
+    mapping = parents.get(id(value_access))
+    if not isinstance(mapping, ast.DictComp) or value_access not in (mapping.key, mapping.value):
+        return False
+    if not (
+        isinstance(mapping.key, ast.Attribute)
+        and mapping.key.attr == "value"
+        and isinstance(mapping.key.value, ast.Name)
+        and isinstance(mapping.value, ast.Attribute)
+        and mapping.value.attr == "value"
+        and isinstance(mapping.value.value, ast.Name)
+        and mapping.key.value.id == mapping.value.value.id
+    ):
+        return False
+    if len(mapping.generators) != 1:
+        return False
+    generator = mapping.generators[0]
+    return (
+        isinstance(generator.target, ast.Name)
+        and generator.target.id == mapping.key.value.id
+        and not generator.ifs
+    )
+
+
 def _scope_has_claim_semantics(tree: ast.AST, scopes: dict[int, str]) -> set[str]:
     """Construct claim context from AST evidence for each enclosing symbol."""
 
@@ -471,6 +599,219 @@ def _bound_names(node: ast.AST) -> set[str]:
     if isinstance(node, (ast.Tuple, ast.List)):
         return set().union(*(_bound_names(item) for item in node.elts))
     return set()
+
+
+def _direct_call_name(node: ast.AST) -> str | None:
+    """Return a direct function name without resolving dynamic calls."""
+
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id
+    return None
+
+
+def _dict_get_source(node: ast.AST, key: str) -> str | None:
+    """Return the receiver of one literal-key ``get`` call."""
+
+    if not (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and isinstance(node.func.value, ast.Name)
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == key
+    ):
+        return None
+    return node.func.value.id
+
+
+def _admitted_claim_value_helpers(tree: ast.AST) -> set[str]:
+    """Find functions that derive stored vocabulary values from admitted claims."""
+
+    helper_names: set[str] = set()
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        admitted_names: set[str] = set()
+        vocabulary_names: set[str] = set()
+        returned_names: set[str] = set()
+        for statement in function.body:
+            if isinstance(statement, ast.Assign):
+                targets = set().union(*(_bound_names(target) for target in statement.targets))
+                if _direct_call_name(statement.value) == "admit_candidate_claim_vocabulary":
+                    admitted_names.update(targets)
+                if (
+                    _direct_call_name(statement.value) == "candidate_claim_vocabulary_store_values"
+                    and isinstance(statement.value, ast.Call)
+                    and statement.value.args
+                    and isinstance(statement.value.args[0], ast.Name)
+                    and statement.value.args[0].id in admitted_names
+                ):
+                    vocabulary_names.update(targets)
+            if isinstance(statement, ast.Return) and isinstance(
+                statement.value, (ast.Tuple, ast.List)
+            ):
+                returned_names.update(_bound_names(statement.value))
+        if admitted_names & returned_names and vocabulary_names & returned_names:
+            helper_names.add(function.name)
+    return helper_names
+
+
+def _edge_strength_encoder_helpers(tree: ast.AST) -> set[str]:
+    """Find wrappers that encode the admitted strength and status together."""
+
+    helper_names: set[str] = set()
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for statement in function.body:
+            if not isinstance(statement, ast.Return) or not isinstance(statement.value, ast.Call):
+                continue
+            call = statement.value
+            if _direct_call_name(call) != "encode_edge_evidence_strength" or not call.args:
+                continue
+            strength_source = _dict_get_source(call.args[0], "evidence_strength")
+            status_source = next(
+                (
+                    _dict_get_source(keyword.value, "evidence_strength_status")
+                    for keyword in call.keywords
+                    if keyword.arg == "status"
+                ),
+                None,
+            )
+            if strength_source and strength_source == status_source:
+                helper_names.add(function.name)
+    return helper_names
+
+
+def _admitted_edge_strength_producer_nodes(
+    tree: ast.AST,
+    parents: dict[int, ast.AST],
+) -> set[int]:
+    """Find calls that carry admitted typed values into a frozen edge sample."""
+
+    admitted_helpers = _admitted_claim_value_helpers(tree)
+    encoder_helpers = _edge_strength_encoder_helpers(tree)
+    producer_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _direct_call_name(node) not in encoder_helpers:
+            continue
+        if not node.args or not isinstance(node.args[0], ast.Name):
+            continue
+        value_name = node.args[0].id
+        ancestor = parents.get(id(node))
+        matching_loop: ast.For | None = None
+        enclosing_function: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+        while ancestor is not None:
+            if (
+                isinstance(ancestor, ast.For)
+                and isinstance(ancestor.target, (ast.Tuple, ast.List))
+                and len(ancestor.target.elts) == 3
+                and isinstance(ancestor.target.elts[2], ast.Name)
+                and ancestor.target.elts[2].id == value_name
+                and isinstance(ancestor.iter, ast.Name)
+            ):
+                matching_loop = ancestor
+            if isinstance(ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                enclosing_function = ancestor
+                break
+            ancestor = parents.get(id(ancestor))
+        if matching_loop is None or enclosing_function is None:
+            continue
+        admitted_rows_name = matching_loop.iter.id
+        has_admitted_values = any(
+            isinstance(statement, ast.Assign)
+            and admitted_rows_name
+            in set().union(*(_bound_names(target) for target in statement.targets))
+            and isinstance(statement.value, ast.ListComp)
+            and isinstance(statement.value.elt, ast.Call)
+            and _direct_call_name(statement.value.elt) in admitted_helpers
+            and any(
+                isinstance(generator.iter, ast.Attribute) and generator.iter.attr == "causal_claims"
+                for generator in statement.value.generators
+            )
+            for statement in ast.walk(enclosing_function)
+        )
+        assignment = parents.get(id(node))
+        if not (
+            has_admitted_values
+            and isinstance(assignment, ast.Assign)
+            and len(assignment.targets) == 1
+            and isinstance(assignment.targets[0], ast.Name)
+        ):
+            continue
+        result_name = assignment.targets[0].id
+        feeds_edge_sample = any(
+            isinstance(candidate, ast.Call)
+            and isinstance(candidate.func, ast.Attribute)
+            and candidate.func.attr == "append"
+            and isinstance(candidate.func.value, ast.Subscript)
+            and isinstance(candidate.func.value.slice, ast.Constant)
+            and candidate.func.value.slice.value == "evidence_samples"
+            and any(
+                isinstance(child, ast.Name)
+                and child.id == result_name
+                and isinstance(child.ctx, ast.Load)
+                for argument in candidate.args
+                for child in ast.walk(argument)
+            )
+            for candidate in ast.walk(matching_loop)
+        )
+        if feeds_edge_sample:
+            producer_nodes.add(id(node))
+    return producer_nodes
+
+
+def _source_bound_typed_claim_loader_nodes(
+    tree: ast.AST,
+    parents: dict[int, ast.AST],
+) -> set[int]:
+    """Find typed claim streams guarded by source-generation checks on both sides."""
+
+    loader_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Name) or node.id != "iter_causal_claim_results_v2":
+            continue
+        call = parents.get(id(node))
+        if not isinstance(call, ast.Call) or call.func is not node:
+            continue
+        yielded = parents.get(id(call))
+        if not isinstance(yielded, ast.YieldFrom) or yielded.value is not call:
+            continue
+        function = parents.get(id(yielded))
+        while function is not None and not isinstance(
+            function, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            function = parents.get(id(function))
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        return_types = (
+            {
+                item.id if isinstance(item, ast.Name) else item.attr
+                for item in ast.walk(function.returns)
+                if isinstance(item, (ast.Name, ast.Attribute))
+            }
+            if function.returns is not None
+            else set()
+        )
+        if not {"Iterator", "CausalClaimResultV2"} <= return_types:
+            continue
+        guards = [
+            item
+            for item in ast.walk(function)
+            if isinstance(item, ast.Call)
+            and isinstance(item.func, ast.Attribute)
+            and item.func.attr == "source_generation_matches"
+            and isinstance(item.func.value, ast.Name)
+        ]
+        if any(
+            before.func.value.id == after.func.value.id
+            and before.lineno < node.lineno < after.lineno
+            for before in guards
+            for after in guards
+        ):
+            loader_nodes.add(id(node))
+    return loader_nodes
 
 
 def _graph_evidence_marker(node: ast.AST) -> bool:
@@ -603,6 +944,9 @@ def _disposition(
     is_test: bool,
     has_claim_context: bool,
     is_graph_evidence_strength: bool,
+    is_enum_value_identity_alias: bool = False,
+    is_frozen_edge_strength_producer: bool = False,
+    is_runtime_public_typed_loader: bool = False,
 ) -> str:
     """Classify by AST operation and enclosing owner, never by a path allowlist."""
 
@@ -611,12 +955,16 @@ def _disposition(
     symbol_lower = symbol.lower()
     text_lower = " ".join(text.lower().split())
     is_generic_strength = text == "strength" or operation.startswith("strength_")
+    if is_frozen_edge_strength_producer:
+        return "frozen_edge_producer_over_admitted_v2"
+    if is_runtime_public_typed_loader:
+        return "runtime_public_typed_loader"
+    if is_generic_strength and is_enum_value_identity_alias:
+        return "enum_value_identity_alias_map"
     if is_generic_strength and "_forbidden_vocabulary_key_path" in symbol:
         return "typed_vocabulary_rejection_boundary"
     if is_generic_strength and "_project_claim_row" in symbol:
         return "store_owned_physical_legacy_projection"
-    if is_generic_strength and "_infer_edge_strength" in symbol:
-        return "frozen_edge_producer_over_admitted_v2"
     if is_generic_strength and (
         "EdgeEvidenceSample" in symbol
         or "edge_evidence" in symbol_lower
@@ -680,8 +1028,6 @@ def _disposition(
         return "catalog_path_out_of_scope"
     if "REQUIRED_SKG_TABLES" in symbol or text == "REQUIRED_SKG_TABLES":
         return "currentness_search_table_ref_out_of_scope"
-    if "_iter_l2_edges" in symbol and "iter_causal_claim_results_v2" in text:
-        return "runtime_public_typed_loader"
     if operation == "sql" and "ac_causal_claims" in text_lower:
         if "count(" in text_lower:
             return "count_only_out_of_scope"
@@ -727,11 +1073,17 @@ def _claim_census(paths: tuple[Path, ...]) -> tuple[list[_CensusHit], list[str]]
         parents = {
             id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
         }
+        frozen_edge_producer_nodes = _admitted_edge_strength_producer_nodes(tree, parents)
+        runtime_public_typed_loader_nodes = _source_bound_typed_claim_loader_nodes(tree, parents)
         seen: set[tuple[int, str, str, str]] = set()
         for node in ast.walk(tree):
             text = ""
             parent = parents.get(id(node))
-            if isinstance(node, ast.Subscript) and _is_strength_node(node):
+            is_frozen_edge_strength_producer = id(node) in frozen_edge_producer_nodes
+            is_runtime_public_typed_loader = id(node) in runtime_public_typed_loader_nodes
+            if is_frozen_edge_strength_producer or (
+                isinstance(node, ast.Subscript) and _is_strength_node(node)
+            ):
                 text = "strength"
             elif isinstance(node, ast.Attribute) and (
                 node.attr == "strength" or node.attr in CENSUS_SYMBOLS
@@ -765,6 +1117,7 @@ def _claim_census(paths: tuple[Path, ...]) -> tuple[list[_CensusHit], list[str]]
                 symbol=symbol,
                 graph_evidence_bindings=graph_evidence_bindings,
             )
+            is_enum_value_identity_alias = _is_enum_value_identity_alias_node(node, parents)
             key = (getattr(node, "lineno", 0), symbol, operation, text)
             if key in seen:
                 continue
@@ -782,6 +1135,9 @@ def _claim_census(paths: tuple[Path, ...]) -> tuple[list[_CensusHit], list[str]]
                         is_test=relative.startswith("tests/"),
                         has_claim_context=symbol in semantic_scopes,
                         is_graph_evidence_strength=is_graph_evidence_strength,
+                        is_enum_value_identity_alias=is_enum_value_identity_alias,
+                        is_frozen_edge_strength_producer=is_frozen_edge_strength_producer,
+                        is_runtime_public_typed_loader=is_runtime_public_typed_loader,
                     ),
                     graph_evidence_context=is_graph_evidence_strength,
                 )
@@ -799,6 +1155,100 @@ def _create_empty_runtime_graph(repo_root: Path) -> Path:
     return db_path
 
 
+def _create_minimal_runtime_catalog(repo_root: Path) -> Path:
+    from polisyos.data_forge.domains.catalog.batch.core_sources.schema import (
+        create_alignment_review_basis_table,
+    )
+    from polisyos.runtime.quality.credal_reference import DEFAULT_DATA_FORGE_CATALOG_PATH
+
+    catalog_path = repo_root / DEFAULT_DATA_FORGE_CATALOG_PATH
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    with duckdb.connect(str(catalog_path)) as connection:
+        connection.execute(
+            """
+            CREATE TABLE ds_variable_alignments (
+                dataset_id VARCHAR NOT NULL,
+                raw_variable VARCHAR NOT NULL,
+                canonical_var VARCHAR NOT NULL,
+                method VARCHAR NOT NULL,
+                confidence FLOAT NOT NULL,
+                evidence VARCHAR NOT NULL,
+                is_proxy BOOLEAN DEFAULT FALSE,
+                proxy_penalty FLOAT DEFAULT 0.0,
+                PRIMARY KEY (dataset_id, raw_variable, canonical_var)
+            )
+            """
+        )
+        create_alignment_review_basis_table(connection)
+        connection.execute(
+            "INSERT INTO ds_variable_alignments VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "runtime-fixture",
+                "tax amount",
+                "policy.tax_rate",
+                "controlled-fixture",
+                0.91,
+                "minimal supported catalog fixture",
+                False,
+                0.0,
+            ),
+        )
+    return catalog_path
+
+
+def _assert_runtime_l2_consumers_use_current_readers(
+    repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    from polisyos.data_forge.domains.academic.knowledge import skg_query
+    from polisyos.data_forge.domains.catalog.knowledge.registry import DatasetRegistry
+    from polisyos.runtime.quality.credal_reference import _iter_l2_edges
+
+    runtime_root = repo_root / "runtime-loader-proof"
+    _create_empty_runtime_graph(runtime_root)
+    catalog_path = _create_minimal_runtime_catalog(runtime_root)
+
+    original_claim_loader = skg_query.iter_causal_claim_results_v2
+    claim_loader_calls: list[duckdb.DuckDBPyConnection] = []
+
+    def observed_claim_loader(
+        connection: duckdb.DuckDBPyConnection,
+    ) -> Any:
+        claim_loader_calls.append(connection)
+        return original_claim_loader(connection)
+
+    original_catalog_reader = DatasetRegistry._prepare_kref_alignment_read
+    catalog_reader_paths: list[Path] = []
+
+    @contextmanager
+    def observed_catalog_reader(registry: DatasetRegistry) -> Any:
+        catalog_reader_paths.append(registry._db_path)
+        with original_catalog_reader(registry) as alignment_reader:
+            yield alignment_reader
+
+    monkeypatch.setattr(skg_query, "iter_causal_claim_results_v2", observed_claim_loader)
+    monkeypatch.setattr(DatasetRegistry, "_prepare_kref_alignment_read", observed_catalog_reader)
+
+    edges = list(_iter_l2_edges(runtime_root))
+    data_forge_edges = [
+        edge for edge in edges if edge.modality == "L2_DATA_FORGE_VARIABLE_ALIGNMENT"
+    ]
+    assert len(data_forge_edges) == 1
+    assert data_forge_edges[0].provenance["source"] == "ds_variable_alignments"
+    assert data_forge_edges[0].provenance["selected_catalog_source_profile_hash"]
+    assert catalog_reader_paths == [catalog_path]
+    assert len(claim_loader_calls) == 1
+
+
+def test_credal_l2_reader_uses_current_typed_stream_and_catalog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _assert_runtime_l2_consumers_use_current_readers(tmp_path, monkeypatch)
+
+
 def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -808,6 +1258,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
     from polisyos.data_forge.domains.academic.batch import graph_builder
     from polisyos.data_forge.domains.academic.knowledge import skg_store
     from polisyos.data_forge.domains.academic.knowledge.skg_store import (
+        ingest_openalex_source_bound_candidates,
         ingest_openalex_span_grounded_claims,
     )
     from polisyos.data_forge.domains.academic.knowledge.types import WorkRecord
@@ -816,6 +1267,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         EvidenceStrength,
         OpenAlexWorkText,
         SourceBasis,
+        extract_span_grounded_claims_from_openalex_work,
     )
     from polisyos.runtime.quality.credal_reference import _iter_l2_edges
     from polisyos.runtime.quality.substrate_registry import DEFAULT_L2_SCHOLAR_KG_PATH
@@ -840,6 +1292,26 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
             "vocabulary": typed_transport.vocabulary.model_copy(update={"evidence_strength": None})
         }
     )
+    obsolete_rows_path = tmp_path / "obsolete-unverified-row-map.duckdb"
+    with pytest.raises(
+        ValueError,
+        match="claim_adjudication_verified_rows_capability_required",
+    ):
+        graph_builder.build_graph(
+            records=[
+                WorkRecord(
+                    id="work-obsolete-map",
+                    title="Obsolete row map",
+                    causal_claims=[typed_transport],
+                )
+            ],
+            db_path=obsolete_rows_path,
+            admitted_claim_adjudications={
+                "claim-forged-graph": _adjudication_fixture("claim-forged-graph")
+            },
+        )
+    assert not obsolete_rows_path.exists()
+
     rejected_graph_path = tmp_path / "rejected-graph-writer.duckdb"
     with pytest.raises(ValidationError):
         graph_builder.build_graph(
@@ -851,9 +1323,6 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
                 )
             ],
             db_path=rejected_graph_path,
-            admitted_claim_adjudications={
-                "claim-forged-graph": _adjudication_fixture("claim-forged-graph")
-            },
         )
     assert graph_admissions == [forged_transport]
     rejected_graph = duckdb.connect(str(rejected_graph_path), read_only=True)
@@ -869,6 +1338,14 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
     runtime_root = tmp_path / "runtime-root"
     copied_path = runtime_root / DEFAULT_L2_SCHOLAR_KG_PATH
     _copy_snapshot(writer_path, copied_path)
+    from polisyos.data_forge.domains.catalog.batch.graph_builder import (
+        build_graph as build_catalog_graph,
+    )
+    from polisyos.runtime.quality.substrate_registry import default_substrate_catalog_paths
+
+    catalog_path = default_substrate_catalog_paths(runtime_root).l1_dcat_path
+    catalog_path.parent.mkdir(parents=True, exist_ok=True)
+    build_catalog_graph(records=(), db_path=catalog_path)
 
     typed_expected = {
         "design_family_hint": "rct",
@@ -877,7 +1354,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         "evidence_strength_status": "candidate",
         "claim_extraction_confidence": pytest.approx(0.37),
         "claim_extraction_confidence_status": "candidate",
-        "source_basis": "abstract_only",
+        "source_basis": "fulltext",
         "source_basis_status": "candidate",
     }
     physical = duckdb.connect(str(copied_path), read_only=True)
@@ -911,14 +1388,14 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
                 (
                     "claim-absent",
                     "2.0",
+                    "unclear",
+                    "candidate",
                     None,
                     "not_established",
-                    None,
-                    "not_established",
-                    None,
-                    "not_established",
-                    None,
-                    "not_established",
+                    pytest.approx(0.5),
+                    "candidate",
+                    "fulltext",
+                    "candidate",
                 ),
                 (
                     "claim-typed",
@@ -929,7 +1406,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
                     "candidate",
                     pytest.approx(0.37),
                     "candidate",
-                    "abstract_only",
+                    "fulltext",
                     "candidate",
                 ),
             ]
@@ -937,10 +1414,15 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         physical.close()
 
     reader_results, v1_audits = _all_reader_results(copied_path)
-    absence_expected = {
-        key: "not_established" if key.endswith("_status") else None
-        for field in AXIS_FIELDS
-        for key in (field, f"{field}_status")
+    evidence_strength_absence_expected = {
+        "design_family_hint": "unclear",
+        "design_family_hint_status": "candidate",
+        "evidence_strength": None,
+        "evidence_strength_status": "not_established",
+        "claim_extraction_confidence": pytest.approx(0.5),
+        "claim_extraction_confidence_status": "candidate",
+        "source_basis": "fulltext",
+        "source_basis_status": "candidate",
     }
     for route, results in reader_results.items():
         assert results, route
@@ -952,7 +1434,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
             typed = next(result for result in results if result.id == "claim-typed")
             absence = next(result for result in results if result.id == "claim-absent")
         assert _axis_payload(typed) == typed_expected, route
-        assert _axis_payload(absence) == absence_expected, route
+        assert _axis_payload(absence) == evidence_strength_absence_expected, route
         _assert_no_generic_strength(typed)
         _assert_no_generic_strength(absence)
 
@@ -970,7 +1452,7 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         for result in academic.load_causal_claim_results_v2(copied_path)
         if result.id == "claim-absent"
     )
-    assert _axis_payload(absence) == absence_expected
+    assert _axis_payload(absence) == evidence_strength_absence_expected
     _assert_no_generic_strength(absence)
 
     runtime_claims = [
@@ -980,7 +1462,10 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
     runtime_typed = next(edge for edge in runtime_claims if edge.edge_id == "claim-typed")
     runtime_absence = next(edge for edge in runtime_claims if edge.edge_id == "claim-absent")
     assert _axis_payload(runtime_typed.admissible_completions[0].value) == typed_expected
-    assert _axis_payload(runtime_absence.admissible_completions[0].value) == absence_expected
+    assert (
+        _axis_payload(runtime_absence.admissible_completions[0].value)
+        == evidence_strength_absence_expected
+    )
     _assert_no_generic_strength(runtime_typed.to_payload())
     _assert_no_generic_strength(runtime_absence.to_payload())
 
@@ -1013,15 +1498,6 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         evidence_strength=EvidenceStrength.OBSERVATIONAL,
         claim_extraction_confidence=0.37,
         source_basis=SourceBasis.ABSTRACT_ONLY,
-        supporting_spans=[support_span],
-        supporting_span_ids=["task4-local-span"],
-        publish_to_graph=True,
-    )
-    span_absence = CausalClaim(
-        claim_id="task4-span-absence",
-        cause_variable="credit access",
-        effect_variable="business continuity",
-        claim_text=span_text,
         supporting_spans=[support_span],
         supporting_span_ids=["task4-local-span"],
         publish_to_graph=True,
@@ -1089,20 +1565,55 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         original_span_serializer,
     )
 
+    source_query = "loan guarantees SMEs firm survival impact evaluation"
+    source_candidates = extract_span_grounded_claims_from_openalex_work(
+        work,
+        query=source_query,
+        span_support_client=client,
+    )
+    assert source_candidates
+    self_confirmed_claims = [
+        claim.model_copy(update={"publish_to_graph": True}) for claim in source_candidates
+    ]
     span_connection = duckdb.connect(str(tmp_path / "span-writer.duckdb"))
     try:
-        report = ingest_openalex_span_grounded_claims(
+        refused = ingest_openalex_span_grounded_claims(
             span_connection,
             work=work,
-            claims=[span_claim, span_absence],
+            claims=self_confirmed_claims,
             query_trace=SearchQueryTrace(
                 query_node_id="task4-span",
-                query="loan guarantees SMEs firm survival impact evaluation",
+                query=source_query,
                 perspective="root",
                 provider="openalex",
-                hit_count=1,
+                hit_count=len(self_confirmed_claims),
             ),
             span_support_client=client,
+        )
+        assert refused.ingested_claim_count == 0
+        assert refused.rejected_claim_ids == tuple(
+            claim.claim_id for claim in self_confirmed_claims
+        )
+        assert refused.authority_tier == "candidate_unverified"
+        assert span_connection.execute("SELECT count(*) FROM ac_skg_edges").fetchone() == (0,)
+        assert span_connection.execute("SELECT count(*) FROM ac_skg_edge_evidence").fetchone() == (
+            0,
+        )
+        assert span_connection.execute(
+            "SELECT count(*) FROM ac_skg_span_grounded_claims"
+        ).fetchone() == (0,)
+
+        report = ingest_openalex_source_bound_candidates(
+            span_connection,
+            work=work,
+            claims=source_candidates,
+            query_trace=SearchQueryTrace(
+                query_node_id="task4-source-candidates",
+                query=source_query,
+                perspective="root",
+                provider="openalex",
+                hit_count=len(source_candidates),
+            ),
         )
         persisted = json.loads(
             span_connection.execute(
@@ -1112,11 +1623,24 @@ def test_claim_axes_round_trip_through_activated_writer_and_all_public_readers(
         )["claims"]
     finally:
         span_connection.close()
-    assert len(span_admissions) == 3
-    assert report.ingested_claim_count == 2
+    assert len(span_admissions) == 1 + 2 * len(source_candidates)
+    assert report.ingested_claim_count == len(source_candidates)
+    assert report.rejected_claim_count == 0
+    assert report.authority_tier == "candidate_unverified"
     persisted_by_id = {item["occurrence"]["claim_id"]: item for item in persisted}
-    assert _axis_payload(persisted_by_id["task4-span-claim"]["vocabulary"]) == typed_expected
-    assert _axis_payload(persisted_by_id["task4-span-absence"]["vocabulary"]) == absence_expected
+    assert set(persisted_by_id) == {claim.claim_id for claim in source_candidates}
+    for claim in source_candidates:
+        vocabulary = persisted_by_id[claim.claim_id]["vocabulary"]
+        assert vocabulary["schema_version"] == "2.0"
+        assert vocabulary["design_family_hint"] == claim.design_family_hint.value
+        assert vocabulary["design_family_hint_status"] == "candidate"
+        expected_strength = claim.evidence_strength.value
+        assert vocabulary["evidence_strength"] == expected_strength
+        assert vocabulary["evidence_strength_status"] == "candidate"
+        assert vocabulary["claim_extraction_confidence"] == claim.claim_extraction_confidence
+        assert vocabulary["claim_extraction_confidence_status"] == "candidate"
+        assert vocabulary["source_basis"] == claim.source_basis.value
+        assert vocabulary["source_basis_status"] == "candidate"
     _assert_no_generic_strength(persisted)
 
 
@@ -1388,6 +1912,65 @@ def mixed_causal_claim_and_edge(
     assert mixed_dispositions["edge_evidence"] == "explicit_graph_edge_evidence_strength"
     assert mixed_dispositions["claim_result"] == "UNPROJECTED_READER"
     assert mixed_dispositions["claim_result_key"] == "UNPROJECTED_READER"
+    claim_strength_node = next(
+        node
+        for node in ast.walk(mixed_tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr == "strength"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "claim_result"
+    )
+    assert not _is_enum_value_identity_alias_node(claim_strength_node, mixed_parents)
+    assert (
+        _disposition(
+            symbol=mixed_scopes[id(claim_strength_node)],
+            operation=_operation(claim_strength_node, mixed_parents[id(claim_strength_node)]),
+            text="strength",
+            is_test=False,
+            has_claim_context=mixed_scopes[id(claim_strength_node)] in mixed_claim_scopes,
+            is_graph_evidence_strength=_is_graph_evidence_strength_node(
+                claim_strength_node,
+                symbol=mixed_scopes[id(claim_strength_node)],
+                graph_evidence_bindings=mixed_graph_bindings,
+            ),
+            is_enum_value_identity_alias=False,
+        )
+        == "UNPROJECTED_READER"
+    )
+
+    identity_alias_tree = ast.parse(
+        "_ALIASES = {strength.value: strength.value for strength in EvidenceStrength}"
+    )
+    identity_alias_parents = {
+        id(child): parent
+        for parent in ast.walk(identity_alias_tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    identity_alias_nodes = [
+        node
+        for node in ast.walk(identity_alias_tree)
+        if isinstance(node, ast.Name) and node.id == "strength" and isinstance(node.ctx, ast.Load)
+    ]
+    assert len(identity_alias_nodes) == 2
+    assert all(
+        _is_enum_value_identity_alias_node(node, identity_alias_parents)
+        for node in identity_alias_nodes
+    )
+    assert all(
+        _disposition(
+            symbol="<module>",
+            operation="symbol_read",
+            text="strength",
+            is_test=False,
+            has_claim_context=True,
+            is_graph_evidence_strength=False,
+            is_enum_value_identity_alias=_is_enum_value_identity_alias_node(
+                node, identity_alias_parents
+            ),
+        )
+        == "enum_value_identity_alias_map"
+        for node in identity_alias_nodes
+    )
 
     graph_binding_tree = ast.parse(
         """
@@ -1428,6 +2011,165 @@ def graph_binding_forms(evidence_samples: list[ArticleEvidence]) -> None:
         "row": "explicit_graph_edge_evidence_strength",
     }
 
+    admitted_producer_tree = ast.parse(
+        """
+def admit_parts(raw_claim):
+    admitted = admit_candidate_claim_vocabulary(raw_claim)
+    vocabulary_values = candidate_claim_vocabulary_store_values(admitted)
+    return admitted, {}, vocabulary_values
+
+def encode_candidate_values(values):
+    return encode_edge_evidence_strength(
+        values.get("evidence_strength"),
+        status=values.get("evidence_strength_status"),
+    )
+
+def materialize(records):
+    for record in records:
+        admitted_claims = [admit_parts(item) for item in record.causal_claims]
+        for _, claim, vocabulary_values in admitted_claims:
+            evidence_strength = encode_candidate_values(vocabulary_values)
+            payload["evidence_samples"].append((evidence_strength,))
+"""
+    )
+    admitted_producer_parents = {
+        id(child): parent
+        for parent in ast.walk(admitted_producer_tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    admitted_producer_nodes = _admitted_edge_strength_producer_nodes(
+        admitted_producer_tree, admitted_producer_parents
+    )
+    assert len(admitted_producer_nodes) == 1
+    admitted_producer_call = next(
+        node for node in ast.walk(admitted_producer_tree) if id(node) in admitted_producer_nodes
+    )
+    assert (
+        _disposition(
+            symbol="materialize",
+            operation="symbol_read",
+            text="strength",
+            is_test=False,
+            has_claim_context=True,
+            is_graph_evidence_strength=False,
+            is_frozen_edge_strength_producer=id(admitted_producer_call) in admitted_producer_nodes,
+        )
+        == "frozen_edge_producer_over_admitted_v2"
+    )
+
+    raw_producer_tree = ast.parse(
+        """
+def encode_candidate_values(values):
+    return encode_edge_evidence_strength(
+        values.get("evidence_strength"),
+        status=values.get("evidence_strength_status"),
+    )
+
+def materialize(raw_values):
+    for vocabulary_values in raw_values:
+        evidence_strength = encode_candidate_values(vocabulary_values)
+        payload["evidence_samples"].append((evidence_strength,))
+"""
+    )
+    raw_producer_parents = {
+        id(child): parent
+        for parent in ast.walk(raw_producer_tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    raw_producer_nodes = _admitted_edge_strength_producer_nodes(
+        raw_producer_tree, raw_producer_parents
+    )
+    raw_producer_call = next(
+        node
+        for node in ast.walk(raw_producer_tree)
+        if isinstance(node, ast.Call) and _direct_call_name(node) == "encode_candidate_values"
+    )
+    assert id(raw_producer_call) not in raw_producer_nodes
+    assert (
+        _disposition(
+            symbol="materialize",
+            operation="symbol_read",
+            text="strength",
+            is_test=False,
+            has_claim_context=True,
+            is_graph_evidence_strength=False,
+            is_frozen_edge_strength_producer=id(raw_producer_call) in raw_producer_nodes,
+        )
+        != "frozen_edge_producer_over_admitted_v2"
+    )
+
+    guarded_loader_tree = ast.parse(
+        """
+from collections.abc import Iterator
+
+def stream_claims(prepared_read) -> Iterator[CausalClaimResultV2]:
+    if not prepared_read.source_generation_matches():
+        raise ValueError("source changed")
+    yield from iter_causal_claim_results_v2(prepared_read.connection)
+    if not prepared_read.source_generation_matches():
+        raise ValueError("source changed")
+"""
+    )
+    guarded_loader_parents = {
+        id(child): parent
+        for parent in ast.walk(guarded_loader_tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    guarded_loader_nodes = _source_bound_typed_claim_loader_nodes(
+        guarded_loader_tree, guarded_loader_parents
+    )
+    assert len(guarded_loader_nodes) == 1
+    guarded_loader_name = next(
+        node for node in ast.walk(guarded_loader_tree) if id(node) in guarded_loader_nodes
+    )
+    assert (
+        _disposition(
+            symbol="stream_claims",
+            operation="symbol_read",
+            text="iter_causal_claim_results_v2",
+            is_test=False,
+            has_claim_context=True,
+            is_graph_evidence_strength=False,
+            is_runtime_public_typed_loader=id(guarded_loader_name) in guarded_loader_nodes,
+        )
+        == "runtime_public_typed_loader"
+    )
+
+    unguarded_loader_tree = ast.parse(
+        """
+from collections.abc import Iterator
+
+def stream_claims(connection) -> Iterator[CausalClaimResultV2]:
+    yield from iter_causal_claim_results_v2(connection)
+"""
+    )
+    unguarded_loader_parents = {
+        id(child): parent
+        for parent in ast.walk(unguarded_loader_tree)
+        for child in ast.iter_child_nodes(parent)
+    }
+    unguarded_loader_nodes = _source_bound_typed_claim_loader_nodes(
+        unguarded_loader_tree, unguarded_loader_parents
+    )
+    unguarded_loader_name = next(
+        node
+        for node in ast.walk(unguarded_loader_tree)
+        if isinstance(node, ast.Name) and node.id == "iter_causal_claim_results_v2"
+    )
+    assert id(unguarded_loader_name) not in unguarded_loader_nodes
+    assert (
+        _disposition(
+            symbol="stream_claims",
+            operation="symbol_read",
+            text="iter_causal_claim_results_v2",
+            is_test=False,
+            has_claim_context=True,
+            is_graph_evidence_strength=False,
+            is_runtime_public_typed_loader=id(unguarded_loader_name) in unguarded_loader_nodes,
+        )
+        != "runtime_public_typed_loader"
+    )
+
     source_paths = _tracked_python_paths(REPO_ROOT, "src/**/*.py")
     test_paths = _tracked_python_paths(REPO_ROOT, "tests/**/*.py")
     hits, parse_failures = _claim_census((*source_paths, *test_paths))
@@ -1448,6 +2190,7 @@ def graph_binding_forms(evidence_samples: list[ArticleEvidence]) -> None:
         "store_owned_physical_legacy_projection",
         "frozen_edge_producer_over_admitted_v2",
         "explicit_graph_edge_evidence_strength",
+        "enum_value_identity_alias_map",
         "typed_vocabulary_rejection_boundary",
         "count_only_out_of_scope",
         "catalog_path_out_of_scope",
@@ -1494,30 +2237,7 @@ def graph_binding_forms(evidence_samples: list[ArticleEvidence]) -> None:
                 )
     assert not direct_generic_claim_sql
 
-    from polisyos.data_forge.read_api import academic
-    from polisyos.runtime.quality.credal_reference import _iter_l2_edges
-
-    runtime_root = tmp_path / "runtime-loader-proof"
-    _create_empty_runtime_graph(runtime_root)
-    original_loader = getattr(academic, "iter_causal_claim_results_v2", None)
-    loader_calls: list[duckdb.DuckDBPyConnection] = []
-
-    def observed_public_loader(
-        connection: duckdb.DuckDBPyConnection,
-    ) -> Any:
-        loader_calls.append(connection)
-        if original_loader is None:
-            return iter(())
-        return original_loader(connection)
-
-    monkeypatch.setattr(
-        academic,
-        "iter_causal_claim_results_v2",
-        observed_public_loader,
-        raising=False,
-    )
-    list(_iter_l2_edges(runtime_root))
-    assert len(loader_calls) == 1
+    _assert_runtime_l2_consumers_use_current_readers(tmp_path, monkeypatch)
 
     inventory = [
         {

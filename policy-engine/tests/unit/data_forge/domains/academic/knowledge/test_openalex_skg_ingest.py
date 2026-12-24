@@ -14,6 +14,7 @@ from polisyos.data_forge.domains.academic.knowledge import skg_store
 from polisyos.data_forge.domains.academic.knowledge.skg_store import (
     ensure_skg_schema,
     ingest_openalex_no_hit_frontier,
+    ingest_openalex_source_bound_candidates,
     ingest_openalex_span_grounded_claims,
 )
 from polisyos.data_forge.domains.academic.knowledge.types import ClaimOccurrenceVocabularyTransport
@@ -127,7 +128,7 @@ def _work() -> OpenAlexWorkText:
     return OpenAlexWorkText.from_openalex_work(work_payload)
 
 
-def test_ingest_accepts_validated_spans_and_rejects_non_supporting_spans(tmp_path: Path) -> None:
+def test_ingest_rejects_judge_only_support_as_l2_authority(tmp_path: Path) -> None:
     db_path = tmp_path / "skg.duckdb"
     con = duckdb.connect(str(db_path))
     ensure_skg_schema(con)
@@ -187,19 +188,21 @@ def test_ingest_accepts_validated_spans_and_rejects_non_supporting_spans(tmp_pat
         span_support_client=client,
     )
 
-    assert report.ingested_claim_count >= 1
-    assert report.rejected_claim_count == 2
-    assert report.rejected_claim_ids == (
+    assert report.ingested_claim_count == 0
+    assert report.rejected_claim_count == len(claims) + 2
+    assert set(report.rejected_claim_ids) == {
+        *(claim.claim_id for claim in claims),
         poisoned_claim.claim_id,
         non_supporting_claim.claim_id,
-    )
+    }
     assert report.query_trace.provider == "openalex"
-    assert report.authority_tier == "design_tier_l2"
+    assert report.authority_tier == "candidate_unverified"
 
     edge_count = con.execute("SELECT COUNT(*) FROM ac_skg_edge_evidence").fetchone()[0]
-    edge_rows = con.execute(
-        "SELECT src, dst, quality_signals_json FROM ac_skg_edges ORDER BY edge_id"
-    ).fetchall()
+    edge_rows = con.execute("SELECT COUNT(*) FROM ac_skg_edges").fetchone()[0]
+    grounded_claim_count = con.execute(
+        "SELECT COUNT(*) FROM ac_skg_span_grounded_claims"
+    ).fetchone()[0]
     trace_count = con.execute("SELECT COUNT(*) FROM ac_skg_query_traces").fetchone()[0]
     authority_count = con.execute(
         "SELECT COUNT(*) FROM ac_skg_span_grounded_claims "
@@ -211,16 +214,11 @@ def test_ingest_accepts_validated_spans_and_rejects_non_supporting_spans(tmp_pat
     ).fetchone()[0]
     con.close()
 
-    assert edge_count >= 1
-    assert edge_rows
-    for src, dst, quality_json in edge_rows:
-        assert src and src == src.lower()
-        assert dst and dst == dst.lower()
-        quality = json.loads(quality_json)
-        assert quality["source_cause_variable"]
-        assert quality["source_effect_variable"]
+    assert edge_count == 0
+    assert edge_rows == 0
+    assert grounded_claim_count == 0
     assert trace_count == 1
-    assert authority_count >= 1
+    assert authority_count == 0
     persisted_claims = json.loads(extraction_json)["claims"]
     assert persisted_claims
     assert all(set(item) == {"occurrence", "vocabulary"} for item in persisted_claims)
@@ -266,8 +264,8 @@ def test_span_writer_publication_gate_requires_literal_true(publish_value: objec
     con.close()
 
 
-def test_span_writer_persists_candidate_projection_without_design_authority() -> None:
-    """A publishable candidate keeps its hint only in the vocabulary envelope."""
+def test_source_bound_candidate_ingest_preserves_only_candidate_projection() -> None:
+    """Resolved source/hash evidence admits a candidate without semantic authority."""
 
     con = duckdb.connect(":memory:")
     work = _work()
@@ -278,9 +276,10 @@ def test_span_writer_persists_candidate_projection_without_design_authority() ->
         span_support_client=client,
     )
     assert claims
-    claim = claims[0].model_copy(update={"publish_to_graph": True})
+    claim = claims[0]
+    assert claim.publish_to_graph is False
 
-    report = ingest_openalex_span_grounded_claims(
+    report = ingest_openalex_source_bound_candidates(
         con,
         work=work,
         claims=[claim],
@@ -291,10 +290,10 @@ def test_span_writer_persists_candidate_projection_without_design_authority() ->
             provider="openalex",
             hit_count=1,
         ),
-        span_support_client=client,
     )
 
     assert report.ingested_claim_count == 1
+    assert report.authority_tier == "candidate_unverified"
     assert con.execute("SELECT candidate_layer FROM ac_skg_edges").fetchone() == ("candidate",)
     assert con.execute("SELECT design_family FROM ac_skg_edge_evidence").fetchone() == (None,)
     assert con.execute("SELECT design_family FROM ac_skg_span_grounded_claims").fetchone() == (
@@ -310,8 +309,8 @@ def test_span_writer_persists_candidate_projection_without_design_authority() ->
     con.close()
 
 
-def test_span_writer_mixed_batch_publishes_only_allowed_claim() -> None:
-    """A denied same-edge claim cannot add evidence or replace the allowed edge."""
+def test_span_writer_mixed_batch_cannot_promote_judge_only_claim() -> None:
+    """A self-confirming judge cannot publish the allowed member of a mixed batch."""
 
     con = duckdb.connect(":memory:")
     work = _work()
@@ -343,39 +342,11 @@ def test_span_writer_mixed_batch_publishes_only_allowed_claim() -> None:
         span_support_client=client,
     )
 
-    assert report.ingested_claim_count == 1
-    assert report.rejected_claim_ids == (denied.claim_id,)
-    assert con.execute("SELECT claim_id FROM ac_skg_edge_evidence").fetchall() == [
-        (allowed.claim_id,)
-    ]
-    edge_before = con.execute(
-        "SELECT edge_id, article_refs, candidate_layer, quality_signals_json FROM ac_skg_edges"
-    ).fetchall()
-
-    denied_report = ingest_openalex_span_grounded_claims(
-        con,
-        work=work,
-        claims=[denied],
-        query_trace=SearchQueryTrace(
-            query_node_id="q-publication-denied-replay",
-            query="loan guarantees SMEs firm survival impact evaluation",
-            perspective="root",
-            provider="openalex",
-            hit_count=1,
-        ),
-        span_support_client=client,
-    )
-
-    assert denied_report.ingested_claim_count == 0
-    assert (
-        con.execute(
-            "SELECT edge_id, article_refs, candidate_layer, quality_signals_json FROM ac_skg_edges"
-        ).fetchall()
-        == edge_before
-    )
-    assert con.execute("SELECT claim_id FROM ac_skg_edge_evidence").fetchall() == [
-        (allowed.claim_id,)
-    ]
+    assert report.ingested_claim_count == 0
+    assert set(report.rejected_claim_ids) == {allowed.claim_id, denied.claim_id}
+    assert con.execute("SELECT COUNT(*) FROM ac_skg_edges").fetchone() == (0,)
+    assert con.execute("SELECT COUNT(*) FROM ac_skg_edge_evidence").fetchone() == (0,)
+    assert con.execute("SELECT COUNT(*) FROM ac_skg_span_grounded_claims").fetchone() == (0,)
     con.close()
 
 

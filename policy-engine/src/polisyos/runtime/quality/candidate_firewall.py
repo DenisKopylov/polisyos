@@ -477,7 +477,10 @@ def _l2_claim_authority_grounding_issue(
             value=value,
             surface=surface,
             grounding_ref=grounding_ref,
-            message="Resolved L2 claim authority grounding is not validated supporting evidence.",
+            message=(
+                "Resolved source binding has no admitted independent semantic-support proof; "
+                "an LLM judgment remains candidate_unverified and cannot establish L2 authority."
+            ),
         )
     return None
 
@@ -590,6 +593,10 @@ def _resolved_grounding_entails(
         },
         client=span_support_client,
     )
+    if entailment.get("agent_judgment_disposition") == "candidate_unverified":
+        return False
+    if entailment.get("status") != "pass":
+        return False
     labels = module.SPAN_ENTAILMENT_SUPPORT_LABELS
     return str(entailment.get("label") or "") in {str(label) for label in labels}
 

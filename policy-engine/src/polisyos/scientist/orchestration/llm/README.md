@@ -57,12 +57,18 @@ recipient, authorization, evidence and physical admission under the same cap.
 `verify_selected_chat` sends only the built-in synthetic body with a separate
 admission and charge reservation. It reconciles the physical attempt with the
 ledger and checks the answer independently before recording observed chat
-usage. Catalog visibility, advertised tags and historical diagnostic probes
+usage. A schema probe rebuilds the fixed synthetic assignment from public
+positional labels and independently checks the answer and exact list of
+citations. Extra schema properties cannot enter the bootstrap request.
+The ledger pins the selected CAS record of the event and observation.
+Every protected dispatch reconciles that record with its original tariff,
+physical request and profile. A copied verification file cannot grant access.
+Catalog visibility, advertised tags and historical diagnostic probes
 cannot grant this capability. The observed context size is a lower bound.
 The prompt estimate budgets one token per UTF-8 byte of messages, requested
 tools and format, plus framing and the requested completion. It can refuse
 a request that would fit. Serialized body bytes have their own limit.
-JSON, tool use and streaming require separate evidence.
+Other JSON formats, tool use and streaming require separate evidence.
 
 Read the event's selected operation, physical attempt and payload digest
 together. A completion is candidate material. Its producer acknowledgment and

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -23,9 +23,12 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.core.llm import (
+    LLMProducerEvent,
     LLMProducerOperationBinding,
+    LLMSettledResponse,
     LLMSettlementOwnershipError,
     producer_operation_binding_digest,
+    verify_producer_operation_binding,
 )
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
@@ -39,15 +42,25 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 
     from .fallback_router import GatewayDispatch
+    from .provider_verification import ProviderCapabilityVerification
 
 _HexDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 _AttemptId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 _TariffKind = "scientist.gateway.issued_tariff"
 _ReceiptKind = "scientist.gateway.provider_receipt"
+_ObservationKind = "scientist.gateway.capability_observation"
 
 
 class _Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class _ObservedProbe(_Contract):
+    event: LLMProducerEvent
+    synthetic_answer: str = Field(max_length=8192)
+    prompt_tokens: int = Field(gt=0)
+    completion_tokens: int = Field(gt=0)
+    verification: dict[str, object]
 
 
 class GatewayRouteTariff(_Contract):
@@ -93,7 +106,7 @@ def _digest(payload: object) -> str:
     return sha256(_bytes(payload)).hexdigest()
 
 
-def _store(cas: FileSystemCAS, model: _Contract, kind: str) -> SelectedArtifactRef:
+def _store(cas: FileSystemCAS, model: BaseModel, kind: str) -> SelectedArtifactRef:
     ref = cas.put_json(
         model.model_dump(mode="json"),
         PutOptions(
@@ -258,6 +271,170 @@ class GatewayRouteBudget:
             ):
                 raise
             return current
+
+    def _check_observed_probe(
+        self, observed: _ObservedProbe, verification: ProviderCapabilityVerification
+    ) -> None:
+        """Rebuild the permitted synthetic body and compare its semantic result and bounds."""
+        from .factory import GatewayLLMConfig, _probe_answer_matches, _synthetic_request
+        from .prepared_request import freeze_wire_object
+
+        binding = self.operation_binding
+        if binding is None:
+            raise ValueError("gateway_capability_scope_mismatch")
+        config = GatewayLLMConfig(
+            base_url=self.tariff.provider_route, api_key="", default_provider=verification.provider
+        )
+        request = _synthetic_request(config, self)
+        body = config._completion_bytes(self.tariff.model, request)
+        fmt = request.get("response_format")
+        format_digest = sha256(freeze_wire_object(fmt)).hexdigest() if fmt else None
+        expected = ["chat", "json_schema"] if fmt else ["chat"]
+        tokens = observed.prompt_tokens + observed.completion_tokens
+        event = observed.event
+        rows = verification.successful_probe_observations
+        if (
+            verification.verified_capabilities != expected
+            or [item.capability for item in rows] != expected
+            or verification.profile_id != binding.profile_id
+            or verification.largest_successful_input_bytes != len(body)
+            or verification.largest_successful_context_tokens != tokens
+            or observed.completion_tokens > request["max_tokens"]
+            or "sha256:" + sha256(body).hexdigest() != binding.input_sha256
+            or sha256(observed.synthetic_answer.encode()).hexdigest() != event.response_digest
+            or not _probe_answer_matches(request, observed.synthetic_answer)
+            or any(
+                item.format_sha256 != format_digest
+                or item.tools_sha256 is not None
+                or item.probe_payload_sha256 != event.physical_payload_sha256
+                or item.producer_event_id != event.event_id
+                or item.physical_attempt_id != event.physical_attempt_id
+                or item.input_bytes != len(body)
+                or item.context_tokens != tokens
+                for item in rows
+            )
+        ):
+            raise ValueError("gateway_capability_measurement_mismatch")
+
+    def bind_capability_observation(
+        self, verification: ProviderCapabilityVerification, *, reply: LLMSettledResponse
+    ) -> SelectedArtifactRef:
+        """Pin a checked synthetic response without recording a financial receipt."""
+        binding = self.operation_binding
+        observations = verification.successful_probe_observations
+        if (
+            binding is None
+            or verification.diagnostic_only
+            or not observations
+            or verification.profile_fingerprint != binding.profile_fingerprint
+            or verification.endpoint_fingerprint != binding.endpoint_fingerprint
+            or verification.model_id != self.tariff.model
+            or len({item.physical_attempt_id for item in observations}) != 1
+            or len({item.producer_event_id for item in observations}) != 1
+            or any(
+                binding.input_sha256 != "sha256:" + item.probe_payload_sha256
+                for item in observations
+            )
+        ):
+            raise ValueError("gateway_capability_scope_mismatch")
+        attempt = observations[0].physical_attempt_id
+        if not attempt or not observations[0].producer_event_id:
+            raise ValueError("gateway_capability_attempt_missing")
+        record = self.read_admitted(attempt, observations[0].probe_payload_sha256)
+        if (
+            not isinstance(reply, LLMSettledResponse)
+            or reply.tool_calls
+            or reply.usage.usage_status != "known"
+            or reply.usage.prompt_tokens + reply.usage.completion_tokens != reply.usage.total_tokens
+        ):
+            raise ValueError("gateway_capability_reply_invalid")
+        event = reply.settlement.event
+        verify_producer_operation_binding(event, binding)
+        if (
+            event.kind != "provider"
+            or event.physical_attempt_id != attempt
+            or event.physical_payload_sha256 != observations[0].probe_payload_sha256
+            or event.event_id != observations[0].producer_event_id
+            or event.model != verification.model_id
+            or event.provider != verification.provider
+        ):
+            raise ValueError("gateway_capability_event_mismatch")
+        observed = _ObservedProbe(
+            event=event,
+            synthetic_answer=reply.content,
+            prompt_tokens=reply.usage.prompt_tokens,
+            completion_tokens=reply.usage.completion_tokens,
+            verification=verification.model_dump(mode="json"),
+        )
+        self._check_observed_probe(observed, verification)
+        ref = _store(self.cas, observed, _ObservationKind)
+        self.ledger.bind_provider_observation(record.event_id, record.request_digest, ref)
+        if not self.reconcile_capability_observation(verification):
+            raise ValueError("gateway_capability_readback_failed")
+        return ref
+
+    def reconcile_capability_observation(
+        self, verification: ProviderCapabilityVerification
+    ) -> bool:
+        """Resolve the complete probe record through its original attempt and selected CAS view."""
+        if verification.diagnostic_only or not verification.successful_probe_observations:
+            return False
+        first = verification.successful_probe_observations[0]
+        if not first.physical_attempt_id:
+            return False
+        try:
+            record = self.ledger.resolve_compute(self._event_id(first.physical_attempt_id))
+            if record is None or record.key != self.budget_key:
+                return False
+            ref = record.selected_observation_ref
+            origin = record.provider_dispatch
+            if (
+                ref is None
+                or ref.kind != _ObservationKind
+                or origin is None
+                or origin.operation_binding is None
+                or origin.operation_binding.profile_fingerprint != verification.profile_fingerprint
+                or origin.operation_binding.endpoint_fingerprint
+                != verification.endpoint_fingerprint
+                or origin.operation_binding.input_sha256 != "sha256:" + first.probe_payload_sha256
+            ):
+                return False
+            payload = self.cas.get_bytes(ref)
+            observed = _ObservedProbe.model_validate_json(payload)
+            verify_producer_operation_binding(observed.event, origin.operation_binding)
+            if (
+                str(ref.artifact_id) != "sha256:" + sha256(payload).hexdigest()
+                or observed.event.kind != "provider"
+                or observed.event.event_id != first.producer_event_id
+                or observed.event.physical_attempt_id != first.physical_attempt_id
+                or observed.event.physical_payload_sha256 != first.probe_payload_sha256
+                or observed.event.model != verification.model_id
+                or observed.event.provider != verification.provider
+                or observed.verification != verification.model_dump(mode="json")
+            ):
+                return False
+            raw = self.cas.get_bytes(
+                ArtifactRef(
+                    artifact_id=ArtifactID.from_sha256_hex(origin.profile_sha256),
+                    kind=_TariffKind,
+                    media_type="application/json",
+                )
+            )
+            if sha256(raw).hexdigest() != origin.profile_sha256:
+                return False
+            original = replace(
+                self,
+                tariff=GatewayRouteTariff.model_validate_json(raw),
+                attempt_number=origin.control_job_attempt,
+                operation_binding=origin.operation_binding,
+            )
+            original._check_observed_probe(observed, verification)
+            return (
+                original.read_admitted(first.physical_attempt_id, first.probe_payload_sha256)
+                == record
+            )
+        except (OSError, RuntimeError, ValueError, KeyError):
+            return False
 
     def _verify(
         self, signed: SignedGatewayProviderReceipt

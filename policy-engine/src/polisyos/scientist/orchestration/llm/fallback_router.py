@@ -76,6 +76,8 @@ class GatewayDispatch:
     operation_binding: LLMProducerOperationBinding | None = None
     estimated_prompt_tokens: int | None = None
     requires_json_schema: bool = False
+    format_sha256: str | None = None
+    tools_sha256: str | None = None
 
 
 class GatewayRouteUnavailable(LLMSettlementOwnershipError):
@@ -315,6 +317,20 @@ class FallbackRouter:
                 max_completion_tokens=wire.get("max_tokens"),
                 operation_binding=self._operation_binding,
                 estimated_prompt_tokens=estimate,
+                format_sha256=(
+                    sha256(freeze_wire_object(wire["response_format"])).hexdigest()
+                    if self._operation_binding and wire.get("response_format")
+                    else None
+                ),
+                tools_sha256=(
+                    sha256(
+                        freeze_wire_object(
+                            {"tools": wire["tools"], "tool_choice": wire.get("tool_choice")}
+                        )
+                    ).hexdigest()
+                    if self._operation_binding and wire.get("tools")
+                    else None
+                ),
                 requires_json_schema=(
                     isinstance(wire.get("response_format"), dict)
                     and wire["response_format"].get("type") == "json_schema"
@@ -335,6 +351,17 @@ class FallbackRouter:
                     or (result.response.raw or {}).get("model") != client.model
                 ):
                     raise RuntimeError("gateway_managed_response_model_mismatch")
+                if self._operation_binding is not None:
+                    if not result.response.content.strip() and not result.response.tool_calls:
+                        raise RuntimeError("gateway_operation_response_empty")
+                    if result.response.tool_calls and (
+                        not dispatched.requires_tools
+                        or any(
+                            call.error_envelope is not None or not call.id or not call.name
+                            for call in result.response.tool_calls
+                        )
+                    ):
+                        raise RuntimeError("gateway_operation_tool_call_not_admitted")
                 return replace(
                     result,
                     response=replace(

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from contextlib import ExitStack
 
     from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.llm import LLMProducerOperationBinding
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion import SourceRightsJournal
     from polisyos.runtime.http.services.control.model_context import ContextSelection
@@ -63,6 +64,17 @@ class ContextCandidateCase:
             raise ValueError("Model context requires loopback Gateway without prompt capture.")
         if self.route_budgets is not None:
             object.__setattr__(self, "route_budgets", MappingProxyType(dict(self.route_budgets)))
+
+    @property
+    def selected_operation(self) -> LLMProducerOperationBinding | None:
+        """Reopen the server-selected primary operation for both creation and reading."""
+        budget = (self.route_budgets or {}).get(self.gateway.base_url)
+        if budget is None or (budget.tariff.provider_route, budget.tariff.model) != (
+            self.gateway.base_url,
+            self.model,
+        ):
+            return None
+        return budget.operation_binding
 
     def admit_gateway_dispatch(self, dispatch: GatewayDispatch) -> None:
         """Confirm the exact model and response format at the POST boundary."""
@@ -174,6 +186,7 @@ async def produce_evidence_context_candidate(
             model_name=case.model,
             admit_route=case.admit_gateway_dispatch,
             route_budgets=case.route_budgets,
+            operation_binding=case.selected_operation,
         )
     except SourceAccessRefusal as exc:
         raise forbidden("A current source-use right is required for this candidate.") from exc
@@ -208,6 +221,7 @@ async def read_evidence_context_candidate(
         scope=scope,
         selection=case.selection,
         record_ref=record_ref,
+        expected_operation_binding=case.selected_operation,
     )
     if reading.citations:
 

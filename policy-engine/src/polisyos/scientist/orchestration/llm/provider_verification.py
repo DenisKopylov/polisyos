@@ -10,7 +10,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -186,6 +186,8 @@ class ProviderSyntheticProbeObservation(BaseModel):
     probe_payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     physical_attempt_id: str | None = Field(default=None, min_length=1)
     producer_event_id: str | None = Field(default=None, min_length=1)
+    format_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    tools_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class ProviderCapabilityVerification(BaseModel):
@@ -1039,6 +1041,9 @@ def is_model_profile_capability_verified(
     requested_capabilities: Collection[str],
     context_tokens: int | None = None,
     input_bytes: int | None = None,
+    format_sha256: str | None = None,
+    tools_sha256: str | None = None,
+    reconcile: Callable[[ProviderCapabilityVerification], bool] | None = None,
     base_dir: str | Path | None = None,
     max_age_days: int = 14,
 ) -> bool:
@@ -1049,6 +1054,8 @@ def is_model_profile_capability_verified(
     which is a lower bound on supported use rather than a provider maximum.
     Missing evidence for a requested feature or bound fails closed. This
     function performs local artifact reads only and never probes a provider.
+    Dispatch must supply its durable reconciliation callback. Without that
+    owner the result is suitable for capability discovery only.
     """
     if (
         not isinstance(profile_id, str)
@@ -1119,6 +1126,16 @@ def is_model_profile_capability_verified(
         for capability in requested:
             if not any(
                 observation.capability == capability
+                and (
+                    capability not in {"json", "json_schema"}
+                    or format_sha256 is None
+                    or observation.format_sha256 == format_sha256
+                )
+                and (
+                    capability != "tool_calling"
+                    or tools_sha256 is None
+                    or observation.tools_sha256 == tools_sha256
+                )
                 and (input_bytes is None or observation.input_bytes >= input_bytes)
                 and (
                     context_tokens is None
@@ -1132,7 +1149,7 @@ def is_model_profile_capability_verified(
                 for observation in verification.successful_probe_observations
             ):
                 return False
-    return True
+    return reconcile(verification) if reconcile is not None else True
 
 
 def resolve_gonka_api_key() -> tuple[str | None, str | None]:

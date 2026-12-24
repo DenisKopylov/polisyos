@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from collections.abc import Mapping
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
 
     from .dispatch_budget import GatewayRouteBudget
     from .profiles.models import ModelProfile
+    from .profiles.registry import ModelProfileRegistry
     from .prompt_cache import CacheReuseAuthorizer, CacheReuseGuard
 
 
@@ -346,6 +348,7 @@ class GatewayLLMConfig:
     enable_privacy_sanitization_plugin: bool = False
     # First-party sanitization
     enable_prompt_sanitizer: bool = True
+    profile_registry: ModelProfileRegistry | None = field(default=None, repr=False, compare=False)
 
     def _plugins(self) -> tuple[dict[str, Any], ...]:
         return ({"id": "privacy-sanitization"},) if self.enable_privacy_sanitization_plugin else ()
@@ -362,8 +365,30 @@ class GatewayLLMConfig:
             "temperature": 0.0,
         }
 
+    @staticmethod
+    def synthetic_context_probe(citation_ids: tuple[str, ...]) -> dict[str, Any]:
+        """Construct a fixed synthetic trial for one public candidate wire format."""
+        from polisyos.core.llm.context_schema import context_candidate_format
+
+        return {
+            "user": json.dumps(
+                {
+                    "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
+                    "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
+                    "padding": "pad " * 2600,
+                },
+                separators=(",", ":"),
+            ),
+            "response_format": context_candidate_format(citation_ids),
+            "max_tokens": 384,
+            "temperature": 0.0,
+        }
+
     def completion_input_sha256(self, *, model_name: str, request: Mapping[str, Any]) -> str:
         """Preview the exact sanitized JSON body without probing or sending it."""
+        return "sha256:" + sha256(self._completion_bytes(model_name, request)).hexdigest()
+
+    def _completion_bytes(self, model_name: str, request: Mapping[str, Any]) -> bytes:
         raw = GatewayLLMClient(
             base_url=self.base_url,
             api_key="",
@@ -383,12 +408,15 @@ class GatewayLLMConfig:
         body = raw.prepare_cache_request(**prepared.kwargs).wire_payload
         if body is None:
             raise LLMSettlementOwnershipError("gateway_operation_payload_missing")
-        return "sha256:" + sha256(body).hexdigest()
+        return body
 
     def _selected_profile(self, profile_id: str) -> ModelProfile:
         from .profiles.registry import ModelProfileRegistry
 
-        profile = ModelProfileRegistry.get_instance().get(profile_id)
+        registry = self.profile_registry
+        if registry is None:
+            registry = ModelProfileRegistry.get_instance()
+        profile = registry.get(profile_id)
         if profile is None or not profile.enabled or profile.profile_id != profile_id:
             raise LLMSettlementOwnershipError("gateway_operation_profile_unavailable")
         return profile.model_copy(deep=True)
@@ -477,10 +505,48 @@ class GatewayLLMConfig:
         )
 
 
+def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> dict[str, Any]:
+    """Rebuild a closed synthetic request without relaying caller strings or a supplied schema."""
+    binding = budget.operation_binding
+    if binding is not None:
+        if binding.operation_ref.kind == "scientist.gateway.chat_probe":
+            return config.synthetic_chat_probe()
+        if binding.operation_ref.kind == "scientist.gateway.schema_probe":
+            try:
+                selected = json.loads(budget.cas.get_bytes(binding.result_schema_ref))
+                labels = selected["json_schema"]["schema"]["properties"]["citation_ids"]["items"][
+                    "enum"
+                ]
+                request = config.synthetic_context_probe(tuple(labels))
+                if request["response_format"] == selected:
+                    return request
+            except (OSError, RuntimeError, TypeError, ValueError, LookupError) as exc:
+                raise LLMSettlementOwnershipError("gateway_probe_schema_invalid") from exc
+    raise LLMSettlementOwnershipError("gateway_probe_binding_required")
+
+
+def _probe_answer_matches(request: Mapping[str, Any], content: str) -> bool:
+    if "response_format" not in request:
+        return content.strip() == "11"
+    from polisyos.core.llm.context_schema import _ModelOutput
+
+    try:
+        answer = _ModelOutput.model_validate_json(content)
+    except ValueError:
+        return False
+    labels = tuple(item["id"] for item in json.loads(request["user"])["sources"])
+    return (
+        answer.difference == "11"
+        and bool(answer.explanation.strip())
+        and sorted(answer.citation_ids) == sorted(labels)
+    )
+
+
 def _require_operation_dispatch(
     config: GatewayLLMConfig,
     binding: LLMProducerOperationBinding,
     dispatch: GatewayDispatch,
+    budget: GatewayRouteBudget,
 ) -> None:
     """Reopen the chosen profile against the physical request and its fresh evidence."""
     from .provider_verification import is_model_profile_capability_verified
@@ -501,7 +567,10 @@ def _require_operation_dispatch(
         or dispatch.estimated_prompt_tokens <= 0
     ):
         raise LLMSettlementOwnershipError("gateway_operation_dispatch_mismatch")
-    if binding.operation_ref.kind == "scientist.gateway.chat_probe":
+    if binding.operation_ref.kind in {
+        "scientist.gateway.chat_probe",
+        "scientist.gateway.schema_probe",
+    }:
         # Rebuild the *entire* permitted body. A copied operation kind cannot
         # grant a bootstrap exception for arbitrary messages or extensions.
         if (
@@ -509,7 +578,7 @@ def _require_operation_dispatch(
             or config._plugins()
             or binding.input_sha256
             != config.completion_input_sha256(
-                model_name=profile.model_id, request=config.synthetic_chat_probe()
+                model_name=profile.model_id, request=_synthetic_request(config, budget)
             )
         ):
             raise LLMSettlementOwnershipError("gateway_probe_synthetic_payload_required")
@@ -527,6 +596,9 @@ def _require_operation_dispatch(
         requested_capabilities=features,
         context_tokens=dispatch.estimated_prompt_tokens + dispatch.max_completion_tokens,
         input_bytes=dispatch.request_size_bytes,
+        format_sha256=dispatch.format_sha256,
+        tools_sha256=dispatch.tools_sha256,
+        reconcile=budget.reconcile_capability_observation,
     ):
         raise LLMSettlementOwnershipError("gateway_operation_capability_unverified")
 
@@ -570,7 +642,7 @@ def _operation_body_fence(
 ) -> Iterator[None]:
     """Check again under the source owner's fence before emitting the body."""
     with source_fence:
-        _require_operation_dispatch(config, binding, dispatch)
+        _require_operation_dispatch(config, binding, dispatch, budget)
         _require_selected_operation_refs(budget, binding)
         yield
 
@@ -583,7 +655,7 @@ async def verify_selected_chat(
 ) -> LLMSettledResponse:
     """Measure one selected profile through a metered, synthetic completion.
 
-    A correct completion proves only chat at the observed bounds. The returned
+    A correct completion proves chat and only the exact format exercised. The returned
     producer envelope is independent of any later provider billing receipt.
     """
     from polisyos.core.llm import LLMSettledResponse, verify_producer_operation_binding
@@ -595,8 +667,9 @@ async def verify_selected_chat(
     )
 
     binding = budget.operation_binding
-    if binding is None or binding.operation_ref.kind != "scientist.gateway.chat_probe":
+    if binding is None:
         raise LLMSettlementOwnershipError("gateway_probe_binding_required")
+    request = _synthetic_request(config, budget)
     chosen = config._selected_profile(binding.profile_id)
     seen: list[GatewayDispatch] = []
 
@@ -617,7 +690,7 @@ async def verify_selected_chat(
     if client is None:
         raise LLMSettlementOwnershipError("gateway_probe_client_missing")
     try:
-        reply = await client.generate(**config.synthetic_chat_probe())
+        reply = await client.generate(**request)
     finally:
         await client.aclose()
     if not isinstance(reply, LLMSettledResponse) or len(seen) != 1:
@@ -631,43 +704,46 @@ async def verify_selected_chat(
         event.kind != "provider"
         or event.physical_attempt_id != dispatch.attempt_id
         or event.physical_payload_sha256 != dispatch.payload_sha256
-        or reply.content.strip() != "11"
+        or not _probe_answer_matches(request, reply.content)
         or reply.tool_calls
         or usage.usage_status != "known"
         or usage.prompt_tokens <= 0
-        or not 0 < usage.completion_tokens <= config.synthetic_chat_probe()["max_tokens"]
+        or not 0 < usage.completion_tokens <= request["max_tokens"]
         or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens
     ):
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified")
-    _require_operation_dispatch(config, binding, dispatch)
-    save_provider_verification(
-        ProviderCapabilityVerification(
-            diagnostic_only=False,
-            profile_id=chosen.profile_id,
-            provider=chosen.provider,
-            model_id=chosen.model_id,
-            base_url=config.base_url,
-            profile_fingerprint=binding.profile_fingerprint,
-            endpoint_fingerprint=binding.endpoint_fingerprint,
-            model_available_verified=True,
-            verified_capabilities=["chat"],
-            successful_probe_observations=[
-                ProviderSyntheticProbeObservation(
-                    capability="chat",
-                    input_bytes=dispatch.request_size_bytes,
-                    context_tokens=usage.total_tokens,
-                    probe_payload_sha256=dispatch.payload_sha256,
-                    physical_attempt_id=dispatch.attempt_id,
-                    producer_event_id=event.event_id,
-                )
-            ],
-            largest_successful_input_bytes=dispatch.request_size_bytes,
-            largest_successful_context_tokens=usage.total_tokens,
-            available_model_ids=[chosen.model_id],
-            request_ids=[dispatch.attempt_id],
-            verification_notes=[event.event_id, event.payload_digest, binding.input_sha256],
-        )
+    _require_operation_dispatch(config, binding, dispatch, budget)
+    capabilities = ["chat", "json_schema"] if dispatch.requires_json_schema else ["chat"]
+    verification = ProviderCapabilityVerification(
+        diagnostic_only=False,
+        profile_id=chosen.profile_id,
+        provider=chosen.provider,
+        model_id=chosen.model_id,
+        base_url=config.base_url,
+        profile_fingerprint=binding.profile_fingerprint,
+        endpoint_fingerprint=binding.endpoint_fingerprint,
+        model_available_verified=True,
+        verified_capabilities=capabilities,
+        successful_probe_observations=[
+            ProviderSyntheticProbeObservation(
+                capability=feature,
+                format_sha256=dispatch.format_sha256,
+                input_bytes=dispatch.request_size_bytes,
+                context_tokens=usage.total_tokens,
+                probe_payload_sha256=dispatch.payload_sha256,
+                physical_attempt_id=dispatch.attempt_id,
+                producer_event_id=event.event_id,
+            )
+            for feature in capabilities
+        ],
+        largest_successful_input_bytes=dispatch.request_size_bytes,
+        largest_successful_context_tokens=usage.total_tokens,
+        available_model_ids=[chosen.model_id],
+        request_ids=[dispatch.attempt_id],
+        verification_notes=[event.event_id, event.payload_digest, binding.input_sha256],
     )
+    budget.bind_capability_observation(verification, reply=reply)
+    save_provider_verification(verification)
     return reply
 
 
@@ -828,7 +904,9 @@ def create_traced_gateway_client(
         ) -> AbstractContextManager[None] | None:
             fence = None
             if producer_operation_binding is not None:
-                _require_operation_dispatch(cfg, producer_operation_binding, dispatch)
+                _require_operation_dispatch(
+                    cfg, producer_operation_binding, dispatch, budget_by_route[dispatch.url]
+                )
             if source_admission is not None:
                 fence = source_admission(dispatch)
             elif not dispatch.primary:

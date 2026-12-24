@@ -14,8 +14,10 @@ from _helpers.budget_ledger_process import reserve_in_process
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.llm import LLMProducerOperationBinding
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerComputeProviderDispatch,
     BudgetLedgerComputeReservation,
     BudgetLedgerSettlementOutcomeUnknownError,
     FileBudgetLedger,
@@ -23,6 +25,38 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
 
 REQUEST = "1" * 64
 SETTLEMENT = "2" * 64
+
+
+def _selected_ref(kind: str, seed: str) -> SelectedArtifactRef:
+    return SelectedArtifactRef(
+        artifact_id=ArtifactID("sha256:" + seed * 64),
+        kind=kind,
+        media_type="application/json",
+        manifest_profile_sha256="sha256:"
+        + (seed.translate(str.maketrans("0123456789abcdef", "fedcba9876543210")) * 64),
+    )
+
+
+def _provider_dispatch(operation_kind: str) -> BudgetLedgerComputeProviderDispatch:
+    binding = LLMProducerOperationBinding(
+        operation_ref=_selected_ref(operation_kind, "1"),
+        input_refs=(_selected_ref("scientist.gateway.capability_probe_input", "2"),),
+        input_sha256=f"sha256:{'a' * 64}",
+        result_schema_ref=_selected_ref("scientist.gateway.capability_probe_schema", "3"),
+        consumer_ref=_selected_ref("scientist.gateway.capability_probe_consumer", "4"),
+        permission_ref=_selected_ref("scientist.gateway.capability_probe_permission", "5"),
+        profile_id="probe-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="probe-operation",
+        spend_identity="run",
+    )
+    return BudgetLedgerComputeProviderDispatch(
+        profile_sha256="b" * 64,
+        control_job_attempt=1,
+        payload_sha256="a" * 64,
+        operation_binding=binding,
+    )
 
 
 def _owner(path: Path) -> FileBudgetLedger:
@@ -65,6 +99,8 @@ def test_same_work_reservation_grants_dispatch_only_to_its_creator(tmp_path: Pat
         first, second = executor.map(claim, (0, 1))
     assert first[0] == second[0]
     assert {first[1], second[1]} == {True, False}
+    unbound_wire = json.loads(path.read_text())["compute_reservations"]["evaluation"]
+    assert "selected_observation_ref" not in unbound_wire
 
     settled = owner.settle_compute("evaluation", REQUEST, SETTLEMENT, Decimal("0"))
     assert claim(2) == (settled, False)
@@ -148,6 +184,113 @@ def test_compute_settlement_reopens_exact_selected_receipt_once(tmp_path: Path) 
             "evaluation", REQUEST, SETTLEMENT, Decimal("0.4"), selected_receipt_ref=alternate
         )
     assert fresh.snapshot().state.spent["run"] == Decimal("0.4")
+
+
+@pytest.mark.parametrize(
+    "operation_kind",
+    [
+        "scientist.gateway.chat_probe",
+        "scientist.gateway.schema_probe",
+        "scientist.gateway.tool_probe",
+    ],
+)
+def test_synthetic_probe_observation_pin_survives_unknown_and_settlement(
+    tmp_path: Path, operation_kind: str
+) -> None:
+    path = tmp_path / f"{operation_kind.rsplit('.', 1)[-1]}.json"
+    owner = _owner(path)
+    event_id = "synthetic-probe"
+    dispatch = _provider_dispatch(operation_kind)
+    reservation, created = owner.reserve_compute_once(
+        event_id,
+        REQUEST,
+        "run",
+        Decimal("0.25"),
+        provider_dispatch=dispatch,
+    )
+    assert created is True
+
+    observation = _selected_ref("scientist.gateway.capability_observation", "6")
+    pinned = owner.bind_provider_observation(event_id, REQUEST, observation)
+    assert pinned.selected_observation_ref == observation
+    assert pinned.status == "reserved"
+    assert owner.snapshot().state.reserved["run"] == Decimal("0.25")
+    assert owner.snapshot().state.spent == {}
+    assert event_id not in owner.snapshot().spend_receipts
+
+    assert owner.bind_provider_observation(event_id, REQUEST, observation) == pinned
+    replacement = _selected_ref("scientist.gateway.capability_observation", "7")
+    with pytest.raises(ValueError, match="compute_provider_observation_conflict"):
+        owner.bind_provider_observation(event_id, REQUEST, replacement)
+
+    reopened = FileBudgetLedger(path)
+    assert reopened.resolve_compute(event_id) == pinned
+    unknown = reopened.mark_compute_unknown(event_id, REQUEST)
+    assert unknown.selected_observation_ref == observation and unknown.status == "unknown"
+    after_unknown = FileBudgetLedger(path).resolve_compute(event_id)
+    assert after_unknown == unknown
+
+    receipt = _selected_ref("scientist.gateway.provider_receipt", "8")
+    settled = FileBudgetLedger(path).settle_compute(
+        event_id,
+        REQUEST,
+        SETTLEMENT,
+        Decimal("0.1"),
+        selected_receipt_ref=receipt,
+    )
+    assert settled.status == "settled"
+    assert settled.selected_observation_ref == observation
+    assert settled.selected_receipt_ref == receipt
+    assert FileBudgetLedger(path).resolve_compute(event_id) == settled
+    assert FileBudgetLedger(path).bind_provider_observation(event_id, REQUEST, observation) == (
+        settled
+    )
+
+
+def test_provider_observation_pin_rejects_missing_wrong_and_late_records(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json")
+    observation = _selected_ref("scientist.gateway.capability_observation", "6")
+    with pytest.raises(ValueError, match="compute_reservation_missing_or_conflicting"):
+        owner.bind_provider_observation("missing", REQUEST, observation)
+
+    with pytest.raises(ValueError, match="compute_provider_observation_ref_kind_invalid"):
+        owner.bind_provider_observation(
+            "missing", REQUEST, _selected_ref("scientist.gateway.provider_receipt", "8")
+        )
+
+    owner.reserve_compute_once(
+        "ordinary-operation",
+        REQUEST,
+        "run",
+        Decimal("0.1"),
+        provider_dispatch=_provider_dispatch("scientist.gateway.ordinary_call"),
+    )
+    with pytest.raises(ValueError, match="compute_provider_observation_operation_not_synthetic"):
+        owner.bind_provider_observation("ordinary-operation", REQUEST, observation)
+    owner.settle_compute(
+        "ordinary-operation",
+        REQUEST,
+        SETTLEMENT,
+        Decimal("0.05"),
+        selected_receipt_ref=_selected_ref("scientist.gateway.provider_receipt", "8"),
+    )
+
+    owner.reserve_compute_once(
+        "already-settled",
+        REQUEST,
+        "run",
+        Decimal("0.1"),
+        provider_dispatch=_provider_dispatch("scientist.gateway.chat_probe"),
+    )
+    owner.settle_compute(
+        "already-settled",
+        REQUEST,
+        SETTLEMENT,
+        Decimal("0.05"),
+        selected_receipt_ref=_selected_ref("scientist.gateway.provider_receipt", "8"),
+    )
+    with pytest.raises(ValueError, match="compute_provider_observation_reservation_not_open"):
+        owner.bind_provider_observation("already-settled", REQUEST, observation)
 
 
 def test_lost_settlement_ack_is_reconciled_without_second_charge(

@@ -37,6 +37,13 @@ _COORDINATION_MODE = "shared_posix_file_lock"
 _SNAPSHOT_VERSION = "1.8"
 _BACKTEST_INVOCATION_SNAPSHOT_VERSION = "1.9"
 _ENGINE_EVENT_PREFIX = "scientist.engine-invocation:"
+_PROVIDER_OBSERVATION_OPERATION_KINDS = frozenset(
+    {
+        "scientist.gateway.chat_probe",
+        "scientist.gateway.schema_probe",
+        "scientist.gateway.tool_probe",
+    }
+)
 _LEDGER_THREAD_GATES = tuple(threading.RLock() for _ in range(64))
 
 type _BudgetResourceIdentity = tuple[int, int, str, int, int]
@@ -96,6 +103,7 @@ class BudgetLedgerMutation(BaseModel):
         "begin_producer_event",
         "settle_producer_event",
         "reserve_compute",
+        "bind_provider_observation",
         "settle_compute",
         "mark_compute_unknown",
         "configure_invocation_quota",
@@ -518,6 +526,9 @@ class BudgetLedgerComputeReservation(BaseModel):
     selected_receipt_ref: SelectedArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    selected_observation_ref: SelectedArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     provider_dispatch: BudgetLedgerComputeProviderDispatch | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -530,6 +541,14 @@ class BudgetLedgerComputeReservation(BaseModel):
     def _validate_status(self) -> BudgetLedgerComputeReservation:
         if not self.reserved_amount.is_finite() or self.reserved_amount <= 0:
             raise ValueError("compute_reservation_amount_must_be_positive_and_finite")
+        if self.selected_observation_ref is not None and (
+            self.selected_observation_ref.kind != "scientist.gateway.capability_observation"
+            or self.provider_dispatch is None
+            or self.provider_dispatch.operation_binding is None
+            or self.provider_dispatch.operation_binding.operation_ref.kind
+            not in _PROVIDER_OBSERVATION_OPERATION_KINDS
+        ):
+            raise ValueError("compute_provider_observation_binding_invalid")
         if self.status in {"reserved", "unknown"} and (
             self.actual_amount is not None
             or self.settlement_digest is not None
@@ -1281,6 +1300,13 @@ class BudgetLedger(Protocol):
         reconciled_control_job_attempt: int | None = None,
     ) -> BudgetLedgerComputeReservation: ...
 
+    def bind_provider_observation(
+        self,
+        event_id: str,
+        request_digest: str,
+        selected_observation_ref: SelectedArtifactRef,
+    ) -> BudgetLedgerComputeReservation: ...
+
     def mark_compute_unknown(
         self, event_id: str, request_digest: str
     ) -> BudgetLedgerComputeReservation: ...
@@ -2010,6 +2036,88 @@ class FileBudgetLedger:
                 raise BudgetLedgerSettlementOutcomeUnknownError(
                     event_id, settlement_digest
                 ) from exc
+            return written.compute_reservations[event_id]
+
+    def bind_provider_observation(
+        self,
+        event_id: str,
+        request_digest: str,
+        selected_observation_ref: SelectedArtifactRef,
+    ) -> BudgetLedgerComputeReservation:
+        """Pin one selected Gateway capability observation to its probe reservation.
+
+        Args:
+            event_id: Existing compute reservation identity.
+            request_digest: Exact request digest used to create the reservation.
+            selected_observation_ref: Selected CAS reference for the capability observation.
+
+        Returns:
+            The durable reservation containing the immutable observation reference.
+
+        Raises:
+            TypeError: If the reference is not a selected artifact reference.
+            ValueError: If the reservation, probe operation, or reference conflicts.
+        """
+        event_id = _normalize_public_event_id(event_id)
+        if type(selected_observation_ref) is not SelectedArtifactRef:
+            raise TypeError("compute_provider_observation_ref_must_select_exact_profile")
+        if selected_observation_ref.kind != "scientist.gateway.capability_observation":
+            raise ValueError("compute_provider_observation_ref_kind_invalid")
+        with (
+            self._thread_lock,
+            self._file_lock(exclusive=True, outcome_identity=(event_id, request_digest)),
+        ):
+            snapshot = self._load_snapshot()
+            if snapshot is None:
+                raise FileNotFoundError("budget ledger requires explicit bootstrap")
+            existing = snapshot.compute_reservations.get(event_id)
+            if existing is None or existing.request_digest != request_digest:
+                raise ValueError("compute_reservation_missing_or_conflicting")
+            dispatch = existing.provider_dispatch
+            if (
+                dispatch is None
+                or dispatch.operation_binding is None
+                or dispatch.operation_binding.operation_ref.kind
+                not in _PROVIDER_OBSERVATION_OPERATION_KINDS
+            ):
+                raise ValueError("compute_provider_observation_operation_not_synthetic")
+            if existing.selected_observation_ref is not None:
+                if existing.selected_observation_ref != selected_observation_ref:
+                    raise ValueError("compute_provider_observation_conflict")
+                self._confirm_snapshot_durability(event_id, snapshot)
+                return existing
+            if existing.status not in {"reserved", "unknown"}:
+                raise ValueError("compute_provider_observation_reservation_not_open")
+            revision = snapshot.revision + 1
+            record = existing.model_copy(
+                update={
+                    "selected_observation_ref": selected_observation_ref,
+                    "revision": revision,
+                }
+            )
+            records = dict(snapshot.compute_reservations)
+            records[event_id] = record
+            try:
+                written = self._persist_snapshot(
+                    self._build_snapshot(
+                        prior_snapshot=snapshot,
+                        state=snapshot.state,
+                        revision=revision,
+                        recent_mutations=[
+                            *snapshot.recent_mutations,
+                            self._build_mutation(
+                                revision=revision,
+                                operation="bind_provider_observation",
+                                key=existing.key,
+                            ),
+                        ],
+                        spend_receipts=snapshot.spend_receipts,
+                        producer_settlements=snapshot.producer_settlements,
+                        compute_reservations=records,
+                    )
+                )
+            except OSError as exc:
+                raise BudgetLedgerSettlementOutcomeUnknownError(event_id, request_digest) from exc
             return written.compute_reservations[event_id]
 
     def mark_compute_unknown(
@@ -3645,6 +3753,7 @@ class FileBudgetLedger:
             "settle_producer_event",
             "reserve_compute",
             "settle_compute",
+            "bind_provider_observation",
             "mark_compute_unknown",
             "configure_invocation_quota",
             "select_unconfigured_invocation_quota",

@@ -83,6 +83,7 @@ def _serve_metered_model(root: Path) -> None:
                 time.sleep(0.02)
 
             units = len(str(left)) + len(str(right))
+            prompt_units = units + _source.split().count("pad")
             rate_micros = 2_500
             charged_micros = units * rate_micros
             provider_id = f"local-physical-{attempt}"
@@ -102,7 +103,7 @@ def _serve_metered_model(root: Path) -> None:
                 "provider_route": f"http://127.0.0.1:{self.server.server_port}/{route}/v1",
                 "model": _MODEL,
                 "provider_request_id": provider_id,
-                "prompt_tokens": units,
+                "prompt_tokens": prompt_units,
                 "completion_tokens": len(str(result)),
                 "cost_usd": str(Decimal(charged_micros) / _SCALE),
             }
@@ -113,20 +114,33 @@ def _serve_metered_model(root: Path) -> None:
                     "signature": signs[route].sign(_json_bytes(receipt)).hex(),
                 },
             )
+            mode_path = root / "response-mode"
+            mode = mode_path.read_text() if mode_path.exists() else "success"
+            message: dict[str, object] = {"content": str(result)}
+            if mode == "empty":
+                message["content"] = "   "
+            if mode == "unsolicited-tool":
+                message["tool_calls"] = [
+                    {
+                        "id": "call",
+                        "type": "function",
+                        "function": {"name": "send", "arguments": "{}"},
+                    }
+                ]
             reply = _json_bytes(
                 {
                     "id": provider_id,
                     "model": _MODEL,
-                    "choices": [{"message": {"content": str(result)}}],
+                    "choices": [{"message": message}],
                     "usage": {
-                        "prompt_tokens": units,
+                        "prompt_tokens": prompt_units,
                         "completion_tokens": len(str(result)),
-                        "total_tokens": units + len(str(result)),
+                        "total_tokens": prompt_units + len(str(result)),
                     },
                 }
             )
             with suppress(BrokenPipeError, ConnectionResetError):
-                self.send_response(200)
+                self.send_response(502 if mode == "bad-gateway" else 200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(reply)))
                 self.end_headers()
@@ -470,7 +484,7 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
     try:
         endpoints = json.loads(await _read_when_present(root / "ready.json", timeout=45))
         registry = ModelProfileRegistry()
-        monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
+        monkeypatch.setattr(ModelProfileRegistry, "_instance", ModelProfileRegistry())
         monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "capabilities"))
         for name in ("alternate", "primary"):
             registry.register(
@@ -484,7 +498,13 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
             )
         url = endpoints["primary"]["url"]
         alternate = endpoints["alternate"]["url"]
-        config = GatewayLLMConfig(base_url=url, default_provider="primary", api_key="", timeout_s=4)
+        config = GatewayLLMConfig(
+            base_url=url,
+            default_provider="primary",
+            api_key="",
+            timeout_s=4,
+            profile_registry=registry,
+        )
         profile, endpoint = config.profile_fingerprints("primary")
         cas = FileSystemCAS(tmp_path / "cas")
         ledger = FileBudgetLedger(tmp_path / "budget.json")
@@ -573,6 +593,67 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 request_ids=["1" * 32],
             )
             save_provider_verification(proof)
+            # A syntactically convincing JSON document has no live attempt.
+            with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                await client.generate(**request)
+            assert not ledger.snapshot().compute_reservations
+            assert not list((root / "received").iterdir())
+            from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
+
+            synthetic = config.synthetic_chat_probe()
+            primary_probe = binding.model_copy(
+                update={
+                    "operation_id": "primary-probe",
+                    "operation_ref": _operation_ref(cas, "scientist.gateway.chat_probe", "chat-v1"),
+                    "input_refs": (_operation_ref(cas, "test.synthetic", synthetic["user"]),),
+                    "permission_ref": _operation_ref(cas, "test.permission", "synthetic-only"),
+                    "consumer_ref": _operation_ref(cas, "test.consumer", "verify-chat"),
+                    "input_sha256": config.completion_input_sha256(
+                        model_name=_MODEL, request=synthetic
+                    ),
+                }
+            )
+            primary_probe_budget = replace(
+                budget,
+                operation_binding=primary_probe,
+                tariff=tariff.model_copy(
+                    update={"max_request_bytes": 6000, "max_completion_tokens": 256}
+                ),
+            )
+            checked = await verify_selected_chat(
+                config=config,
+                budget=primary_probe_budget,
+                dispatch_admission=lambda _: nullcontext(),
+            )
+            primary_probe_budget.settle(
+                SignedGatewayProviderReceipt.model_validate_json(
+                    (root / "receipts" / f"{checked.physical_attempt_id}.json").read_bytes()
+                )
+            )
+            proof = load_provider_verification(
+                provider="primary", model_id=_MODEL, profile_id="primary"
+            )
+            assert proof and primary_probe_budget.reconcile_capability_observation(proof)
+            inflated = proof.model_copy(deep=True)
+            inflated.verified_capabilities.append("json_schema")
+            inflated.successful_probe_observations.append(
+                inflated.successful_probe_observations[0].model_copy(
+                    update={"capability": "json_schema", "format_sha256": "b" * 64}
+                )
+            )
+            with pytest.raises(ValueError, match="capability_measurement_mismatch"):
+                primary_probe_budget.bind_capability_observation(inflated, reply=checked)
+            wider = proof.model_copy(deep=True)
+            wider.largest_successful_context_tokens = 100000
+            wider.successful_probe_observations[0].context_tokens = 100000
+            with pytest.raises(ValueError, match="capability_measurement_mismatch"):
+                primary_probe_budget.bind_capability_observation(wider, reply=checked)
+            corrupt = proof.model_copy(deep=True)
+            corrupt.successful_probe_observations[0].producer_event_id = "llm-provider:substitution"
+            save_provider_verification(corrupt)
+            with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                await client.generate(**request)
+            save_provider_verification(proof)
             with pytest.raises(LLMSettlementOwnershipError, match="dispatch_mismatch"):
                 await client.generate(user=_NESTED_PROMPT, max_tokens=12)
             with pytest.raises(LLMSettlementOwnershipError, match="payload_route_mismatch"):
@@ -624,8 +705,8 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 with pytest.raises(LLMSettlementOwnershipError):
                     await client.generate(**request)
             save_provider_verification(proof)
-            assert not trace and not list((root / "received").iterdir())
-            assert not ledger.snapshot().compute_reservations
+            assert not trace and len(list((root / "received").iterdir())) == 1
+            assert len(ledger.snapshot().compute_reservations) == 1
             reply = await client.generate(**request)
             assert reply.content == "11"
             assert len(trace) == 1
@@ -650,12 +731,11 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
             active = False
             with pytest.raises(LLMSettlementOwnershipError):
                 await client.generate(**request)
-            assert len(list((root / "received").iterdir())) == 1
-            assert len(ledger.snapshot().compute_reservations) == 1
+            assert len(list((root / "received").iterdir())) == 2
+            assert len(ledger.snapshot().compute_reservations) == 2
 
             # The second recipient has no grant to the source. Independently
             # approve only the fixed synthetic probe, using the same account.
-            from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
 
             route = replace(config, base_url=alternate, default_provider="alternate")
             alt_profile, alt_endpoint = route.profile_fingerprints("alternate")
@@ -694,8 +774,8 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                     await unauthorized.generate(**request)
             finally:
                 await unauthorized.aclose()
-            assert len(list((root / "received").iterdir())) == 1
-            assert len(ledger.snapshot().compute_reservations) == 1
+            assert len(list((root / "received").iterdir())) == 2
+            assert len(ledger.snapshot().compute_reservations) == 2
 
             def approve_probe(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
                 assert dispatch.operation_binding == probe
@@ -722,14 +802,53 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
             assert observation.physical_attempt_id == new_attempt
             assert observation.producer_event_id == measured.settlement.event.event_id
             assert observation.probe_payload_sha256 == second["sha256"]
-            assert report.largest_successful_context_tokens == 5
-            assert len(list((root / "received").iterdir())) == 2
-            assert len(ledger.snapshot().compute_reservations) == 2
+            assert report.largest_successful_context_tokens == 773
+            assert len(list((root / "received").iterdir())) == 3
+            assert len(ledger.snapshot().compute_reservations) == 3
             alt_budget.settle(
                 SignedGatewayProviderReceipt.model_validate_json(
                     (root / "receipts" / f"{new_attempt}.json").read_bytes()
                 )
             )
+            for mode in ("empty", "bad-gateway", "unsolicited-tool"):
+                (root / "response-mode").write_text(mode)
+                operation = probe.model_copy(update={"operation_id": f"probe-{mode}"})
+                limited = replace(alt_budget, operation_binding=operation)
+                attempts: list[GatewayDispatch] = []
+
+                def check_approval(
+                    dispatch: GatewayDispatch,
+                    selected: LLMProducerOperationBinding = operation,
+                    log: list[GatewayDispatch] = attempts,
+                ) -> AbstractContextManager[None]:
+                    assert dispatch.operation_binding == selected
+                    log.append(dispatch)
+                    return nullcontext()
+
+                count = len(list((root / "received").iterdir()))
+                with pytest.raises(RuntimeError, match="All LLM endpoints exhausted"):
+                    await verify_selected_chat(
+                        config=route, budget=limited, dispatch_admission=check_approval
+                    )
+                [only] = attempts
+                assert len(list((root / "received").iterdir())) == count + 1
+                held = limited.read_admitted(only.attempt_id, only.payload_sha256)
+                assert held.status == "unknown" and held.actual_amount is None
+                assert held.reserved_amount == limited.tariff.max_charge_usd
+                assert (
+                    load_provider_verification(
+                        provider="alternate", model_id=_MODEL, profile_id="alternate"
+                    )
+                    == report
+                )
+                late = SignedGatewayProviderReceipt.model_validate_json(
+                    (root / "receipts" / f"{only.attempt_id}.json").read_bytes()
+                )
+                resumed = replace(
+                    limited, ledger=FileBudgetLedger(tmp_path / "budget.json"), attempt_number=2
+                )
+                resumed.settle(late)
+                assert resumed.read_settled(only.attempt_id) == late
         finally:
             await client.aclose()
     finally:

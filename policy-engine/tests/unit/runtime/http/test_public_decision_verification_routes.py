@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import ArtifactIntegrityError
+from polisyos.core.canon import CanonSpec
 from polisyos.runtime.http.app import create_runtime_api_app
 from tests._helpers.artifacts import overwrite_signature_sidecar_for_test
 
@@ -80,6 +81,9 @@ def test_served_verifier_denies_signature_intent_and_counterfactual_tracks_gate(
         decision_id="decision-r9",
         public_document={"title": "ordinary candidate report"},
         issued_at=datetime(2026, 10, 1, tzinfo=UTC),
+        idempotency_key="pending-signature-report-operation-01",
+        authenticated_subject="report-admin",
+        authenticated_tenant_id="tenant-r9",
     )
     index_entry = json.loads((service._index_root / f"{record_id}.json").read_bytes())
     from polisyos.core.artifacts import ArtifactID
@@ -207,9 +211,10 @@ def _configure_verification_issuer(tmp_path, monkeypatch):
 
 
 def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
-    runtime_api_env, tmp_path, monkeypatch
+    pg_catalog_runtime_api_env, tmp_path, monkeypatch
 ):
     """Actual HTTP issuance resolves the private run and authenticates its projection."""
+    runtime_api_env = pg_catalog_runtime_api_env
     from polisyos.core.security.identity import PolicyOSRole
     from tests._helpers.runtime_http import _record_fixture_owner
     from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -235,7 +240,10 @@ def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
 
     with client:
         ctx = client.app.state.runtime_container.runtime_api_context
+        service = client.app.state.runtime_container.public_decision_verification_service
         packet = ctx.run_index.get_run(runtime_api_env["core_run_id"]).decision_packet_ref
+        run_cell_id = ctx.run_index.get_run(runtime_api_env["core_run_id"]).details.cell_id
+        assert run_cell_id == cell.cell_id, (run_cell_id, cell.cell_id)
         assert packet is not None
         _record_fixture_owner(
             ctx.store,
@@ -243,13 +251,31 @@ def test_owned_run_packet_is_redacted_issued_and_publicly_verified(
             tenant_id=runtime_api_env["tenant_a"],
             cell_id=cell.cell_id,
         )
-        issued = client.post(
+        missing_key = client.post(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}/public-verification-record",
             headers={"Authorization": "Bearer report-admin"},
+        )
+        assert missing_key.status_code == 422, missing_key.text
+        assert service.issued_record_ids() == ()
+        issued = client.post(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}/public-verification-record",
+            headers={
+                "Authorization": "Bearer report-admin",
+                "Idempotency-Key": "report-route-operation-00000001",
+            },
         )
         assert issued.status_code == 201, issued.text
         locator = issued.json()
         assert locator["public_path"] == f"/public/decisions/{locator['record_id']}"
+        replay = client.post(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}/public-verification-record",
+            headers={
+                "Authorization": "Bearer report-admin",
+                "Idempotency-Key": "report-route-operation-00000001",
+            },
+        )
+        assert replay.status_code == 201, replay.text
+        assert replay.json() == locator
         response = client.get(
             "/api/v1/public-decisions/verification", params={"record_id": locator["record_id"]}
         )
@@ -374,7 +400,10 @@ def test_foreign_run_and_client_document_cannot_issue(runtime_api_env, tmp_path,
         ]:
             response = client.post(
                 f"/api/v1/runs/{run_id}/public-verification-record",
-                headers={"Authorization": "Bearer report-admin"},
+                headers={
+                    "Authorization": "Bearer report-admin",
+                    "Idempotency-Key": "foreign-report-operation-0000001",
+                },
                 json=body,
             )
             assert response.status_code in {403, 422}, response.text
@@ -390,6 +419,7 @@ def test_public_export_refusal_prevents_record_and_link_issuance(
     from polisyos.core.artifacts import ArtifactID, ArtifactWriteOptions, FileSystemCAS
     from polisyos.core.run.context import RunContext
     from polisyos.core.security.identity import PolicyOSRole
+    from tests._helpers.runtime_http import _record_fixture_owner
     from tests.unit.runtime.http.test_runtime_api_authz import (
         _AllowOPA,
         _build_secure_client,
@@ -424,13 +454,23 @@ def test_public_export_refusal_prevents_record_and_link_issuance(
     packet = store.put_json(
         source,
         ArtifactWriteOptions(kind="scientist.decision_packet", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
     )
-    store.record_artifact_owner(
-        packet.artifact_id, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id
+    _record_fixture_owner(
+        store,
+        packet,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=cell.cell_id,
     )
     registry = store.put_json(
         {"purpose": "report-negative-source"},
         ArtifactWriteOptions(kind="core.registry_bundle", media_type="application/json"),
+    )
+    _record_fixture_owner(
+        store,
+        registry,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=cell.cell_id,
     )
     run = RunContext.start(
         store=store,
@@ -444,7 +484,10 @@ def test_public_export_refusal_prevents_record_and_link_issuance(
     with client:
         refused = client.post(
             f"/api/v1/runs/{source['run_id']}/public-verification-record",
-            headers={"Authorization": "Bearer report-admin"},
+            headers={
+                "Authorization": "Bearer report-admin",
+                "Idempotency-Key": "refused-report-operation-000001",
+            },
         )
         assert refused.status_code == 409, refused.text
         assert refused.json()["detail"] == "authority_surface_blocked"
@@ -455,9 +498,10 @@ def test_public_export_refusal_prevents_record_and_link_issuance(
 
 
 def test_changed_source_bytes_cannot_issue_under_unchanged_run_reference(
-    runtime_api_env, tmp_path, monkeypatch
+    pg_catalog_runtime_api_env, tmp_path, monkeypatch
 ):
     """Valid JSON at an owned but corrupted CAS address cannot become a new report."""
+    runtime_api_env = pg_catalog_runtime_api_env
     from polisyos.core.artifacts import ArtifactID, FileSystemCAS
     from polisyos.core.security.identity import PolicyOSRole
     from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -496,7 +540,10 @@ def test_changed_source_bytes_cannot_issue_under_unchanged_run_reference(
         path.write_bytes(original + b" ")
         response = client.post(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}/public-verification-record",
-            headers={"Authorization": "Bearer report-admin"},
+            headers={
+                "Authorization": "Bearer report-admin",
+                "Idempotency-Key": "corrupt-packet-report-operation-01",
+            },
         )
         assert response.status_code == 409, response.text
         assert response.json()["detail"] == "public_document_source_unavailable"

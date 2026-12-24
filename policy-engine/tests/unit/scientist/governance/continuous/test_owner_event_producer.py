@@ -170,14 +170,14 @@ def _signed_authority(case, *, wrong_scope=False):
     return replace(owner, owner_event_authority=authority), event_signer
 
 
-def _requested_case(case):
+def _requested_case(case, *, effective_at: datetime | None = None):
     store, owner, prepared, initial, monitor, successor_ref = case
     requested = monitor.event.model_copy(
         update={
             "supersession_candidate": SupersessionCandidateRequest(
                 predecessor_claim_id="predecessor",
                 successor_claim_ref=successor_ref,
-                effective_at=datetime.now(UTC),
+                effective_at=effective_at or datetime.now(UTC),
             )
         }
     )
@@ -255,6 +255,32 @@ def test_signed_owner_event_reaches_current_export_without_editing_predecessor(
     owner_event_case,
 ) -> None:
     _assert_signed_owner_event_round_trip(owner_event_case)
+
+
+def test_late_observed_legal_change_keeps_effective_time_separate(owner_event_case) -> None:
+    """A retroactive effective date does not reorder the observed lifecycle log."""
+    from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleEvent
+
+    monitor_time = owner_event_case[4].event.occurred_at
+    effective_at = monitor_time - timedelta(hours=1)
+    requested_case = _requested_case(owner_event_case, effective_at=effective_at)
+    store, _, prepared, _, monitor, _ = requested_case
+    owner, signer = _signed_authority(requested_case)
+    candidate_bridge = _bridge(requested_case, owner)
+    event_ref = ArtifactRef.model_validate(candidate_bridge.result.metadata["owner_event_ref"])
+    store.sign_artifact(event_ref.artifact_id, signer, signer_identity="fixture-supersession-owner")
+
+    bridged = _bridge(requested_case, owner)
+
+    assert bridged.result.owner_event_outcome.result_kind == "advanced"
+    export = owner.export_current(owner_key=prepared.owner_key, audience=ClaimExportAudience.EXPERT)
+    event_rows = [
+        ClaimLifecycleEvent.model_validate(row) for row in export.metadata["lifecycle_events"]
+    ]
+    superseded = next(row for row in event_rows if row.action is ClaimLifecycleAction.SUPERSEDED)
+    assert superseded.occurred_at == monitor.event.occurred_at
+    assert superseded.effective_at == effective_at
+    assert superseded.occurred_at > superseded.effective_at
 
 
 def test_owner_event_current_export_respects_its_original_appointment_window(

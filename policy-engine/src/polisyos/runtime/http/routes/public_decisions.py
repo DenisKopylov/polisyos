@@ -16,8 +16,8 @@ from polisyos.common.canonical_profile import (
     CanonicalProfileRefusalError,
     require_declared_profile,
 )
-from polisyos.core import artifacts  # Pydantic resolves the public DTO at runtime.
-from polisyos.core.artifacts import read_core_json_artifact
+from polisyos.core import artifacts, canon  # Pydantic resolves the public DTO at runtime.
+from polisyos.core.artifacts import ArtifactIntegrityError, read_core_json_artifact
 from polisyos.core.security import UserIdentityClaims
 from polisyos.runtime.http.authorization import (
     DEPLOYMENT_SERVICE_AUTHORIZATION_SOURCE,
@@ -140,6 +140,41 @@ class GovernedPublicRecordPrepared(BaseModel):
 
 def _service(request: Request) -> PublicDecisionVerificationService:
     return request.app.state.runtime_container.public_decision_verification_service
+
+
+def _bind_publication_request(
+    *,
+    request: Request,
+    idempotency_key: str,
+    authenticated_subject: str,
+    authenticated_tenant_id: str,
+    decision_id: str,
+    publication_class: Literal[
+        "verification_report_only",
+        "governed_public_record",
+        "governed_public_record_candidate",
+    ],
+    decision_packet_ref: artifacts.ArtifactRef,
+    public_document_digest: str,
+    candidate_ref: artifacts.ArtifactRef | None = None,
+) -> None:
+    """Persist the exact authorized HTTP intent before returning or signing."""
+    try:
+        _service(request).bind_publication_request(
+            idempotency_key=idempotency_key,
+            authenticated_subject=authenticated_subject,
+            authenticated_tenant_id=authenticated_tenant_id,
+            decision_id=decision_id,
+            publication_class=publication_class,
+            decision_packet_ref=decision_packet_ref,
+            public_document_digest=public_document_digest,
+            candidate_ref=candidate_ref,
+        )
+    except PublicDecisionVerificationError as exc:
+        status_code = 409 if exc.code == "publication_idempotency_conflict" else 422
+        if exc.code == "publication_idempotency_storage_unavailable":
+            status_code = 503
+        raise HTTPException(status_code=status_code, detail=exc.code) from exc
 
 
 def _local_publication_is_remote(request: Request) -> bool:
@@ -451,13 +486,14 @@ def _refusal_history_unavailable(
         ),
         **CANONICAL_PROFILE_REFUSAL_RESPONSES,
     },
-    dependencies=[Depends(_ISSUE_AUTHZ)],
 )
 def issue_public_decision_record(
     run_id: str,
     request: Request,
     response: Response,
     ctx: Annotated[RuntimeApiContext, Depends(get_runtime_api_context)],
+    action_permission: Annotated[BoundActionPermissionVerification, Depends(_ISSUE_AUTHZ)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=16, max_length=128)],
     publication_class: Literal[
         "verification_report_only",
         "governed_public_record",
@@ -476,6 +512,15 @@ def issue_public_decision_record(
     admission limits; its refusal precedes every public link.
     """
     response.headers["Cache-Control"] = "no-store"
+    if (
+        type(action_permission) is not BoundActionPermissionVerification
+        or action_permission.bound_resource.requirement is not _ISSUE_AUTHZ.requirement
+        or action_permission.verification.tenant_id != action_permission.bound_resource.tenant_id
+        or not action_permission.verification.subject
+    ):
+        raise HTTPException(status_code=503, detail="publication_action_permission_unavailable")
+    authenticated_subject = action_permission.verification.subject
+    authenticated_tenant_id = action_permission.verification.tenant_id
     if publication_class != "verification_report_only" and _local_publication_is_remote(request):
         return _public_decision_unavailable(request)
     if request.headers.get("content-length", "0") != "0":
@@ -484,20 +529,39 @@ def issue_public_decision_record(
     try:
         packet_read = read_core_json_artifact(ctx.store, packet_ref)
         packet = require_declared_profile(packet_read)
+    except ArtifactIntegrityError as exc:
+        raise conflict(
+            "public_document_source_unavailable", code="public_document_source_unavailable"
+        ) from exc
     except CanonicalProfileRefusalError as exc:
         raise conflict(exc.code, code=exc.code) from exc
+    selected_profile = packet_read.selected_manifest_profile_sha256
+    if selected_profile is None:
+        raise conflict("canon_profile_absent", code="canon_profile_absent")
+    packet_ref = packet_ref.model_copy(update={"manifest_profile_sha256": selected_profile})
     if publication_class != "verification_report_only":
         owner = _service(request).governed_owner
         if owner is None:
             raise HTTPException(status_code=503, detail="governed_public_record_owner_unconfigured")
         try:
             issued_at = datetime.now(UTC)
+            draft = owner.prepare(
+                decision_id=run_id,
+                decision_packet_ref=packet_ref,
+                issued_at=issued_at,
+            )
+            _bind_publication_request(
+                request=request,
+                idempotency_key=idempotency_key,
+                authenticated_subject=authenticated_subject,
+                authenticated_tenant_id=authenticated_tenant_id,
+                decision_id=run_id,
+                publication_class=publication_class,
+                decision_packet_ref=packet_ref,
+                public_document_digest=draft.public_document_digest,
+                candidate_ref=draft.candidate_ref,
+            )
             if publication_class == "governed_public_record_candidate":
-                draft = owner.prepare(
-                    decision_id=run_id,
-                    decision_packet_ref=packet_ref,
-                    issued_at=issued_at,
-                )
                 return GovernedPublicRecordPrepared(
                     candidate_ref=draft.candidate_ref,
                     public_document=draft.public_document,
@@ -508,6 +572,11 @@ def issue_public_decision_record(
                     decision_id=run_id,
                     decision_packet_ref=packet_ref,
                     issued_at=issued_at,
+                    idempotency_key=idempotency_key,
+                    authenticated_subject=authenticated_subject,
+                    authenticated_tenant_id=authenticated_tenant_id,
+                    publication_class="governed_public_record",
+                    observed_at=datetime.now(UTC),
                 )
             except GovernedPublicRecordError as refusal:
                 try:
@@ -554,12 +623,43 @@ def issue_public_decision_record(
         raise HTTPException(status_code=409, detail=exc.code) from exc
     except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail="public_document_source_unavailable") from exc
+    service = _service(request)
+    document_digest = "sha256:" + canon.content_hash(
+        canon.to_canonical_bytes(
+            document,
+            canon.CanonSpec(
+                forbid_floats=False,
+                exclude_none=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ),
+        )
+    )
+    _bind_publication_request(
+        request=request,
+        idempotency_key=idempotency_key,
+        authenticated_subject=authenticated_subject,
+        authenticated_tenant_id=authenticated_tenant_id,
+        decision_id=run_id,
+        publication_class="verification_report_only",
+        decision_packet_ref=packet_ref,
+        public_document_digest=document_digest,
+    )
     try:
-        record_id = _service(request).issue(
-            decision_id=run_id, public_document=document, issued_at=issued_at
+        record_id = service.issue(
+            decision_id=run_id,
+            public_document=document,
+            issued_at=issued_at,
+            idempotency_key=idempotency_key,
+            authenticated_subject=authenticated_subject,
+            authenticated_tenant_id=authenticated_tenant_id,
         )
     except PublicDecisionVerificationError as exc:
-        raise HTTPException(status_code=503, detail=exc.code) from exc
+        status_code = 409 if exc.code == "publication_idempotency_conflict" else 503
+        if exc.code == "publication_idempotency_key_invalid":
+            status_code = 422
+        raise HTTPException(status_code=status_code, detail=exc.code) from exc
     return PublicDecisionVerificationIssued(
         record_id=record_id, public_path=f"/public/decisions/{record_id}"
     )

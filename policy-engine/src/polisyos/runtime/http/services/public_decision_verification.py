@@ -8,6 +8,7 @@ the report format and its trust purpose remain unchanged. Reads never re-sign re
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import TypeAdapter
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from polisyos.common.canonical_profile import (
     CanonicalProfileRefusalError,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     )
 
 _RECORD_ID = re.compile(r"pvr_[A-Za-z0-9_-]{32}\Z")
+_IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{16,128}\Z")
 _PUBLIC_DOCUMENT = TypeAdapter(dict[str, PublicDecisionJsonValue])
 _PUBLIC_CANON_SPEC = canon.CanonSpec(
     forbid_floats=False,
@@ -55,6 +57,35 @@ _PUBLIC_CANON_SPEC = canon.CanonSpec(
     separators=(",", ":"),
     ensure_ascii=False,
 )
+
+
+class _PublicationRequestReservation(BaseModel):
+    """Private immutable request binding shared by every publication class."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.public_decision_request_reservation.v1"] = (
+        "polisyos.public_decision_request_reservation.v1"
+    )
+    publication_class: Literal[
+        "verification_report_only",
+        "governed_public_record",
+        "governed_public_record_candidate",
+    ]
+    intent_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class _ReportIssuanceOperation(BaseModel):
+    """Stable report locator reserved before signing for crash-safe HTTP retry."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.public_decision_report_operation.v1"] = (
+        "polisyos.public_decision_report_operation.v1"
+    )
+    intent_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    record_id: str = Field(pattern=r"^pvr_[A-Za-z0-9_-]{32}$")
+    issued_at: AwareDatetime
 
 
 class PublicDecisionVerificationError(RuntimeError):
@@ -143,12 +174,199 @@ class PublicDecisionVerificationService:
                 raise ValueError("public verification key has duplicate trust bindings")
             self._keys[key_id] = row
 
+    @staticmethod
+    def _idempotency_key_digest(value: str) -> str:
+        """Validate an opaque HTTP key and return only its non-reversible locator."""
+        if type(value) is not str or _IDEMPOTENCY_KEY.fullmatch(value) is None:
+            raise PublicDecisionVerificationError("publication_idempotency_key_invalid")
+        return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+    @staticmethod
+    def _atomic_new(path: Path, raw: bytes) -> None:
+        """Create one durable immutable owner file without replacing a prior value."""
+        if path.parent.is_symlink():
+            raise OSError("publication owner directory must not be a symlink")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent, prefix=".pending-", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _read_regular_file(path: Path, *, code: PublicDecisionVerificationReason) -> bytes:
+        """Read one owner journal entry while refusing symlinks and non-files."""
+        if path.is_symlink() or not path.is_file():
+            raise PublicDecisionVerificationError(code)
+        try:
+            return path.read_bytes()
+        except OSError as exc:
+            raise PublicDecisionVerificationError(code) from exc
+
+    def bind_publication_request(
+        self,
+        *,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
+        decision_id: str,
+        publication_class: Literal[
+            "verification_report_only",
+            "governed_public_record",
+            "governed_public_record_candidate",
+        ],
+        decision_packet_ref: artifacts.ArtifactRef,
+        public_document_digest: str,
+        candidate_ref: artifacts.ArtifactRef | None = None,
+    ) -> None:
+        """Durably bind one HTTP key to its exact principal, class and source intent.
+
+        The candidate ref, when present, is the owner-produced content-addressed
+        snapshot and therefore binds the selected claim head without accepting a
+        head value from the caller.
+        """
+        key_digest = self._idempotency_key_digest(idempotency_key)
+        if (
+            not authenticated_subject
+            or authenticated_subject != authenticated_subject.strip()
+            or not authenticated_tenant_id
+            or authenticated_tenant_id != authenticated_tenant_id.strip()
+            or not decision_id
+            or publication_class
+            not in {
+                "verification_report_only",
+                "governed_public_record",
+                "governed_public_record_candidate",
+            }
+            or decision_packet_ref.manifest_profile_sha256 is None
+            or (candidate_ref is not None and candidate_ref.manifest_profile_sha256 is None)
+            or type(public_document_digest) is not str
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", public_document_digest) is None
+            or (publication_class == "verification_report_only" and candidate_ref is not None)
+            or (publication_class != "verification_report_only" and candidate_ref is None)
+        ):
+            raise PublicDecisionVerificationError("publication_idempotency_storage_unavailable")
+        try:
+            intent = {
+                "authenticated_subject": authenticated_subject,
+                "authenticated_tenant_id": authenticated_tenant_id,
+                "decision_id": decision_id,
+                "publication_class": publication_class,
+                "decision_packet_ref": artifacts.artifact_ref_identity_key(decision_packet_ref),
+                "candidate_ref": (
+                    None
+                    if candidate_ref is None
+                    else artifacts.artifact_ref_identity_key(candidate_ref)
+                ),
+                "public_document_digest": public_document_digest,
+            }
+            reservation = _PublicationRequestReservation(
+                publication_class=publication_class,
+                intent_sha256=_digest(_public_canonical_bytes(intent)),
+            )
+            raw = _json_bytes(reservation.model_dump(mode="json"))
+            directory = self._index_root / "request-operations"
+            if self._index_root.is_symlink() or directory.is_symlink():
+                raise OSError("publication owner directory must not be a symlink")
+            path = directory / (key_digest + ".json")
+            try:
+                self._atomic_new(path, raw)
+            except FileExistsError:
+                existing = self._read_regular_file(
+                    path, code="publication_idempotency_storage_unavailable"
+                )
+                if existing != raw:
+                    raise PublicDecisionVerificationError(
+                        "publication_idempotency_conflict"
+                    ) from None
+        except PublicDecisionVerificationError:
+            raise
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            raise PublicDecisionVerificationError(
+                "publication_idempotency_storage_unavailable"
+            ) from exc
+
+    def _reserve_report_operation(
+        self,
+        *,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
+        decision_id: str,
+        public_document_digest: str,
+        issued_at: datetime,
+    ) -> _ReportIssuanceOperation:
+        """Persist one stable report ID before writing any signed CAS artifact."""
+        key_digest = self._idempotency_key_digest(idempotency_key)
+        if (
+            not authenticated_subject
+            or authenticated_subject != authenticated_subject.strip()
+            or not authenticated_tenant_id
+            or authenticated_tenant_id != authenticated_tenant_id.strip()
+            or not decision_id
+        ):
+            raise PublicDecisionVerificationError("publication_idempotency_storage_unavailable")
+        intent_sha256 = _digest(
+            _public_canonical_bytes(
+                {
+                    "authenticated_subject": authenticated_subject,
+                    "authenticated_tenant_id": authenticated_tenant_id,
+                    "decision_id": decision_id,
+                    "publication_class": "verification_report_only",
+                    "public_document_digest": public_document_digest,
+                }
+            )
+        )
+        path = self._index_root / "report-operations" / (key_digest + ".json")
+        operation = _ReportIssuanceOperation(
+            intent_sha256=intent_sha256,
+            record_id="pvr_" + secrets.token_urlsafe(24),
+            issued_at=issued_at,
+        )
+        raw = _json_bytes(operation.model_dump(mode="json"))
+        try:
+            self._atomic_new(path, raw)
+            return operation
+        except FileExistsError:
+            existing_raw = self._read_regular_file(
+                path, code="publication_idempotency_storage_unavailable"
+            )
+            try:
+                existing = _ReportIssuanceOperation.model_validate_json(existing_raw)
+            except (TypeError, ValueError) as exc:
+                raise PublicDecisionVerificationError(
+                    "publication_idempotency_storage_unavailable"
+                ) from exc
+            if existing.intent_sha256 != intent_sha256:
+                raise PublicDecisionVerificationError("publication_idempotency_conflict") from None
+            return existing
+        except PublicDecisionVerificationError:
+            raise
+        except (OSError, TypeError, ValueError) as exc:
+            raise PublicDecisionVerificationError(
+                "publication_idempotency_storage_unavailable"
+            ) from exc
+
     def issue(
         self,
         *,
         decision_id: str,
         public_document: Mapping[str, object],
         issued_at: datetime,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
     ) -> str:
         """Persist document, signed report and issuance index before returning its ID.
 
@@ -169,14 +387,23 @@ class PublicDecisionVerificationService:
         try:
             document = _PUBLIC_DOCUMENT.validate_python(dict(public_document), strict=True)
             document_bytes = _public_canonical_bytes(document)
+            document_digest = _digest(document_bytes)
+            operation = self._reserve_report_operation(
+                idempotency_key=idempotency_key,
+                authenticated_subject=authenticated_subject,
+                authenticated_tenant_id=authenticated_tenant_id,
+                decision_id=decision_id,
+                public_document_digest=document_digest,
+                issued_at=issued_at,
+            )
             record = PublicDecisionVerificationRecord(
-                record_id=f"pvr_{secrets.token_urlsafe(24)}",
+                record_id=operation.record_id,
                 decision_id=decision_id,
                 issuer_id=self._issuer_id,
                 signing_key_id=signer.key_id,
                 rule_version=self._rule_version,
-                issued_at=issued_at,
-                public_document_digest=_digest(document_bytes),
+                issued_at=operation.issued_at,
+                public_document_digest=document_digest,
             )
         except (TypeError, ValueError) as exc:
             raise PublicDecisionVerificationError("public_document_invalid") from exc
@@ -206,7 +433,8 @@ class PublicDecisionVerificationService:
                     canon=public_canon,
                 ),
             )
-            self._store.sign_artifact(record_ref.artifact_id, signer, signer_identity=None)
+            if self._store.get_signature(record_ref.artifact_id) is None:
+                self._store.sign_artifact(record_ref.artifact_id, signer, signer_identity=None)
             entry = PublicDecisionVerificationIssuanceIndex(
                 record_id=record.record_id,
                 record_artifact_ref=str(record_ref.artifact_id),
@@ -224,28 +452,16 @@ class PublicDecisionVerificationService:
         return record.record_id
 
     def _publish_index(self, entry: PublicDecisionVerificationIssuanceIndex) -> None:
-        temporary: Path | None = None
+        path = self._index_root / f"{entry.record_id}.json"
+        raw = _json_bytes(entry.model_dump(mode="json"))
         try:
-            self._index_root.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                dir=self._index_root, prefix=".pending-", delete=False
-            ) as stream:
-                temporary = Path(stream.name)
-                stream.write(_json_bytes(entry.model_dump(mode="json")))
-                stream.flush()
-                os.fsync(stream.fileno())
-            # Linking is atomic and fails on collision; an issued ID is never overwritten.
-            os.link(temporary, self._index_root / f"{entry.record_id}.json")
-            directory = os.open(self._index_root, os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            self._atomic_new(path, raw)
+        except FileExistsError:
+            existing = self._read_regular_file(path, code="issuance_index_invalid")
+            if existing != raw:
+                raise PublicDecisionVerificationError("issuance_index_write_failed") from None
         except OSError as exc:
             raise PublicDecisionVerificationError("issuance_index_write_failed") from exc
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
 
     def issued_record_ids(self) -> tuple[str, ...]:
         """Enumerate this controlled index, without claiming complete public history."""

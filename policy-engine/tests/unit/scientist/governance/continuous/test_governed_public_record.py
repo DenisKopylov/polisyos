@@ -91,7 +91,14 @@ def build_governed_owner_case(
 
 
 def appoint_synthetic_publication(
-    owner, packet_ref, institution, slot, *, digest=None, mandate_version: str | None = None
+    owner,
+    packet_ref,
+    institution,
+    slot,
+    *,
+    digest=None,
+    mandate_version: str | None = None,
+    discoverable_alias: str | None = None,
 ):
     """Approve the independently prepared content under its selected schema version."""
     draft = owner.prepare(
@@ -109,6 +116,7 @@ def appoint_synthetic_publication(
         issuer_id=slot.issuer_id,
         signing_key_id=slot.signer.key_id,
         public_document_digest=digest or draft.public_document_digest,
+        discoverable_alias=discoverable_alias,
         decision_packet_ref=packet_ref,
         owner_scope_ref=snapshot.head.statement.owner_key.scope_ref,
         ledger_artifact_ref=snapshot.head.statement.ledger_artifact_ref,
@@ -129,6 +137,16 @@ def appoint_synthetic_publication(
     )
     configured._synthetic_public_read_root_custody_for_tests = True
     return configured, draft
+
+
+def issue_synthetic(owner, **kwargs):
+    """Call the real owner with an explicitly synthetic authenticated intent."""
+    kwargs.setdefault("idempotency_key", "synthetic-publication-key-0001")
+    kwargs.setdefault("authenticated_subject", "synthetic-publication-admin")
+    kwargs.setdefault("authenticated_tenant_id", "synthetic-publication-tenant")
+    kwargs.setdefault("publication_class", "governed_public_record")
+    kwargs.setdefault("observed_at", kwargs.get("issued_at"))
+    return owner.issue(**kwargs)
 
 
 @pytest.fixture
@@ -155,10 +173,77 @@ def test_empty_slot_prepares_private_candidate_without_public_index(case):
     # intended next gate: the empty signing slot, not unknown root custody.
     empty._synthetic_public_read_root_custody_for_tests = True
     with pytest.raises(GovernedPublicRecordError, match="publication_signer_not_configured"):
-        empty.issue(decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW)
+        issue_synthetic(
+            empty, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+        )
     assert empty.issued_record_ids() == ()
     assert len(list((empty.index_root / "drafts").iterdir())) == 1
     assert not (empty.index_root / "issued").exists()
+
+
+def test_publication_operation_recovers_after_signature_before_transaction(case, monkeypatch):
+    owner, _, packet_ref, institution, slot = case
+    configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
+    persist = configured._persist_issuance_transaction
+
+    def fail_before_transaction(_index_raw):
+        raise OSError("injected interruption after signature")
+
+    monkeypatch.setattr(configured, "_persist_issuance_transaction", fail_before_transaction)
+    with pytest.raises(GovernedPublicRecordError, match="publication_issuance_invalid"):
+        issue_synthetic(
+            configured,
+            decision_id="packet-snapshot",
+            decision_packet_ref=packet_ref,
+            issued_at=NOW,
+        )
+    (reservation_path,) = tuple((configured.index_root / "operations").glob("*.json"))
+    reserved_record_id = json.loads(reservation_path.read_bytes())["record_id"]
+    assert configured.issued_record_ids() == ()
+
+    monkeypatch.setattr(configured, "_persist_issuance_transaction", persist)
+    recovered = issue_synthetic(
+        configured,
+        decision_id="packet-snapshot",
+        decision_packet_ref=packet_ref,
+        issued_at=NOW + timedelta(minutes=1),
+    )
+    assert recovered == reserved_record_id
+    assert configured.verify(recovered).report_authentication == "verified"
+
+
+def test_publication_retry_binds_subject_and_requires_current_mandate(case):
+    owner, _, packet_ref, institution, slot = case
+    configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
+    record_id = issue_synthetic(
+        configured,
+        decision_id="packet-snapshot",
+        decision_packet_ref=packet_ref,
+        issued_at=NOW,
+    )
+    with pytest.raises(GovernedPublicRecordError, match="publication_idempotency_conflict"):
+        issue_synthetic(
+            configured,
+            decision_id="packet-snapshot",
+            decision_packet_ref=packet_ref,
+            issued_at=NOW,
+            authenticated_subject="different-synthetic-admin",
+        )
+    mandate = configured._signed(
+        configured._capture(configured.slot.mandate_ref),
+        PublicationMandateStatement,
+        "polisyos.publication_mandate",
+        mandate=True,
+    )[0]
+    with pytest.raises(GovernedPublicRecordError, match="publication_mandate_not_current"):
+        issue_synthetic(
+            configured,
+            decision_id="packet-snapshot",
+            decision_packet_ref=packet_ref,
+            issued_at=NOW + timedelta(days=2),
+            observed_at=mandate.valid_until,
+        )
+    assert configured.issued_record_ids() == (record_id,)
 
 
 def test_retained_private_draft_selects_a_declared_view_only_after_content_replay(
@@ -244,8 +329,8 @@ def test_real_owner_signed_mandate_issuance_readback_and_custody(
         )
         == draft
     )
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=later
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=later
     )
     historical_owner = configured.claim_owner
     owner_type = type(historical_owner)
@@ -298,8 +383,8 @@ def test_gpr_historical_replay_reads_the_pinned_receipt_without_issuing(
 ):
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     receipt_kind = c4_profile("claim_ledger_root_verification").kind
     original_put = type(owner.store).put_bytes
@@ -428,8 +513,8 @@ def test_public_reader_keeps_root_custody_unestablished_by_default(
     """A signed record does not establish anonymous CAS-root access by itself."""
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     default_owner = GovernedPublicRecordOwner(
         store=owner.store,
@@ -497,8 +582,8 @@ def test_real_owner_publication_relocates_selected_manifest_views(tmp_path):
             == private.relocation[source_ref.manifest_profile_sha256]
         )
 
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     response = configured.verify(record_id)
     assert response.report_authentication == "verified"
@@ -620,7 +705,9 @@ def test_signed_profileless_mandate_is_not_substituted_for_the_selected_view(cas
     rejected._synthetic_public_read_root_custody_for_tests = True
 
     with pytest.raises(GovernedPublicRecordError, match="publication_issuance_invalid") as failure:
-        rejected.issue(decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW)
+        issue_synthetic(
+            rejected, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+        )
     cause = failure.value.__cause__
     assert isinstance(cause, CanonicalProfileRefusalError) and cause.code == "canon_profile_absent"
     assert rejected.issued_record_ids() == ()
@@ -633,8 +720,8 @@ def test_wrong_exact_content_mandate_cannot_issue(case):
         owner, packet_ref, institution, slot, digest="sha256:" + "a" * 64
     )
     with pytest.raises(GovernedPublicRecordError, match="publication_mandate_binding_invalid"):
-        configured.issue(
-            decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+        issue_synthetic(
+            configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
         )
     assert configured.issued_record_ids() == ()
 
@@ -646,8 +733,8 @@ def test_version_mismatched_mandate_cannot_issue(case):
     )
     assert draft.public_document["schema_version"].endswith(".v2")
     with pytest.raises(GovernedPublicRecordError, match="publication_mandate_binding_invalid"):
-        configured.issue(
-            decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+        issue_synthetic(
+            configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
         )
     assert configured.issued_record_ids() == ()
 
@@ -655,8 +742,8 @@ def test_version_mismatched_mandate_cannot_issue(case):
 def test_historical_revocation_does_not_erase_issuance_or_custody(case):
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     revoked_slot = replace(
         configured.slot,
@@ -678,11 +765,44 @@ def test_historical_revocation_does_not_erase_issuance_or_custody(case):
     )
 
 
+def test_public_alias_withdraws_stale_head_but_keeps_signature_as_history(case, monkeypatch):
+    owner, _, packet_ref, institution, slot = case
+    alias = "current-policy-record"
+    configured, _ = appoint_synthetic_publication(
+        owner,
+        packet_ref,
+        institution,
+        slot,
+        discoverable_alias=alias,
+    )
+    record_id = issue_synthetic(
+        configured,
+        decision_id="packet-snapshot",
+        decision_packet_ref=packet_ref,
+        issued_at=NOW,
+    )
+    observed_at = NOW + timedelta(minutes=1)
+    historical = configured.verify(record_id)
+    assert (
+        configured.resolve_public_alias(alias, observed_at=observed_at)
+        == historical.promoted_record
+    )
+    assert configured.resolve_public_alias(alias, observed_at=NOW + timedelta(seconds=3600)) is None
+
+    monkeypatch.setattr(
+        type(configured.claim_owner),
+        "resolve_current_for_packet",
+        lambda _self, **_kwargs: None,
+    )
+    assert configured.resolve_public_alias(alias, observed_at=observed_at) is None
+    assert configured.verify(record_id).report_authentication == "verified"
+
+
 def test_exact_unsigned_sidecar_fields_cannot_change_after_issuance(case):
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     binding = configured.resolve_custody_binding(record_id)
     blob_path, _ = configured.store._paths(binding.signature_ref.artifact_id)
@@ -995,8 +1115,8 @@ def test_historical_source_profile_refuses_all_transition_heads(case, source_kin
 def test_initial_publication_remains_verifiable_after_actual_epoch_advance(case):
     owner, _, packet_ref, institution, slot = case
     configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
-    record_id = configured.issue(
-        decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+    record_id = issue_synthetic(
+        configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
     )
     original = configured.verify(record_id)
     original_binding = configured.resolve_custody_binding(record_id)
@@ -1006,8 +1126,8 @@ def test_initial_publication_remains_verifiable_after_actual_epoch_advance(case)
     with pytest.raises(
         GovernedPublicRecordError, match="claim_historical_transition_profile_unsupported"
     ):
-        configured.issue(
-            decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
+        issue_synthetic(
+            configured, decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW
         )
 
 
@@ -1036,7 +1156,7 @@ def test_signed_claim_supersession_does_not_issue_a_public_replacement(case) -> 
     owner, _, packet_ref, institution, slot = case
     configured, draft = appoint_synthetic_publication(owner, packet_ref, institution, slot)
     decision = {"decision_id": "packet-snapshot", "decision_packet_ref": packet_ref}
-    record_id = configured.issue(**decision, issued_at=NOW)
+    record_id = issue_synthetic(configured, **decision, issued_at=NOW)
     original = configured.verify(record_id)
     assert original.report_authentication == "verified"
     assert original.public_document == draft.public_document
@@ -1141,7 +1261,7 @@ def test_signed_claim_supersession_does_not_issue_a_public_replacement(case) -> 
     assert historical.dimensions.status_snapshot_selection == "not_established"
     assert restarted.resolve_custody_binding(record_id) == original_binding
     with pytest.raises(GovernedPublicRecordError) as refusal:
-        restarted.issue(**decision, issued_at=effective_at)
+        issue_synthetic(restarted, **decision, issued_at=effective_at)
     assert refusal.value.code == "claim_historical_transition_profile_unsupported"
     (read,) = refusal.value.reads
     assert read.operation == "claim_owner.verify_historical_packet_snapshot"

@@ -87,7 +87,12 @@ def _build_issued_service(
     service = PublicDecisionVerificationService(**kwargs)
     document = {"title": "Candidate projection", "score": 1.25, "limitation": None}
     record_id = service.issue(
-        decision_id="decision-1", public_document=document, issued_at=ISSUED_AT
+        decision_id="decision-1",
+        public_document=document,
+        issued_at=ISSUED_AT,
+        idempotency_key="issued-service-report-operation-0001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
     )
     return service, kwargs, trust, record_id, document
 
@@ -382,23 +387,106 @@ def test_issue_fails_before_index_without_complete_issuer_trust(issued_service, 
     before = sorted(kwargs["index_root"].iterdir())
     service = PublicDecisionVerificationService(**{**kwargs, **changes})
     with pytest.raises(PublicDecisionVerificationError):
-        service.issue(decision_id="decision-2", public_document=document, issued_at=ISSUED_AT)
+        service.issue(
+            decision_id="decision-2",
+            public_document=document,
+            issued_at=ISSUED_AT,
+            idempotency_key="unconfigured-report-operation-0001",
+            authenticated_subject="synthetic-verification-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
+        )
     assert sorted(kwargs["index_root"].iterdir()) == before
 
 
 def test_reissuing_same_document_creates_distinct_immutable_records(issued_service):
     service, kwargs, _, record_id, document = issued_service
     before = service.verify(record_id)
-    second = service.issue(decision_id="decision-1", public_document=document, issued_at=ISSUED_AT)
+    second = service.issue(
+        decision_id="decision-1",
+        public_document=document,
+        issued_at=ISSUED_AT,
+        idempotency_key="distinct-report-operation-00000001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
+    )
     assert second != record_id
     assert service.verify(record_id) == before
     assert service.verify(second).report_authentication == "verified"
     assert _record_artifact(kwargs, second) != _record_artifact(kwargs, record_id)
 
 
+def test_report_retry_reuses_record_and_rejects_changed_authenticated_subject(issued_service):
+    service, _, _, record_id, document = issued_service
+    replay = service.issue(
+        decision_id="decision-1",
+        public_document=document,
+        issued_at=ISSUED_AT.replace(minute=1),
+        idempotency_key="issued-service-report-operation-0001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
+    )
+    assert replay == record_id
+    with pytest.raises(PublicDecisionVerificationError, match="publication_idempotency_conflict"):
+        service.issue(
+            decision_id="decision-1",
+            public_document=document,
+            issued_at=ISSUED_AT,
+            idempotency_key="issued-service-report-operation-0001",
+            authenticated_subject="different-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
+        )
+
+
+def test_publication_request_key_cannot_change_publication_class(issued_service):
+    service, kwargs, _, record_id, _ = issued_service
+    record_ref = artifacts.ArtifactID.model_validate(
+        _entry(kwargs, record_id)["record_artifact_ref"]
+    )
+    packet_ref = artifacts.artifact_ref_for_manifest(service._store.get_manifest(record_ref))
+    public_document_digest = service.verify(record_id).public_document_digest
+    assert public_document_digest is not None
+    service.bind_publication_request(
+        idempotency_key="shared-publication-operation-0001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
+        decision_id="decision-1",
+        publication_class="verification_report_only",
+        decision_packet_ref=packet_ref,
+        public_document_digest=public_document_digest,
+    )
+    with pytest.raises(PublicDecisionVerificationError, match="publication_idempotency_conflict"):
+        service.bind_publication_request(
+            idempotency_key="shared-publication-operation-0001",
+            authenticated_subject="synthetic-verification-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
+            decision_id="decision-1",
+            publication_class="governed_public_record_candidate",
+            decision_packet_ref=packet_ref,
+            public_document_digest=public_document_digest,
+            candidate_ref=packet_ref,
+        )
+    with pytest.raises(PublicDecisionVerificationError, match="publication_idempotency_conflict"):
+        service.bind_publication_request(
+            idempotency_key="shared-publication-operation-0001",
+            authenticated_subject="synthetic-verification-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
+            decision_id="decision-1",
+            publication_class="verification_report_only",
+            decision_packet_ref=packet_ref,
+            public_document_digest="sha256:" + "0" * 64,
+        )
+
+
 def test_issued_index_enumeration_checks_each_actual_record(issued_service):
     service, kwargs, _, record_id, document = issued_service
-    second = service.issue(decision_id="decision-2", public_document=document, issued_at=ISSUED_AT)
+    second = service.issue(
+        decision_id="decision-2",
+        public_document=document,
+        issued_at=ISSUED_AT,
+        idempotency_key="enumerated-report-operation-0000001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
+    )
     assert service.issued_record_ids() == tuple(sorted((record_id, second)))
     bad = _entry(kwargs, record_id)
     bad["record_id"] = second
@@ -408,13 +496,23 @@ def test_issued_index_enumeration_checks_each_actual_record(issued_service):
     assert service.verify(record_id).report_authentication == "invalid"
 
 
-def test_index_failure_never_returns_an_issued_identifier(issued_service):
+def test_index_failure_never_returns_an_issued_identifier(issued_service, monkeypatch):
     _, kwargs, _, _, document = issued_service
-    bad_root = kwargs["index_root"] / "not-a-directory"
-    bad_root.write_text("unavailable")
-    service = PublicDecisionVerificationService(**{**kwargs, "index_root": bad_root})
+
+    def fail_index(_entry):
+        raise PublicDecisionVerificationError("issuance_index_write_failed")
+
+    service = PublicDecisionVerificationService(**kwargs)
+    monkeypatch.setattr(service, "_publish_index", fail_index)
     with pytest.raises(PublicDecisionVerificationError, match="issuance_index_write_failed"):
-        service.issue(decision_id="decision-2", public_document=document, issued_at=ISSUED_AT)
+        service.issue(
+            decision_id="decision-2",
+            public_document=document,
+            issued_at=ISSUED_AT,
+            idempotency_key="index-failure-report-operation-0001",
+            authenticated_subject="synthetic-verification-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
+        )
 
 
 @pytest.mark.parametrize("value", [float("nan"), {"not-json"}])
@@ -423,7 +521,12 @@ def test_issue_rejects_non_json_document_without_publishing(issued_service, valu
     before = service.issued_record_ids()
     with pytest.raises(PublicDecisionVerificationError, match="public_document_invalid"):
         service.issue(
-            decision_id="decision-2", public_document={"value": value}, issued_at=ISSUED_AT
+            decision_id="decision-2",
+            public_document={"value": value},
+            issued_at=ISSUED_AT,
+            idempotency_key="invalid-document-report-operation-0001",
+            authenticated_subject="synthetic-verification-admin",
+            authenticated_tenant_id="synthetic-verification-tenant",
         )
     assert service.issued_record_ids() == before
 
@@ -466,7 +569,12 @@ def test_recursive_json_values_preserve_types_through_issuance_and_response(issu
     values = [None, True, False, 0, -123, 1.25, "π", [], {}]
     document = {"nested": [{"value": value} for value in values]}
     record_id = service.issue(
-        decision_id="recursive-json", public_document=document, issued_at=ISSUED_AT
+        decision_id="recursive-json",
+        public_document=document,
+        issued_at=ISSUED_AT,
+        idempotency_key="recursive-json-report-operation-0001",
+        authenticated_subject="synthetic-verification-admin",
+        authenticated_tenant_id="synthetic-verification-tenant",
     )
     response = service.verify(record_id)
     assert response.report_authentication == "verified"

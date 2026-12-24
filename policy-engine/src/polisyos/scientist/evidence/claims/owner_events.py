@@ -285,8 +285,7 @@ def _validate_candidate_content(
         or successor.claim_id in prior_ids
         or successor.claim_id != event.successor_claim_id
         or successor.run_id != ledger.run_id
-        or event.effective_at < monitor.occurred_at
-        or (ledger.events and event.effective_at < ledger.events[-1].occurred_at)
+        or (ledger.events and monitor.occurred_at < ledger.events[-1].occurred_at)
         or event.monitor_event_content_hash != str(event.monitor_event_ref.artifact_id)
         or event.prior_ledger_content_hash != str(event.prior_ledger_ref.artifact_id)
         or event.successor_claim_content_hash != str(event.successor_claim_ref.artifact_id)
@@ -350,8 +349,13 @@ def apply_claim_supersession_owner_event(
     """Recompute the exact append while retaining the predecessor claim and its bytes."""
 
     _validate_candidate_content(store=store, event=event)
+    from polisyos.scientist.governance.continuous.monitors import (
+        resolve_governance_monitor_event,
+    )
+
     if ledger != _load_append_only_claim_ledger(store, event.prior_ledger_ref):
         raise ValueError("claim_supersession_prior_ledger_mismatch")
+    monitor = resolve_governance_monitor_event(store, event.monitor_event_ref).event
     # This act admits the relation only. Successor evidence, readiness and
     # publication status require their own Claim issuance authority.
     return append_lifecycle_event(
@@ -361,7 +365,8 @@ def apply_claim_supersession_owner_event(
             claim_id=event.predecessor_claim_id,
             run_id=ledger.run_id,
             action=ClaimLifecycleAction.SUPERSEDED,
-            occurred_at=event.effective_at,
+            occurred_at=monitor.occurred_at,
+            effective_at=event.effective_at,
             actor_id="claim_supersession_owner",
             reason="Independently verified owner supersession act.",
             previous_claim_ref=event.prior_ledger_ref,

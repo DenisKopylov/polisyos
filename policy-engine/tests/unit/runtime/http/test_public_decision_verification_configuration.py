@@ -55,6 +55,9 @@ def test_configured_keys_issue_and_reverify_persisted_report(deployment):
         decision_id="decision-configuration",
         public_document=document,
         issued_at=ISSUED_AT,
+        idempotency_key="configuration-report-operation-0001",
+        authenticated_subject="configuration-test-admin",
+        authenticated_tenant_id="configuration-test-tenant",
     )
 
     reloaded = build_public_decision_verification_service(cas_root=root / "artifacts")
@@ -82,6 +85,9 @@ def test_absent_configuration_cannot_issue_but_rejects_client_token(
             decision_id="decision-unconfigured",
             public_document={"title": "Candidate"},
             issued_at=ISSUED_AT,
+            idempotency_key="unconfigured-report-operation-0001",
+            authenticated_subject="configuration-test-admin",
+            authenticated_tenant_id="configuration-test-tenant",
         )
     assert error.value.code == "verification_issuer_not_configured"
     assert service.issued_record_ids() == ()
@@ -151,5 +157,8 @@ def test_configured_signer_requires_matching_issuer_key_and_purpose(deployment, 
             decision_id="decision-untrusted",
             public_document={"title": "Candidate"},
             issued_at=ISSUED_AT,
+            idempotency_key="untrusted-report-operation-0001",
+            authenticated_subject="configuration-test-admin",
+            authenticated_tenant_id="configuration-test-tenant",
         )
     assert service.issued_record_ids() == ()

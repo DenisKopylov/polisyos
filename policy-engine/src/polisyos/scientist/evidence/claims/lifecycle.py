@@ -41,7 +41,11 @@ class ClaimLifecycleAction(str, Enum):
 
 
 class ClaimLifecycleEvent(BaseModel):
-    """One append-only lifecycle event for a claim."""
+    """One append-only lifecycle event for a claim.
+
+    ``occurred_at`` records when the lifecycle event was observed. ``effective_at``
+    records when the underlying change applies, which can be earlier or later.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -51,6 +55,7 @@ class ClaimLifecycleEvent(BaseModel):
     run_id: str = Field(min_length=1)
     action: ClaimLifecycleAction
     occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    effective_at: datetime | None = None
     actor_id: str = Field(min_length=1)
     reason: str = Field(min_length=1)
     previous_claim_ref: ArtifactRef | None = None
@@ -68,6 +73,8 @@ class ClaimLifecycleEvent(BaseModel):
 
     @model_validator(mode="after")
     def _validate_action_metadata(self) -> ClaimLifecycleEvent:
+        if self.effective_at is not None and self.effective_at.tzinfo is None:
+            raise ValueError("claim lifecycle effective time must be timezone-aware")
         if self.action is ClaimLifecycleAction.MERGED:
             _require_metadata_list(self.metadata, "source_claim_ids", self.action)
             _require_metadata_list(self.metadata, "target_claim_ids", self.action)

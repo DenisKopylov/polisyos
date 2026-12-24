@@ -68,6 +68,7 @@ _T = TypeVar("_T", bound=BaseModel)
 _PRIVATE_DRAFT_KIND = "scientist.publication.private_draft"
 _PUBLICATION_CANON = canon.CanonSpec(forbid_floats=False, exclude_none=False)
 _ID = re.compile(r"^gpr_[A-Za-z0-9_-]{32}$")
+_OPERATION_KEY = re.compile(r"^[\x21-\x7e]{16,128}$")
 _USES = ["bounded_public_custody"]
 _DENIED = [
     "policy_performance",
@@ -166,7 +167,7 @@ _MATERIAL_FIELDS: dict[type[BaseModel], frozenset[str]] = {
         }
     ),
     ClaimLifecycleEvent: frozenset(
-        {"schema_version", "action", "occurred_at", "reason", "metadata"}
+        {"schema_version", "action", "occurred_at", "effective_at", "reason", "metadata"}
     ),
 }
 _REFERENCE_FIELDS_V2 = {
@@ -282,6 +283,19 @@ class _IssuanceCompletion(_StrictModel):
     transaction_sha256: str
     locator_sha256: str
     closure_sha256: str
+
+
+class _GovernedIssuanceOperation(_StrictModel):
+    """Durable exact intent reservation for a crash-recoverable publication."""
+
+    schema_version: Literal["polisyos.governed_public_operation.v1"] = (
+        "polisyos.governed_public_operation.v1"
+    )
+    idempotency_key_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    intent_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    publication_class: Literal["governed_public_record"]
+    record_id: str = Field(pattern=r"^gpr_[A-Za-z0-9_-]{32}$")
+    issued_at: AwareDatetime
 
 
 def _sha256(raw: bytes) -> str:
@@ -1000,6 +1014,7 @@ class GovernedPublicRecordOwner:
                 self.index_root / "transactions",
                 self.index_root / "completions",
                 self.index_root / "issued",
+                self.index_root / "operations",
             )
         )
 
@@ -1020,6 +1035,81 @@ class GovernedPublicRecordOwner:
 
     def _issuance_completion_path(self, record_id: str) -> Path:
         return self.index_root / "completions" / (record_id + ".json")
+
+    def _reserve_publication_operation(
+        self,
+        *,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
+        decision_id: str,
+        decision_packet_ref: artifacts.ArtifactRef,
+        candidate: GovernedPublicRecordDraft,
+        publication_class: Literal["governed_public_record"],
+        issued_at: datetime,
+    ) -> _GovernedIssuanceOperation:
+        """Bind one key to the exact actor, head, projection, mandate and record ID."""
+        if (
+            type(idempotency_key) is not str
+            or _OPERATION_KEY.fullmatch(idempotency_key) is None
+            or not authenticated_subject
+            or authenticated_subject != authenticated_subject.strip()
+            or not authenticated_tenant_id
+            or authenticated_tenant_id != authenticated_tenant_id.strip()
+            or not decision_id
+            or publication_class != PUBLICATION_PURPOSE
+        ):
+            raise GovernedPublicRecordError("publication_idempotency_key_invalid")
+        draft = self._read(candidate.candidate_ref, _PrivateDraft, _PRIVATE_DRAFT_KIND)
+        key_digest = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+        intent_sha256 = _digest(
+            _bytes(
+                {
+                    "authenticated_subject": authenticated_subject,
+                    "authenticated_tenant_id": authenticated_tenant_id,
+                    "decision_id": decision_id,
+                    "publication_class": publication_class,
+                    "decision_packet_ref": artifacts.artifact_ref_identity_key(decision_packet_ref),
+                    "candidate_ref": artifacts.artifact_ref_identity_key(candidate.candidate_ref),
+                    "head_ref": artifacts.artifact_ref_identity_key(draft.snapshot.head.head_ref),
+                    "ledger_ref": artifacts.artifact_ref_identity_key(
+                        draft.snapshot.head.statement.ledger_artifact_ref
+                    ),
+                    "public_document_digest": candidate.public_document_digest,
+                    "mandate_ref": (
+                        None
+                        if self.slot.mandate_ref is None
+                        else artifacts.artifact_ref_identity_key(self.slot.mandate_ref)
+                    ),
+                    "verifier_epoch": self.slot.verifier_epoch,
+                }
+            )
+        )
+        operation = _GovernedIssuanceOperation(
+            idempotency_key_sha256=key_digest,
+            intent_sha256=intent_sha256,
+            publication_class=publication_class,
+            record_id="gpr_" + secrets.token_urlsafe(24),
+            issued_at=issued_at,
+        )
+        path = self.index_root / "operations" / (key_digest + ".json")
+        raw = _bytes(operation)
+        try:
+            self._atomic_new(path, raw)
+            return operation
+        except FileExistsError:
+            existing_raw = self._read_regular_file(path, code="publication_operation_invalid")
+            try:
+                existing = _GovernedIssuanceOperation.model_validate_json(existing_raw)
+            except (ValueError, TypeError) as exc:
+                raise GovernedPublicRecordError("publication_operation_invalid") from exc
+            if (
+                existing.idempotency_key_sha256 != key_digest
+                or existing.intent_sha256 != intent_sha256
+                or existing.publication_class != publication_class
+            ):
+                raise GovernedPublicRecordError("publication_idempotency_conflict")
+            return existing
 
     def _persist_issuance_transaction(
         self, index_raw: bytes
@@ -1651,6 +1741,11 @@ class GovernedPublicRecordOwner:
         decision_id: str,
         decision_packet_ref: artifacts.ArtifactRef,
         issued_at: datetime,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
+        publication_class: Literal["governed_public_record"],
+        observed_at: datetime | None = None,
     ) -> str:
         """Admit source, external mandate and exact publisher signature before indexing."""
         try:
@@ -1658,6 +1753,11 @@ class GovernedPublicRecordOwner:
                 decision_id=decision_id,
                 decision_packet_ref=decision_packet_ref,
                 issued_at=issued_at,
+                idempotency_key=idempotency_key,
+                authenticated_subject=authenticated_subject,
+                authenticated_tenant_id=authenticated_tenant_id,
+                publication_class=publication_class,
+                observed_at=observed_at,
             )
         except GovernedPublicRecordError:
             raise
@@ -1672,8 +1772,16 @@ class GovernedPublicRecordOwner:
         decision_id: str,
         decision_packet_ref: artifacts.ArtifactRef,
         issued_at: datetime,
+        idempotency_key: str,
+        authenticated_subject: str,
+        authenticated_tenant_id: str,
+        publication_class: Literal["governed_public_record"],
+        observed_at: datetime | None,
     ) -> str:
         self._validate_owner_directory_set()
+        current_observation = issued_at if observed_at is None else observed_at
+        if current_observation.tzinfo is None:
+            raise GovernedPublicRecordError("publication_time_invalid")
         candidate = self.prepare(
             decision_id=decision_id, decision_packet_ref=decision_packet_ref, issued_at=issued_at
         )
@@ -1689,6 +1797,16 @@ class GovernedPublicRecordOwner:
             slot.issuer_id, slot.publisher_trusted_keys, slot.mandate_trusted_keys
         ):
             raise GovernedPublicRecordError("publication_verifier_epoch_mismatch")
+        operation = self._reserve_publication_operation(
+            idempotency_key=idempotency_key,
+            authenticated_subject=authenticated_subject,
+            authenticated_tenant_id=authenticated_tenant_id,
+            decision_id=decision_id,
+            decision_packet_ref=decision_packet_ref,
+            candidate=candidate,
+            publication_class=publication_class,
+            issued_at=issued_at,
+        )
         draft = self._read(candidate.candidate_ref, _PrivateDraft, _PRIVATE_DRAFT_KIND)
         row = self._publisher_keys.get(slot.signer.key_id)
         if (
@@ -1700,11 +1818,11 @@ class GovernedPublicRecordOwner:
         if row.revoked:
             raise GovernedPublicRecordError("record_key_revoked")
         record = GovernedPublicRecord(
-            record_id="gpr_" + secrets.token_urlsafe(24),
+            record_id=operation.record_id,
             decision_id=draft.relocation[draft.original_decision_id],
             issuer_id=slot.issuer_id,
             signing_key_id=slot.signer.key_id,
-            issued_at=issued_at,
+            issued_at=operation.issued_at,
             public_document_digest=draft.public_document_digest,
         )
         mandate_evidence = self._capture(slot.mandate_ref)
@@ -1714,6 +1832,8 @@ class GovernedPublicRecordOwner:
             "polisyos.publication_mandate",
             mandate=True,
         )
+        if not mandate.valid_from <= current_observation < mandate.valid_until:
+            raise GovernedPublicRecordError("publication_mandate_not_current")
         self._mandate_binding(mandate, draft, record)
         if mandate.verifier_epoch != slot.verifier_epoch:
             raise GovernedPublicRecordError("publication_verifier_epoch_mismatch")
@@ -1724,7 +1844,8 @@ class GovernedPublicRecordOwner:
         if latest != draft.snapshot:
             raise GovernedPublicRecordError("source_changed_during_admission")
         record_ref = self._put(record, "polisyos.governed_public_record")
-        self.store.sign_artifact(record_ref, slot.signer, signer_identity=slot.issuer_id)
+        if self.store.get_signature(record_ref) is None:
+            self.store.sign_artifact(record_ref, slot.signer, signer_identity=slot.issuer_id)
         publication = self._capture(record_ref)
         self._signed(publication, GovernedPublicRecord, "polisyos.governed_public_record")
         admission = _PrivateAdmission(
@@ -1738,7 +1859,8 @@ class GovernedPublicRecordOwner:
             published_at=record.issued_at,
         )
         admission_ref = self._put(admission, "scientist.publication.private_admission")
-        self.store.sign_artifact(admission_ref, slot.signer, signer_identity=slot.issuer_id)
+        if self.store.get_signature(admission_ref) is None:
+            self.store.sign_artifact(admission_ref, slot.signer, signer_identity=slot.issuer_id)
         index = _IssuanceIndex(record_id=record.record_id, admission=self._capture(admission_ref))
         index_raw = _bytes(index)
         transaction, transaction_raw, parsed_index = self._persist_issuance_transaction(index_raw)
@@ -2107,7 +2229,7 @@ class GovernedPublicRecordOwner:
         match = None
         for record_id in self.issued_record_ids():
             try:
-                record, _, mandate, key, admission = self._resolve_public_index(record_id)
+                record, draft, mandate, key, admission = self._resolve_public_index(record_id)
             except GovernedPublicRecordError as exc:
                 if exc.code in {
                     "public_read_closure_not_established",
@@ -2115,9 +2237,27 @@ class GovernedPublicRecordOwner:
                 }:
                     continue
                 raise
+            try:
+                current = self.claim_owner.resolve_current_for_packet(
+                    decision_packet_ref=draft.snapshot.decision_packet_ref
+                )
+            except (
+                GovernedPublicRecordError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+                KeyError,
+            ):
+                continue
             if (
                 mandate.discoverable_alias != alias
+                or type(current) is not PacketBoundClaimLedgerSnapshot
+                or current != draft.snapshot
                 or not record.issued_at <= observed_at < mandate.valid_until
+                or not self._alias_signature_status_is_current(
+                    record, draft, mandate, admission, observed_at=observed_at
+                )
                 or admission.verifier_epoch != self.slot.verifier_epoch
                 or key.revoked
                 or self._mandate_keys[mandate.authority_key_id].revoked
@@ -2127,6 +2267,35 @@ class GovernedPublicRecordOwner:
                 return None
             match = record
         return match
+
+    def _alias_signature_status_is_current(
+        self,
+        record: GovernedPublicRecord,
+        draft: _PrivateDraft,
+        mandate: PublicationMandateStatement,
+        admission: _PrivateAdmission,
+        *,
+        observed_at: datetime,
+    ) -> bool:
+        """Require a completed current review once the signed staleness window ends."""
+        review_due_at = record.issued_at + timedelta(seconds=mandate.staleness_after_seconds)
+        if observed_at < review_due_at:
+            return True
+        reader = self._custody_observation_reader
+        if reader is None:
+            return False
+        try:
+            binding = self._selected_custody_binding(record, draft, mandate, admission)
+            observation = reader(binding)
+        except (GovernedPublicRecordError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return False
+        return bool(
+            type(observation) is GovernedPublicSignatureObservation
+            and observation.binding == binding
+            and review_due_at <= observation.observed_at <= observed_at
+            and observation.coverage == "complete_for_selected_cut"
+            and observation.disposition == "protected_review_recorded"
+        )
 
     def resolve_custody_binding(self, record_id: str) -> GovernedPublicCustodyBinding:
         """Return observed refs; callers must re-enter the owner for every protected open."""

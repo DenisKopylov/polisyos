@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.scientist.methods.autotune.models import BenchmarkSplitManifest
 from polisyos.scientist.methods.doe.designs import ParameterSpec as DOEParameterSpec
 from polisyos.scientist.methods.search.objective import CompositeObjective, GDPGrowthObjective
@@ -26,6 +27,7 @@ from polisyos.scientist.policy_design.output import (
     SubgroupImpactReport,
     UncertaintyReport,
 )
+from polisyos.scientist.policy_design.schema import BudgetAllocationEntry
 from polisyos.scientist.policy_design.translator import (
     DeterministicPolicyTranslator,
     PolicyTranslatorWorker,
@@ -610,6 +612,29 @@ def test_constraint_critic_surfaces_budget_and_not_assessed_findings() -> None:
     assert "budget_driver" in failure_types
     assert "overlap_not_assessed" in failure_types
     assert "binding_hard_constraint" in failure_types
+
+
+def test_constraint_critic_counts_every_declared_budget_period() -> None:
+    candidate = _candidate().model_copy(
+        update={
+            "schema_version": "1.1",
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="repeated_cost",
+                    amount=MoneyValue(amount=Decimal("60"), currency="USD", nominal_year=2026),
+                    period_unit="year",
+                    period_start=0,
+                    period_count=2,
+                )
+            ],
+        }
+    )
+    critique = ConstraintCritic().evaluate(
+        ConstraintCriticInput.model_construct(candidate=candidate)
+    )
+    budget = next(item for item in critique.findings if item.check_name == "budget_envelope")
+    assert budget.status == "blocker"
+    assert "120 against envelope 100" in budget.description
 
 
 def test_scenario_adversary_fallback_and_execution(tmp_path) -> None:

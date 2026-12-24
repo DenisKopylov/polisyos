@@ -105,7 +105,7 @@ class _WorkflowProtectedPromotion:
             or manifest.media_type != PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE
             or schema is None
             or schema.name != PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME
-            or schema.version != PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION
+            or schema.version not in PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSIONS
         ):
             raise ValueError("protected_promotion_candidate_contract_invalid")
         candidate = PolicyCandidateSchema.model_validate(

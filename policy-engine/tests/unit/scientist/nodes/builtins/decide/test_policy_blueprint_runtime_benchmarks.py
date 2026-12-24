@@ -293,7 +293,7 @@ def test_runtime_candidate_bridge_writes_selected_owner_schema_and_body(tmp_path
     assert artifact_manifest_profile_sha256(manifest) == ref.manifest_profile_sha256
     assert manifest.artifact_schema is not None
     assert manifest.artifact_schema.name == PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME
-    assert manifest.artifact_schema.version == PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION
+    assert manifest.artifact_schema.version == candidate.schema_version
     persisted = PolicyCandidateSchema.model_validate(
         load_core_json_artifact(ctx.store, ref, manifest_profile_sha256=ref.manifest_profile_sha256)
     )
@@ -607,7 +607,7 @@ def test_phase_d4_missing_optional_stress_report_stays_visible_and_does_not_bloc
             media_type=PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+                version=candidate.schema_version,
             ),
         ),
         canon_spec=CanonSpec(forbid_floats=False),

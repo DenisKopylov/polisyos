@@ -219,9 +219,7 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
     assert candidate_manifest.media_type == PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE
     assert candidate_manifest.artifact_schema is not None
     assert candidate_manifest.artifact_schema.name == PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME
-    assert (
-        candidate_manifest.artifact_schema.version == PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION
-    )
+    assert candidate_manifest.artifact_schema.version == candidate.schema_version
     persisted_candidate = PolicyCandidateSchema.model_validate(
         load_core_json_artifact(
             ctx.store,

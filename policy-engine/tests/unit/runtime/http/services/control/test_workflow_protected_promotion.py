@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from polisyos.core.artifacts import ArtifactWriteOptions
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts.control import WorkflowRunRequest
 from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
 from polisyos.core.contracts.protected_promotion import (
@@ -17,13 +18,24 @@ from polisyos.core.contracts.protected_promotion import (
     ProtectedPromotionScope,
 )
 from polisyos.core.security import tenant_scope
+from polisyos.ir.governance.policy_spec import PolicySpec
+from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+from polisyos.ir.model_layer.model_spec import ModelSpec
+from polisyos.ir.trinity import TrinityBundle
 from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver, RuntimePrincipal
 from polisyos.runtime.http.services.control import ControlPlaneService
+from polisyos.runtime.http.services.control.workflow_protected_promotion import (
+    _WorkflowProtectedPromotion,
+)
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from polisyos.scientist.api import run_experiment
 from polisyos.scientist.nodes.builtins.decide import run_policy_blueprint_runtime as blueprint
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
-from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+from polisyos.scientist.policy_design.schema import (
+    PolicyCandidateSchema,
+    TargetPopulationSpec,
+    persist_policy_candidate_schema,
+)
 from tests._helpers import runtime_http
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests._helpers.protected_promotion import appoint_sandbox_n9
@@ -36,6 +48,43 @@ if TYPE_CHECKING:
     from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
 
 _PURPOSE = "sandbox_internal_policy_status_promotion"
+
+
+def test_protected_promotion_admits_legacy_and_current_candidate_versions(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    owner = _WorkflowProtectedPromotion(
+        control_store=None,
+        artifact_store=store,
+        runtime=None,
+        admission=None,
+        tenant_id="fixture-tenant",
+        cell_id="fixture-cell",
+        requester_identity="fixture-actor",
+        attempt_id="fixture-job:1",
+        purpose=_PURPOSE,
+    )
+    for version in ("1.0", "1.1"):
+        candidate = PolicyCandidateSchema(
+            schema_version=version,
+            candidate_id=f"candidate_v{version.replace('.', '_')}",
+            trinity_bundle=TrinityBundle(
+                problem_frame=ProblemFrame(
+                    problem_id=f"problem_v{version.replace('.', '_')}",
+                    domain=ProblemDomain.SOCIAL,
+                ),
+                policy_spec=PolicySpec(policy_id=f"policy_v{version.replace('.', '_')}"),
+                model_spec=ModelSpec(
+                    model_id=f"model_v{version.replace('.', '_')}",
+                    data_snapshot_ref="sha256:" + "1" * 64,
+                ),
+            ),
+            target_population=TargetPopulationSpec(
+                population_id="all", description="Compatibility fixture"
+            ),
+        )
+        ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
+        scope = owner._candidate_scope(SelectedArtifactRef.model_validate(ref.model_dump()))
+        assert scope.subject_id == candidate.trinity_bundle.problem_frame.problem_id
 
 
 def test_authenticated_workflow_l6_effect_and_cold_receipt(

@@ -13,6 +13,7 @@ _SYMBOL_TO_MODULE = {
     "AdversarialScenarioProposal": "polisyos.scientist.policy_design.adversary",
     "AdversaryExecutionResult": "polisyos.scientist.policy_design.adversary",
     "BudgetAllocationEntry": "polisyos.scientist.policy_design.schema",
+    "BudgetPeriodCapacity": "polisyos.scientist.policy_design.schema",
     "BaselineComparisonCompiler": "polisyos.scientist.policy_design.baseline_compiler",
     "BaselineComparisonInput": "polisyos.scientist.policy_design.baseline_compiler",
     "ChampionPolicyDossier": "polisyos.scientist.policy_design.output",

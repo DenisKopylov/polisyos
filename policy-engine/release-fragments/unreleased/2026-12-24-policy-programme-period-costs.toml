@@ -1,0 +1,37 @@
+id = "2026-12-24-policy-programme-period-costs"
+title = "Preserve periodized programme cost semantics across candidate consumers"
+type = "changed"
+component = "scientist"
+owner = "team-scientist"
+summary = "Aggregate recurring allocation totals by their declared count, separate resource costs from transfers, compare overlapping period loads to explicitly named capacities, and preserve candidate-schema compatibility across all selected readers."
+change_class = "python-public-api"
+surface_classification = "public_stable: polisyos.scientist.policy_design.BudgetPeriodCapacity and PolicyCandidateSchema"
+compatibility = "Legacy PolicyCandidateSchema v1.0 payloads without new budget fields retain their serialized shape and hashes. New cost classification, source, party, period, and capacity semantics require payload and manifest version 1.1; v1.0 cannot be used to mislabel them. Typed readers accept both versions."
+migration = "Keep persisted v1.0 candidates unchanged. Producers supplying any new budget semantics set schema_version to 1.1 and persist that same version in the artifact manifest. No artifact rewrite is required."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+evidence = [
+  "src/polisyos/scientist/policy_design/schema.py",
+  "src/polisyos/scientist/policy_design/objectives.py",
+  "src/polisyos/scientist/policy_design/search.py",
+  "src/polisyos/scientist/policy_design/critic.py",
+  "src/polisyos/scientist/nodes/builtins/decide/policy_runtime_metrics.py",
+  "src/polisyos/scientist/orchestration/engine/child_output_closure.py",
+  "src/polisyos/runtime/http/services/control/workflow_protected_promotion.py",
+  "tests/unit/scientist/policy_design/test_phase_b_policy_design.py",
+  "tests/unit/scientist/policy_design/test_phase_b_policy_workers.py",
+  "tests/unit/scientist/policy_design/test_search.py",
+  "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py",
+]
+limitations = "Cost figures and source refs are candidate-supplied and are not independently verified. Period capacity is a declared input, not a live measurement. Range/sensitivity analysis, currency conversion, and uncertainty-bearing cost evidence remain unsupported. Runtime OpenAPI and generated clients do not expose these persisted policy-design models."
+
+[[compatibility_change]]
+id = "policy-candidate-period-budget-v1-1"
+change_class = "python-public-api"
+impact = "additive"
+surface = "PolicyCandidateSchema persisted artifact and polisyos.scientist.policy_design"
+owner = "team-scientist"
+version_owner = "team-scientist"
+deprecation_window = "not_applicable"
+release_note = "Read candidate artifact schema 1.0 and 1.1. Keep legacy v1.0 writes for candidates without the new fields; use v1.1 whenever new period-cost semantics are supplied."
+generated_client_compatibility = "not_applicable"

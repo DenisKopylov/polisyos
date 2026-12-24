@@ -43,14 +43,14 @@ _FIELDS = {
     "DimensionlessUnit": "kind label",
     "GenericUnit": "kind label description",
     "CompletedMethodMetricProjection": "source_run_id source_candidate_ref source_experiment_state_ref projection_vector_ref verifier_revision verifier_implementation_sha256 authority_status score_status",
-    "PolicyCandidateSchema": "schema_version candidate_id trinity_bundle rollout_plan target_population parameter_schedule budget_allocation fallback_variants monitoring_plan evidence_assumptions transport_assumptions expected_harm_envelope implementation_notes metadata",
+    "PolicyCandidateSchema": "schema_version candidate_id trinity_bundle rollout_plan target_population parameter_schedule budget_allocation period_capacity_schedule fallback_variants monitoring_plan evidence_assumptions transport_assumptions expected_harm_envelope implementation_notes metadata",
     "TrinityBundle": "schema_version problem_frame policy_spec model_spec",
     "TargetPopulationSpec": "population_id description geography eligibility_tags compatible_transport_tags notes",
     "HarmEnvelope": "max_expected_harm_score at_risk_groups rollback_triggers notes",
     "ProblemFrame": "schema_version problem_id domain objectives kpis success_criteria hard_constraints soft_constraints stakeholders normative_frame narrative labels notes",
     "ObjectiveSpec": "objective_id metric_id direction target weight kpi_refs",
     "PolicySpec": "schema_version policy_id problem_frame_ref interventions mechanism_bindings parameters temporal_constraints composition mechanism_design global_schedule name description labels version_tag notes",
-    "ModelSpec": "schema_version model_id data_snapshot_ref registry_bundle_ref time_semantics agent_config assumptions environment_config fidelity_level calibrated calibration_ref name description labels version_tag notes",
+    "ModelSpec": "schema_version model_id data_snapshot_ref registry_bundle_ref model_input_port_declaration_ref time_semantics agent_config assumptions environment_config fidelity_level calibrated calibration_ref name description labels version_tag notes",
     "AgentConfig": "agent_types total_agents max_agents interaction_topology network_graph_ref",
     "EnvironmentConfig": "params random_seed stochastic parallel_worlds",
 }
@@ -203,11 +203,14 @@ class TypedChildOutputClosureResolver:
                     store, edge, max_manifest_bytes=self._limits.max_manifest_bytes
                 ).effective_ref
             required_roles: set[str] = set()
-            if identity == (
-                PolicyCandidateSchema.ARTIFACT_KIND,
-                PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
-                PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+            if (
+                identity[:3]
+                == (
+                    PolicyCandidateSchema.ARTIFACT_KIND,
+                    PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
+                    PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
+                )
+                and identity[3] in PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSIONS
             ):
                 candidate_owner = selected_source("candidate")
                 if (
@@ -216,7 +219,7 @@ class TypedChildOutputClosureResolver:
                 ):
                     raise ChildOutputClosureRefusalError("child_output_unselected_candidate")
                 candidate = validate_core_model_bounded_read(PolicyCandidateSchema, read)
-                if candidate.schema_version != PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION:
+                if candidate.schema_version != identity[3]:
                     raise ChildOutputClosureRefusalError("child_output_payload_version_mismatch")
                 for role, embedded_id in _candidate_sources(candidate):
                     required_roles.add(role)

@@ -6,8 +6,10 @@ import hashlib
 import json
 import math
 import re
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal
 
@@ -46,7 +48,7 @@ from polisyos.scientist.methods.search.objective import (
 from polisyos.scientist.methods.search.uncertainty import (
     UncertaintyEnvelope as SearchUncertaintyEnvelope,
 )
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, _budget_entry_total
 
 
 class ObjectiveKind(str, Enum):
@@ -67,12 +69,29 @@ class ObjectiveDirection(str, Enum):
 
 @dataclass(frozen=True, slots=True)
 class _BudgetRatioAssessment:
-    """Measured candidate-budget ratio or a typed reason it is unavailable."""
+    """Candidate-supplied programme total and its matched budget assessment."""
 
     ratio: float | None
     status: Literal["established", "not_applicable", "not_established"]
     reason: str | None = None
     operator: Literal["<", "<="] | None = None
+    resource_total: str | None = None
+    transfer_total: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PeriodCapacityAssessment:
+    """Peak scheduled resource load against explicitly declared period capacity."""
+
+    ratio: float | None
+    status: Literal["established", "not_applicable", "not_established"]
+    reason: str | None = None
+    period_unit: str | None = None
+    peak_period: int | None = None
+    peak_load: str | None = None
+    peak_capacity: str | None = None
+    capacity_kind: str | None = None
+    party_ref: str | None = None
 
 
 class ConstraintStatus(str, Enum):
@@ -1138,6 +1157,7 @@ class ObjectiveStack:
         )
         budget_assessment = _budget_ratio(candidate)
         budget_ratio = budget_assessment.ratio
+        period_capacity_assessment = _period_capacity_assessment(candidate)
         governance_report = bundle.governance_report
         governance_blockers = _governance_blockers(governance_report)
         equity_concern = _equity_concern(bundle.distributional_report, governance_report)
@@ -1356,6 +1376,29 @@ class ObjectiveStack:
         }
         if budget_channel is not None:
             hard_constraints["policy_budget_constraint"] = budget_channel
+        period_capacity_channel = (
+            _constraint_channel(
+                name="program_period_capacity_constraint",
+                value=period_capacity_assessment.ratio,
+                threshold=1.0,
+                direction=ObjectiveDirection.MINIMIZE,
+                source="policy_candidate_period_schedule",
+                near_binding_ratio=self._near_binding_ratio,
+                metadata={
+                    "period_unit": period_capacity_assessment.period_unit,
+                    "peak_period": period_capacity_assessment.peak_period,
+                    "peak_load": period_capacity_assessment.peak_load,
+                    "peak_capacity": period_capacity_assessment.peak_capacity,
+                    "capacity_kind": period_capacity_assessment.capacity_kind,
+                    "party_ref": period_capacity_assessment.party_ref,
+                },
+            )
+            if period_capacity_assessment.status == "established"
+            and period_capacity_assessment.ratio is not None
+            else None
+        )
+        if period_capacity_channel is not None:
+            hard_constraints["program_period_capacity_constraint"] = period_capacity_channel
 
         blocking_reasons = [
             name
@@ -1368,6 +1411,8 @@ class ObjectiveStack:
             )
         if budget_channel is None and budget_assessment.status == "not_established":
             blocking_reasons.append("budget_assessment_not_established")
+        if period_capacity_assessment.status == "not_established":
+            blocking_reasons.append("period_capacity_assessment_not_established")
 
         evaluation = PolicyEvaluationVector(
             candidate_id=(candidate.candidate_id if candidate is not None else None),
@@ -1384,6 +1429,24 @@ class ObjectiveStack:
                 "budget_ratio": budget_ratio,
                 "budget_ratio_status": budget_assessment.status,
                 "budget_ratio_reason": budget_assessment.reason,
+                "budget_resource_cost_total": budget_assessment.resource_total,
+                "budget_cash_transfer_total": budget_assessment.transfer_total,
+                "period_capacity_ratio": period_capacity_assessment.ratio,
+                "period_capacity_status": period_capacity_assessment.status,
+                "period_capacity_reason": period_capacity_assessment.reason,
+                "period_capacity_unit": period_capacity_assessment.period_unit,
+                "period_capacity_peak": period_capacity_assessment.peak_period,
+                "period_capacity_peak_load": period_capacity_assessment.peak_load,
+                "period_capacity_peak_limit": period_capacity_assessment.peak_capacity,
+                "period_capacity_kind": period_capacity_assessment.capacity_kind,
+                "period_capacity_party": period_capacity_assessment.party_ref,
+                "budget_party_totals": _budget_party_totals(candidate),
+                "budget_source_refs": _budget_source_refs(candidate),
+                "budget_unreferenced_allocation_count": sum(
+                    entry.source_ref is None for entry in candidate.budget_allocation
+                )
+                if candidate is not None
+                else 0,
                 "budget_constraint_source": (
                     None if budget_channel is None else budget_channel.source
                 ),
@@ -1571,6 +1634,10 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
     if not candidate.budget_allocation:
         return _BudgetRatioAssessment(None, "not_established", "budget_allocations_missing")
 
+    if budget_cap.value.currency == "XXX" or any(
+        entry.amount.currency == "XXX" for entry in candidate.budget_allocation
+    ):
+        return _BudgetRatioAssessment(None, "not_established", "budget_currency_not_established")
     if any(
         entry.amount.currency != budget_cap.value.currency for entry in candidate.budget_allocation
     ):
@@ -1583,7 +1650,9 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
     ):
         return _BudgetRatioAssessment(None, "not_established", "budget_allocation_year_mismatch")
 
-    allocated = sum((entry.amount.amount for entry in candidate.budget_allocation), start=cap * 0)
+    allocated = sum(
+        (_budget_entry_total(entry) for entry in candidate.budget_allocation), start=cap * 0
+    )
     if not allocated.is_finite() or allocated < 0:
         return _BudgetRatioAssessment(
             None, "not_established", "budget_allocations_not_finite_nonnegative"
@@ -1595,7 +1664,231 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
     if not math.isfinite(ratio_value):
         return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
-    return _BudgetRatioAssessment(ratio_value, "established", operator=budget_cap.operator)
+    resource_total = sum(
+        (
+            _budget_entry_total(entry)
+            for entry in candidate.budget_allocation
+            if entry.cost_class == "resource_cost"
+        ),
+        start=cap * 0,
+    )
+    transfer_total = allocated - resource_total
+    return _BudgetRatioAssessment(
+        ratio_value,
+        "established",
+        operator=budget_cap.operator,
+        resource_total=str(resource_total),
+        transfer_total=str(transfer_total),
+    )
+
+
+def _budget_party_totals(candidate: PolicyCandidateSchema | None) -> list[dict[str, Any]]:
+    """Keep category, currency, and payer separate in the candidate cost projection."""
+    if candidate is None:
+        return []
+    grouped: dict[tuple[str | None, str, str, str, int | None], Decimal] = {}
+    for entry in candidate.budget_allocation:
+        key = (
+            entry.party_ref,
+            entry.cost_class,
+            entry.cost_category,
+            entry.amount.currency,
+            entry.amount.nominal_year,
+        )
+        grouped[key] = grouped.get(key, Decimal(0)) + _budget_entry_total(entry)
+    return [
+        {
+            "party_ref": key[0],
+            "cost_class": key[1],
+            "cost_category": key[2],
+            "currency": key[3],
+            "nominal_year": key[4],
+            "amount": str(amount),
+        }
+        for key, amount in sorted(
+            grouped.items(),
+            key=lambda item: (
+                item[0][0] or "",
+                item[0][1],
+                item[0][2],
+                item[0][3],
+                item[0][4] or 0,
+            ),
+        )
+    ]
+
+
+def _budget_source_refs(candidate: PolicyCandidateSchema | None) -> list[dict[str, Any]]:
+    """Expose candidate-supplied provenance links without treating them as verified."""
+    if candidate is None:
+        return []
+    return [
+        {
+            "allocation_id": entry.allocation_id,
+            "source_ref": entry.source_ref.model_dump(mode="json"),
+        }
+        for entry in candidate.budget_allocation
+        if entry.source_ref is not None
+    ]
+
+
+def _period_capacity_assessment(
+    candidate: PolicyCandidateSchema | None,
+) -> _PeriodCapacityAssessment:
+    """Reconcile periodized costs with explicit resource or fiscal capacity."""
+    if candidate is None:
+        return _PeriodCapacityAssessment(None, "not_established", "candidate_missing")
+    capacities = candidate.period_capacity_schedule
+    if not capacities:
+        return _PeriodCapacityAssessment(None, "not_applicable")
+    if not candidate.budget_allocation:
+        return _PeriodCapacityAssessment(None, "not_established", "budget_allocations_missing")
+
+    capacity_kinds = {item.capacity_kind for item in capacities}
+    group_key = tuple[str, str | None, str]
+    capacity_groups: dict[group_key, dict[int, Any]] = {}
+    for capacity in capacities:
+        group = (capacity.capacity_kind, capacity.party_ref, capacity.period_unit)
+        capacity_groups.setdefault(group, {})[capacity.period_index] = capacity
+    group_dimensions: dict[group_key, tuple[str, int | None]] = {}
+    for group, entries in capacity_groups.items():
+        dimensions = {
+            (entry.amount.currency, entry.amount.nominal_year) for entry in entries.values()
+        }
+        if len(dimensions) != 1:
+            return _PeriodCapacityAssessment(
+                None, "not_established", "period_capacity_dimensions_mixed", group[2]
+            )
+        if any(currency == "XXX" or nominal_year is None for currency, nominal_year in dimensions):
+            return _PeriodCapacityAssessment(
+                None, "not_established", "period_capacity_dimension_not_established", group[2]
+            )
+        group_dimensions[group] = next(iter(dimensions))
+
+    events: dict[group_key, dict[int, Decimal]] = {}
+    for allocation in candidate.budget_allocation:
+        applicable_kinds = []
+        if allocation.cost_class == "resource_cost" and "resource_cost" in capacity_kinds:
+            applicable_kinds.append("resource_cost")
+        if "fiscal_spend" in capacity_kinds:
+            applicable_kinds.append("fiscal_spend")
+        for capacity_kind in applicable_kinds:
+            if (
+                allocation.period_unit is None
+                or allocation.period_start is None
+                or allocation.period_count is None
+            ):
+                return _PeriodCapacityAssessment(
+                    None, "not_established", "periodized_allocation_missing"
+                )
+            group = (capacity_kind, allocation.party_ref, allocation.period_unit)
+            capacity_by_period = capacity_groups.get(group)
+            if capacity_by_period is None:
+                unit_mismatch = any(
+                    party == allocation.party_ref
+                    and kind == capacity_kind
+                    and unit != allocation.period_unit
+                    for kind, party, unit in capacity_groups
+                )
+                return _PeriodCapacityAssessment(
+                    None,
+                    "not_established",
+                    "period_capacity_unit_mismatch" if unit_mismatch else "period_capacity_missing",
+                    allocation.period_unit,
+                    allocation.period_start,
+                )
+            capacity_dimensions = group_dimensions[group]
+            if allocation.amount.currency == "XXX" or allocation.amount.nominal_year is None:
+                return _PeriodCapacityAssessment(
+                    None,
+                    "not_established",
+                    "period_capacity_dimension_not_established",
+                    allocation.period_unit,
+                    allocation.period_start,
+                )
+            if (
+                allocation.amount.currency != capacity_dimensions[0]
+                or allocation.amount.nominal_year != capacity_dimensions[1]
+            ):
+                return _PeriodCapacityAssessment(
+                    None,
+                    "not_established",
+                    "period_capacity_dimension_mismatch",
+                    allocation.period_unit,
+                    allocation.period_start,
+                )
+            period_indexes = sorted(capacity_by_period)
+            if allocation.period_count > len(period_indexes):
+                return _PeriodCapacityAssessment(
+                    None,
+                    "not_established",
+                    "period_span_exceeds_named_capacity_denominator",
+                    allocation.period_unit,
+                    allocation.period_start,
+                )
+            position = bisect_left(period_indexes, allocation.period_start)
+            span_end = allocation.period_start + allocation.period_count - 1
+            if (
+                position + allocation.period_count > len(period_indexes)
+                or period_indexes[position] != allocation.period_start
+                or period_indexes[position + allocation.period_count - 1] != span_end
+            ):
+                return _PeriodCapacityAssessment(
+                    None,
+                    "not_established",
+                    "period_capacity_missing",
+                    allocation.period_unit,
+                    allocation.period_start,
+                )
+            changes = events.setdefault(group, {})
+            changes[allocation.period_start] = (
+                changes.get(allocation.period_start, Decimal(0)) + allocation.amount.amount
+            )
+            after_end = span_end + 1
+            changes[after_end] = changes.get(after_end, Decimal(0)) - allocation.amount.amount
+
+    if not events:
+        return _PeriodCapacityAssessment(None, "not_applicable", "no_matching_capacity_kind")
+
+    peak: tuple[Decimal, group_key, int, Decimal, Decimal] | None = None
+    for group, changes in events.items():
+        capacity_by_period = capacity_groups[group]
+        periods = sorted(capacity_by_period)
+        change_periods = sorted(changes)
+        change_index = 0
+        load = Decimal(0)
+        for period in periods:
+            while change_index < len(change_periods) and change_periods[change_index] <= period:
+                load += changes[change_periods[change_index]]
+                change_index += 1
+            capacity = capacity_by_period[period].amount.amount
+            ratio = load / capacity
+            current = (ratio, group, period, load, capacity)
+            if peak is None or current[0] > peak[0]:
+                peak = current
+    if peak is None:
+        return _PeriodCapacityAssessment(None, "not_established", "period_capacity_missing")
+    ratio, group, period, load, capacity = peak
+    try:
+        ratio_value = float(ratio)
+    except (OverflowError, ValueError):
+        return _PeriodCapacityAssessment(
+            None, "not_established", "period_capacity_ratio_not_finite"
+        )
+    if not math.isfinite(ratio_value):
+        return _PeriodCapacityAssessment(
+            None, "not_established", "period_capacity_ratio_not_finite"
+        )
+    return _PeriodCapacityAssessment(
+        ratio_value,
+        "established",
+        period_unit=group[2],
+        peak_period=period,
+        peak_load=str(load),
+        peak_capacity=str(capacity),
+        capacity_kind=group[0],
+        party_ref=group[1],
+    )
 
 
 def _policy_family(candidate: PolicyCandidateSchema | None) -> str | None:

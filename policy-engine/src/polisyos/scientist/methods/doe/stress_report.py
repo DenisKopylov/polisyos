@@ -848,7 +848,7 @@ def replay_runtime_stress_scenario(
         PolicyCandidateSchema,
         expected_kind=PolicyCandidateSchema.ARTIFACT_KIND,
         expected_schema_name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-        expected_schema_version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+        expected_schema_version=lambda item: item.schema_version,
     )
     if candidate.model_dump(mode="json") != expected_candidate.model_dump(mode="json"):
         raise ValueError("workflow_stress_scenario_candidate_mismatch")
@@ -1261,11 +1261,11 @@ def resolve_stress_score_components(
             PolicyCandidateSchema,
             expected_kind=PolicyCandidateSchema.ARTIFACT_KIND,
             expected_schema_name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-            expected_schema_version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+            expected_schema_version=lambda item: item.schema_version,
         )
     except Exception:
         return _resolution("invalid", component_ids, "current_candidate_manifest_invalid")
-    if current_candidate.schema_version != PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION:
+    if current_candidate.schema_version not in PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSIONS:
         return _resolution("invalid", component_ids, "current_candidate_body_version_mismatch")
     if len(component_ids) != len(set(component_ids)):
         return _resolution("invalid", component_ids, "duplicate_component_id")

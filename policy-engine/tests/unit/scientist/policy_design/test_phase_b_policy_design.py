@@ -4,6 +4,10 @@ from decimal import Decimal
 
 import pytest
 
+from polisyos.core.artifacts.canonical_profile import read_core_manifest_profile
+from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.optimization.protocols import (
     AmbiguityCertificate,
     ConstraintCertificate,
@@ -62,6 +66,7 @@ from polisyos.scientist.methods.search.uncertainty import (
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     SyntheticPolicyEvaluationBackend,
 )
+from polisyos.scientist.policy_design import BudgetPeriodCapacity as PublicBudgetPeriodCapacity
 from polisyos.scientist.policy_design.objectives import (
     ConstraintStatus,
     ObjectiveStack,
@@ -69,11 +74,14 @@ from polisyos.scientist.policy_design.objectives import (
 )
 from polisyos.scientist.policy_design.schema import (
     BudgetAllocationEntry,
+    BudgetPeriodCapacity,
     MonitoringSignalSpec,
     ParameterScheduleEntry,
     PolicyCandidateSchema,
     RolloutStep,
     TargetPopulationSpec,
+    load_policy_candidate_schema,
+    persist_policy_candidate_schema,
 )
 
 
@@ -497,6 +505,390 @@ def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
 
     assert vector.feasible is False
     assert vector.hard_constraints["policy_budget_constraint"].status is ConstraintStatus.VIOLATED
+
+
+def _evaluate_period_budget(
+    allocations: list[BudgetAllocationEntry],
+    capacities: list[BudgetPeriodCapacity],
+):
+    candidate = PolicyCandidateSchema(
+        schema_version="1.1",
+        candidate_id="candidate_period_budget",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="population_period_budget",
+            description="Declared local period-capacity fixture",
+        ),
+        budget_allocation=allocations,
+        period_capacity_schedule=capacities,
+    )
+    return ObjectiveStack().evaluate(
+        PolicyEvaluationBundle(
+            candidate=candidate,
+            simulation_metrics={"policy_value": 8.0},
+            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+        )
+    )
+
+
+def _period_cost(
+    allocation_id: str,
+    amount: str,
+    *,
+    start: int,
+    count: int,
+    unit: str = "week",
+    currency: str = "USD",
+    year: int | None = 2026,
+    party_ref: str | None = "treasury",
+    cost_class: str = "resource_cost",
+    cost_category: str = "delivery",
+    source_ref: ArtifactRef | None = None,
+) -> BudgetAllocationEntry:
+    return BudgetAllocationEntry(
+        allocation_id=allocation_id,
+        amount=MoneyValue(amount=Decimal(amount), currency=currency, nominal_year=year),
+        cost_class=cost_class,
+        cost_category=cost_category,
+        party_ref=party_ref,
+        source_ref=source_ref,
+        period_unit=unit,
+        period_start=start,
+        period_count=count,
+    )
+
+
+def _period_cap(
+    capacity_id: str,
+    amount: str,
+    *,
+    index: int,
+    unit: str = "week",
+    currency: str = "USD",
+    year: int | None = 2026,
+    party_ref: str | None = "treasury",
+    capacity_kind: str = "resource_cost",
+) -> BudgetPeriodCapacity:
+    return BudgetPeriodCapacity(
+        capacity_id=capacity_id,
+        period_unit=unit,
+        period_index=index,
+        amount=MoneyValue(amount=Decimal(amount), currency=currency, nominal_year=year),
+        capacity_kind=capacity_kind,
+        party_ref=party_ref,
+    )
+
+
+def test_legacy_budget_allocation_serialization_omits_new_default_fields() -> None:
+    allocation = BudgetAllocationEntry(
+        allocation_id="legacy_allocation",
+        amount=MoneyValue(amount=Decimal("10"), currency="USD", nominal_year=2026),
+    )
+    candidate = PolicyCandidateSchema(
+        candidate_id="legacy_candidate",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="legacy_population",
+            description="Legacy candidate shape",
+        ),
+        budget_allocation=[allocation],
+    )
+
+    allocation_payload = allocation.model_dump(mode="json")
+    candidate_payload = candidate.model_dump(mode="json")
+    assert set(allocation_payload) == {
+        "allocation_id",
+        "intervention_id",
+        "constraint_id",
+        "amount",
+        "notes",
+    }
+    assert "period_capacity_schedule" not in candidate_payload
+    assert PublicBudgetPeriodCapacity is BudgetPeriodCapacity
+
+
+def test_legacy_v1_candidate_round_trips_and_new_costs_require_v1_1(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    legacy = PolicyCandidateSchema(
+        candidate_id="legacy_versioned_budget",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="legacy_versioned_population", description="Stored v1.0 candidate"
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="legacy_one_off",
+                amount=MoneyValue(amount=Decimal("10"), currency="USD", nominal_year=2026),
+            )
+        ],
+    )
+    legacy_hash = legacy.candidate_hash()
+    legacy_ref = persist_policy_candidate_schema(store, legacy)
+    legacy_manifest, _ = read_core_manifest_profile(store, legacy_ref)
+    restored_legacy = load_policy_candidate_schema(store, legacy_ref)
+    assert legacy_manifest.artifact_schema is not None
+    assert legacy_manifest.artifact_schema.version == "1.0"
+    assert restored_legacy.schema_version == "1.0"
+    assert restored_legacy.candidate_hash() == legacy_hash
+
+    recurring = _period_cost("three_weeks", "10", start=0, count=3)
+    mislabeled = legacy.model_copy(update={"budget_allocation": [recurring]})
+    with pytest.raises(ValueError, match="schema version 1.0 cannot encode"):
+        persist_policy_candidate_schema(store, mislabeled)
+
+    upgraded = PolicyCandidateSchema.model_validate(
+        legacy.model_copy(
+            update={
+                "schema_version": "1.1",
+                "budget_allocation": [recurring],
+                "period_capacity_schedule": [
+                    _period_cap("week_0", "15", index=0),
+                    _period_cap("week_1", "15", index=1),
+                    _period_cap("week_2", "15", index=2),
+                ],
+            }
+        ).model_dump(mode="python")
+    )
+    upgraded_ref = persist_policy_candidate_schema(store, upgraded)
+    upgraded_manifest, _ = read_core_manifest_profile(store, upgraded_ref)
+    restored_upgraded = load_policy_candidate_schema(store, upgraded_ref)
+    assert upgraded_manifest.artifact_schema is not None
+    assert upgraded_manifest.artifact_schema.version == "1.1"
+    assert restored_upgraded.schema_version == "1.1"
+    assert restored_upgraded.budget_allocation[0].period_count == 3
+
+
+def test_period_capacity_without_costs_is_not_zero_load() -> None:
+    vector = _evaluate_period_budget([], [_period_cap("unused_week", "20", index=0)])
+    assert vector.metadata["period_capacity_status"] == "not_established"
+    assert vector.metadata["period_capacity_reason"] == "budget_allocations_missing"
+    assert vector.feasible is False
+
+
+def test_budget_period_counts_are_strict_bounded_integers() -> None:
+    with pytest.raises(ValueError):
+        _period_cost("bool_start", "10", start=True, count=1)
+    with pytest.raises(ValueError):
+        _period_cost("bool_count", "10", start=0, count=True)
+    with pytest.raises(ValueError):
+        _period_cost("oversized_count", "10", start=0, count=10_001)
+    with pytest.raises(ValueError):
+        _period_cap("bool_period", "20", index=True)
+    with pytest.raises(ValueError):
+        _period_cost("unknown_unit", "10", start=0, count=1, unit="fortnight")
+    with pytest.raises(ValueError):
+        _period_cost("unbounded_start", "10", start=10_001, count=1)
+    with pytest.raises(ValueError):
+        _period_cap("infinite_capacity", "Infinity", index=0)
+    with pytest.raises(ValueError):
+        _period_cost("nonfinite_cost", "NaN", start=0, count=1)
+
+
+def test_period_capacity_refuses_a_span_larger_than_named_denominator() -> None:
+    vector = _evaluate_period_budget(
+        [_period_cost("long_span", "10", start=0, count=5)],
+        [_period_cap("only_named_week", "20", index=0)],
+    )
+    assert vector.metadata["period_capacity_status"] == "not_established"
+    assert (
+        vector.metadata["period_capacity_reason"]
+        == "period_span_exceeds_named_capacity_denominator"
+    )
+    assert vector.feasible is False
+
+
+def test_policy_budget_sums_recurring_periods_and_reports_transfer_separately() -> None:
+    vector = _evaluate_period_budget(
+        [
+            _period_cost(
+                "monthly_delivery",
+                "10",
+                start=0,
+                count=3,
+                source_ref=ArtifactRef(
+                    artifact_id=ArtifactID.from_sha256_hex("a" * 64),
+                    kind="evidence.cost_estimate",
+                    media_type="application/json",
+                ),
+            ),
+            _period_cost(
+                "participant_transfer",
+                "50",
+                start=0,
+                count=1,
+                cost_class="cash_transfer",
+                cost_category="benefit_transfer",
+                party_ref="participants",
+            ),
+        ],
+        [
+            _period_cap("week_0", "15", index=0),
+            _period_cap("week_1", "15", index=1),
+            _period_cap("week_2", "15", index=2),
+        ],
+    )
+
+    assert vector.metadata["budget_ratio"] == pytest.approx(0.8)
+    assert vector.metadata["budget_resource_cost_total"] == "30"
+    assert vector.metadata["budget_cash_transfer_total"] == "50"
+    assert vector.metadata["budget_party_totals"] == [
+        {
+            "party_ref": "participants",
+            "cost_class": "cash_transfer",
+            "cost_category": "benefit_transfer",
+            "currency": "USD",
+            "nominal_year": 2026,
+            "amount": "50",
+        },
+        {
+            "party_ref": "treasury",
+            "cost_class": "resource_cost",
+            "cost_category": "delivery",
+            "currency": "USD",
+            "nominal_year": 2026,
+            "amount": "30",
+        },
+    ]
+    assert vector.metadata["budget_unreferenced_allocation_count"] == 1
+    assert vector.metadata["budget_source_refs"] == [
+        {
+            "allocation_id": "monthly_delivery",
+            "source_ref": {
+                "artifact_id": "sha256:" + "a" * 64,
+                "kind": "evidence.cost_estimate",
+                "media_type": "application/json",
+            },
+        }
+    ]
+    assert vector.metadata["period_capacity_ratio"] == pytest.approx(10 / 15)
+    assert vector.metadata["period_capacity_status"] == "established"
+    assert vector.feasible is True
+
+
+def test_programme_period_capacity_can_separately_bound_fiscal_transfers() -> None:
+    vector = _evaluate_period_budget(
+        [
+            _period_cost("delivery", "10", start=1, count=1),
+            _period_cost(
+                "benefit",
+                "20",
+                start=1,
+                count=1,
+                cost_class="cash_transfer",
+                cost_category="benefit_transfer",
+            ),
+        ],
+        [
+            _period_cap("resource_week_1", "12", index=1),
+            _period_cap("fiscal_week_1", "25", index=1, capacity_kind="fiscal_spend"),
+        ],
+    )
+    assert vector.metadata["period_capacity_ratio"] == pytest.approx(30 / 25)
+    assert vector.metadata["period_capacity_kind"] == "fiscal_spend"
+    assert vector.metadata["period_capacity_peak_load"] == "30"
+    assert vector.metadata["period_capacity_peak_limit"] == "25"
+    assert vector.feasible is False
+
+
+def test_overlapping_recurring_costs_can_exceed_weekly_capacity_without_exceeding_total_cap() -> (
+    None
+):
+    vector = _evaluate_period_budget(
+        [
+            _period_cost("course_delivery", "20", start=0, count=2),
+            _period_cost("staff_time", "25", start=1, count=1),
+        ],
+        [
+            _period_cap("week_0", "40", index=0),
+            _period_cap("week_1", "40", index=1),
+        ],
+    )
+
+    assert vector.metadata["budget_ratio"] == pytest.approx(0.65)
+    assert vector.metadata["period_capacity_ratio"] == pytest.approx(45 / 40)
+    assert (
+        vector.hard_constraints["program_period_capacity_constraint"].status
+        is ConstraintStatus.VIOLATED
+    )
+    assert "program_period_capacity_constraint" in vector.blocking_reasons
+    assert vector.feasible is False
+
+
+def test_shifting_same_recurring_cost_away_from_a_capacity_deficit_changes_feasibility() -> None:
+    allocations = [_period_cost("weekly_delivery", "30", start=0, count=3)]
+    capacities = [
+        _period_cap("week_0", "40", index=0),
+        _period_cap("week_1", "20", index=1),
+        _period_cap("week_2", "40", index=2),
+        _period_cap("week_3", "40", index=3),
+        _period_cap("week_4", "40", index=4),
+    ]
+    constrained = _evaluate_period_budget(allocations, capacities)
+    shifted = _evaluate_period_budget(
+        [_period_cost("weekly_delivery", "30", start=2, count=3)], capacities
+    )
+
+    assert constrained.metadata["budget_ratio"] == shifted.metadata["budget_ratio"]
+    assert constrained.feasible is False
+    assert constrained.metadata["period_capacity_peak"] == 1
+    assert constrained.metadata["period_capacity_ratio"] == pytest.approx(1.5)
+    assert shifted.feasible is True
+    assert shifted.metadata["period_capacity_ratio"] == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize(
+    ("unit", "currency", "year", "reason"),
+    [
+        ("month", "USD", 2026, "period_capacity_unit_mismatch"),
+        ("week", "EUR", 2026, "period_capacity_dimension_mismatch"),
+        ("week", "USD", 2025, "period_capacity_dimension_mismatch"),
+        ("week", "XXX", 2026, "period_capacity_dimension_not_established"),
+        ("week", "USD", None, "period_capacity_dimension_not_established"),
+    ],
+)
+def test_period_capacity_requires_matching_unit_currency_and_price_year(
+    unit: str, currency: str, year: int, reason: str
+) -> None:
+    vector = _evaluate_period_budget(
+        [_period_cost("weekly_delivery", "10", start=2, count=1)],
+        [_period_cap("capacity", "20", index=2, unit=unit, currency=currency, year=year)],
+    )
+
+    assert vector.feasible is False
+    assert vector.metadata["period_capacity_status"] == "not_established"
+    assert vector.metadata["period_capacity_reason"] == reason
+    assert vector.metadata["period_capacity_ratio"] is None
+    assert "period_capacity_assessment_not_established" in vector.blocking_reasons
+
+
+def test_period_capacity_refuses_missing_cost_timing_and_overlapping_capacity_records() -> None:
+    with pytest.raises(ValueError, match="period fields require period_unit"):
+        BudgetAllocationEntry(
+            allocation_id="untimed_period",
+            amount=MoneyValue(amount=Decimal("10"), currency="USD", nominal_year=2026),
+            period_start=1,
+            period_count=2,
+        )
+    with pytest.raises(ValueError, match="capacity keys must be unique"):
+        _evaluate_period_budget(
+            [_period_cost("weekly_delivery", "10", start=0, count=1)],
+            [
+                _period_cap("first_capacity", "20", index=0),
+                _period_cap("duplicate_capacity", "25", index=0),
+            ],
+        )
+    vector = _evaluate_period_budget(
+        [
+            BudgetAllocationEntry(
+                allocation_id="untimed_resource",
+                amount=MoneyValue(amount=Decimal("10"), currency="USD", nominal_year=2026),
+            )
+        ],
+        [_period_cap("week_0", "20", index=0)],
+    )
+    assert vector.metadata["period_capacity_status"] == "not_established"
+    assert vector.metadata["period_capacity_reason"] == "periodized_allocation_missing"
+    assert vector.feasible is False
 
 
 def test_objective_stack_extracts_blockers_from_uncertainty_and_equity() -> None:

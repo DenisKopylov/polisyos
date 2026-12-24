@@ -171,6 +171,10 @@ def policy_evaluation_basis_fingerprint(candidate: PolicyCandidateSchema) -> str
             item.model_dump(mode="json", exclude_none=True)
             for item in candidate.transport_assumptions
         ],
+        "period_capacity_schedule": [
+            item.model_dump(mode="json", exclude_none=True)
+            for item in candidate.period_capacity_schedule
+        ],
         "metadata": {
             key: value
             for key, value in candidate.metadata.items()
@@ -469,6 +473,7 @@ class HierarchicalSearchCoordinator:
                 },
             ).model_copy(
                 update={
+                    "schema_version": candidate.schema_version,
                     "target_population": candidate.target_population,
                     "budget_allocation": [
                         allocation
@@ -482,6 +487,7 @@ class HierarchicalSearchCoordinator:
                             or allocation.constraint_id in constraint_ids
                         )
                     ],
+                    "period_capacity_schedule": candidate.period_capacity_schedule,
                     "monitoring_plan": [
                         signal
                         for signal in candidate.monitoring_plan

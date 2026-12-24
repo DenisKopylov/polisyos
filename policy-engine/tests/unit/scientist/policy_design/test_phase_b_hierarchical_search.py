@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
-from polisyos.ir.kernel.values import CountValue
+from polisyos.ir.kernel.values import CountValue, MoneyValue
 from polisyos.scientist.methods.search.contracts import CandidateProposal
 from polisyos.scientist.methods.search.frontier import (
     materialize_candidate_proposal,
@@ -24,7 +26,11 @@ from polisyos.scientist.policy_design.output import (
     SubgroupImpactReport,
     UncertaintyReport,
 )
-from polisyos.scientist.policy_design.schema import FallbackVariant, PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import (
+    BudgetPeriodCapacity,
+    FallbackVariant,
+    PolicyCandidateSchema,
+)
 from polisyos.scientist.policy_design.search import (
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
@@ -97,6 +103,44 @@ def test_generate_structure_candidates_includes_deterministic_variants() -> None
     assert any(item.source == "deterministic_base" for item in structures)
     assert any(item.source == "fallback_variant" for item in structures)
     assert any(item.source == "rollout_mutation" for item in structures)
+
+
+def test_fallback_structure_preserves_period_capacity_constraints() -> None:
+    base = _candidate()
+    capacity = BudgetPeriodCapacity(
+        capacity_id="week_capacity",
+        period_unit="week",
+        period_index=0,
+        amount=MoneyValue(amount=Decimal("20"), currency="USD", nominal_year=2026),
+    )
+    candidate = PolicyCandidateSchema.model_validate(
+        base.model_copy(
+            update={
+                "schema_version": "1.1",
+                "period_capacity_schedule": [capacity],
+                "fallback_variants": [
+                    FallbackVariant(
+                        variant_id="fallback_capacity", trinity_bundle=base.trinity_bundle
+                    )
+                ],
+            }
+        ).model_dump(mode="python")
+    )
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(
+            enable_hybrid_seeds=False,
+            require_explicit_parameter_bounds=False,
+            allow_legacy_shadow_inferred_bounds=True,
+        )
+    )
+
+    fallback = next(
+        item
+        for item in coordinator.generate_structure_candidates(candidate)
+        if item.source == "fallback_variant"
+    )
+    assert fallback.candidate.schema_version == "1.1"
+    assert fallback.candidate.period_capacity_schedule == [capacity]
 
 
 def test_small_policy_program_front_is_complete_and_canonical() -> None:

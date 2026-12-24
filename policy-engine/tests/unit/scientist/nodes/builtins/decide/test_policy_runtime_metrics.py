@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
@@ -8,6 +9,7 @@ import pytest
 from polisyos.ir import UncertaintyType
 from polisyos.ir.governance.policy_spec import PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumFidelity
@@ -23,13 +25,14 @@ from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_reporting
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_metrics import (
     _build_evidence_driven_simulation_metrics,
     _build_policy_simulation_results_impl,
+    _policy_budget_total,
     _policy_runtime_execution_metadata,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     SyntheticPolicyEvaluationBackend,
 )
 from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import BudgetAllocationEntry, PolicyCandidateSchema
 
 
 def _candidate() -> PolicyCandidateSchema:
@@ -47,6 +50,24 @@ def _candidate() -> PolicyCandidateSchema:
         ),
         candidate_id="candidate_runtime_metric_mapping",
     )
+
+
+def test_runtime_budget_total_counts_all_declared_periods() -> None:
+    candidate = _candidate().model_copy(
+        update={
+            "schema_version": "1.1",
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="monthly_service",
+                    amount=MoneyValue(amount=Decimal("12"), currency="USD", nominal_year=2026),
+                    period_unit="month",
+                    period_start=0,
+                    period_count=6,
+                )
+            ],
+        }
+    )
+    assert _policy_budget_total(candidate) == 72.0
 
 
 def test_metric_projection_uses_known_signal_and_drops_unknown_nonfinite_projection() -> None:

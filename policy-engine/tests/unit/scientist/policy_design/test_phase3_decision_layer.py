@@ -837,7 +837,7 @@ def test_selected_mechanism_candidate_profile_refusal_reaches_decision_packet(tm
             media_type="application/json",
             schema=SchemaInfo(
                 name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+                version=candidate.schema_version,
             ),
         ),
         canon_spec=CanonSpec(forbid_floats=False),

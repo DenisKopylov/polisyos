@@ -28,6 +28,7 @@ from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent.constraint_context import extract_budget_envelope
 
 POLICY_CANDIDATE_SCHEMA_VERSION = "1.0"
+_POLICY_CANDIDATE_ARTIFACT_SCHEMA_VERSION = "1.1"
 POLICY_CANDIDATE_SCHEMA_NAME = "polisyos.scientist.policy_design.PolicyCandidateSchema"
 
 
@@ -64,19 +65,100 @@ class ParameterScheduleEntry(KernelModel):
 
 
 class BudgetAllocationEntry(KernelModel):
-    """Candidate-level policy-budget allocation."""
+    """Candidate-supplied cost or transfer with optional period-level timing."""
 
     allocation_id: str = Field(..., pattern=ID_PATTERN)
     intervention_id: str | None = Field(None, pattern=ID_PATTERN)
     constraint_id: str | None = Field(None, pattern=ID_PATTERN)
     amount: MoneyValue
+    cost_class: Literal["resource_cost", "cash_transfer"] = Field(
+        default="resource_cost", exclude_if=lambda value: value == "resource_cost"
+    )
+    cost_category: Literal[
+        "benefit_transfer",
+        "administration",
+        "staff_time",
+        "training",
+        "delivery",
+        "monitoring",
+        "data_collection",
+        "review",
+        "compensation",
+        "exit",
+        "other",
+    ] = Field(default="other", exclude_if=lambda value: value == "other")
+    party_ref: str | None = Field(
+        default=None, min_length=1, max_length=200, exclude_if=lambda value: value is None
+    )
+    source_ref: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    period_unit: Literal["week", "month", "quarter", "year"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    period_start: int | None = Field(
+        default=None, ge=0, le=10_000, strict=True, exclude_if=lambda value: value is None
+    )
+    period_count: int | None = Field(
+        default=None, ge=1, le=10_000, strict=True, exclude_if=lambda value: value is None
+    )
     notes: list[str] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
-    def _validate_non_negative(self) -> BudgetAllocationEntry:
-        if self.amount.amount < Decimal("0"):
-            raise ValueError("budget allocation amount must be non-negative")
+    def _validate_budget_allocation(self) -> BudgetAllocationEntry:
+        if not self.amount.amount.is_finite() or self.amount.amount < Decimal("0"):
+            raise ValueError("budget allocation amount must be finite and non-negative")
+        has_period_fields = self.period_start is not None or self.period_count is not None
+        if self.period_unit is None:
+            if has_period_fields:
+                raise ValueError("budget allocation period fields require period_unit")
+        elif self.period_start is None or self.period_count is None:
+            raise ValueError("periodized budget allocation requires start and count")
         return self
+
+
+class BudgetPeriodCapacity(KernelModel):
+    """Declared monetary capacity for one party and one explicit programme period."""
+
+    capacity_id: str = Field(..., pattern=ID_PATTERN)
+    period_unit: Literal["week", "month", "quarter", "year"]
+    period_index: int = Field(ge=0, le=10_000, strict=True)
+    amount: MoneyValue
+    capacity_kind: Literal["resource_cost", "fiscal_spend"] = "resource_cost"
+    party_ref: str | None = Field(None, min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def _validate_positive_finite(self) -> BudgetPeriodCapacity:
+        if not self.amount.amount.is_finite() or self.amount.amount <= Decimal("0"):
+            raise ValueError("period capacity must be finite and positive")
+        return self
+
+
+def _budget_entry_total(entry: BudgetAllocationEntry) -> Decimal:
+    """Return one allocation total without expanding its declared periods."""
+    return entry.amount.amount * (entry.period_count or 1)
+
+
+def _validate_budget_semantics_version(
+    schema_version: str,
+    budget_allocation: list[BudgetAllocationEntry],
+    period_capacity_schedule: list[BudgetPeriodCapacity],
+) -> None:
+    """Keep budget semantics introduced in 1.1 out of legacy 1.0 payloads."""
+    if schema_version not in {"1.0", "1.1"}:
+        raise ValueError("policy candidate schema version is not supported by this producer")
+    has_new_budget_semantics = bool(period_capacity_schedule) or any(
+        entry.cost_class != "resource_cost"
+        or entry.cost_category != "other"
+        or entry.party_ref is not None
+        or entry.source_ref is not None
+        or entry.period_unit is not None
+        or entry.period_start is not None
+        or entry.period_count is not None
+        for entry in budget_allocation
+    )
+    if schema_version == "1.0" and has_new_budget_semantics:
+        raise ValueError(
+            "policy candidate schema version 1.0 cannot encode new budget semantics; use 1.1"
+        )
 
 
 class MonitoringSignalSpec(KernelModel):
@@ -132,7 +214,12 @@ class PolicyCandidateSchema(KernelModel):
     """Rich Layer-B policy candidate wrapped around TrinityBundle."""
 
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = POLICY_CANDIDATE_SCHEMA_NAME
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = POLICY_CANDIDATE_SCHEMA_VERSION
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = _POLICY_CANDIDATE_ARTIFACT_SCHEMA_VERSION
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1")
+    ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
+        "1.0": "1.0",
+        "1.1": "1.1",
+    }
     ARTIFACT_KIND: ClassVar[Literal["scientist.policy_design.candidate"]] = (
         "scientist.policy_design.candidate"
     )
@@ -145,6 +232,9 @@ class PolicyCandidateSchema(KernelModel):
     target_population: TargetPopulationSpec
     parameter_schedule: list[ParameterScheduleEntry] = Field(default_factory=list)
     budget_allocation: list[BudgetAllocationEntry] = Field(default_factory=list)
+    period_capacity_schedule: list[BudgetPeriodCapacity] = Field(
+        default_factory=list, max_length=10_000, exclude_if=lambda value: not value
+    )
     fallback_variants: list[FallbackVariant] = Field(default_factory=list)
     monitoring_plan: list[MonitoringSignalSpec] = Field(default_factory=list)
     evidence_assumptions: list[PolicyAssumptionSpec] = Field(default_factory=list)
@@ -155,6 +245,9 @@ class PolicyCandidateSchema(KernelModel):
 
     @model_validator(mode="after")
     def _validate_policy_candidate(self) -> PolicyCandidateSchema:
+        _validate_budget_semantics_version(
+            self.schema_version, self.budget_allocation, self.period_capacity_schedule
+        )
         bundle = self.trinity_bundle
         policy_spec = bundle.policy_spec
         problem_frame = bundle.problem_frame
@@ -162,6 +255,13 @@ class PolicyCandidateSchema(KernelModel):
         _validate_unique_ids(self.rollout_plan, "step_id")
         _validate_unique_ids(self.parameter_schedule, "entry_id")
         _validate_unique_ids(self.budget_allocation, "allocation_id")
+        _validate_unique_ids(self.period_capacity_schedule, "capacity_id")
+        capacity_periods = [
+            (item.capacity_kind, item.party_ref, item.period_unit, item.period_index)
+            for item in self.period_capacity_schedule
+        ]
+        if len(capacity_periods) != len(set(capacity_periods)):
+            raise ValueError("budget period capacity keys must be unique")
         _validate_unique_ids(self.fallback_variants, "variant_id")
         _validate_unique_ids(self.monitoring_plan, "monitoring_id")
         _validate_unique_ids(self.evidence_assumptions, "assumption_id")
@@ -225,7 +325,7 @@ class PolicyCandidateSchema(KernelModel):
 
         total_allocated = Decimal("0")
         for budget_entry in self.budget_allocation:
-            total_allocated += budget_entry.amount.amount
+            total_allocated += _budget_entry_total(budget_entry)
             if (
                 budget_entry.intervention_id is not None
                 and budget_entry.intervention_id not in intervention_map
@@ -386,8 +486,9 @@ def persist_policy_candidate_schema(
         raise TypeError("return_selected_profile must be a bool")
     if return_selected_profile:
         _require_return_selected_profile_writer(store, "put_json")
-    if candidate.schema_version != PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION:
-        raise ValueError("policy candidate schema version is not supported by this producer")
+    _validate_budget_semantics_version(
+        candidate.schema_version, candidate.budget_allocation, candidate.period_capacity_schedule
+    )
     return store.put_json(
         candidate,
         PutOptions(
@@ -395,7 +496,7 @@ def persist_policy_candidate_schema(
             media_type=PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+                version=candidate.schema_version,
             ),
             inputs=list(inputs or []),
         ),

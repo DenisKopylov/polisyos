@@ -26,7 +26,7 @@ from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOutcome
 from polisyos.scientist.methods.search.lessons import LessonCard, lesson_from_failure_card
 from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, _budget_entry_total
 
 
 class ConstraintFinding(BaseModel):
@@ -194,7 +194,7 @@ class ConstraintCritic:
                 )
             ]
         total_allocated = sum(
-            (entry.amount.amount for entry in payload.candidate.budget_allocation),
+            (_budget_entry_total(entry) for entry in payload.candidate.budget_allocation),
             start=Decimal("0"),
         )
         status = "passed"

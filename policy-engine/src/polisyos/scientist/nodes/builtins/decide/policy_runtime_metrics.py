@@ -25,6 +25,7 @@ from polisyos.scientist.methods.search.uncertainty import (
 from polisyos.scientist.policy_design.objectives import (
     _normalize_policy_evaluation_vector,
 )
+from polisyos.scientist.policy_design.schema import _budget_entry_total
 
 if TYPE_CHECKING:
     from polisyos.scientist.governance.report import GovernanceReport
@@ -367,7 +368,7 @@ def _policy_budget_total(candidate: PolicyCandidateSchema) -> float:
     for allocation in candidate.budget_allocation:
         amount = getattr(allocation.amount, "amount", allocation.amount)
         try:
-            total += float(amount)
+            total += float(_budget_entry_total(allocation))
         except (OverflowError, TypeError, ValueError):
             continue
     return total

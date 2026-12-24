@@ -464,7 +464,7 @@ class _RestrictedExecutionIdentityOwner:
             "scientist.policy_design.candidate": (
                 PolicyCandidateSchema,
                 PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                {PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION},
+                set(PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSIONS),
             ),
             "fabric.data_snapshot": (
                 DataSnapshotOwnerBound,

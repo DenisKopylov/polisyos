@@ -1,5 +1,6 @@
 """Owner-semantic selected-profile closure witnesses for a real candidate model."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -7,8 +8,10 @@ import pytest
 from polisyos.core.artifacts.canonical_profile import CoreJsonReadLimits
 from polisyos.core.artifacts.manifest import artifact_ref_identity_key, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.ir.governance.policy_spec import PolicySpec
 from polisyos.ir.governance.problem_frame import ObjectiveSpec, ProblemDomain, ProblemFrame
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.model_layer.types import OptimizationDirection
 from polisyos.ir.trinity import TrinityBundle
@@ -18,6 +21,7 @@ from polisyos.scientist.orchestration.engine.child_output_closure import (
     TypedChildOutputClosureResolver,
 )
 from polisyos.scientist.policy_design.schema import (
+    BudgetPeriodCapacity,
     PolicyCandidateSchema,
     TargetPopulationSpec,
     persist_policy_candidate_schema,
@@ -195,6 +199,79 @@ def test_unknown_nonempty_candidate_metadata_refuses(tmp_path: Path) -> None:
     owner = _OwnerReadFixture(
         store,
         {"candidate": ref, "model_primary_data_snapshot": data, "model_primary_registry": registry},
+        prior=(data, registry),
+    )
+    with pytest.raises(
+        ChildOutputClosureRefusalError, match="child_output_candidate_field_unsupported"
+    ):
+        _resolver().resolve(owner, ref)
+
+
+def test_candidate_manifest_and_payload_versions_must_match(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.manifest import SchemaInfo
+
+    store = FileSystemCAS(tmp_path / "cas")
+    data, registry = _put(store, {"data": 1}), _put(store, {"registry": 1})
+    candidate = _candidate(data, registry).model_copy(update={"schema_version": "1.1"})
+    ref = store.put_json(
+        candidate,
+        PutOptions(
+            kind=PolicyCandidateSchema.ARTIFACT_KIND,
+            media_type=PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME, version="1.0"),
+            inputs=[
+                input_ref_from_artifact_ref(data, role="model_primary_data_snapshot"),
+                input_ref_from_artifact_ref(registry, role="model_primary_registry"),
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    owner = _OwnerReadFixture(
+        store,
+        {
+            "candidate": ref,
+            "model_primary_data_snapshot": data,
+            "model_primary_registry": registry,
+        },
+        prior=(data, registry),
+    )
+    with pytest.raises(ValueError, match="canon_profile_typed_artifact_schema_version_mismatch"):
+        _resolver().resolve(owner, ref)
+
+
+def test_candidate_period_capacity_is_explicitly_outside_source_closure(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    data, registry = _put(store, {"data": 1}), _put(store, {"registry": 1})
+    candidate = _candidate(data, registry).model_copy(
+        update={
+            "schema_version": "1.1",
+            "period_capacity_schedule": [
+                BudgetPeriodCapacity(
+                    capacity_id="week_capacity",
+                    period_unit="week",
+                    period_index=0,
+                    amount=MoneyValue(amount=Decimal("20"), currency="USD", nominal_year=2026),
+                )
+            ],
+        }
+    )
+    ref = persist_policy_candidate_schema(
+        store,
+        candidate,
+        inputs=[
+            input_ref_from_artifact_ref(data, role="model_primary_data_snapshot"),
+            input_ref_from_artifact_ref(registry, role="model_primary_registry"),
+        ],
+        return_selected_profile=True,
+    )
+    owner = _OwnerReadFixture(
+        store,
+        {
+            "candidate": ref,
+            "model_primary_data_snapshot": data,
+            "model_primary_registry": registry,
+        },
         prior=(data, registry),
     )
     with pytest.raises(
@@ -470,6 +547,7 @@ def test_v13_typed_predicate_sibling_omitted_from_manifest_refuses(tmp_path: Pat
             ),
             inputs=edges,
         ),
+        canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
         return_selected_profile=True,
     )
     owner = _OwnerReadFixture(
@@ -525,6 +603,7 @@ def test_v13_typed_predicate_same_blob_wrong_profile_refuses(tmp_path: Path) -> 
             ),
             inputs=edges,
         ),
+        canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
         return_selected_profile=True,
     )
     owner = _OwnerReadFixture(

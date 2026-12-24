@@ -5838,7 +5838,7 @@ def recompute_completed_ex_ante_rank_projection(
             model=PolicyCandidateSchema,
             expected_kind=PolicyCandidateSchema.ARTIFACT_KIND,
             expected_schema_name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-            expected_schema_versions={PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION},
+            expected_schema_versions=set(PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSIONS),
             max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
             read_budget=budget,
         )

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import pickle
+from decimal import Decimal
 
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.scientist.methods.search.contracts import (
     SearchIteration,
     SearchResult,
@@ -11,6 +13,7 @@ from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     ObjectiveScoreStatus,
 )
+from polisyos.scientist.policy_design.schema import BudgetPeriodCapacity
 from polisyos.scientist.policy_design.search import (
     HierarchicalSearchResult,
     HierarchicalSearchState,
@@ -21,6 +24,39 @@ from polisyos.scientist.policy_design.search import (
 )
 
 from .test_phase_b_output import _candidate
+
+
+def test_policy_evaluation_basis_binds_period_capacity_schedule() -> None:
+    candidate = _candidate().model_copy(
+        update={
+            "schema_version": "1.1",
+            "period_capacity_schedule": [
+                BudgetPeriodCapacity(
+                    capacity_id="week_capacity",
+                    period_unit="week",
+                    period_index=0,
+                    amount=MoneyValue(amount=Decimal("20"), currency="USD", nominal_year=2026),
+                )
+            ],
+        }
+    )
+    changed_capacity = candidate.model_copy(
+        update={
+            "period_capacity_schedule": [
+                candidate.period_capacity_schedule[0].model_copy(
+                    update={
+                        "amount": MoneyValue(
+                            amount=Decimal("10"), currency="USD", nominal_year=2026
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    assert policy_program_fingerprint(candidate) == policy_program_fingerprint(changed_capacity)
+    assert policy_evaluation_basis_fingerprint(candidate) != policy_evaluation_basis_fingerprint(
+        changed_capacity
+    )
 
 
 def test_hierarchical_search_models_resolve_nested_projection_contracts() -> None:

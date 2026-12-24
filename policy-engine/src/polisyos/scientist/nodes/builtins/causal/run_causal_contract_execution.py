@@ -99,21 +99,30 @@ class TemporalInterventionSequenceCompiler:
         base_inputs = list(inputs or [])
         warnings: list[str] = []
         dynamic_data, sequence = self._resolve_dynamic_treatment_data(resolved_task)
-        output = self._run_dtr_method(
-            dynamic_data,
-            method=resolved_task.dtr_method,
-            params=resolved_task.params,
+        synthetic_scaffold = dynamic_data.metadata.get("data_origin") == "c6a_synthetic_scaffold"
+        strategic_response_expected = resolved_task.strategic_response_expected or (
+            sequence is not None and sequence.strategic_response_expected
         )
-        dtr_payload = output.get("dtr_result")
         dtr_result = None
-        if dtr_payload is not None:
-            dtr_result = (
-                dtr_payload
-                if isinstance(dtr_payload, DTRResult)
-                else DTRResult.model_validate(dtr_payload)
-            )
+        if synthetic_scaffold:
+            warnings.append("synthetic_temporal_scaffold_is_not_observed_assignment_data")
+            if strategic_response_expected:
+                warnings.append("strategic_response_is_not_modelled_in_temporal_scaffold")
         else:
-            warnings.append("DTR estimator did not return an optimal regime result.")
+            output = self._run_dtr_method(
+                dynamic_data,
+                method=resolved_task.dtr_method,
+                params=resolved_task.params,
+            )
+            dtr_payload = output.get("dtr_result")
+            if dtr_payload is not None:
+                dtr_result = (
+                    dtr_payload
+                    if isinstance(dtr_payload, DTRResult)
+                    else DTRResult.model_validate(dtr_payload)
+                )
+            else:
+                warnings.append("DTR estimator did not return an optimal regime result.")
 
         regime_ref = None
         if self.store is not None and dtr_result is not None:
@@ -177,11 +186,21 @@ class TemporalInterventionSequenceCompiler:
             dynamic_treatment_regime_ref=regime_ref,
             effect_trajectory_bundle_ref=effect_ref,
             metadata={
+                **dict(resolved_task.metadata),
                 "n_units": dynamic_data.n_units,
                 "n_periods": dynamic_data.n_periods,
                 "n_stages": None if dtr_result is None else dtr_result.n_stages,
+                "dynamic_treatment_evidence": (
+                    "synthetic_not_observed" if synthetic_scaffold else "provided_unverified"
+                ),
+                "strategic_response_status": (
+                    "not_established"
+                    if synthetic_scaffold and strategic_response_expected
+                    else "not_required"
+                    if not strategic_response_expected
+                    else "provided_history_unverified"
+                ),
                 "source_precedence": self._source_precedence(resolved_task),
-                **dict(resolved_task.metadata),
             },
         )
         return TemporalInterventionSequenceCompileResult(
@@ -341,6 +360,8 @@ def _to_dynamic_treatment(
         variable_names=covariate_names_resolved,
         metadata={
             "data_origin": "c6a_synthetic_scaffold",
+            "assignment_semantics": "unconditional_full_population_placeholder",
+            "response_status": "not_established",
             "sequence_id": resolved.sequence_id,
             "dynamic_intervention_id": resolved.dynamic_intervention_id,
             "identification_mode": resolved.identification_mode.value,

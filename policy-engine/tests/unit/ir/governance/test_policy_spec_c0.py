@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+from pydantic import ValidationError
+
 from polisyos.ir import CompiledLexIntervention as RootCompiledLexIntervention
 from polisyos.ir.governance import CompiledLexIntervention as GovernanceCompiledLexIntervention
 from polisyos.ir.governance.policy_spec import (
@@ -105,6 +108,44 @@ def test_temporal_intervention_sequence_schema_supports_dtr_sequences() -> None:
 
     assert sequence.identification_mode == IdentificationMode.SEQUENTIAL
     assert len(sequence.steps) == 2
+
+
+@pytest.mark.parametrize("effective_date", ["2024-13", "2024-00-01", "2024-02-30"])
+def test_temporal_intervention_sequence_rejects_impossible_calendar_dates(
+    effective_date: str,
+) -> None:
+    with pytest.raises(ValidationError, match="valid calendar month or date"):
+        TemporalInterventionSequence(
+            sequence_id="ua_proc_seq",
+            dynamic_intervention_id="dynamic_procurement_response",
+            steps=[
+                {
+                    "step_id": "s1",
+                    "effective_date": effective_date,
+                    "intervention_id": "procurement_emergency_rules",
+                }
+            ],
+        )
+
+
+def test_temporal_intervention_sequence_orders_month_and_day_precision_dates() -> None:
+    with pytest.raises(ValidationError, match="ordered by effective_date"):
+        TemporalInterventionSequence(
+            sequence_id="ua_proc_seq",
+            dynamic_intervention_id="dynamic_procurement_response",
+            steps=[
+                {
+                    "step_id": "s1",
+                    "effective_date": "2024-01-15",
+                    "intervention_id": "procurement_emergency_rules",
+                },
+                {
+                    "step_id": "s2",
+                    "effective_date": "2024-01",
+                    "intervention_id": "procurement_threshold_change",
+                },
+            ],
+        )
 
 
 def test_compiled_intervention_is_one_shared_ir_contract_and_round_trips() -> None:

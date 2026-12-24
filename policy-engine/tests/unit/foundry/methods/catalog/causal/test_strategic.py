@@ -496,6 +496,48 @@ def test_best_response_fixed_point_exposes_multiplicity() -> None:
     assert result.equilibrium_selection_dependence == "best_response_tie_breaking"
 
 
+def test_best_response_without_pure_equilibrium_returns_bounds() -> None:
+    action_spaces = {
+        "leader": ("left", "right"),
+        "follower": ("up", "down"),
+    }
+    payoffs = {
+        "leader": FiniteStrategicPayoffTable(
+            agent="leader",
+            strategic_agents=("leader", "follower"),
+            action_spaces=action_spaces,
+            payoffs={
+                "leader=left|follower=up": 1.0,
+                "leader=left|follower=down": 0.0,
+                "leader=right|follower=up": 0.0,
+                "leader=right|follower=down": 1.0,
+            },
+        ),
+        "follower": FiniteStrategicPayoffTable(
+            agent="follower",
+            strategic_agents=("leader", "follower"),
+            action_spaces=action_spaces,
+            payoffs={
+                "leader=left|follower=up": 0.0,
+                "leader=left|follower=down": 1.0,
+                "leader=right|follower=up": 1.0,
+                "leader=right|follower=down": 0.0,
+            },
+        ),
+    }
+
+    result = solve_strategic_response(
+        _strategic_contract(equilibrium_concept="best_response_fixed_point"),
+        payoffs,
+        baseline_policy_value=10.0,
+    )
+
+    assert result.fallback_mode is StrategicFallbackMode.STRATEGIC_BOUNDS
+    assert result.selected_equilibrium is None
+    assert result.bounds == (10.5, 10.5)
+    assert result.closure_summary["exact_block_reason"] == "pure_equilibrium_not_found"
+
+
 def test_solver_uses_bounds_when_exact_equilibrium_is_research_blocked() -> None:
     result = solve_strategic_response(
         _strategic_contract(equilibrium_concept="nash", max_sim_runs=16.0),

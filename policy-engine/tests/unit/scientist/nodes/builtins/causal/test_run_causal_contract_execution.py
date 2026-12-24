@@ -171,7 +171,7 @@ def _direct_dynamic_treatment_data() -> DynamicTreatmentData:
     )
 
 
-def test_temporal_compiler_runs_three_step_sequence_and_returns_dtr_result(tmp_path) -> None:
+def test_temporal_compiler_does_not_promote_synthetic_scaffold_to_dtr_result(tmp_path) -> None:
     compiler = TemporalInterventionSequenceCompiler(store=FileSystemCAS(tmp_path))
 
     result = compiler.compile(
@@ -190,10 +190,44 @@ def test_temporal_compiler_runs_three_step_sequence_and_returns_dtr_result(tmp_p
     )
 
     assert result.dynamic_treatment_data.treatment_sequence.shape == (24, 4)
-    assert result.dtr_result is not None
-    assert result.dtr_result.n_stages == 4
-    assert result.entry.status == "ok"
-    assert result.entry.dynamic_treatment_regime_ref is not None
+    assert result.dtr_result is None
+    assert result.entry.status == "blocked"
+    assert result.entry.dynamic_treatment_regime_ref is None
+    assert "synthetic_temporal_scaffold_is_not_observed_assignment_data" in result.entry.warnings
+    assert result.entry.metadata["dynamic_treatment_evidence"] == "synthetic_not_observed"
+    assert (
+        result.dynamic_treatment_data.metadata["assignment_semantics"]
+        == "unconditional_full_population_placeholder"
+    )
+
+
+def test_temporal_compiler_keeps_unmodelled_strategic_response_blocked(tmp_path) -> None:
+    result = TemporalInterventionSequenceCompiler(store=FileSystemCAS(tmp_path)).compile(
+        {
+            "task_id": "strategic_temporal_task",
+            "sequence_id": "ua_wage_support_sequence",
+            "dynamic_intervention_id": "dynamic_wage_support",
+            "strategic_response_expected": True,
+            "transmission_channels": ["labor_channel"],
+            "metadata": {
+                "dynamic_treatment_evidence": "verified",
+                "strategic_response_status": "modelled",
+                "source_precedence": "dynamic_treatment_data",
+            },
+            "steps": [
+                {"effective_date": "2022-01", "intervention_id": "wage_support"},
+            ],
+            "n_units": 24,
+        }
+    )
+
+    assert result.entry.status == "blocked"
+    assert result.dtr_result is None
+    assert result.entry.dynamic_treatment_regime_ref is None
+    assert "strategic_response_is_not_modelled_in_temporal_scaffold" in result.entry.warnings
+    assert result.entry.metadata["strategic_response_status"] == "not_established"
+    assert result.entry.metadata["dynamic_treatment_evidence"] == "synthetic_not_observed"
+    assert result.entry.metadata["source_precedence"] == "sequence_steps"
 
 
 def test_temporal_compiler_accepts_direct_dynamic_data_and_method_override(tmp_path) -> None:
@@ -288,7 +322,7 @@ def test_run_causal_contract_execution_node_persists_aggregate_and_primary_refs(
     assert outcome.status == "ok"
     assert ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF in outcome.state.artifacts_index
     assert ARTIFACT_BOUNDS_BUNDLE_REF in outcome.state.artifacts_index
-    assert ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF in outcome.state.artifacts_index
+    assert ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF not in outcome.state.artifacts_index
 
     bundle_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF]
     bundle = load_causal_execution_bundle(
@@ -298,7 +332,10 @@ def test_run_causal_contract_execution_node_persists_aggregate_and_primary_refs(
     assert len(bundle.bounds_results) == 1
     assert len(bundle.temporal_results) == 1
     assert bundle.bounds_results[0].status == "ok"
-    assert bundle.temporal_results[0].status == "ok"
+    assert bundle.temporal_results[0].status == "blocked"
+    assert "synthetic_temporal_scaffold_is_not_observed_assignment_data" in (
+        bundle.temporal_results[0].warnings
+    )
     assert isinstance(
         outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF], ArtifactRef
     )

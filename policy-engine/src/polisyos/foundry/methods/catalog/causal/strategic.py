@@ -1151,7 +1151,7 @@ def _solve_best_response_fixed_point(
         if profile_is_fixed_point:
             equilibria.append(profile)
     if not equilibria:
-        raise ValueError("best_response_fixed_point_not_found")
+        return (), "no_pure_equilibrium", None
     multiplicity_note = "multiple_best_response_fixed_points" if len(equilibria) > 1 else None
     selection_dependence = "best_response_tie_breaking" if multiplicity_note else "deterministic"
     return tuple(equilibria), selection_dependence, multiplicity_note
@@ -1173,6 +1173,7 @@ def _strategic_bounds(
     profiles: tuple[dict[str, str], ...],
     *,
     baseline_policy_value: float | None,
+    exact_block_reason: str | None,
 ) -> StrategicSolveResult:
     profile_values = [_mean_profile_payoff(tables, contract, profile) for profile in profiles]
     lower_shift = min(profile_values)
@@ -1189,6 +1190,7 @@ def _strategic_bounds(
         "mode": StrategicFallbackMode.STRATEGIC_BOUNDS.value,
         "profile_count": len(profiles),
         "bounds": [lower, upper],
+        "exact_block_reason": exact_block_reason,
     }
     return StrategicSolveResult(
         fallback_mode=StrategicFallbackMode.STRATEGIC_BOUNDS,
@@ -1261,6 +1263,9 @@ def solve_strategic_response(
             equilibria = ()
             selection_dependence = "blocked_research_scope"
             multiplicity_note = None
+
+        if exact_block_reason is None and not equilibria:
+            exact_block_reason = "pure_equilibrium_not_found"
 
         if exact_block_reason is None:
             sorted_equilibria = tuple(
@@ -1446,6 +1451,7 @@ def solve_strategic_response(
                     payoff_tables,
                     profiles,
                     baseline_policy_value=baseline_policy_value,
+                    exact_block_reason=exact_block_reason,
                 ),
                 strategic_scm=strategic_scm,
                 performative_loop_spec=performative_loop_spec,

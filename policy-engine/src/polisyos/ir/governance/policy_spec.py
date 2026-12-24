@@ -9,6 +9,7 @@ should be changed" layer, not the "how the world evolves" layer.
 
 from __future__ import annotations
 
+from datetime import date
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -134,6 +135,14 @@ class TemporalInterventionStep(KernelModel):
     parameter_overrides: dict[str, ParamValue] = Field(default_factory=dict)
     notes: list[str] = Field(default_factory=list, max_length=20)
 
+    @model_validator(mode="after")
+    def validate_effective_date(self) -> TemporalInterventionStep:
+        try:
+            _temporal_date_key(self.effective_date)
+        except ValueError as exc:
+            raise ValueError("effective_date must be a valid calendar month or date") from exc
+        return self
+
 
 class TemporalInterventionSequence(KernelModel):
     """Group ordered intervention steps for sequential or DTR-style execution.
@@ -160,10 +169,18 @@ class TemporalInterventionSequence(KernelModel):
             key_fn=lambda step: step.step_id,
             label="temporal intervention step_id",
         )
-        effective_dates = [step.effective_date for step in self.steps]
+        effective_dates = [_temporal_date_key(step.effective_date) for step in self.steps]
         if effective_dates != sorted(effective_dates):
             raise ValueError("temporal intervention steps must be ordered by effective_date")
         return self
+
+
+def _temporal_date_key(value: str) -> date:
+    """Parse supported month or day precision dates for temporal ordering."""
+    if len(value) == 7:
+        year, month = (int(part) for part in value.split("-"))
+        return date(year, month, 1)
+    return date.fromisoformat(value)
 
 
 class ParameterSpec(KernelModel):

@@ -124,6 +124,7 @@ _SYMBOL_TO_MODULE = {
     "persist_policy_artifact_bundle": "polisyos.scientist.policy_design.output",
     "persist_policy_brief": "polisyos.scientist.policy_design.output",
     "persist_policy_candidate_schema": "polisyos.scientist.policy_design.schema",
+    "persist_policy_candidate_trinity_bundle": "polisyos.scientist.policy_design.schema",
     "trace_to_mutation_hints": "polisyos.scientist.policy_design.critic",
     "CurrentPolicyComparisonRead": "polisyos.scientist.policy_design.current_policy",
     "CurrentPolicyComparisonRequest": "polisyos.scientist.policy_design.current_policy",

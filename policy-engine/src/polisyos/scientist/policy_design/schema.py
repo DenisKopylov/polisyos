@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
-from polisyos.core.artifacts import ArtifactStore
+from polisyos.core.artifacts import (
+    ArtifactStore,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
+)
 from polisyos.core.artifacts import (
     require_return_selected_profile_writer as _require_return_selected_profile_writer,
 )
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
-from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.ir.governance.problem_frame import KPISpec, ProblemFrame
 from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
@@ -399,14 +405,54 @@ def persist_policy_candidate_schema(
 
 
 def load_policy_candidate_schema(
-    store: FileSystemCAS,
+    store: ArtifactStore,
     ref: ArtifactRef,
 ) -> PolicyCandidateSchema:
-    """Load policy candidate schema."""
-    from polisyos.core.artifacts import load_core_json_artifact
+    """Load a candidate through its declared typed CAS owner."""
 
-    payload = load_core_json_artifact(store, ref)
-    return PolicyCandidateSchema.model_validate(payload)
+    return validate_core_model_json_artifact(PolicyCandidateSchema, store, ref)
+
+
+def persist_policy_candidate_trinity_bundle(
+    store: ArtifactStore,
+    candidate_ref: ArtifactRef,
+    *,
+    tenant_context: BaseModel | Mapping[str, Any] | None = None,
+) -> ArtifactRef:
+    """Persist the candidate's exact executable bundle with a lineage edge.
+
+    The selected candidate remains the full policy-design artifact. This bridge
+    emits its embedded Trinity bundle for consumers that accept the canonical
+    execution contract, and binds that artifact back to the selected candidate
+    view so callers can recover the complete rollout, population, budget,
+    fallback, monitoring, assumption, harm, and provenance envelope.
+
+    Args:
+        store: CAS that owns the selected candidate and the emitted bundle.
+        candidate_ref: Exact selected candidate artifact reference.
+        tenant_context: Explicit scope for the Trinity write, if required by
+            the caller's CAS ownership contract.
+
+    Returns:
+        Selected Trinity bundle reference whose manifest names the candidate as
+        its policy-candidate input.
+    """
+    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+
+    if candidate_ref.kind != PolicyCandidateSchema.ARTIFACT_KIND:
+        raise ValueError("policy_candidate_artifact_ref_kind_mismatch")
+    if candidate_ref.media_type != PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE:
+        raise ValueError("policy_candidate_artifact_ref_media_type_mismatch")
+    if candidate_ref.manifest_profile_sha256 is None:
+        raise ValueError("policy_candidate_selected_profile_required")
+    candidate = load_policy_candidate_schema(store, candidate_ref)
+    selected = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store),
+        candidate.trinity_bundle,
+        inputs=[input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")],
+        tenant_context=tenant_context,
+    )
+    return ArtifactRef.model_validate(selected.model_dump(mode="json"))
 
 
 def _known_metric_ids(problem_frame: ProblemFrame) -> set[str]:
@@ -438,5 +484,6 @@ __all__ = [
     "TargetPopulationSpec",
     "TransportAssumptionSpec",
     "load_policy_candidate_schema",
+    "persist_policy_candidate_trinity_bundle",
     "persist_policy_candidate_schema",
 ]

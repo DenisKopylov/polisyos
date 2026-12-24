@@ -14,7 +14,13 @@ from polisyos.scientist.methods.search.objective import (
 from polisyos.scientist.policy_design.search import (
     HierarchicalSearchResult,
     HierarchicalSearchState,
+    StructureCandidate,
+    _canonicalize_structure_candidates,
+    policy_evaluation_basis_fingerprint,
+    policy_program_fingerprint,
 )
+
+from .test_phase_b_output import _candidate
 
 
 def test_hierarchical_search_models_resolve_nested_projection_contracts() -> None:
@@ -71,3 +77,67 @@ def test_hierarchical_search_models_resolve_nested_projection_contracts() -> Non
     assert restored_iteration.score_assessment == assessment
     assert pickle.loads(pickle.dumps(iteration)) == iteration  # noqa: S301
     assert pickle.loads(pickle.dumps(search_result)) == search_result  # noqa: S301
+
+
+def test_program_identity_is_separate_from_full_candidate_and_world_basis() -> None:
+    candidate = _candidate()
+    policy = candidate.trinity_bundle.policy_spec.model_copy(update={"policy_id": "policy_renamed"})
+    renamed = candidate.model_copy(
+        update={
+            "candidate_id": "candidate_renamed",
+            "trinity_bundle": candidate.trinity_bundle.model_copy(update={"policy_spec": policy}),
+        }
+    )
+    model_spec = candidate.trinity_bundle.model_spec.model_copy(update={"model_id": "model_other"})
+    other_world = candidate.model_copy(
+        update={
+            "trinity_bundle": candidate.trinity_bundle.model_copy(update={"model_spec": model_spec})
+        }
+    )
+    other_target = candidate.model_copy(
+        update={
+            "target_population": candidate.target_population.model_copy(
+                update={"description": "A materially different eligible population."}
+            )
+        }
+    )
+
+    assert candidate.candidate_hash() != renamed.candidate_hash()
+    assert policy_program_fingerprint(candidate) == policy_program_fingerprint(renamed)
+    assert policy_evaluation_basis_fingerprint(candidate) == policy_evaluation_basis_fingerprint(
+        renamed
+    )
+    assert policy_program_fingerprint(candidate) == policy_program_fingerprint(other_world)
+    assert policy_evaluation_basis_fingerprint(candidate) != policy_evaluation_basis_fingerprint(
+        other_world
+    )
+    assert policy_program_fingerprint(candidate) != policy_program_fingerprint(other_target)
+
+    structures = _canonicalize_structure_candidates(
+        [
+            StructureCandidate(
+                structure_id="base",
+                candidate=candidate,
+                candidate_hash=candidate.candidate_hash(),
+                policy_family="family",
+                source="test",
+            ),
+            StructureCandidate(
+                structure_id="alias",
+                candidate=renamed,
+                candidate_hash=renamed.candidate_hash(),
+                policy_family="family",
+                source="test",
+            ),
+            StructureCandidate(
+                structure_id="other_world",
+                candidate=other_world,
+                candidate_hash=other_world.candidate_hash(),
+                policy_family="family",
+                source="test",
+            ),
+        ],
+        max_candidates=3,
+    )
+    assert len(structures) == 2
+    assert structures[0].equivalent_candidate_ids == ("candidate_renamed",)

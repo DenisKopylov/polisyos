@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,10 +22,14 @@ from polisyos.ir.governance.selector_expr import (
     SelectorNot,
     SelectorPredicate,
 )
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.loading.norm_pack import RuleType
 from polisyos.ir.trinity import TrinityBundle
-from polisyos.scientist.agent.constraint_context import ConstraintContextAssembler
-from polisyos.scientist.agent.feasibility import FeasibilityProbe, NullFeasibilityProbe
+from polisyos.scientist.agent.feasibility import (
+    FeasibilityProbe,
+    NullFeasibilityProbe,
+    _finite_nonnegative_number,
+)
 from polisyos.scientist.agent.knowledge_base import CriticKnowledgeBase
 from polisyos.scientist.agent.norm_loader import NormPackLoader
 from polisyos.scientist.agent.protocols import (
@@ -53,6 +59,19 @@ _AMOUNT_PARAM_HINTS = (
     "benefit",
     "grant",
 )
+_BUDGET_CONSTRAINT_HINT = re.compile(
+    r"budget|spend|spending|cost|envelope|cap|ceiling|allocation",
+    flags=re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _BudgetLimitAssessment:
+    """Typed cap input or a reason that budget comparison is unavailable."""
+
+    limit: MoneyValue | None
+    status: Literal["established", "not_applicable", "not_established"]
+    reason: str | None = None
 
 
 def _default_tracer() -> PolicyOSTracer:
@@ -133,7 +152,6 @@ class InformedCriticAgent:
         self._enable_failure_patterns = resolved_config.enable_failure_patterns
         self._feasibility_min_match_ratio = max(0.0, resolved_config.feasibility_min_match_ratio)
         self._failure_pattern_threshold = max(1, resolved_config.failure_pattern_threshold)
-        self._constraint_assembler = ConstraintContextAssembler()
         self._tracer = tracer if tracer is not None else _default_tracer()
         self._metrics = metrics if metrics is not None else _default_metrics()
 
@@ -249,14 +267,37 @@ class InformedCriticAgent:
             selector = intervention.target
             fields = list(self._selector_fields(selector))
             snapshot_ref = bundle.model_spec.data_snapshot_ref
+            unresolved_attribute = False
+            missing_attribute = False
 
             for field in fields:
                 exists = await self._feasibility.check_attribute_exists(
                     attribute_name=field,
                     data_snapshot_ref=snapshot_ref,
                 )
-                if exists:
+                if exists is True:
                     continue
+                if exists is None:
+                    unresolved_attribute = True
+                    self._metrics.record_critic_preemptive_catch(
+                        catch_type="feasibility_attr_unknown"
+                    )
+                    issues.append(
+                        CritiqueIssue(
+                            issue_id=f"feasibility_attr_unknown_{idx}_{field}",
+                            category=CritiqueCategory.FEASIBILITY,
+                            severity=CritiqueSeverity.WARNING,
+                            message=(
+                                f"Availability of selector field '{field}' could not be "
+                                "established from the selected snapshot."
+                            ),
+                            location=f"policy_spec.interventions[{idx}].target",
+                            suggestion="Resolve the source snapshot or declare the field limitation.",
+                            evidence={"snapshot_ref": snapshot_ref},
+                        )
+                    )
+                    continue
+                missing_attribute = True
                 issues.append(
                     CritiqueIssue(
                         issue_id=f"feasibility_attr_missing_{idx}_{field}",
@@ -272,13 +313,58 @@ class InformedCriticAgent:
                 )
                 self._metrics.record_critic_preemptive_catch(catch_type="feasibility_attr")
 
+            if unresolved_attribute or missing_attribute:
+                continue
+
             query_started = datetime.now(UTC)
             result = await self._feasibility.count_matching_agents(
                 selector_expr=selector,
                 data_snapshot_ref=snapshot_ref,
             )
             query_duration = (datetime.now(UTC) - query_started).total_seconds()
-            self._metrics.record_feasibility_query(duration_seconds=query_duration, status="ok")
+            population_unknown = (
+                result.status == "unknown"
+                or result.matching_count < 0
+                or result.total_count < 0
+                or result.total_count < result.matching_count
+                or not math.isfinite(result.match_ratio)
+                or not 0.0 <= result.match_ratio <= 1.0
+                or not math.isclose(
+                    result.match_ratio,
+                    result.matching_count / result.total_count if result.total_count > 0 else 0.0,
+                    rel_tol=0.0,
+                    abs_tol=1e-12,
+                )
+            )
+            self._metrics.record_feasibility_query(
+                duration_seconds=query_duration,
+                status="unknown" if population_unknown else "ok",
+            )
+
+            if population_unknown:
+                issues.append(
+                    CritiqueIssue(
+                        issue_id=f"feasibility_population_unknown_{idx}",
+                        category=CritiqueCategory.FEASIBILITY,
+                        severity=CritiqueSeverity.WARNING,
+                        message=(
+                            f"Population for intervention '{intervention.intervention_id}' "
+                            "could not be established; target size and budget feasibility "
+                            "remain unknown."
+                        ),
+                        location=f"policy_spec.interventions[{idx}].target",
+                        suggestion="Resolve a versioned population snapshot before claiming feasibility.",
+                        evidence={
+                            "snapshot_ref": snapshot_ref,
+                            "probe_description": result.query_description,
+                            "confidence": result.confidence,
+                        },
+                    )
+                )
+                self._metrics.record_critic_preemptive_catch(
+                    catch_type="feasibility_population_unknown"
+                )
+                continue
 
             if result.matching_count == 0:
                 issues.append(
@@ -315,9 +401,59 @@ class InformedCriticAgent:
                     )
                 )
 
-            if self._enable_budget_check and budget_limit is not None:
+            if self._enable_budget_check and budget_limit.status == "not_established":
+                self._metrics.record_feasibility_query(
+                    duration_seconds=0.0, status="budget_unknown"
+                )
+                self._metrics.record_critic_preemptive_catch(
+                    catch_type="feasibility_budget_limit_unknown"
+                )
+                issues.append(
+                    CritiqueIssue(
+                        issue_id=f"feasibility_budget_limit_unknown_{idx}",
+                        category=CritiqueCategory.FEASIBILITY,
+                        severity=CritiqueSeverity.WARNING,
+                        message=(
+                            f"Budget limit for intervention '{intervention.intervention_id}' "
+                            "could not be established from a typed, versioned monetary constraint."
+                        ),
+                        location="problem_frame.hard_constraints",
+                        suggestion="Provide one finite budget cap with an explicit currency and nominal year.",
+                        evidence={"budget_reason": budget_limit.reason},
+                    )
+                )
+                continue
+
+            if (
+                self._enable_budget_check
+                and budget_limit.status == "established"
+                and budget_limit.limit is not None
+            ):
                 amount = self._extract_amount_per_agent(intervention.params)
                 if amount is None:
+                    self._metrics.record_feasibility_query(
+                        duration_seconds=0.0, status="budget_unknown"
+                    )
+                    self._metrics.record_critic_preemptive_catch(
+                        catch_type="feasibility_amount_unknown"
+                    )
+                    issues.append(
+                        CritiqueIssue(
+                            issue_id=f"feasibility_amount_unknown_{idx}",
+                            category=CritiqueCategory.FEASIBILITY,
+                            severity=CritiqueSeverity.WARNING,
+                            message=(
+                                f"Per-agent amount for intervention '{intervention.intervention_id}' "
+                                "could not be established; budget feasibility remains unknown."
+                            ),
+                            location=f"policy_spec.interventions[{idx}].params",
+                            suggestion=(
+                                "Provide one typed, finite non-negative MoneyValue with the "
+                                "same currency and nominal year as the budget cap."
+                            ),
+                            evidence={"snapshot_ref": snapshot_ref},
+                        )
+                    )
                     continue
 
                 budget_started = datetime.now(UTC)
@@ -325,15 +461,41 @@ class InformedCriticAgent:
                     selector_expr=selector,
                     amount_per_agent=amount,
                     data_snapshot_ref=snapshot_ref,
-                    budget_limit=float(budget_limit),
+                    budget_limit=budget_limit.limit,
                 )
                 budget_duration = (datetime.now(UTC) - budget_started).total_seconds()
                 self._metrics.record_feasibility_query(
                     duration_seconds=budget_duration,
-                    status="budget",
+                    status="budget" if budget.status == "measured" else "budget_unknown",
                 )
 
-                if budget.feasible is False:
+                budget_measurement_valid = (
+                    budget.status == "measured"
+                    and budget.estimated_total_cost is not None
+                    and math.isfinite(budget.estimated_total_cost)
+                    and budget.estimated_total_cost >= 0.0
+                    and budget.matching_count >= 0
+                    and budget.total_count >= budget.matching_count
+                    and budget.matching_count == result.matching_count
+                    and budget.total_count == result.total_count
+                    and budget.snapshot_ref == snapshot_ref
+                    and budget.budget_limit is not None
+                    and math.isfinite(budget.budget_limit)
+                    and budget.budget_limit >= 0.0
+                    and budget.budget_limit == float(budget_limit.limit.amount)
+                    and budget.currency == amount.currency
+                    and budget.nominal_year == amount.nominal_year
+                    and budget.currency == budget_limit.limit.currency
+                    and budget.nominal_year == budget_limit.limit.nominal_year
+                    and math.isclose(
+                        budget.estimated_total_cost,
+                        float(amount.amount) * budget.matching_count,
+                        rel_tol=1e-12,
+                        abs_tol=1e-9,
+                    )
+                    and budget.feasible == (budget.estimated_total_cost <= budget.budget_limit)
+                )
+                if budget_measurement_valid and budget.feasible is False:
                     issues.append(
                         CritiqueIssue(
                             issue_id=f"feasibility_budget_exhausted_{idx}",
@@ -341,17 +503,45 @@ class InformedCriticAgent:
                             severity=CritiqueSeverity.BLOCKER,
                             message=(
                                 f"Estimated intervention cost {budget.estimated_total_cost:.2f} "
-                                f"exceeds budget limit {float(budget_limit):.2f}."
+                                f"{amount.currency} nominal {amount.nominal_year} exceeds budget "
+                                f"limit {float(budget_limit.limit.amount):.2f} "
+                                f"{budget_limit.limit.currency} nominal "
+                                f"{budget_limit.limit.nominal_year}."
                             ),
                             location=f"policy_spec.interventions[{idx}].params",
                             suggestion="Reduce per-agent amount or tighten targeting.",
                             evidence={
                                 "estimated_total_cost": budget.estimated_total_cost,
-                                "budget_limit": float(budget_limit),
+                                "budget_limit": float(budget_limit.limit.amount),
+                                "currency": budget.currency,
+                                "nominal_year": budget.nominal_year,
                             },
                         )
                     )
                     self._metrics.record_critic_preemptive_catch(catch_type="budget_exhausted")
+                elif not budget_measurement_valid:
+                    issues.append(
+                        CritiqueIssue(
+                            issue_id=f"feasibility_budget_unknown_{idx}",
+                            category=CritiqueCategory.FEASIBILITY,
+                            severity=CritiqueSeverity.WARNING,
+                            message=(
+                                f"Budget feasibility for intervention '{intervention.intervention_id}' "
+                                "could not be established from the available amount, population, "
+                                "or limit."
+                            ),
+                            location=f"policy_spec.interventions[{idx}].params",
+                            suggestion="Keep the cost conditional until a finite, comparable estimate exists.",
+                            evidence={
+                                "snapshot_ref": snapshot_ref,
+                                "probe_description": budget.query_description,
+                                "confidence": budget.confidence,
+                            },
+                        )
+                    )
+                    self._metrics.record_critic_preemptive_catch(
+                        catch_type="feasibility_budget_unknown"
+                    )
 
         return issues
 
@@ -419,47 +609,80 @@ class InformedCriticAgent:
 
     def _recompute_verdict(self, inner_verdict: str, issues: list[CritiqueIssue]) -> str:
         has_blockers = any(issue.severity == CritiqueSeverity.BLOCKER for issue in issues)
+        has_unresolved_feasibility = any(
+            issue.category == CritiqueCategory.FEASIBILITY
+            and issue.severity == CritiqueSeverity.WARNING
+            and "unknown" in issue.issue_id
+            for issue in issues
+        )
         warning_count = sum(1 for issue in issues if issue.severity == CritiqueSeverity.WARNING)
 
         if inner_verdict == "REJECT" or has_blockers:
             return "REJECT"
-        if inner_verdict == "NEEDS_REVISION" or warning_count > 2:
+        if inner_verdict == "NEEDS_REVISION" or has_unresolved_feasibility or warning_count > 2:
             return "NEEDS_REVISION"
         return "APPROVE" if inner_verdict == "APPROVE" else "NEEDS_REVISION"
 
-    def _budget_limit(self, bundle: TrinityBundle, problem_frame: ProblemFrame) -> Decimal | None:
-        # Use agent-problem-frame if it contains explicit budget string; otherwise fallback to IR bundle.
-        context = self._constraint_assembler.build(problem_frame)
-        if context.budget_envelope is not None:
-            return context.budget_envelope
-        return self._constraint_assembler.build(bundle.problem_frame).budget_envelope
+    def _budget_limit(
+        self,
+        bundle: TrinityBundle,
+        problem_frame: ProblemFrame,
+    ) -> _BudgetLimitAssessment:
+        """Resolve one typed cap; textual budget statements remain unknown."""
+        candidates = [
+            constraint
+            for constraint in bundle.problem_frame.hard_constraints
+            if _BUDGET_CONSTRAINT_HINT.search(
+                " ".join(
+                    (
+                        constraint.constraint_id,
+                        constraint.slot_id or "",
+                        *constraint.notes,
+                    )
+                )
+            )
+        ]
+        if not candidates:
+            if any(
+                _BUDGET_CONSTRAINT_HINT.search(str(constraint))
+                for constraint in problem_frame.constraints
+            ):
+                return _BudgetLimitAssessment(
+                    None,
+                    "not_established",
+                    "budget_declared_only_as_untyped_text",
+                )
+            return _BudgetLimitAssessment(None, "not_applicable", "no_budget_cap_declared")
+        if len(candidates) != 1:
+            return _BudgetLimitAssessment(None, "not_established", "multiple_budget_caps")
+
+        candidate = candidates[0]
+        if candidate.operator not in {"<", "<="}:
+            return _BudgetLimitAssessment(None, "not_established", "budget_operator_is_not_a_cap")
+        if not isinstance(candidate.value, MoneyValue):
+            return _BudgetLimitAssessment(None, "not_established", "budget_cap_is_not_typed_money")
+        if (
+            _finite_nonnegative_number(candidate.value.amount) is None
+            or candidate.value.nominal_year is None
+        ):
+            return _BudgetLimitAssessment(
+                None, "not_established", "budget_cap_unit_or_value_unknown"
+            )
+        return _BudgetLimitAssessment(candidate.value, "established")
 
     @staticmethod
-    def _extract_amount_per_agent(params: dict[str, Any]) -> float | None:
-        for key, value in params.items():
-            key_lower = str(key).lower()
-            if not any(hint in key_lower for hint in _AMOUNT_PARAM_HINTS):
-                continue
-            numeric = InformedCriticAgent._to_float(value)
-            if numeric is None:
-                continue
-            if numeric < 0:
-                continue
-            return numeric
-        return None
-
-    @staticmethod
-    def _to_float(value: Any) -> float | None:
-        if isinstance(value, Decimal):
-            return float(value)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return float(value)
-        if isinstance(value, str):
-            try:
-                return float(Decimal(value.strip()))
-            except (InvalidOperation, ValueError):
-                return None
-        return None
+    def _extract_amount_per_agent(params: dict[str, Any]) -> MoneyValue | None:
+        values = [
+            value
+            for key, value in params.items()
+            if any(hint in str(key).lower() for hint in _AMOUNT_PARAM_HINTS)
+        ]
+        if len(values) != 1 or not isinstance(values[0], MoneyValue):
+            return None
+        amount = values[0]
+        if _finite_nonnegative_number(amount.amount) is None or amount.nominal_year is None:
+            return None
+        return amount
 
     @staticmethod
     def _selector_fields(selector: SelectorExpr) -> set[str]:

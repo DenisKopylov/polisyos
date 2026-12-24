@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 import polisyos.pdc as pdc
 from polisyos.pdc import (
@@ -916,6 +917,84 @@ def test_s2_candidate_space_rejects_empty_parameter_dimension() -> None:
         Layer2S2DesignSearchInput.model_validate(payload)
 
 
+def test_s2_candidate_generation_is_seeded_bounded_and_search_ledger_traced() -> None:
+    request = _input().model_copy(
+        update={"candidate_generation_seed": 21, "candidate_generation_limit": 5}
+    )
+
+    first = run_s2_shadow_design_loop(request)
+    replay = run_s2_shadow_design_loop(request)
+    changed_seed = run_s2_shadow_design_loop(
+        request.model_copy(update={"candidate_generation_seed": 22})
+    )
+    blocked = run_s2_shadow_design_loop(
+        request.model_copy(update={"force_retry_same_candidate": True})
+    )
+
+    assert len(first.candidates) == 5
+    assert len(first.search_ledger.candidate_refs) == 5
+    assert first.search_ledger.candidate_generation_space_size == 24
+    assert first.search_ledger.candidate_generation_omitted_count == 19
+    assert first.search_ledger.candidate_generation_manifest_sha256 is not None
+    assert first.search_ledger.candidate_refs == replay.search_ledger.candidate_refs
+    assert (
+        first.search_ledger.candidate_generation_manifest_sha256
+        == replay.search_ledger.candidate_generation_manifest_sha256
+    )
+    assert (
+        first.search_ledger.deterministic_replay_key
+        == replay.search_ledger.deterministic_replay_key
+    )
+    assert first.search_ledger.candidate_refs != changed_seed.search_ledger.candidate_refs
+    assert first.search_ledger.generated_instrument_family_coverage == list(
+        dict.fromkeys(candidate.instrument_family for candidate in first.candidates)
+    )
+    assert [row.parameterization for row in first.search_ledger.candidate_trace] == [
+        candidate.parameterization for candidate in first.candidates
+    ]
+    assert [record.frontier_status for record in first.search_ledger.candidate_trace] == [
+        "selected_for_s2_review",
+        "frontier_only",
+        "frontier_only",
+        "frontier_only",
+        "frontier_only",
+    ]
+    assert first.search_ledger.candidate_trace[0].refinement_disposition == (
+        first.refinement_decisions[0].decision
+    )
+    assert blocked.search_ledger.candidate_trace[0].refinement_disposition == "block_candidate"
+    assert all(
+        row.refinement_disposition == "not_evaluated"
+        for row in blocked.search_ledger.candidate_trace[1:]
+    )
+    assert all(
+        record.policy_compilation_status == "not_attempted"
+        and record.world_simulation_status == "not_attempted"
+        for record in first.search_ledger.candidate_trace
+    )
+    assert len({candidate.candidate_ref for candidate in first.candidates}) == len(first.candidates)
+    assert first.candidates[0].candidate_ref == first.search_ledger.candidate_refs[0]
+    changed_manifest = first.search_ledger.model_dump(mode="python")
+    changed_manifest["candidate_generation_parameter_space"]["coverage"][-1] = "new-choice"
+    with pytest.raises(
+        ValidationError,
+        match=r"search_candidate_generation_manifest_(digest_mismatch|order_mismatch)",
+    ):
+        SearchLedger.model_validate(changed_manifest)
+
+
+def test_s2_candidate_generation_rejects_oversized_space_before_enumeration() -> None:
+    payload = _input().model_dump(mode="python")
+    payload["parameter_space"] = {
+        "a": tuple(f"a{index}" for index in range(16)),
+        "b": tuple(f"b{index}" for index in range(16)),
+        "c": tuple(f"c{index}" for index in range(16)),
+    }
+
+    with pytest.raises(ValidationError, match="candidate_generation_space_exceeds_control_bound"):
+        Layer2S2DesignSearchInput.model_validate(payload)
+
+
 def test_s2_candidate_space_preserves_three_family_adequacy_floor() -> None:
     payload = _input().model_dump(mode="python")
     payload["instrument_families"] = ("energy_storage", "demand_response")
@@ -1197,6 +1276,11 @@ def test_s2_persists_design_record_and_search_ledger(tmp_path: Path) -> None:
     search_ledger = json.loads(store.get_bytes(refs.search_ledger_ref.artifact_id))
     assert design_record["record_id"] == run.design_record.record_id
     assert search_ledger["deterministic_replay_key"] == (run.search_ledger.deterministic_replay_key)
+    assert len(search_ledger["candidate_trace"]) == len(run.candidates)
+    assert all(
+        row["candidate_artifact_ref"]["kind"] == "policyos.layer2_s2.design_candidate_v0"
+        for row in search_ledger["candidate_trace"]
+    )
     assert refs.binding.run_id == "R_s2-persist"
     assert refs.binding.tenant_id == "tenant-s2"
     assert refs.binding.cell_id == "cell-s2"
@@ -1230,7 +1314,88 @@ def test_s2_loaded_ledger_replays_same_key(tmp_path: Path) -> None:
     )
     loaded = load_s2_search_ledger(store=store, artifact_ref=refs.search_ledger_ref)
 
-    assert loaded == run.search_ledger
+    assert loaded.deterministic_replay_key == run.search_ledger.deterministic_replay_key
+    assert loaded.candidate_generation_manifest_sha256 == (
+        run.search_ledger.candidate_generation_manifest_sha256
+    )
+    assert loaded.candidate_artifacts_persisted is True
+    assert loaded.candidate_generation_instrument_families == list(_input().instrument_families)
+    assert loaded.candidate_generation_parameter_space == {
+        dimension: list(values) for dimension, values in _input().parameter_space.items()
+    }
+    assert [record.candidate_ref for record in loaded.candidate_trace] == [
+        candidate.candidate_ref for candidate in run.candidates
+    ]
+    for candidate, trace in zip(run.candidates, loaded.candidate_trace, strict=True):
+        assert trace.candidate_artifact_ref is not None
+        assert trace.candidate_artifact_ref.kind == "policyos.layer2_s2.design_candidate_v0"
+        persisted_candidate = DesignCandidateV0.model_validate_json(
+            store.get_bytes(trace.candidate_artifact_ref.artifact_id)
+        )
+        assert persisted_candidate == candidate
+    corrupted_payload = loaded.model_dump(mode="python")
+    corrupted_payload["candidate_trace"][0]["candidate_record_sha256"] = "0" * 64
+    with pytest.raises(ValidationError, match="candidate_generation_manifest_digest_mismatch"):
+        SearchLedger.model_validate(corrupted_payload)
+    missing_artifact_payload = loaded.model_dump(mode="python")
+    missing_artifact_payload["candidate_trace"] = [
+        {**record, "candidate_artifact_ref": None}
+        for record in missing_artifact_payload["candidate_trace"]
+    ]
+    with pytest.raises(
+        ValidationError,
+        match="search_candidate_artifact_refs_missing_for_persisted_ledger",
+    ):
+        SearchLedger.model_validate(missing_artifact_payload)
+
+
+def test_s2_loaded_ledger_rejects_swapped_candidate_artifact(tmp_path: Path) -> None:
+    from polisyos.core import artifacts, canon
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.pdc import load_s2_search_ledger, persist_s2_design_search_run
+
+    input_row = _input().model_copy(update={"candidate_generation_limit": 2})
+    run = run_s2_shadow_design_loop(input_row)
+    store = FileSystemCAS(tmp_path / "cas")
+    refs = persist_s2_design_search_run(
+        run,
+        store=store,
+        run_id="R_s2-swapped-candidate-artifact",
+        tenant_id="tenant-s2",
+        cell_id=None,
+    )
+    ledger = load_s2_search_ledger(store=store, artifact_ref=refs.search_ledger_ref)
+    first_trace, second_trace = ledger.candidate_trace
+    assert first_trace.candidate_artifact_ref is not None
+    assert second_trace.candidate_artifact_ref is not None
+    swapped_trace = [
+        first_trace.model_copy(
+            update={"candidate_artifact_ref": second_trace.candidate_artifact_ref}
+        ),
+        second_trace,
+    ]
+    tampered_payload = ledger.model_dump(mode="python")
+    tampered_payload["candidate_trace"] = [
+        record.model_dump(mode="python") for record in swapped_trace
+    ]
+    tampered_ledger = SearchLedger.model_validate(tampered_payload)
+    producer = store.get_manifest(refs.search_ledger_ref).producer
+    tampered_ref = store.put_json(
+        tampered_ledger.model_dump(mode="json"),
+        artifacts.PutOptions(
+            kind="policyos.layer2_s2.search_ledger",
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(
+                name="policyos.layer2_s2.search_ledger",
+                version=S2_DESIGN_SEARCH_SCHEMA_VERSION,
+            ),
+            producer=producer,
+        ),
+        canon_spec=canon.CanonSpec(forbid_floats=False),
+    )
+
+    with pytest.raises(ValueError, match="search_candidate_artifact_content_binding_mismatch"):
+        load_s2_search_ledger(store=store, artifact_ref=tampered_ref)
 
 
 def test_run_bound_design_record_binding_rejects_empty_identity_and_digest_substitution(
@@ -1317,6 +1482,49 @@ def test_injected_composition_recorded_on_record_without_self_decomposition() ->
     )
     assert "P17" in firewall_by_cell["SYSTEM.connectivity_modularity"].pattern_ids
     assert "P17" in firewall_by_cell["INTERVENTION.scale_composition"].pattern_ids
+    assert firewall_by_cell["SYSTEM.connectivity_modularity"].status == "limit"
+    assert firewall_by_cell["SYSTEM.dynamics_feedback"].status == "limit"
+    assert firewall_by_cell["INTERVENTION.scale_composition"].status == "limit"
+    assert run.search_ledger.composition_evidence_state == "consumer_asserted"
+    assert run.search_ledger.composition_posture == run.composition_posture
+
+
+def test_modular_compose_label_without_resolved_scope_remains_limited() -> None:
+    posture = Layer2S5CompositionPostureInput(
+        coupling_regime="modular",
+        composition_disposition="compose",
+        coupling_graph_ref="pdc://unresolved/coupling-graph",
+        module_discovery_ref="pdc://unresolved/module-discovery",
+        decomposition_result_ref="pdc://unresolved/decomposition-result",
+        composition_receipt_ref="pdc://unresolved/composition-receipt",
+        authority_mode="critical_path_only",
+    )
+    run = run_s2_shadow_design_loop(_input(), composition_posture=posture)
+
+    firewall_by_cell = {item.cell_ref: item for item in run.design_record.firewall_status}
+    assert run.search_ledger.composition_evidence_state == "consumer_asserted"
+    assert run.search_ledger.composition_posture == posture
+    assert firewall_by_cell["SYSTEM.connectivity_modularity"].status == "limit"
+    assert firewall_by_cell["SYSTEM.dynamics_feedback"].status == "limit"
+    assert firewall_by_cell["INTERVENTION.scale_composition"].status == "limit"
+    public = project_s2_design_search(run, audiences=("PUBLIC",))["PUBLIC"]
+    assert "whole-design authority remains limited" in str(public["composition_limitation"])
+
+
+def test_entangled_composition_cannot_supply_modular_disposition() -> None:
+    payload = {
+        "coupling_regime": "entangled",
+        "composition_disposition": "compose",
+        "coupling_graph_ref": "pdc://unresolved/coupling-graph",
+        "module_discovery_ref": "pdc://unresolved/module-discovery",
+        "decomposition_result_ref": "pdc://unresolved/decomposition-result",
+        "composition_receipt_ref": "pdc://unresolved/composition-receipt",
+    }
+
+    with pytest.raises(
+        ValidationError, match="entangled_coupling_cannot_claim_modular_composition"
+    ):
+        Layer2S5CompositionPostureInput.model_validate(payload)
 
 
 def test_s2_shadow_loop_does_not_import_or_call_s5_classifier() -> None:
@@ -1443,6 +1651,10 @@ def test_entangled_composition_routes_refinement_to_decompose_not_point_optimize
 
     assert run.refinement_decisions[0].decision in {"decompose", "reframe", "human_decision"}
     assert run.refinement_decisions[0].decision != "refine"
+    firewall_by_cell = {item.cell_ref: item for item in run.design_record.firewall_status}
+    assert firewall_by_cell["SYSTEM.connectivity_modularity"].status == "block"
+    assert firewall_by_cell["SYSTEM.dynamics_feedback"].status == "block"
+    assert firewall_by_cell["INTERVENTION.scale_composition"].status == "block"
 
 
 def test_injected_s6_blind_spot_posture_recorded_without_b_side_self_classification() -> None:

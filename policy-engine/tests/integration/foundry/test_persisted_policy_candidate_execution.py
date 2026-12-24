@@ -1,0 +1,143 @@
+"""Exercise a persisted policy candidate through the ordinary Foundry path."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts.foundry import (
+    CompileRequest,
+    ExecuteRequest,
+    FoundryCompileConfig,
+    SimulationResult,
+)
+from polisyos.core.registry import build_default_registry_bundle
+from polisyos.foundry._internal.quickstart import (
+    build_trivial_trinity_bundle,
+    prepare_trivial_input_bindings,
+)
+from polisyos.foundry.compile.api import compile as compile_foundry
+from polisyos.foundry.data_plane.bindings import load_input_bindings
+from polisyos.foundry.execute.api import execute as execute_foundry
+from polisyos.foundry.execute.executor import load_state_snapshot
+from polisyos.ir.trinity import TrinityBundle
+from polisyos.scientist.policy_design import (
+    PolicyCandidateSchema,
+    load_policy_candidate_schema,
+    persist_policy_candidate_schema,
+    persist_policy_candidate_trinity_bundle,
+)
+
+
+@pytest.mark.integration
+def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Path) -> None:
+    """Retain candidate lineage while compiling and executing its Trinity program."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    bindings_ref = prepare_trivial_input_bindings(
+        store,
+        registry.bundle_ref,
+        n_agents=2,
+        n_firms=1,
+        agent_income=100,
+    )
+    bindings = load_input_bindings(store, bindings_ref)
+    authored_bundle = build_trivial_trinity_bundle(str(registry.bundle_ref.artifact_id))
+    authored_bundle = authored_bundle.model_copy(
+        update={
+            "model_spec": authored_bundle.model_spec.model_copy(
+                update={"data_snapshot_ref": str(bindings.data_snapshot_ref.artifact_id)}
+            )
+        }
+    )
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        authored_bundle,
+        candidate_id="candidate_tax_cut",
+        metadata={"fixture_id": "persisted-policy-candidate-foundry-integration"},
+    )
+    candidate_ref = persist_policy_candidate_schema(
+        store,
+        candidate,
+        inputs=[
+            input_ref_from_artifact_ref(
+                bindings.data_snapshot_ref,
+                role="world_model_data_snapshot",
+            ),
+            input_ref_from_artifact_ref(
+                registry.bundle_ref,
+                role="world_model_registry",
+            ),
+        ],
+        return_selected_profile=True,
+    )
+
+    loaded_candidate = load_policy_candidate_schema(store, candidate_ref)
+    assert loaded_candidate.candidate_hash() == candidate.candidate_hash()
+    assert loaded_candidate.trinity_bundle.policy_spec.policy_id == "demo_policy"
+    trinity_ref = persist_policy_candidate_trinity_bundle(store, candidate_ref)
+    assert trinity_ref.kind == TrinityBundle.ARTIFACT_KIND
+    manifest = store.get_manifest(trinity_ref)
+    assert any(
+        edge.role == "policy_candidate"
+        and edge.artifact_id == candidate_ref.artifact_id
+        and edge.manifest_profile_sha256 == candidate_ref.manifest_profile_sha256
+        for edge in manifest.inputs
+    )
+
+    compiled = compile_foundry(
+        store,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=ArtifactRef.model_validate(trinity_ref.model_dump(mode="python")),
+            registry_bundle_ref=registry.bundle_ref,
+            compile_config=FoundryCompileConfig(
+                jit=False,
+                estimate_n_agents=2,
+                estimate_time_steps=1,
+            ),
+            return_selected_profile=True,
+        ),
+    )
+    assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+
+    executed = execute_foundry(
+        store,
+        ExecuteRequest(
+            exec_plan_ref=compiled.exec_plan_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=bindings_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+    simulation = validate_core_model_json_artifact(
+        SimulationResult,
+        store,
+        executed.simulation_result_ref,
+    )
+    assert simulation.state_snapshot_ref is not None
+    world = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
+    assert float(world.government_balance) == pytest.approx(20.0)
+
+    missing_candidate_ref = ArtifactRef.model_validate(
+        {
+            **candidate_ref.model_dump(mode="python"),
+            "artifact_id": "sha256:" + "f" * 64,
+        }
+    )
+    with pytest.raises(FileNotFoundError):
+        persist_policy_candidate_trinity_bundle(store, missing_candidate_ref)
+
+    unselected_candidate_ref = candidate_ref.model_copy(update={"manifest_profile_sha256": None})
+    with pytest.raises(ValueError, match="policy_candidate_selected_profile_required"):
+        persist_policy_candidate_trinity_bundle(store, unselected_candidate_ref)
+
+    with pytest.raises(ValueError, match="policy_candidate_artifact_ref_kind_mismatch"):
+        persist_policy_candidate_trinity_bundle(store, registry.bundle_ref)

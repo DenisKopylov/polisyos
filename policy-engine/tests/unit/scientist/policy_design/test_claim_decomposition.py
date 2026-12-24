@@ -30,6 +30,7 @@ from polisyos.scientist.evidence.claims.models import (
 from polisyos.scientist.methods.search.readiness import DecisionReadiness
 from polisyos.scientist.policy_design.claim_decomposition import (
     ClaimDecompositionCompiler,
+    ClaimDecompositionEffectBinding,
     ClaimDecompositionFacet,
     ClaimDecompositionInput,
     ClaimDecompositionNamedAlternative,
@@ -348,6 +349,90 @@ def test_unlinked_obligation_can_use_declared_global_facets(componentized: bool)
     assert claim.authority_profile_refs == (
         ["authority.global"] if componentized else ["authority.global", "authority.local"]
     )
+
+
+def test_component_effect_is_bound_to_world_node_without_granting_authority() -> None:
+    payload = ClaimDecompositionInput(
+        run_id="dc01_effect_binding",
+        intent="Test one local action effect against its world node.",
+        facets=[
+            ClaimDecompositionFacet(
+                facet_id="facet_component_effect",
+                facet_type="outcome_channel",
+                value="reduced waiting time",
+                component_id="queue-relief",
+                effect_bindings=[
+                    ClaimDecompositionEffectBinding(
+                        action_ref="action://queue-relief/priority-window",
+                        claimed_effect_ref="effect://waiting-time/reduced",
+                        world_node_ref="world://service/queue-wait-time",
+                        unit_ref="unit://days",
+                        period_ref="time://week-4",
+                    )
+                ],
+                source_class=ClaimSourceClass.LLM_CANDIDATE,
+            )
+        ],
+        obligations=[
+            ClaimDecompositionObligation(
+                obligation_id="obligation_component_effect",
+                family="causal_effect",
+                description="Check the candidate component effect.",
+                facet_refs=["facet_component_effect"],
+                source_class=ClaimSourceClass.LLM_CANDIDATE,
+            )
+        ],
+    )
+
+    ledger = ClaimDecompositionCompiler().compile(payload)
+    claims = [claim for claim in ledger.claims if "facet_component_effect" in claim.facet_refs]
+
+    assert claims
+    for claim in claims:
+        assert claim.claim_use is ClaimUse.CONTEXT_ONLY
+        assert claim.publishability is ClaimPublishability.BLOCKED
+        context = next(
+            row
+            for row in claim.metadata["source_facet_contexts"]
+            if row["facet_ref"] == "facet_component_effect"
+        )
+        assert context["component_id"] == "queue-relief"
+        assert context["effect_bindings"] == [
+            {
+                "action_ref": "action://queue-relief/priority-window",
+                "claimed_effect_ref": "effect://waiting-time/reduced",
+                "world_node_ref": "world://service/queue-wait-time",
+                "unit_ref": "unit://days",
+                "period_ref": "time://week-4",
+            }
+        ]
+
+
+def test_component_effect_binding_rejects_missing_or_conflicting_component_identity() -> None:
+    binding = ClaimDecompositionEffectBinding(
+        action_ref="action://resource/allocate",
+        claimed_effect_ref="effect://resource/capacity",
+        world_node_ref="world://resource/capacity",
+    )
+
+    with pytest.raises(
+        ValidationError, match="claim_decomposition_effect_binding_component_required"
+    ):
+        ClaimDecompositionFacet(
+            facet_id="facet_unscoped_effect",
+            facet_type="causal_effect",
+            value="capacity",
+            effect_bindings=[binding],
+        )
+    with pytest.raises(ValidationError, match="claim_decomposition_component_id_conflict"):
+        ClaimDecompositionFacet(
+            facet_id="facet_conflicting_component",
+            facet_type="causal_effect",
+            value="capacity",
+            component_id="typed-component",
+            effect_bindings=[binding],
+            metadata={"component_id": "legacy-component"},
+        )
 
 
 def test_llm_candidate_obligation_is_downgraded_to_context_only_not_authority() -> None:

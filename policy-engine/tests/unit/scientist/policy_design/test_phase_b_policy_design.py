@@ -100,7 +100,7 @@ def _bundle() -> TrinityBundle:
                 ConstraintSpec(
                     constraint_id="budget_cap",
                     constraint_type=ConstraintType.HARD,
-                    value=MoneyValue(amount=Decimal("100"), currency="USD"),
+                    value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
                     operator="<=",
                     notes=["budget ceiling"],
                 )
@@ -303,7 +303,7 @@ def test_policy_candidate_schema_rejects_budget_overflow() -> None:
                 BudgetAllocationEntry(
                     allocation_id="alloc_1",
                     intervention_id="tax_cut",
-                    amount=MoneyValue(amount=Decimal("101"), currency="USD"),
+                    amount=MoneyValue(amount=Decimal("101"), currency="USD", nominal_year=2026),
                 )
             ],
         )
@@ -363,7 +363,7 @@ def test_objective_stack_marks_exact_thresholds_as_feasible_near_binding() -> No
             BudgetAllocationEntry(
                 allocation_id="alloc_1",
                 intervention_id="tax_cut",
-                amount=MoneyValue(amount=Decimal("90"), currency="USD"),
+                amount=MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=2026),
             )
         ],
         monitoring_plan=[
@@ -396,6 +396,107 @@ def test_objective_stack_marks_exact_thresholds_as_feasible_near_binding() -> No
     )
     assert vector.hard_constraints["statistical_constraint"].status == ConstraintStatus.NEAR_BINDING
     assert vector.secondary["transportability"].value == pytest.approx(1.0)
+
+
+def test_objective_stack_does_not_treat_missing_budget_allocation_as_zero_cost() -> None:
+    candidate = PolicyCandidateSchema.from_trinity_bundle(_bundle(), candidate_id="candidate_a")
+
+    vector = ObjectiveStack().evaluate(
+        PolicyEvaluationBundle(
+            candidate=candidate,
+            simulation_metrics={"policy_value": 8.0},
+            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+        )
+    )
+
+    assert vector.feasible is False
+    assert "budget_assessment_not_established" in vector.blocking_reasons
+    assert "policy_budget_constraint" not in vector.hard_constraints
+    assert vector.metadata["budget_ratio"] is None
+    assert vector.metadata["budget_ratio_status"] == "not_established"
+    assert vector.metadata["budget_ratio_reason"] == "budget_allocations_missing"
+
+
+@pytest.mark.parametrize(
+    "allocation_amount",
+    [
+        MoneyValue(amount=Decimal("90"), currency="EUR", nominal_year=2026),
+        MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=2025),
+    ],
+    ids=["currency-mismatch", "nominal-year-mismatch"],
+)
+def test_objective_stack_does_not_compare_incommensurate_budget_values(
+    allocation_amount: MoneyValue,
+) -> None:
+    candidate = PolicyCandidateSchema(
+        candidate_id="candidate_a",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="population_a",
+            description="Default target population",
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="alloc_1",
+                intervention_id="tax_cut",
+                amount=allocation_amount,
+            )
+        ],
+    )
+
+    vector = ObjectiveStack().evaluate(
+        PolicyEvaluationBundle(
+            candidate=candidate,
+            simulation_metrics={"policy_value": 8.0},
+            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+        )
+    )
+
+    assert vector.feasible is False
+    assert "budget_assessment_not_established" in vector.blocking_reasons
+    assert vector.metadata["budget_ratio"] is None
+    assert vector.metadata["budget_ratio_status"] == "not_established"
+    assert vector.metadata["budget_ratio_reason"] in {
+        "budget_allocation_currency_mismatch",
+        "budget_allocation_year_mismatch",
+    }
+
+
+def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
+    bundle = _bundle()
+    strict_problem_frame = bundle.problem_frame.model_copy(
+        update={
+            "hard_constraints": [
+                bundle.problem_frame.hard_constraints[0].model_copy(update={"operator": "<"})
+            ]
+        }
+    )
+    candidate = PolicyCandidateSchema(
+        candidate_id="candidate_a",
+        trinity_bundle=bundle.model_copy(update={"problem_frame": strict_problem_frame}),
+        target_population=TargetPopulationSpec(
+            population_id="population_a",
+            description="Default target population",
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="alloc_1",
+                intervention_id="tax_cut",
+                amount=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            )
+        ],
+    )
+
+    vector = ObjectiveStack().evaluate(
+        PolicyEvaluationBundle(
+            candidate=candidate,
+            simulation_metrics={"policy_value": 8.0},
+            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+        )
+    )
+
+    assert vector.feasible is False
+    assert vector.hard_constraints["policy_budget_constraint"].status is ConstraintStatus.VIOLATED
 
 
 def test_objective_stack_extracts_blockers_from_uncertainty_and_equity() -> None:

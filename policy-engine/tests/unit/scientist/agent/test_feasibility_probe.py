@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -21,8 +22,9 @@ from polisyos.foundry.execute import SnapshotStateLayoutError
 from polisyos.foundry.execute import executor as executor_module
 from polisyos.foundry.execute.executor import put_state_snapshot
 from polisyos.ir.governance.selector_expr import SelectorPredicate
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.types import SelectorOperator
-from polisyos.scientist.agent.feasibility import StateSnapshotFeasibilityProbe
+from polisyos.scientist.agent.feasibility import NullFeasibilityProbe, StateSnapshotFeasibilityProbe
 
 
 def run(coro):
@@ -181,9 +183,9 @@ def test_state_snapshot_probe_attribute_and_budget_checks(tmp_path) -> None:
     budget = run(
         probe.estimate_budget_impact(
             selector_expr=selector,
-            amount_per_agent=100.0,
+            amount_per_agent=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
             data_snapshot_ref=data_snapshot_ref,
-            budget_limit=250.0,
+            budget_limit=MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026),
         )
     )
 
@@ -192,6 +194,143 @@ def test_state_snapshot_probe_attribute_and_budget_checks(tmp_path) -> None:
     assert budget.matching_count == 3
     assert budget.estimated_total_cost == 300.0
     assert budget.feasible is False
+    assert budget.status == "measured"
+
+
+@pytest.mark.parametrize(
+    ("amount_per_agent", "budget_limit"),
+    [
+        (
+            MoneyValue(amount=Decimal("-1"), currency="USD", nominal_year=2026),
+            MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026),
+        ),
+        (float("nan"), MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026)),
+        (float("inf"), MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026)),
+        (
+            MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            MoneyValue(amount=Decimal("-1"), currency="USD", nominal_year=2026),
+        ),
+        (
+            MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            float("nan"),
+        ),
+        (
+            MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            float("inf"),
+        ),
+    ],
+)
+def test_state_snapshot_probe_preserves_invalid_budget_inputs_as_unknown(
+    tmp_path,
+    amount_per_agent: object,
+    budget_limit: object,
+) -> None:
+    cas = FileSystemCAS(tmp_path)
+    data_snapshot_ref = _build_data_snapshot_ref(cas)
+    probe = StateSnapshotFeasibilityProbe(cas)
+    selector = SelectorPredicate(
+        field="income",
+        operator=SelectorOperator.GREATER_EQUAL,
+        value="1200",
+    )
+
+    result = run(
+        probe.estimate_budget_impact(
+            selector_expr=selector,
+            amount_per_agent=amount_per_agent,
+            data_snapshot_ref=data_snapshot_ref,
+            budget_limit=budget_limit,
+        )
+    )
+
+    assert result.status == "unknown"
+    assert result.feasible is None
+    assert result.estimated_total_cost is None
+    assert "unknown" in result.query_description
+
+
+@pytest.mark.parametrize(
+    "budget_limit",
+    [
+        MoneyValue(amount=Decimal("250"), currency="EUR", nominal_year=2026),
+        MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2025),
+        MoneyValue(amount=Decimal("250"), currency="USD"),
+    ],
+    ids=["currency-mismatch", "year-mismatch", "missing-year"],
+)
+def test_state_snapshot_probe_preserves_incommensurate_budget_units_as_unknown(
+    tmp_path,
+    budget_limit: MoneyValue,
+) -> None:
+    cas = FileSystemCAS(tmp_path)
+    data_snapshot_ref = _build_data_snapshot_ref(cas)
+    probe = StateSnapshotFeasibilityProbe(cas)
+    selector = SelectorPredicate(
+        field="income",
+        operator=SelectorOperator.GREATER_EQUAL,
+        value="1200",
+    )
+
+    result = run(
+        probe.estimate_budget_impact(
+            selector_expr=selector,
+            amount_per_agent=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            data_snapshot_ref=data_snapshot_ref,
+            budget_limit=budget_limit,
+        )
+    )
+
+    assert result.status == "unknown"
+    assert result.feasible is None
+    assert result.estimated_total_cost is None
+
+
+def test_state_snapshot_probe_does_not_call_snapshot_access_failure_missing_field(tmp_path) -> None:
+    probe = StateSnapshotFeasibilityProbe(FileSystemCAS(tmp_path))
+
+    result = run(
+        probe.check_attribute_exists(
+            attribute_name="income",
+            data_snapshot_ref="sha256:" + ("0" * 64),
+        )
+    )
+
+    assert result is None
+
+
+def test_null_feasibility_probe_preserves_unknown_as_unknown() -> None:
+    probe = NullFeasibilityProbe()
+    selector = SelectorPredicate(
+        field="income",
+        operator=SelectorOperator.GREATER_EQUAL,
+        value="1200",
+    )
+
+    exists = run(
+        probe.check_attribute_exists(
+            attribute_name="income",
+            data_snapshot_ref="snapshot://unavailable",
+        )
+    )
+    population = run(
+        probe.count_matching_agents(
+            selector_expr=selector,
+            data_snapshot_ref="snapshot://unavailable",
+        )
+    )
+    budget = run(
+        probe.estimate_budget_impact(
+            selector_expr=selector,
+            amount_per_agent=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            data_snapshot_ref="snapshot://unavailable",
+            budget_limit=MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026),
+        )
+    )
+
+    assert exists is None
+    assert population.status == "unknown"
+    assert budget.status == "unknown"
+    assert budget.feasible is None
 
 
 def test_state_snapshot_probe_does_not_raw_fallback_on_2_1_lineage_failure(tmp_path) -> None:

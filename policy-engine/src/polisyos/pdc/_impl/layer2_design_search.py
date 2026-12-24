@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
+import math
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import AwareDatetime, Field, model_validator
 
@@ -31,7 +33,7 @@ from .layer2_readiness import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 S2_DESIGN_SEARCH_SCHEMA_VERSION = "policyos.policy_design_case.layer2_s2_design_search.v1"
 S2_DESIGN_RECORD_RULE_VERSION = "policyos.layer2.s2.design_search.v1"
@@ -249,7 +251,7 @@ class Layer2S2DesignSearchInputError(ValueError):
 
 
 class Layer2S2DesignSearchInput(Layer2ReadinessModel):
-    """Input for the deterministic one-case S2 shadow design-search loop."""
+    """Input for the bounded deterministic S2 shadow design-search loop."""
 
     schema_version: str = S2_DESIGN_SEARCH_SCHEMA_VERSION
     case_id: str = Field(..., min_length=1)
@@ -264,6 +266,8 @@ class Layer2S2DesignSearchInput(Layer2ReadinessModel):
     authority_profile_ref: str = Field(..., min_length=1)
     requested_posture: Literal["shadow"] = "shadow"
     generated_at: AwareDatetime
+    candidate_generation_seed: int = Field(default=0, ge=0, le=2**31 - 1)
+    candidate_generation_limit: int = Field(default=1, ge=1, le=128)
     rule_version_ref: str = S2_DESIGN_RECORD_RULE_VERSION
     forced_counterexample_class: CounterexampleClass | None = None
     force_retry_same_candidate: bool = False
@@ -286,6 +290,13 @@ class Layer2S2DesignSearchInput(Layer2ReadinessModel):
                 raise ValueError(f"candidate_parameter_dimension_empty:{dimension}")
             if any(not value.strip() for value in values):
                 raise ValueError(f"candidate_parameter_value_empty:{dimension}")
+            if len(set(values)) != len(values):
+                raise ValueError(f"candidate_parameter_value_duplicate:{dimension}")
+        search_space_size = len(families) * math.prod(
+            len(values) for values in self.parameter_space.values()
+        )
+        if search_space_size > 4096:
+            raise ValueError("candidate_generation_space_exceeds_control_bound")
         return self
 
 
@@ -318,6 +329,17 @@ class Layer2S5CompositionPostureInput(Layer2ReadinessModel):
         "critical_path_only"
     )
     false_modular_penalty: float = Field(default=0.0, ge=0.0)
+
+    @model_validator(mode="after")
+    def _validate_composition_consistency(self) -> Layer2S5CompositionPostureInput:
+        if self.coupling_regime == "entangled" and self.composition_disposition in {
+            "compose",
+            "compose_with_limitations",
+        }:
+            raise ValueError("entangled_coupling_cannot_claim_modular_composition")
+        if self.composition_disposition == "compose" and self.authority_mode == "not_composable":
+            raise ValueError("composition_disposition_conflicts_with_authority_mode")
+        return self
 
 
 class Layer2S6BlindSpotPostureInput(Layer2ReadinessModel):
@@ -674,6 +696,8 @@ class DesignCandidateV0(Layer2ReadinessModel):
     candidate_id: str
     candidate_ref: str
     case_id: str
+    actor_ref: str | None = None
+    domain: str | None = None
     grammar_expansion_ref: str
     instrument_family: str
     parameterization: dict[str, str]
@@ -799,6 +823,48 @@ class SearchIteration(Layer2ReadinessModel):
     ]
 
 
+class SearchCandidateTrace(Layer2ReadinessModel):
+    """One generated candidate and the S2 work actually performed on it."""
+
+    candidate_ref: str
+    candidate_program_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    candidate_record_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    instrument_family: str = Field(min_length=1)
+    parameterization: dict[str, str]
+    generation_index: int = Field(ge=0)
+    frontier_status: Literal["selected_for_s2_review", "frontier_only"]
+    refinement_disposition: RefinementDecisionKind | Literal["not_evaluated"]
+    policy_compilation_status: Literal["not_attempted"] = "not_attempted"
+    world_simulation_status: Literal["not_attempted"] = "not_attempted"
+    candidate_artifact_ref: artifacts.ArtifactRef | None = None
+
+    @model_validator(mode="after")
+    def _validate_search_stage(self) -> SearchCandidateTrace:
+        if not self.candidate_ref.strip():
+            raise ValueError("search_candidate_trace_ref_empty")
+        if self.candidate_ref.rsplit("/", 1)[-1] != self.candidate_program_sha256:
+            raise ValueError("search_candidate_program_digest_ref_mismatch")
+        if not self.instrument_family.strip() or any(
+            not key.strip() or not value.strip() for key, value in self.parameterization.items()
+        ):
+            raise ValueError("search_candidate_program_shape_invalid")
+        if (
+            self.frontier_status == "frontier_only"
+            and self.refinement_disposition != "not_evaluated"
+        ):
+            raise ValueError("frontier_candidate_cannot_claim_refinement_result")
+        if self.frontier_status == "selected_for_s2_review" and (
+            self.refinement_disposition == "not_evaluated"
+        ):
+            raise ValueError("selected_candidate_requires_refinement_disposition")
+        if (
+            self.candidate_artifact_ref is not None
+            and self.candidate_artifact_ref.kind != "policyos.layer2_s2.design_candidate_v0"
+        ):
+            raise ValueError("search_candidate_artifact_kind_mismatch")
+        return self
+
+
 class SearchLedger(Layer2ReadinessModel):
     """Replayable S2 search ledger."""
 
@@ -808,6 +874,21 @@ class SearchLedger(Layer2ReadinessModel):
     case_id: str
     iterations: list[SearchIteration]
     candidate_refs: list[str]
+    candidate_trace: list[SearchCandidateTrace] = Field(default_factory=list, max_length=128)
+    generated_instrument_family_coverage: list[str] = Field(default_factory=list, max_length=128)
+    candidate_generation_seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    candidate_generation_limit: int | None = Field(default=None, ge=1, le=128)
+    candidate_generation_space_size: int | None = Field(default=None, ge=1, le=4096)
+    candidate_generation_omitted_count: int | None = Field(default=None, ge=0, le=4096)
+    candidate_generation_instrument_families: list[str] = Field(
+        default_factory=list, max_length=128
+    )
+    candidate_generation_parameter_space: dict[str, list[str]] = Field(default_factory=dict)
+    candidate_generation_manifest_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+    )
+    candidate_artifacts_persisted: bool = False
     counterexample_refs: list[str]
     refinement_decision_refs: list[str]
     deterministic_replay_key: str
@@ -899,6 +980,114 @@ class SearchLedger(Layer2ReadinessModel):
     accountability_authority_boundary: AuthorityBoundary | None = None
     no_retry_without_new_grammar: bool
     search_incompleteness_note: str
+    composition_posture: Layer2S5CompositionPostureInput | None = None
+    composition_evidence_state: Literal["not_established", "consumer_asserted"] = "not_established"
+
+    @model_validator(mode="after")
+    def _validate_generation_and_composition_trace(self) -> SearchLedger:
+        if self.candidate_artifacts_persisted and not self.candidate_trace:
+            raise ValueError("search_candidate_artifacts_without_generation_trace")
+        if self.candidate_trace:
+            candidate_refs = [record.candidate_ref for record in self.candidate_trace]
+            if candidate_refs != self.candidate_refs or len(set(candidate_refs)) != len(
+                candidate_refs
+            ):
+                raise ValueError("search_candidate_trace_does_not_match_candidate_refs")
+            if [record.generation_index for record in self.candidate_trace] != list(
+                range(len(self.candidate_trace))
+            ):
+                raise ValueError("search_candidate_trace_generation_order_invalid")
+            if [record.frontier_status for record in self.candidate_trace] != [
+                "selected_for_s2_review",
+                *(["frontier_only"] * (len(self.candidate_trace) - 1)),
+            ]:
+                raise ValueError("search_candidate_selection_trace_invalid")
+            generated_families = list(
+                dict.fromkeys(record.instrument_family for record in self.candidate_trace)
+            )
+            if self.generated_instrument_family_coverage != generated_families:
+                raise ValueError("search_generated_family_coverage_mismatch")
+            required_counts = (
+                self.candidate_generation_seed,
+                self.candidate_generation_limit,
+                self.candidate_generation_space_size,
+                self.candidate_generation_omitted_count,
+                self.candidate_generation_manifest_sha256,
+            )
+            if any(value is None for value in required_counts):
+                raise ValueError("search_candidate_generation_manifest_incomplete")
+            generation_seed = cast("int", self.candidate_generation_seed)
+            generation_limit = cast("int", self.candidate_generation_limit)
+            generation_space_size = cast("int", self.candidate_generation_space_size)
+            generation_omitted_count = cast("int", self.candidate_generation_omitted_count)
+            generation_manifest_sha256 = cast("str", self.candidate_generation_manifest_sha256)
+            if (
+                len(self.candidate_generation_instrument_families) < 3
+                or len(set(self.candidate_generation_instrument_families))
+                != len(self.candidate_generation_instrument_families)
+                or not self.candidate_generation_parameter_space
+                or any(
+                    not family.strip() for family in self.candidate_generation_instrument_families
+                )
+                or any(
+                    not dimension.strip()
+                    or not values
+                    or len(set(values)) != len(values)
+                    or any(not value.strip() for value in values)
+                    for dimension, values in self.candidate_generation_parameter_space.items()
+                )
+            ):
+                raise ValueError("search_candidate_generation_space_manifest_invalid")
+            manifest_space_size = len(self.candidate_generation_instrument_families) * math.prod(
+                len(values) for values in self.candidate_generation_parameter_space.values()
+            )
+            if manifest_space_size > 4096:
+                raise ValueError("search_candidate_generation_space_exceeds_control_bound")
+            if (
+                manifest_space_size != generation_space_size
+                or generation_space_size < len(self.candidate_trace)
+                or generation_omitted_count != generation_space_size - len(self.candidate_trace)
+                or len(self.candidate_trace) > generation_limit
+            ):
+                raise ValueError("search_candidate_generation_counts_mismatch")
+            expected_variants, _ = _candidate_variants_from_space(
+                self.candidate_generation_instrument_families,
+                self.candidate_generation_parameter_space,
+                seed=generation_seed,
+                limit=generation_limit,
+            )
+            actual_variants = [
+                (record.instrument_family, record.parameterization)
+                for record in self.candidate_trace
+            ]
+            if actual_variants != expected_variants:
+                raise ValueError("search_candidate_generation_manifest_order_mismatch")
+            has_artifact_ref = [
+                record.candidate_artifact_ref is not None for record in self.candidate_trace
+            ]
+            if any(has_artifact_ref) and not all(has_artifact_ref):
+                raise ValueError("search_candidate_artifact_refs_incomplete")
+            if self.candidate_artifacts_persisted and not all(has_artifact_ref):
+                raise ValueError("search_candidate_artifact_refs_missing_for_persisted_ledger")
+            if not self.candidate_artifacts_persisted and any(has_artifact_ref):
+                raise ValueError("search_candidate_artifacts_flag_mismatch")
+            expected_manifest_digest = _candidate_generation_manifest_digest(
+                seed=generation_seed,
+                limit=generation_limit,
+                space_size=generation_space_size,
+                omitted_count=generation_omitted_count,
+                instrument_families=self.candidate_generation_instrument_families,
+                parameter_space=self.candidate_generation_parameter_space,
+                candidate_trace=self.candidate_trace,
+            )
+            if expected_manifest_digest != generation_manifest_sha256:
+                raise ValueError("search_candidate_generation_manifest_digest_mismatch")
+        if self.composition_posture is None:
+            if self.composition_evidence_state != "not_established":
+                raise ValueError("search_composition_state_without_posture")
+        elif self.composition_evidence_state != "consumer_asserted":
+            raise ValueError("search_composition_evidence_state_mismatch")
+        return self
 
 
 class ClusterInterfaceContract(Layer2ReadinessModel):
@@ -977,16 +1166,23 @@ def run_s2_shadow_design_loop(
     boundary = _shadow_boundary(input)
     run_id = f"layer2.s2.{_slug(input.case_id)}"
     expansion = _grammar_expansion(input, boundary=boundary)
-    candidate = _candidate_from_expansion(
-        input,
-        expansion=expansion,
-        boundary=boundary,
-        regime=regime,
-        design_strategy=design_strategy,
-        commitment_profile_ref=commitment_profile_ref,
-        commitment_stakes=commitment_stakes,
-        composition_posture=composition_posture,
-    )
+    generated_variants, _search_space_size = _candidate_generation_variants(input)
+    candidates = [
+        _candidate_from_expansion(
+            input,
+            expansion=expansion,
+            boundary=boundary,
+            instrument_family=instrument_family,
+            parameterization=parameterization,
+            regime=regime,
+            design_strategy=design_strategy,
+            commitment_profile_ref=commitment_profile_ref,
+            commitment_stakes=commitment_stakes,
+            composition_posture=composition_posture,
+        )
+        for instrument_family, parameterization in generated_variants
+    ]
+    candidate = candidates[0]
     constraint_store = _constraint_store(
         input,
         expansion=expansion,
@@ -1028,6 +1224,7 @@ def run_s2_shadow_design_loop(
     ledger = _search_ledger(
         input,
         candidate=candidate,
+        candidates=candidates,
         counterexample=counterexample,
         decision=decision,
         iteration_status=iteration_status,
@@ -1085,7 +1282,7 @@ def run_s2_shadow_design_loop(
         status=status,
         grammar_expansion=expansion,
         constraint_store=constraint_store,
-        candidates=[candidate],
+        candidates=candidates,
         counterexamples=[counterexample],
         refinement_decisions=[decision],
         search_ledger=ledger,
@@ -1503,8 +1700,50 @@ def persist_s2_design_search_run(
         ),
         canon_spec=canon.CanonSpec(forbid_floats=False),
     )
+    ledger_to_persist = run.search_ledger
+    if run.search_ledger.candidate_trace:
+        trace_refs = [record.candidate_ref for record in run.search_ledger.candidate_trace]
+        candidate_refs = [candidate.candidate_ref for candidate in run.candidates]
+        if trace_refs != candidate_refs:
+            raise ValueError("s2_run_candidate_trace_does_not_match_candidates")
+        persisted_trace: list[SearchCandidateTrace] = []
+        for candidate, trace in zip(run.candidates, run.search_ledger.candidate_trace, strict=True):
+            if (
+                _candidate_program_digest_from_model(candidate) != trace.candidate_program_sha256
+                or _candidate_record_digest(candidate) != trace.candidate_record_sha256
+            ):
+                raise ValueError("s2_run_candidate_content_digest_mismatch")
+            candidate_artifact_ref = store.put_json(
+                candidate.model_dump(mode="json"),
+                artifacts.PutOptions(
+                    kind="policyos.layer2_s2.design_candidate_v0",
+                    media_type="application/json",
+                    schema=artifacts.SchemaInfo(
+                        name="policyos.layer2_s2.design_candidate_v0",
+                        version=candidate.schema_version,
+                    ),
+                    producer=producer,
+                ),
+                canon_spec=canon.CanonSpec(forbid_floats=False),
+            )
+            _require_persisted_s2_sidecar(
+                store=store,
+                artifact_ref=candidate_artifact_ref,
+                schema_name="policyos.layer2_s2.design_candidate_v0",
+                schema_version=candidate.schema_version,
+                producer=producer,
+            )
+            persisted_trace.append(
+                trace.model_copy(update={"candidate_artifact_ref": candidate_artifact_ref})
+            )
+        ledger_payload = run.search_ledger.model_dump(mode="python")
+        ledger_payload["candidate_trace"] = [
+            record.model_dump(mode="python") for record in persisted_trace
+        ]
+        ledger_payload["candidate_artifacts_persisted"] = True
+        ledger_to_persist = SearchLedger.model_validate(ledger_payload)
     search_ledger_ref = store.put_json(
-        run.search_ledger.model_dump(mode="json"),
+        ledger_to_persist.model_dump(mode="json"),
         artifacts.PutOptions(
             kind="policyos.layer2_s2.search_ledger",
             media_type="application/json",
@@ -1593,7 +1832,143 @@ def load_s2_search_ledger(
     from polisyos.core.artifacts import load_core_json_artifact
 
     payload = load_core_json_artifact(store, artifact_ref)
-    return SearchLedger.model_validate(payload)
+    ledger = SearchLedger.model_validate(payload)
+    if ledger.candidate_artifacts_persisted:
+        for trace in ledger.candidate_trace:
+            if trace.candidate_artifact_ref is None:
+                raise ValueError("search_candidate_artifact_refs_missing_for_persisted_ledger")
+            candidate_payload = load_core_json_artifact(store, trace.candidate_artifact_ref)
+            candidate = DesignCandidateV0.model_validate(candidate_payload)
+            if (
+                candidate.candidate_ref != trace.candidate_ref
+                or candidate.instrument_family != trace.instrument_family
+                or candidate.parameterization != trace.parameterization
+                or _candidate_program_digest_from_model(candidate) != trace.candidate_program_sha256
+                or _candidate_record_digest(candidate) != trace.candidate_record_sha256
+            ):
+                raise ValueError("search_candidate_artifact_content_binding_mismatch")
+    return ledger
+
+
+def _candidate_generation_variants(
+    input: Layer2S2DesignSearchInput,
+) -> tuple[list[tuple[str, dict[str, str]]], int]:
+    """Enumerate a bounded, deterministic sample of grammar combinations."""
+
+    return _candidate_variants_from_space(
+        input.instrument_families,
+        input.parameter_space,
+        seed=input.candidate_generation_seed,
+        limit=input.candidate_generation_limit,
+    )
+
+
+def _candidate_variants_from_space(
+    instrument_families: Sequence[str],
+    parameter_space: Mapping[str, Sequence[str]],
+    *,
+    seed: int,
+    limit: int,
+) -> tuple[list[tuple[str, dict[str, str]]], int]:
+    dimensions = tuple(sorted(parameter_space))
+    value_rows = tuple(parameter_space[dimension] for dimension in dimensions)
+    space_size = len(instrument_families) * math.prod(len(values) for values in value_rows)
+    variants = [
+        (instrument_family, dict(zip(dimensions, values, strict=True)))
+        for instrument_family in instrument_families
+        for values in itertools.product(*value_rows)
+    ]
+    if seed:
+        variants.sort(
+            key=lambda item: hashlib.sha256(
+                json.dumps(
+                    {
+                        "seed": seed,
+                        "instrument_family": item[0],
+                        "parameterization": item[1],
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+        )
+    return variants[:limit], space_size
+
+
+def _candidate_program_digest(
+    input: Layer2S2DesignSearchInput,
+    *,
+    instrument_family: str,
+    parameterization: Mapping[str, str],
+) -> str:
+    """Hash the candidate's action choice while excluding run evidence context."""
+
+    payload = {
+        "case_id": input.case_id,
+        "actor_ref": input.actor_ref,
+        "domain": input.domain,
+        "instrument_family": instrument_family,
+        "parameterization": dict(parameterization),
+        "objective_refs": list(input.objective_refs),
+        "construct_refs": list(input.construct_refs),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _candidate_program_digest_from_model(candidate: DesignCandidateV0) -> str:
+    if candidate.actor_ref is None or candidate.domain is None:
+        raise ValueError("s2_candidate_program_scope_missing")
+    payload = {
+        "case_id": candidate.case_id,
+        "actor_ref": candidate.actor_ref,
+        "domain": candidate.domain,
+        "instrument_family": candidate.instrument_family,
+        "parameterization": candidate.parameterization,
+        "objective_refs": candidate.objective_refs,
+        "construct_refs": candidate.construct_refs,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _candidate_record_digest(candidate: DesignCandidateV0) -> str:
+    payload = candidate.model_dump(mode="json")
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _candidate_generation_manifest_digest(
+    *,
+    seed: int,
+    limit: int,
+    space_size: int,
+    omitted_count: int,
+    instrument_families: list[str],
+    parameter_space: dict[str, list[str]],
+    candidate_trace: list[SearchCandidateTrace],
+) -> str:
+    payload = {
+        "seed": seed,
+        "limit": limit,
+        "space_size": space_size,
+        "omitted_count": omitted_count,
+        "instrument_families": instrument_families,
+        "parameter_space": parameter_space,
+        "candidate_trace": [
+            {
+                "candidate_ref": record.candidate_ref,
+                "candidate_program_sha256": record.candidate_program_sha256,
+                "candidate_record_sha256": record.candidate_record_sha256,
+                "instrument_family": record.instrument_family,
+                "parameterization": record.parameterization,
+                "generation_index": record.generation_index,
+            }
+            for record in candidate_trace
+        ],
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _shadow_boundary(input: Layer2S2DesignSearchInput) -> AuthorityBoundary:
@@ -1642,6 +2017,8 @@ def _candidate_from_expansion(
     *,
     expansion: DesignGrammarExpansion,
     boundary: AuthorityBoundary,
+    instrument_family: str,
+    parameterization: dict[str, str],
     regime: EpistemicRegime | None = None,
     design_strategy: str | None = None,
     commitment_profile_ref: str | None = None,
@@ -1649,17 +2026,20 @@ def _candidate_from_expansion(
     composition_posture: Layer2S5CompositionPostureInput | None = None,
 ) -> DesignCandidateV0:
     slug = _slug(input.case_id)
-    instrument_family = expansion.instrument_families[0]
-    family_slug = _slug(instrument_family)
+    content_digest = _candidate_program_digest(
+        input,
+        instrument_family=instrument_family,
+        parameterization=parameterization,
+    )
     return DesignCandidateV0(
-        candidate_id=f"layer2.s2.candidate.{slug}.{family_slug}",
-        candidate_ref=f"pdc://layer2/s2/{slug}/candidate/{family_slug}",
+        candidate_id=f"layer2.s2.candidate.{slug}.{content_digest[:24]}",
+        candidate_ref=f"pdc://layer2/s2/{slug}/candidate/{content_digest}",
         case_id=input.case_id,
+        actor_ref=input.actor_ref,
+        domain=input.domain,
         grammar_expansion_ref=expansion.expansion_ref,
         instrument_family=instrument_family,
-        parameterization={
-            dimension: values[0] for dimension, values in expansion.parameter_space.items()
-        },
+        parameterization=dict(parameterization),
         objective_refs=list(input.objective_refs),
         construct_refs=list(input.construct_refs),
         source_authority=input.candidate_source_authority,
@@ -1940,6 +2320,7 @@ def _search_ledger(
     input: Layer2S2DesignSearchInput,
     *,
     candidate: DesignCandidateV0,
+    candidates: list[DesignCandidateV0],
     counterexample: CounterexampleRecord,
     decision: RefinementDecision,
     iteration_status: Literal[
@@ -1963,6 +2344,7 @@ def _search_ledger(
     replay_key = _deterministic_replay_key(
         input,
         candidate=candidate,
+        candidates=candidates,
         counterexample=counterexample,
         decision=decision,
         composition_posture=composition_posture,
@@ -1973,6 +2355,33 @@ def _search_ledger(
         predictive_posture=predictive_posture,
         resource_posture=resource_posture,
         accountability_posture=accountability_posture,
+    )
+    search_space_size = len(input.instrument_families) * math.prod(
+        len(values) for values in input.parameter_space.values()
+    )
+    candidate_trace = [
+        SearchCandidateTrace(
+            candidate_ref=generated.candidate_ref,
+            candidate_program_sha256=_candidate_program_digest_from_model(generated),
+            candidate_record_sha256=_candidate_record_digest(generated),
+            instrument_family=generated.instrument_family,
+            parameterization=generated.parameterization,
+            generation_index=index,
+            frontier_status=("selected_for_s2_review" if index == 0 else "frontier_only"),
+            refinement_disposition=(decision.decision if index == 0 else "not_evaluated"),
+        )
+        for index, generated in enumerate(candidates)
+    ]
+    generation_manifest_digest = _candidate_generation_manifest_digest(
+        seed=input.candidate_generation_seed,
+        limit=input.candidate_generation_limit,
+        space_size=search_space_size,
+        omitted_count=search_space_size - len(candidate_trace),
+        instrument_families=list(input.instrument_families),
+        parameter_space={
+            dimension: list(values) for dimension, values in input.parameter_space.items()
+        },
+        candidate_trace=candidate_trace,
     )
     handoff_refs = [
         *_s7_handoff_refs(delegation_posture),
@@ -1994,7 +2403,20 @@ def _search_ledger(
                 status=iteration_status,
             )
         ],
-        candidate_refs=[candidate.candidate_ref],
+        candidate_refs=[generated.candidate_ref for generated in candidates],
+        candidate_trace=candidate_trace,
+        generated_instrument_family_coverage=list(
+            dict.fromkeys(generated.instrument_family for generated in candidates)
+        ),
+        candidate_generation_seed=input.candidate_generation_seed,
+        candidate_generation_limit=input.candidate_generation_limit,
+        candidate_generation_space_size=search_space_size,
+        candidate_generation_omitted_count=search_space_size - len(candidate_trace),
+        candidate_generation_instrument_families=list(input.instrument_families),
+        candidate_generation_parameter_space={
+            dimension: list(values) for dimension, values in input.parameter_space.items()
+        },
+        candidate_generation_manifest_sha256=generation_manifest_digest,
         counterexample_refs=[counterexample.counterexample_ref],
         refinement_decision_refs=[decision.decision_ref],
         deterministic_replay_key=replay_key,
@@ -2090,6 +2512,10 @@ def _search_ledger(
         ),
         no_retry_without_new_grammar=input.force_retry_same_candidate,
         search_incompleteness_note=_SEARCH_INCOMPLETENESS_NOTE,
+        composition_posture=composition_posture,
+        composition_evidence_state=(
+            "consumer_asserted" if composition_posture is not None else "not_established"
+        ),
     )
 
 
@@ -4596,10 +5022,11 @@ def _composition_axis_position(composition_posture: Layer2S5CompositionPostureIn
 def _coupling_firewall_status(
     composition_posture: Layer2S5CompositionPostureInput,
 ) -> Literal["pass", "warn", "limit", "block"]:
-    if composition_posture.coupling_regime == "modular":
-        return "pass"
     if composition_posture.coupling_regime == "entangled":
         return "block"
+    # S2 consumes a typed S5 posture but does not resolve and reconcile the
+    # coupling graph's complete module/port/resource denominator. A caller's
+    # `modular` label is therefore a candidate signal, not a pass.
     return "limit"
 
 
@@ -4608,21 +5035,18 @@ def _dynamics_firewall_status(
 ) -> Literal["pass", "warn", "limit", "block"]:
     if composition_posture.composition_disposition in {"system_evidence_required", "blocked"}:
         return "block"
-    if (
-        composition_posture.dynamics_requirement_ref
-        or composition_posture.residual_interaction_risk
-    ):
-        return "limit"
-    return "pass"
+    # Missing dynamics refs do not prove that feedback is absent. S2 does not
+    # resolve the system-dynamics requirement or its forecast support.
+    return "limit"
 
 
 def _composition_firewall_status(
     composition_posture: Layer2S5CompositionPostureInput,
 ) -> Literal["pass", "warn", "limit", "block"]:
-    if composition_posture.composition_disposition == "compose":
-        return "pass"
-    if composition_posture.composition_disposition == "blocked":
+    if composition_posture.composition_disposition in {"system_evidence_required", "blocked"}:
         return "block"
+    # Composition receipts are carried as consumer-asserted inputs on this
+    # route; only the S5 producer can establish joint evidence for the scope.
     return "limit"
 
 
@@ -4938,6 +5362,7 @@ def _deterministic_replay_key(
     input: Layer2S2DesignSearchInput,
     *,
     candidate: DesignCandidateV0,
+    candidates: list[DesignCandidateV0],
     counterexample: CounterexampleRecord,
     decision: RefinementDecision,
     composition_posture: Layer2S5CompositionPostureInput | None = None,
@@ -4960,6 +5385,9 @@ def _deterministic_replay_key(
         "objective_refs": list(input.objective_refs),
         "construct_refs": list(input.construct_refs),
         "candidate_ref": candidate.candidate_ref,
+        "generated_candidate_refs": [item.candidate_ref for item in candidates],
+        "candidate_generation_seed": input.candidate_generation_seed,
+        "candidate_generation_limit": input.candidate_generation_limit,
         "counterexample_class": counterexample.counterexample_class,
         "decision": decision.decision,
         "value_of_information.estimate_id": decision.value_of_information.estimate_id,

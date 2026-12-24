@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,8 +14,14 @@ from polisyos.ir.governance.selector_expr import (
     SelectorNot,
     SelectorPredicate,
 )
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.types import SelectorOperator
-from polisyos.scientist.agent.feasibility import BudgetImpactResult, PopulationQueryResult
+from polisyos.scientist.agent.feasibility import (
+    BudgetImpactResult,
+    PopulationQueryResult,
+    _normalize_budget_money_inputs,
+    _unknown_budget_impact,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +79,7 @@ class DuckDBFeasibilityProbe:
                 snapshot_ref=data_snapshot_ref,
                 query_description=f"duckdb query failed: {exc}",
                 confidence=0.0,
+                status="unknown",
             )
 
     async def check_attribute_exists(
@@ -79,57 +87,93 @@ class DuckDBFeasibilityProbe:
         *,
         attribute_name: str,
         data_snapshot_ref: str,
-    ) -> bool:
+    ) -> bool | None:
         del data_snapshot_ref
         if not attribute_name.replace("_", "").isalnum():
             return False
         try:
+            table_exists = self._db.conn.execute(
+                "SELECT table_name FROM information_schema.tables WHERE table_name = ?",
+                [self._config.table_name],
+            ).fetchone()
+            if table_exists is None:
+                return None
             rows = self._db.conn.execute(
                 "SELECT column_name FROM information_schema.columns WHERE table_name = ?",
                 [self._config.table_name],
             ).fetchall()
             return attribute_name in {str(row[0]) for row in rows}
         except Exception:
-            return False
+            return None
 
     async def estimate_budget_impact(
         self,
         *,
         selector_expr: SelectorExpr,
-        amount_per_agent: float,
+        amount_per_agent: MoneyValue,
         data_snapshot_ref: str,
-        budget_limit: float | None,
+        budget_limit: MoneyValue | None,
     ) -> BudgetImpactResult:
+        money_inputs = _normalize_budget_money_inputs(amount_per_agent, budget_limit)
+        if money_inputs.failure_reason is not None or money_inputs.amount_per_agent is None:
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason=money_inputs.failure_reason or "per-agent amount is not established",
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
+            )
+        amount = money_inputs.amount_per_agent
+        normalized_limit = money_inputs.budget_limit
+
         pop = await self.count_matching_agents(
             selector_expr=selector_expr,
             data_snapshot_ref=data_snapshot_ref,
         )
-        if pop.matching_count < 0:
-            return BudgetImpactResult(
-                estimated_total_cost=-1.0,
-                matching_count=-1,
-                total_count=-1,
-                budget_limit=budget_limit,
-                feasible=None,
-                snapshot_ref=data_snapshot_ref,
-                query_description="duckdb budget check skipped",
-                confidence=0.0,
+        if (
+            pop.status == "unknown"
+            or pop.matching_count < 0
+            or pop.total_count < pop.matching_count
+        ):
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason="population count is unavailable or inconsistent",
+                matching_count=pop.matching_count,
+                total_count=pop.total_count,
+                budget_limit=normalized_limit,
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
             )
 
-        amount = max(float(amount_per_agent), 0.0)
         estimated_total = amount * pop.matching_count
-        feasible = None if budget_limit is None else estimated_total <= budget_limit
+        if not math.isfinite(estimated_total):
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason="estimated total cost is non-finite",
+                matching_count=pop.matching_count,
+                total_count=pop.total_count,
+                budget_limit=normalized_limit,
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
+            )
+        feasible = None if normalized_limit is None else estimated_total <= normalized_limit
         return BudgetImpactResult(
             estimated_total_cost=estimated_total,
             matching_count=pop.matching_count,
             total_count=pop.total_count,
-            budget_limit=budget_limit,
+            budget_limit=normalized_limit,
             feasible=feasible,
             snapshot_ref=data_snapshot_ref,
             query_description=(
                 f"duckdb estimate={estimated_total:.4f} for {pop.matching_count} agents "
                 f"at amount={amount:.4f}"
+                + (
+                    "; affordability not assessed because no limit was supplied"
+                    if feasible is None
+                    else ""
+                )
             ),
+            currency=money_inputs.currency,
+            nominal_year=money_inputs.nominal_year,
         )
 
     def _base_filter_sql(self) -> tuple[str, list[Any]]:

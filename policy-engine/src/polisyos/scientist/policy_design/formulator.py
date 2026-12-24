@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 FORMULATOR_SCHEMA_VERSION = "policyos.scientist.policy_design.llm_formulator.v1"
 FORMULATOR_COMPONENT = "policy_design.llm_formulator"
-FORMULATOR_VERSION = "1.0.0"
+FORMULATOR_VERSION = "1.1.0"
 
 CandidateKind = Literal["field", "risk", "obligation", "missing_question", "method_need"]
 CandidateSourceClass = Literal[
@@ -662,8 +662,10 @@ def _candidate(
     question_use: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> FormulatorCandidate:
+    candidate_metadata = metadata or {}
     candidate_id = _stable_id(
         "candidate",
+        "identity-v2",
         kind,
         text,
         field_name or "",
@@ -674,7 +676,8 @@ def _candidate(
         method_need_kind or "",
         question_use or "",
         provenance.producer,
-        provenance.prompt_fingerprint,
+        fingerprint_payload(provenance.model_dump(mode="json", exclude_none=True)),
+        fingerprint_payload(candidate_metadata),
     )
     return FormulatorCandidate(
         candidate_id=candidate_id,
@@ -689,7 +692,7 @@ def _candidate(
         question_use=question_use,
         source_class=provenance.source_class,
         provenance=provenance,
-        metadata=metadata or {},
+        metadata=candidate_metadata,
     )
 
 
@@ -762,7 +765,8 @@ def _first_text(mapping: Mapping[str, Any], *keys: str, default: str) -> str:
 
 
 def _stable_id(prefix: str, *parts: str) -> str:
-    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
+    encoded = json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()[:32]
     if prefix == "candidate":
         return f"hypothesis-candidate:{digest}"
     return f"{prefix}_{digest}"

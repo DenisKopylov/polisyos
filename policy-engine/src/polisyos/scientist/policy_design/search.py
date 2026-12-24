@@ -116,28 +116,73 @@ class HierarchicalSearchConfig(BaseModel):
 
 
 def policy_program_fingerprint(candidate: PolicyCandidateSchema) -> str:
-    """Fingerprint the program and world context while excluding catalog identity.
+    """Fingerprint executable policy content independently from its evaluation basis.
 
-    Candidate IDs, policy IDs, editorial notes, sibling fallback choices and
-    generated parent/variant identifiers do not change the executable subject.
-    Other candidate metadata remains bound because evidence depth and scoring or
-    provenance fields can change downstream evaluation. Intervention order,
-    parameters, objectives, targets, schedules, constraints and model assumptions
-    remain part of the digest.
+    Candidate IDs, policy IDs, metadata, evidence, transport assumptions, model
+    context, and sibling fallback choices do not change the executable subject.
+    The full candidate hash still binds those fields. This program fingerprint
+    supports duplicate-program comparison inside a search. It is not an
+    evaluation cache key because runtime rules and evaluator versions are owned
+    by the evaluator that performs the work.
     """
-    payload = candidate.model_dump(mode="json", exclude_none=True)
-    payload.pop("candidate_id", None)
-    metadata = payload.get("metadata")
-    if isinstance(metadata, dict):
-        for key in ("fallback_variant_id", "parent_candidate_hash", "parent_structure_hash"):
-            metadata.pop(key, None)
-    payload.pop("implementation_notes", None)
-    payload.pop("fallback_variants", None)
-    bundle = payload.get("trinity_bundle")
-    if isinstance(bundle, dict):
-        policy = bundle.get("policy_spec")
-        if isinstance(policy, dict):
-            policy.pop("policy_id", None)
+    policy = candidate.trinity_bundle.policy_spec.model_dump(mode="json", exclude_none=True)
+    policy.pop("policy_id", None)
+    payload = {
+        "schema_version": candidate.schema_version,
+        "policy_spec": policy,
+        "rollout_plan": [
+            item.model_dump(mode="json", exclude_none=True) for item in candidate.rollout_plan
+        ],
+        "target_population": candidate.target_population.model_dump(mode="json", exclude_none=True),
+        "parameter_schedule": [
+            item.model_dump(mode="json", exclude_none=True) for item in candidate.parameter_schedule
+        ],
+        "budget_allocation": [
+            item.model_dump(mode="json", exclude_none=True) for item in candidate.budget_allocation
+        ],
+        "monitoring_plan": [
+            item.model_dump(mode="json", exclude_none=True) for item in candidate.monitoring_plan
+        ],
+        "expected_harm_envelope": candidate.expected_harm_envelope.model_dump(
+            mode="json", exclude_none=True
+        ),
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def policy_evaluation_basis_fingerprint(candidate: PolicyCandidateSchema) -> str:
+    """Fingerprint candidate-side world, objective, evidence, and transport inputs.
+
+    This is a basis identity, not a complete evaluation cache key. Callers still
+    need to bind the evaluator and rule versions that govern a concrete run.
+    """
+    bundle = candidate.trinity_bundle
+    payload = {
+        "problem_frame": bundle.problem_frame.model_dump(mode="json", exclude_none=True),
+        "model_spec": bundle.model_spec.model_dump(mode="json", exclude_none=True),
+        "evidence_assumptions": [
+            item.model_dump(mode="json", exclude_none=True)
+            for item in candidate.evidence_assumptions
+        ],
+        "transport_assumptions": [
+            item.model_dump(mode="json", exclude_none=True)
+            for item in candidate.transport_assumptions
+        ],
+        "metadata": {
+            key: value
+            for key, value in candidate.metadata.items()
+            if key
+            not in {
+                "policy_family",
+                "fallback_variant_id",
+                "parent_candidate_hash",
+                "parent_structure_hash",
+            }
+        },
+    }
     encoded = json.dumps(
         payload, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
@@ -145,7 +190,7 @@ def policy_program_fingerprint(candidate: PolicyCandidateSchema) -> str:
 
 
 class StructureCandidate(BaseModel):
-    """Structure candidate with identity and executable-program fingerprints."""
+    """Structure candidate with complete, program, and evaluation-basis identities."""
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
@@ -153,6 +198,7 @@ class StructureCandidate(BaseModel):
     candidate: PolicyCandidateSchema
     candidate_hash: str = Field(min_length=1)
     program_fingerprint: str | None = None
+    evaluation_basis_fingerprint: str | None = None
     policy_family: str = Field(min_length=1)
     source: str = Field(min_length=1)
     accepted: bool = True
@@ -168,6 +214,10 @@ class StructureCandidate(BaseModel):
         if self.program_fingerprint not in (None, expected):
             raise ValueError("structure_candidate_program_fingerprint_mismatch")
         self.program_fingerprint = expected
+        expected_basis = policy_evaluation_basis_fingerprint(self.candidate)
+        if self.evaluation_basis_fingerprint not in (None, expected_basis):
+            raise ValueError("structure_candidate_evaluation_basis_fingerprint_mismatch")
+        self.evaluation_basis_fingerprint = expected_basis
         return self
 
 
@@ -178,12 +228,14 @@ def _canonicalize_structure_candidates(
 ) -> list[StructureCandidate]:
     """Collapse executable aliases while preserving their candidate identities."""
     canonical: list[StructureCandidate] = []
-    seen_programs: dict[str, int] = {}
+    seen_programs: dict[tuple[str, str], int] = {}
     for candidate in candidates:
         program_fingerprint = candidate.program_fingerprint
-        if program_fingerprint is None:
-            raise ValueError("structure_candidate_program_fingerprint_missing")
-        prior_index = seen_programs.get(program_fingerprint)
+        evaluation_basis_fingerprint = candidate.evaluation_basis_fingerprint
+        if program_fingerprint is None or evaluation_basis_fingerprint is None:
+            raise ValueError("structure_candidate_fingerprint_missing")
+        deduplication_key = (program_fingerprint, evaluation_basis_fingerprint)
+        prior_index = seen_programs.get(deduplication_key)
         if prior_index is not None:
             prior = canonical[prior_index]
             equivalent_ids = list(prior.equivalent_candidate_ids)
@@ -201,7 +253,7 @@ def _canonicalize_structure_candidates(
             continue
         if len(canonical) >= max_candidates:
             continue
-        seen_programs[program_fingerprint] = len(canonical)
+        seen_programs[deduplication_key] = len(canonical)
         canonical.append(candidate)
     return canonical
 

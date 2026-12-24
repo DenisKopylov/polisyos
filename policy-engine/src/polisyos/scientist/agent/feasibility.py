@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from types import SimpleNamespace
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -23,7 +23,10 @@ from polisyos.ir.governance.selector_expr import (
     SelectorPredicate,
 )
 from polisyos.ir.kernel import SelectorFieldRegistry
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.types import SelectorOperator
+
+ProbeMeasurementStatus = Literal["measured", "unknown"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,13 +39,14 @@ class PopulationQueryResult:
     snapshot_ref: str
     query_description: str
     confidence: float = 1.0
+    status: ProbeMeasurementStatus = "measured"
 
 
 @dataclass(frozen=True, slots=True)
 class BudgetImpactResult:
     """Estimated budget impact for selector-targeted per-agent payout."""
 
-    estimated_total_cost: float
+    estimated_total_cost: float | None
     matching_count: int
     total_count: int
     budget_limit: float | None
@@ -50,6 +54,122 @@ class BudgetImpactResult:
     snapshot_ref: str
     query_description: str
     confidence: float = 1.0
+    status: ProbeMeasurementStatus = "measured"
+    currency: str | None = None
+    nominal_year: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _BudgetMoneyInputs:
+    """Comparable money input values or a fail-closed explanation."""
+
+    amount_per_agent: float | None
+    budget_limit: float | None
+    currency: str | None
+    nominal_year: int | None
+    failure_reason: str | None = None
+
+
+def _finite_nonnegative_number(value: object) -> float | None:
+    """Return a finite non-negative numeric input, rejecting booleans and coercion failures."""
+    if isinstance(value, bool):
+        return None
+    try:
+        normalized = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return normalized if math.isfinite(normalized) and normalized >= 0.0 else None
+
+
+def _normalize_budget_money_inputs(
+    amount_per_agent: object,
+    budget_limit: object | None,
+) -> _BudgetMoneyInputs:
+    """Resolve typed, finite, dimension-matched amounts for budget arithmetic."""
+    if not isinstance(amount_per_agent, MoneyValue):
+        return _BudgetMoneyInputs(None, None, None, None, "per-agent amount is not typed money")
+
+    currency = amount_per_agent.currency
+    nominal_year = amount_per_agent.nominal_year
+    amount = _finite_nonnegative_number(amount_per_agent.amount)
+    if amount is None:
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "per-agent amount is negative or non-finite",
+        )
+    if nominal_year is None:
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "per-agent amount has no nominal year",
+        )
+    if budget_limit is None:
+        return _BudgetMoneyInputs(amount, None, currency, nominal_year)
+    if not isinstance(budget_limit, MoneyValue):
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "budget limit is not typed money",
+        )
+    if budget_limit.currency != currency:
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "amount and budget limit use different currencies",
+        )
+    if budget_limit.nominal_year is None or budget_limit.nominal_year != nominal_year:
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "amount and budget limit do not share an explicit nominal year",
+        )
+    normalized_limit = _finite_nonnegative_number(budget_limit.amount)
+    if normalized_limit is None:
+        return _BudgetMoneyInputs(
+            None,
+            None,
+            currency,
+            nominal_year,
+            "budget limit is negative or non-finite",
+        )
+    return _BudgetMoneyInputs(amount, normalized_limit, currency, nominal_year)
+
+
+def _unknown_budget_impact(
+    *,
+    data_snapshot_ref: str,
+    reason: str,
+    matching_count: int = -1,
+    total_count: int = -1,
+    budget_limit: float | None = None,
+    currency: str | None = None,
+    nominal_year: int | None = None,
+) -> BudgetImpactResult:
+    """Represent an unmeasured budget result without converting uncertainty to zero."""
+    return BudgetImpactResult(
+        estimated_total_cost=None,
+        matching_count=matching_count,
+        total_count=total_count,
+        budget_limit=budget_limit,
+        feasible=None,
+        snapshot_ref=data_snapshot_ref,
+        query_description=f"budget impact unknown: {reason}",
+        confidence=0.0,
+        status="unknown",
+        currency=currency,
+        nominal_year=nominal_year,
+    )
 
 
 @runtime_checkable
@@ -68,15 +188,15 @@ class FeasibilityProbe(Protocol):
         *,
         attribute_name: str,
         data_snapshot_ref: str,
-    ) -> bool: ...
+    ) -> bool | None: ...
 
     async def estimate_budget_impact(
         self,
         *,
         selector_expr: SelectorExpr,
-        amount_per_agent: float,
+        amount_per_agent: MoneyValue,
         data_snapshot_ref: str,
-        budget_limit: float | None,
+        budget_limit: MoneyValue | None,
     ) -> BudgetImpactResult: ...
 
 
@@ -97,6 +217,7 @@ class NullFeasibilityProbe:
             snapshot_ref=data_snapshot_ref,
             query_description="Feasibility probe unavailable",
             confidence=0.0,
+            status="unknown",
         )
 
     async def check_attribute_exists(
@@ -104,28 +225,39 @@ class NullFeasibilityProbe:
         *,
         attribute_name: str,
         data_snapshot_ref: str,
-    ) -> bool:
+    ) -> bool | None:
         del attribute_name, data_snapshot_ref
-        return True
+        return None
 
     async def estimate_budget_impact(
         self,
         *,
         selector_expr: SelectorExpr,
-        amount_per_agent: float,
+        amount_per_agent: MoneyValue,
         data_snapshot_ref: str,
-        budget_limit: float | None,
+        budget_limit: MoneyValue | None,
     ) -> BudgetImpactResult:
-        del selector_expr, amount_per_agent
+        del selector_expr
         return BudgetImpactResult(
-            estimated_total_cost=-1.0,
+            estimated_total_cost=None,
             matching_count=-1,
             total_count=-1,
-            budget_limit=budget_limit,
+            budget_limit=(
+                None
+                if not isinstance(budget_limit, MoneyValue)
+                else _finite_nonnegative_number(budget_limit.amount)
+            ),
             feasible=None,
             snapshot_ref=data_snapshot_ref,
             query_description="Feasibility probe unavailable",
             confidence=0.0,
+            status="unknown",
+            currency=(
+                amount_per_agent.currency if isinstance(amount_per_agent, MoneyValue) else None
+            ),
+            nominal_year=(
+                amount_per_agent.nominal_year if isinstance(amount_per_agent, MoneyValue) else None
+            ),
         )
 
 
@@ -169,6 +301,7 @@ class StateSnapshotFeasibilityProbe:
                 snapshot_ref=data_snapshot_ref,
                 query_description=f"selector evaluation failed: {exc}",
                 confidence=0.0,
+                status="unknown",
             )
 
     async def check_attribute_exists(
@@ -176,53 +309,90 @@ class StateSnapshotFeasibilityProbe:
         *,
         attribute_name: str,
         data_snapshot_ref: str,
-    ) -> bool:
+    ) -> bool | None:
         try:
             state = self._load_state_for_snapshot(data_snapshot_ref)
-            _ = self._field_values(state, attribute_name)
-            return True
         except Exception:
+            return None
+
+        try:
+            _ = self._field_values(state, attribute_name)
+        except (AttributeError, KeyError, TypeError, ValueError):
             return False
+        except Exception:
+            return None
+        else:
+            return True
 
     async def estimate_budget_impact(
         self,
         *,
         selector_expr: SelectorExpr,
-        amount_per_agent: float,
+        amount_per_agent: MoneyValue,
         data_snapshot_ref: str,
-        budget_limit: float | None,
+        budget_limit: MoneyValue | None,
     ) -> BudgetImpactResult:
+        money_inputs = _normalize_budget_money_inputs(amount_per_agent, budget_limit)
+        if money_inputs.failure_reason is not None or money_inputs.amount_per_agent is None:
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason=money_inputs.failure_reason or "per-agent amount is not established",
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
+            )
+        amount = money_inputs.amount_per_agent
+        normalized_limit = money_inputs.budget_limit
+
         population = await self.count_matching_agents(
             selector_expr=selector_expr,
             data_snapshot_ref=data_snapshot_ref,
         )
 
-        if population.matching_count < 0:
-            return BudgetImpactResult(
-                estimated_total_cost=-1.0,
+        if (
+            population.status == "unknown"
+            or population.matching_count < 0
+            or population.total_count < population.matching_count
+        ):
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason="population count is unavailable or inconsistent",
                 matching_count=population.matching_count,
                 total_count=population.total_count,
-                budget_limit=budget_limit,
-                feasible=None,
-                snapshot_ref=data_snapshot_ref,
-                query_description="budget impact skipped: selector evaluation failed",
-                confidence=0.0,
+                budget_limit=normalized_limit,
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
             )
 
-        safe_amount = 0.0 if math.isnan(amount_per_agent) else float(max(amount_per_agent, 0.0))
-        estimated = safe_amount * float(population.matching_count)
-        feasible = None if budget_limit is None else estimated <= float(budget_limit)
+        estimated = amount * float(population.matching_count)
+        if not math.isfinite(estimated):
+            return _unknown_budget_impact(
+                data_snapshot_ref=data_snapshot_ref,
+                reason="estimated total cost is non-finite",
+                matching_count=population.matching_count,
+                total_count=population.total_count,
+                budget_limit=normalized_limit,
+                currency=money_inputs.currency,
+                nominal_year=money_inputs.nominal_year,
+            )
+        feasible = None if normalized_limit is None else estimated <= normalized_limit
         return BudgetImpactResult(
             estimated_total_cost=estimated,
             matching_count=population.matching_count,
             total_count=population.total_count,
-            budget_limit=budget_limit,
+            budget_limit=normalized_limit,
             feasible=feasible,
             snapshot_ref=data_snapshot_ref,
             query_description=(
                 f"estimated_total_cost={estimated:.4f} for {population.matching_count}"
-                f" agents at amount={safe_amount:.4f}"
+                f" agents at amount={amount:.4f}"
+                + (
+                    "; affordability not assessed because no limit was supplied"
+                    if feasible is None
+                    else ""
+                )
             ),
+            currency=money_inputs.currency,
+            nominal_year=money_inputs.nominal_year,
         )
 
     def _load_state_for_snapshot(self, data_snapshot_ref: str) -> Any:

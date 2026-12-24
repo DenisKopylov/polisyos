@@ -40,6 +40,34 @@ _LLM_SOURCE_CLASSES = {
 }
 
 
+class ClaimDecompositionEffectBinding(BaseModel):
+    """Typed link from one component action and effect to a world-model node.
+
+    The references preserve the producer's claimed relationship. They do not
+    establish that the action, effect, or node resolves, nor that the effect
+    was simulated.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_ref: str = Field(min_length=1)
+    claimed_effect_ref: str = Field(min_length=1)
+    world_node_ref: str = Field(min_length=1)
+    unit_ref: str | None = None
+    period_ref: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_refs(self) -> ClaimDecompositionEffectBinding:
+        for name in ("action_ref", "claimed_effect_ref", "world_node_ref"):
+            if not getattr(self, name).strip():
+                raise ValueError("claim_decomposition_effect_binding_ref_empty")
+        for name in ("unit_ref", "period_ref"):
+            value = getattr(self, name)
+            if value is not None and not value.strip():
+                raise ValueError("claim_decomposition_effect_binding_context_empty")
+        return self
+
+
 class ClaimDecompositionFacet(BaseModel):
     """Compiler input facet from the universal policy grammar layer."""
 
@@ -49,10 +77,36 @@ class ClaimDecompositionFacet(BaseModel):
     facet_type: str = Field(min_length=1)
     value: str = Field(min_length=1)
     description: str | None = None
+    component_id: str | None = None
+    effect_bindings: list[ClaimDecompositionEffectBinding] = Field(default_factory=list)
     concept_spine_refs: list[str] = Field(default_factory=list)
     authority_profile_refs: list[str] = Field(default_factory=list)
     source_class: ClaimSourceClass = ClaimSourceClass.DETERMINISTIC_COMPILER
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_component_bindings(self) -> ClaimDecompositionFacet:
+        typed_component = self.component_id.strip() if self.component_id is not None else None
+        legacy_value = self.metadata.get("component_id")
+        legacy_component = (
+            legacy_value.strip() if isinstance(legacy_value, str) and legacy_value.strip() else None
+        )
+        if typed_component is not None and legacy_component is not None:
+            if typed_component != legacy_component:
+                raise ValueError("claim_decomposition_component_id_conflict")
+        if (self.component_id is not None and not typed_component) or (
+            legacy_value is not None and legacy_component is None
+        ):
+            raise ValueError("claim_decomposition_component_id_empty")
+        if self.effect_bindings and typed_component is None and legacy_component is None:
+            raise ValueError("claim_decomposition_effect_binding_component_required")
+        identities = [
+            (item.action_ref, item.claimed_effect_ref, item.world_node_ref)
+            for item in self.effect_bindings
+        ]
+        if len(identities) != len(set(identities)):
+            raise ValueError("claim_decomposition_effect_binding_duplicate")
+        return self
 
 
 class ClaimDecompositionObligation(BaseModel):
@@ -660,6 +714,9 @@ def _has_grammar_provenance(metadata: Mapping[str, Any]) -> bool:
 
 
 def _component_id(facet: ClaimDecompositionFacet) -> str | None:
+    if facet.component_id is not None:
+        value = facet.component_id.strip()
+        return value or None
     value = facet.metadata.get("component_id")
     return value.strip() if isinstance(value, str) and value.strip() else None
 
@@ -676,6 +733,9 @@ def _facet_context_rows(
         if facet.facet_id not in selected:
             continue
         metadata = dict(facet.metadata)
+        component_id = _component_id(facet)
+        if component_id is not None:
+            metadata["component_id"] = component_id
         if facet.facet_type == "method_need":
             metadata["identification_mode_origin"] = _identification_mode_origin(facet)
         rows.append(
@@ -683,6 +743,11 @@ def _facet_context_rows(
                 "facet_ref": facet.facet_id,
                 "facet_type": facet.facet_type,
                 "value": facet.value,
+                "component_id": component_id,
+                "effect_bindings": [
+                    binding.model_dump(mode="json", exclude_none=True)
+                    for binding in facet.effect_bindings
+                ],
                 "source_class": facet.source_class.value,
                 "metadata": metadata,
             }
@@ -1027,6 +1092,7 @@ def _digest(payload: Mapping[str, Any]) -> str:
 
 __all__ = [
     "ClaimDecompositionCompiler",
+    "ClaimDecompositionEffectBinding",
     "ClaimDecompositionFacet",
     "ClaimDecompositionInput",
     "ClaimDecompositionNamedAlternative",

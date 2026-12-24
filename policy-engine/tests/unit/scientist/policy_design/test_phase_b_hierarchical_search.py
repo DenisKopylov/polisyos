@@ -32,6 +32,7 @@ from polisyos.scientist.policy_design.search import (
     StructureCandidate,
     _canonicalize_structure_candidates,
     derive_phase2_parameter_bounds,
+    policy_evaluation_basis_fingerprint,
     policy_program_fingerprint,
 )
 from polisyos.scientist.policy_design.translator import TranslatorInputBundle
@@ -326,7 +327,10 @@ def test_structure_catalog_reversal_preserves_evidence_depth_variants() -> None:
     assert policy_program_fingerprint(single_study) == policy_program_fingerprint(
         single_study_alias
     )
-    assert policy_program_fingerprint(single_study) != policy_program_fingerprint(replicated)
+    assert policy_program_fingerprint(single_study) == policy_program_fingerprint(replicated)
+    assert policy_evaluation_basis_fingerprint(single_study) != policy_evaluation_basis_fingerprint(
+        replicated
+    )
 
     forward = _canonicalize_structure_candidates(
         [structure(single_study), structure(single_study_alias), structure(replicated)],
@@ -337,9 +341,11 @@ def test_structure_catalog_reversal_preserves_evidence_depth_variants() -> None:
         max_candidates=3,
     )
 
-    def catalog_semantics(candidates: list[StructureCandidate]) -> dict[str, str]:
+    def catalog_semantics(candidates: list[StructureCandidate]) -> dict[tuple[str, str], str]:
         return {
-            item.program_fingerprint: item.candidate.metadata["evidence_depth"]
+            (item.program_fingerprint, item.evaluation_basis_fingerprint): item.candidate.metadata[
+                "evidence_depth"
+            ]
             for item in candidates
         }
 
@@ -348,8 +354,14 @@ def test_structure_catalog_reversal_preserves_evidence_depth_variants() -> None:
         catalog_semantics(forward)
         == catalog_semantics(reverse)
         == {
-            policy_program_fingerprint(single_study): "single_study",
-            policy_program_fingerprint(replicated): "replicated",
+            (
+                policy_program_fingerprint(single_study),
+                policy_evaluation_basis_fingerprint(single_study),
+            ): "single_study",
+            (
+                policy_program_fingerprint(replicated),
+                policy_evaluation_basis_fingerprint(replicated),
+            ): "replicated",
         }
     )
     assert all(item.equivalent_candidate_ids for item in [forward[0], reverse[1]])

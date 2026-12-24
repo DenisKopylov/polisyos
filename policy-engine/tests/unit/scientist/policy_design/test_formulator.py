@@ -152,6 +152,28 @@ def test_formulator_consumes_w6c_frontier_item_shape_without_duplicate_ledger_id
     )
 
 
+def test_formulator_candidate_identity_is_stable_and_binds_source_provenance() -> None:
+    payload = _msme_input()
+    first = LLMFormulator().formulate(payload)
+    replay = LLMFormulator().formulate(payload)
+    with_additional_source = LLMFormulator().formulate(
+        payload.model_copy(update={"source_refs": (*payload.source_refs, "new.source.ref")})
+    )
+
+    assert tuple(item.candidate_id for item in first.candidates) == tuple(
+        item.candidate_id for item in replay.candidates
+    )
+    assert first.prompt_fingerprint == with_additional_source.prompt_fingerprint
+    assert {item.candidate_id for item in first.candidates}.isdisjoint(
+        {item.candidate_id for item in with_additional_source.candidates}
+    )
+    assert all("new.source.ref" not in item.provenance.input_refs for item in first.candidates)
+    assert all(
+        "new.source.ref" in item.provenance.input_refs for item in with_additional_source.candidates
+    )
+    assert {item.provenance.producer_version for item in first.candidates} == {"1.1.0"}
+
+
 def test_llm_candidate_provenance_requires_prompt_tool_and_repair_lineage() -> None:
     with pytest.raises(ValueError, match="tool_refs"):
         CandidateProvenance(

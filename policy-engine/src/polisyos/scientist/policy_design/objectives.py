@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
 
@@ -27,7 +29,7 @@ from polisyos.ir.analytics.distributional import DistributionalReport
 from polisyos.ir.analytics.uncertainty import (
     UncertaintyEnvelope as IRUncertaintyEnvelope,
 )
-from polisyos.scientist.agent.constraint_context import extract_budget_envelope
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.search.objective import (
     _BALANCE_ALIASES,
@@ -61,6 +63,16 @@ class ObjectiveDirection(str, Enum):
 
     MINIMIZE = "minimize"
     MAXIMIZE = "maximize"
+
+
+@dataclass(frozen=True, slots=True)
+class _BudgetRatioAssessment:
+    """Measured candidate-budget ratio or a typed reason it is unavailable."""
+
+    ratio: float | None
+    status: Literal["established", "not_applicable", "not_established"]
+    reason: str | None = None
+    operator: Literal["<", "<="] | None = None
 
 
 class ConstraintStatus(str, Enum):
@@ -1124,7 +1136,8 @@ class ObjectiveStack:
             ambiguity_certificate,
             near_binding_ratio=self._near_binding_ratio,
         )
-        budget_ratio = _budget_ratio(candidate)
+        budget_assessment = _budget_ratio(candidate)
+        budget_ratio = budget_assessment.ratio
         governance_report = bundle.governance_report
         governance_blockers = _governance_blockers(governance_report)
         equity_concern = _equity_concern(bundle.distributional_report, governance_report)
@@ -1271,11 +1284,11 @@ class ObjectiveStack:
             ),
         }
 
-        hard_constraints = {
-            "policy_budget_constraint": (
-                ambiguity_summary["budget_channel"]
-                if ambiguity_summary is not None and ambiguity_summary["budget_channel"] is not None
-                else _constraint_channel(
+        budget_channel = (
+            ambiguity_summary["budget_channel"]
+            if ambiguity_summary is not None and ambiguity_summary["budget_channel"] is not None
+            else (
+                _constraint_channel(
                     name="policy_budget_constraint",
                     value=budget_ratio,
                     threshold=1.0,
@@ -1283,7 +1296,18 @@ class ObjectiveStack:
                     source="policy_candidate",
                     near_binding_ratio=self._near_binding_ratio,
                 )
-            ),
+                if budget_assessment.status == "established" and budget_ratio is not None
+                else None
+            )
+        )
+        if (
+            budget_channel is not None
+            and budget_assessment.operator == "<"
+            and budget_ratio is not None
+            and budget_ratio >= 1.0
+        ):
+            budget_channel = budget_channel.model_copy(update={"status": ConstraintStatus.VIOLATED})
+        hard_constraints = {
             "compliance_constraint": _status_channel(
                 name="compliance_constraint",
                 passed=not governance_blockers,
@@ -1330,6 +1354,8 @@ class ObjectiveStack:
                 near_binding_ratio=self._near_binding_ratio,
             ),
         }
+        if budget_channel is not None:
+            hard_constraints["policy_budget_constraint"] = budget_channel
 
         blocking_reasons = [
             name
@@ -1340,6 +1366,8 @@ class ObjectiveStack:
             blocking_reasons.extend(
                 sorted(f"governance:{reason}" for reason in governance_blockers)
             )
+        if budget_channel is None and budget_assessment.status == "not_established":
+            blocking_reasons.append("budget_assessment_not_established")
 
         evaluation = PolicyEvaluationVector(
             candidate_id=(candidate.candidate_id if candidate is not None else None),
@@ -1354,6 +1382,11 @@ class ObjectiveStack:
                 "statistical_uncertainty": statistical_uncertainty,
                 "transport_uncertainty": transport_uncertainty,
                 "budget_ratio": budget_ratio,
+                "budget_ratio_status": budget_assessment.status,
+                "budget_ratio_reason": budget_assessment.reason,
+                "budget_constraint_source": (
+                    None if budget_channel is None else budget_channel.source
+                ),
                 "ambiguity_certificate_status": (
                     None if ambiguity_summary is None else ambiguity_summary["overall_status"]
                 ),
@@ -1496,14 +1529,73 @@ def _metadata_score(
     return max(0.0, min(1.0, value))
 
 
-def _budget_ratio(candidate: PolicyCandidateSchema | None) -> float:
+_BUDGET_CONSTRAINT_HINT = re.compile(
+    r"budget|spend|spending|cost|envelope|cap|ceiling|allocation",
+    flags=re.IGNORECASE,
+)
+
+
+def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssessment:
+    """Measure allocated money against one explicit, dimension-matched budget cap."""
     if candidate is None:
-        return 0.0
-    envelope = extract_budget_envelope(candidate.trinity_bundle.problem_frame)
-    if envelope in {None, 0}:
-        return 0.0
-    allocated = sum(entry.amount.amount for entry in candidate.budget_allocation)
-    return float(allocated / envelope)
+        return _BudgetRatioAssessment(None, "not_established", "candidate_missing")
+
+    budget_caps = [
+        constraint
+        for constraint in candidate.trinity_bundle.problem_frame.hard_constraints
+        if _BUDGET_CONSTRAINT_HINT.search(
+            " ".join(
+                (
+                    constraint.constraint_id,
+                    constraint.slot_id or "",
+                    *constraint.notes,
+                )
+            )
+        )
+    ]
+    if not budget_caps:
+        return _BudgetRatioAssessment(None, "not_applicable", "no_budget_cap_declared")
+    if len(budget_caps) != 1:
+        return _BudgetRatioAssessment(None, "not_established", "multiple_budget_caps")
+
+    budget_cap = budget_caps[0]
+    if budget_cap.operator not in {"<", "<="}:
+        return _BudgetRatioAssessment(None, "not_established", "budget_operator_is_not_a_cap")
+    if not isinstance(budget_cap.value, MoneyValue):
+        return _BudgetRatioAssessment(None, "not_established", "budget_cap_is_not_typed_money")
+    cap = budget_cap.value.amount
+    if not cap.is_finite() or cap <= 0:
+        return _BudgetRatioAssessment(None, "not_established", "budget_cap_is_not_positive_finite")
+    if budget_cap.value.nominal_year is None:
+        return _BudgetRatioAssessment(None, "not_established", "budget_cap_year_missing")
+    if not candidate.budget_allocation:
+        return _BudgetRatioAssessment(None, "not_established", "budget_allocations_missing")
+
+    if any(
+        entry.amount.currency != budget_cap.value.currency for entry in candidate.budget_allocation
+    ):
+        return _BudgetRatioAssessment(
+            None, "not_established", "budget_allocation_currency_mismatch"
+        )
+    if any(
+        entry.amount.nominal_year != budget_cap.value.nominal_year
+        for entry in candidate.budget_allocation
+    ):
+        return _BudgetRatioAssessment(None, "not_established", "budget_allocation_year_mismatch")
+
+    allocated = sum((entry.amount.amount for entry in candidate.budget_allocation), start=cap * 0)
+    if not allocated.is_finite() or allocated < 0:
+        return _BudgetRatioAssessment(
+            None, "not_established", "budget_allocations_not_finite_nonnegative"
+        )
+    ratio = allocated / cap
+    try:
+        ratio_value = float(ratio)
+    except (OverflowError, ValueError):
+        return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
+    if not math.isfinite(ratio_value):
+        return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
+    return _BudgetRatioAssessment(ratio_value, "established", operator=budget_cap.operator)
 
 
 def _policy_family(candidate: PolicyCandidateSchema | None) -> str | None:

@@ -8,6 +8,7 @@ normative value choice used to select one nondominated point.
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -125,6 +126,20 @@ class AffectedGroupWeight(BaseModel):
     def _strip_text(cls, value: str | None) -> str | None:
         return _optional_text(value)
 
+    @field_validator("weight", mode="before")
+    @classmethod
+    def _reject_boolean_weight(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("weight must be a finite non-negative number")
+        return value
+
+    @field_validator("weight")
+    @classmethod
+    def _validate_weight(cls, value: float | None) -> float | None:
+        if value is not None and (not math.isfinite(value) or value < 0):
+            raise ValueError("weight must be a finite non-negative number")
+        return value
+
 
 class SocialWeightDissent(BaseModel):
     """Dissent or minority view attached to the social-weight choice."""
@@ -230,6 +245,9 @@ class SocialWeightProvenance(BaseModel):
             and self.valid_until <= self.valid_from
         ):
             raise ValueError("valid_until must be after valid_from")
+        group_ids = tuple(group.group_id for group in self.affected_groups)
+        if len(set(group_ids)) != len(group_ids):
+            raise ValueError("affected group ids must be unique")
         if self.sponsor_disclosure_status == "disclosed" and not self.sponsor_disclosures:
             raise ValueError("sponsor_disclosures required when sponsor status is disclosed")
         if self.sponsor_disclosure_status == "none_disclosed" and self.sponsor_disclosures:
@@ -275,8 +293,10 @@ def coerce_social_weight_provenance(
 
 def assert_social_weight_provenance_usable_for_value_choice(
     provenance: SocialWeightProvenance | Mapping[str, Any],
+    *,
+    as_of: datetime | None = None,
 ) -> SocialWeightProvenance:
-    """Fail closed when provenance would launder authority into a value choice."""
+    """Fail closed when provenance cannot support the requested value-choice time."""
 
     record = coerce_social_weight_provenance(provenance)
     if record.is_llm_source:
@@ -289,6 +309,30 @@ def assert_social_weight_provenance_usable_for_value_choice(
             "social_weight_review_status_blocked",
             "Rejected or superseded social-weight provenance cannot support a value choice.",
         )
+    if as_of is not None:
+        temporal_values = (
+            record.chosen_at,
+            record.valid_from,
+            record.valid_until,
+            record.mandate.expires_at,
+            as_of,
+        )
+        if any(
+            value is None or value.tzinfo is None or value.utcoffset() is None
+            for value in temporal_values
+        ):
+            raise SocialWeightProvenanceError(
+                "social_weight_validity_not_established",
+                "Value-choice evaluation requires an aware, complete mandate validity window.",
+            )
+        if not (
+            record.chosen_at <= record.valid_from <= as_of
+            and as_of < min(record.valid_until, record.mandate.expires_at)
+        ):
+            raise SocialWeightProvenanceError(
+                "social_weight_provenance_out_of_scope",
+                "Social-weight provenance was not yet valid or has expired for this value-choice time.",
+            )
     return record
 
 

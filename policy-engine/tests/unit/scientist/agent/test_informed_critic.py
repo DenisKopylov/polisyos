@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from decimal import Decimal
+
+import pytest
 
 from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
-from polisyos.ir.governance.problem_frame import ProblemDomain
+from polisyos.ir.governance.problem_frame import ConstraintSpec, ProblemDomain
 from polisyos.ir.governance.problem_frame import ProblemFrame as IRProblemFrame
+from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent.critic import MockCriticAgent
@@ -18,11 +22,35 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def _bundle_with_selector(value: str, amount: str = "100") -> TrinityBundle:
+def _bundle_with_selector(
+    value: str,
+    amount: str = "100",
+    *,
+    amount_currency: str = "USD",
+    amount_year: int | None = 2026,
+    budget_currency: str = "USD",
+    budget_year: int | None = 2026,
+    budget_cap: bool = True,
+) -> TrinityBundle:
     problem_frame = IRProblemFrame(
         problem_id="pf_informed",
         domain=ProblemDomain.FISCAL,
         narrative="Reduce poverty",
+        hard_constraints=(
+            [
+                ConstraintSpec(
+                    constraint_id="budget_cap",
+                    value=MoneyValue(
+                        amount=Decimal("1000"),
+                        currency=budget_currency,
+                        nominal_year=budget_year,
+                    ),
+                    operator="<=",
+                ),
+            ]
+            if budget_cap
+            else []
+        ),
     )
     policy_spec = PolicySpec(
         policy_id="policy_informed",
@@ -37,7 +65,13 @@ def _bundle_with_selector(value: str, amount: str = "100") -> TrinityBundle:
                     "value": value,
                 },
                 schedule={"start_step": 0, "duration_steps": 12},
-                params={"amount": amount},
+                params={
+                    "amount": MoneyValue(
+                        amount=Decimal(amount),
+                        currency=amount_currency,
+                        nominal_year=amount_year,
+                    )
+                },
             )
         ],
     )
@@ -76,14 +110,18 @@ class ZeroMatchProbe:
         return True
 
     async def estimate_budget_impact(self, **kwargs):
+        limit = kwargs["budget_limit"]
+        amount = kwargs["amount_per_agent"]
         return BudgetImpactResult(
             estimated_total_cost=0.0,
             matching_count=0,
             total_count=1000,
-            budget_limit=kwargs.get("budget_limit"),
+            budget_limit=float(limit.amount),
             feasible=True,
             snapshot_ref=kwargs["data_snapshot_ref"],
             query_description="0",
+            currency=amount.currency,
+            nominal_year=amount.nominal_year,
         )
 
 
@@ -101,14 +139,84 @@ class BudgetOverflowProbe:
         return True
 
     async def estimate_budget_impact(self, **kwargs):
+        limit = kwargs["budget_limit"]
+        amount = kwargs["amount_per_agent"]
         return BudgetImpactResult(
             estimated_total_cost=2500.0,
             matching_count=5,
             total_count=10,
-            budget_limit=kwargs.get("budget_limit"),
+            budget_limit=float(limit.amount),
             feasible=False,
             snapshot_ref=kwargs["data_snapshot_ref"],
             query_description="2500>1000",
+            currency=amount.currency,
+            nominal_year=amount.nominal_year,
+        )
+
+
+class InconsistentBudgetProbe(BudgetOverflowProbe):
+    async def estimate_budget_impact(self, **kwargs):
+        amount = kwargs["amount_per_agent"]
+        return BudgetImpactResult(
+            estimated_total_cost=100.0,
+            matching_count=5,
+            total_count=10,
+            budget_limit=1000.0,
+            feasible=True,
+            snapshot_ref=kwargs["data_snapshot_ref"],
+            query_description="forged under-limit amount",
+            currency=amount.currency,
+            nominal_year=amount.nominal_year,
+        )
+
+
+class UnknownFeasibilityProbe:
+    async def count_matching_agents(self, **kwargs):
+        return PopulationQueryResult(
+            matching_count=-1,
+            total_count=-1,
+            match_ratio=-1.0,
+            snapshot_ref=kwargs["data_snapshot_ref"],
+            query_description="population snapshot unavailable",
+            confidence=0.0,
+            status="unknown",
+        )
+
+    async def check_attribute_exists(self, **kwargs):
+        del kwargs
+        return None
+
+    async def estimate_budget_impact(self, **kwargs):
+        amount = kwargs["amount_per_agent"]
+        return BudgetImpactResult(
+            estimated_total_cost=None,
+            matching_count=-1,
+            total_count=-1,
+            budget_limit=None,
+            feasible=None,
+            snapshot_ref=kwargs["data_snapshot_ref"],
+            query_description="budget estimate unavailable",
+            confidence=0.0,
+            status="unknown",
+            currency=amount.currency,
+            nominal_year=amount.nominal_year,
+        )
+
+
+class UnknownPopulationProbe(UnknownFeasibilityProbe):
+    async def check_attribute_exists(self, **kwargs):
+        del kwargs
+        return True
+
+
+class UnknownBudgetProbe(UnknownPopulationProbe):
+    async def count_matching_agents(self, **kwargs):
+        return PopulationQueryResult(
+            matching_count=5,
+            total_count=10,
+            match_ratio=0.5,
+            snapshot_ref=kwargs["data_snapshot_ref"],
+            query_description="measured 5/10",
         )
 
 
@@ -181,6 +289,97 @@ def test_informed_critic_catches_budget_overflow() -> None:
 
     assert report.verdict == "REJECT"
     assert any("exceeds budget limit" in issue.message for issue in report.issues)
+
+
+def test_informed_critic_does_not_compare_different_currencies() -> None:
+    critic = InformedCriticAgent(
+        inner=MockCriticAgent(default_verdict="APPROVE"),
+        feasibility_probe=BudgetOverflowProbe(),
+    )
+
+    report = run(
+        critic.critique(
+            _bundle_with_selector("1000", amount_currency="EUR"),
+            _agent_problem_frame(),
+        )
+    )
+
+    assert report.verdict == "NEEDS_REVISION"
+    assert any(issue.issue_id == "feasibility_budget_unknown_0" for issue in report.issues)
+    assert not any(issue.issue_id == "feasibility_budget_exhausted_0" for issue in report.issues)
+
+
+def test_informed_critic_recomputes_budget_result_before_accepting_it() -> None:
+    critic = InformedCriticAgent(
+        inner=MockCriticAgent(default_verdict="APPROVE"),
+        feasibility_probe=InconsistentBudgetProbe(),
+    )
+
+    report = run(
+        critic.critique(
+            _bundle_with_selector("1000", amount="500"),
+            _agent_problem_frame(),
+        )
+    )
+
+    assert report.verdict == "NEEDS_REVISION"
+    assert any(issue.issue_id == "feasibility_budget_unknown_0" for issue in report.issues)
+    assert not any(issue.issue_id == "feasibility_budget_exhausted_0" for issue in report.issues)
+
+
+def test_informed_critic_keeps_text_only_budget_cap_unknown() -> None:
+    critic = InformedCriticAgent(
+        inner=MockCriticAgent(default_verdict="APPROVE"),
+        feasibility_probe=BudgetOverflowProbe(),
+    )
+
+    report = run(
+        critic.critique(
+            _bundle_with_selector("1000", budget_cap=False),
+            _agent_problem_frame(),
+        )
+    )
+
+    assert report.verdict == "NEEDS_REVISION"
+    issue = next(
+        item for item in report.issues if item.issue_id == "feasibility_budget_limit_unknown_0"
+    )
+    assert issue.evidence["budget_reason"] == "budget_declared_only_as_untyped_text"
+
+
+@pytest.mark.parametrize(
+    ("probe_type", "unknown_message"),
+    [
+        (UnknownFeasibilityProbe, "could not be established from the selected snapshot"),
+        (UnknownPopulationProbe, "target size and budget feasibility remain unknown"),
+        (UnknownBudgetProbe, "Budget feasibility for intervention"),
+    ],
+)
+def test_informed_critic_preserves_unknown_feasibility_as_warning(
+    probe_type,
+    unknown_message: str,
+) -> None:
+    metrics = _FakeMetrics()
+    critic = InformedCriticAgent(
+        inner=MockCriticAgent(default_verdict="APPROVE"),
+        feasibility_probe=probe_type(),
+        metrics=metrics,
+    )
+
+    report = run(
+        critic.critique(_bundle_with_selector("100", amount="100"), _agent_problem_frame())
+    )
+
+    feasibility_issues = [
+        issue for issue in report.issues if issue.category == CritiqueCategory.FEASIBILITY
+    ]
+    assert any(unknown_message in issue.message for issue in feasibility_issues)
+    assert all(issue.severity.value == "warning" for issue in feasibility_issues)
+    assert not any("matches 0" in issue.message for issue in feasibility_issues)
+    assert report.verdict == "NEEDS_REVISION"
+    assert "feasibility_attr_unknown" in metrics.preemptive_catches or any(
+        status in {"unknown", "budget_unknown"} for status in metrics.feasibility_statuses
+    )
 
 
 def test_informed_critic_accepts_injected_observability(monkeypatch) -> None:

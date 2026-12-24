@@ -7,7 +7,7 @@ from datetime import datetime  # Pydantic resolves public DTO fields
 from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlencode
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from polisyos.core import artifacts  # Pydantic resolves DTOs
 from polisyos.pdc import (
@@ -68,10 +68,110 @@ RunPaperCaseSourcePurpose = Literal[
     "objection",
     "abstention",
 ]
+RunPaperBasisStatus = Literal["current", "limited", "not_established"]
+RunPaperBasisPredicateClass = Literal["recomputed", "not_established"]
+RunPaperDecisionValidityStatus = Literal[
+    "active",
+    "warning",
+    "stale",
+    "review_required",
+    "superseded",
+    "reissued",
+    "withdrawn",
+    "revoked",
+    "requires_human_review",
+    "not_established",
+]
+RunPaperBasisIssue = Literal[
+    "decision_packet_absent",
+    "decision_packet_ambiguous",
+    "basis_owner_unavailable",
+    "decision_packet_content_unverified",
+    "decision_packet_not_registered",
+    "decision_validity_not_established",
+    "decision_validity_not_current",
+    "claim_head_not_established",
+    "claim_head_not_current",
+    "claim_packet_binding_mismatch",
+    "basis_scope_mismatch",
+]
 
 
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class RunPaperBasisBinding(_StrictModel):
+    """Exact Decision Packet and Claim Ledger linkage, without decision authority."""
+
+    schema_version: Literal["policyos.runtime.run_paper_basis_binding.v1"] = (
+        "policyos.runtime.run_paper_basis_binding.v1"
+    )
+    binding_status: RunPaperBasisStatus
+    predicate_class: RunPaperBasisPredicateClass
+    authority_purpose: Literal["decision_packet_claim_head_linkage"] = (
+        "decision_packet_claim_head_linkage"
+    )
+    may_authorize: Literal[False] = False
+    run_id: str = Field(min_length=1)
+    tenant_id: str = Field(min_length=1)
+    cell_id: str | None
+    decision_packet_ref: artifacts.ArtifactRef | None = None
+    decision_packet_content_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    decision_validity_status: RunPaperDecisionValidityStatus = "not_established"
+    decision_validity_evaluated_at: AwareDatetime | None = None
+    decision_validity_review_required: bool | None = None
+    decision_validity_superseded_by_ref: str | None = None
+    claim_head_ref: artifacts.ArtifactRef | None = None
+    claim_head_content_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    claim_ledger_ref: artifacts.ArtifactRef | None = None
+    claim_ledger_content_hash: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+    claim_head_generation: int | None = Field(default=None, ge=0)
+    claim_currentness: Literal["current", "not_established"] | None = None
+    claim_bridge_pending: bool | None = None
+    completed_batch_denominator_established: bool | None = None
+    claim_predicate_class: Literal["independently_reconciled"] | None = None
+    claim_lifecycle_limitations: tuple[str, ...] = ()
+    issues: tuple[RunPaperBasisIssue, ...] = ()
+
+    @model_validator(mode="after")
+    def _binding_status_matches_exact_basis(self) -> RunPaperBasisBinding:
+        if self.decision_packet_content_hash is not None and (
+            self.decision_packet_ref is None
+            or self.decision_packet_content_hash != str(self.decision_packet_ref.artifact_id)
+        ):
+            raise ValueError("run_paper_decision_packet_content_hash_mismatch")
+        if self.claim_ledger_content_hash is not None and (
+            self.claim_ledger_ref is None
+            or self.claim_ledger_content_hash != str(self.claim_ledger_ref.artifact_id)
+        ):
+            raise ValueError("run_paper_claim_ledger_content_hash_mismatch")
+        if len(self.issues) != len(set(self.issues)):
+            raise ValueError("run_paper_basis_issues_must_be_unique")
+        if self.binding_status == "current":
+            if (
+                self.predicate_class != "recomputed"
+                or self.issues
+                or self.decision_packet_ref is None
+                or self.decision_packet_content_hash is None
+                or self.decision_validity_status != "active"
+                or self.decision_validity_evaluated_at is None
+                or self.decision_validity_review_required is not False
+                or self.decision_validity_superseded_by_ref is not None
+                or self.claim_head_ref is None
+                or self.claim_head_content_hash is None
+                or self.claim_ledger_ref is None
+                or self.claim_ledger_content_hash is None
+                or self.claim_head_generation is None
+                or self.claim_currentness != "current"
+                or self.claim_bridge_pending is not False
+                or self.completed_batch_denominator_established is not True
+                or self.claim_predicate_class != "independently_reconciled"
+            ):
+                raise ValueError("run_paper_current_basis_requires_exact_owner_readback")
+        elif self.predicate_class != "not_established" or not self.issues:
+            raise ValueError("run_paper_limited_basis_requires_typed_issue")
+        return self
 
 
 class RunPaperReplayQuery(_StrictModel):
@@ -532,10 +632,11 @@ def build_run_paper_semantic_projection(
     stage_trace: RunPaperStageTrace,
     artifact_links: tuple[RunPaperArtifactLink, ...],
     source: RunPaperSourceBinding,
+    basis_binding: RunPaperBasisBinding | None = None,
 ) -> dict[str, object]:
     """Return the exact non-self-referential material hashed by run paper."""
 
-    return {
+    projection: dict[str, object] = {
         "packet_schema_version": RUN_PAPER_PACKET_SCHEMA_VERSION,
         "projection_rule_version": RUN_PAPER_PROJECTION_RULE_VERSION,
         "run": run,
@@ -544,6 +645,9 @@ def build_run_paper_semantic_projection(
         "artifact_links": artifact_links,
         "source": source,
     }
+    if basis_binding is not None:
+        projection["basis_binding"] = basis_binding
+    return projection
 
 
 class RunPaperPacket(_StrictModel):
@@ -564,6 +668,7 @@ class RunPaperPacket(_StrictModel):
     stage_trace: RunPaperStageTrace
     artifact_links: tuple[RunPaperArtifactLink, ...]
     source: RunPaperSourceBinding
+    basis_binding: RunPaperBasisBinding | None = None
     replay_pins: RunPaperReplayPins
     projection_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     stable_address: str
@@ -604,6 +709,7 @@ class RunPaperPacket(_StrictModel):
             stage_trace=self.stage_trace,
             artifact_links=self.artifact_links,
             source=self.source,
+            basis_binding=self.basis_binding,
         )
         recomputed_hash = hash_export_projection(semantic_projection)
         if self.projection_hash != recomputed_hash:
@@ -662,7 +768,12 @@ __all__ = [
     "AvailableRunPaperCase",
     "CapacityCandidateRunPaperCase",
     "RunPaperAuthorityNonReceipt",
+    "RunPaperBasisBinding",
+    "RunPaperBasisIssue",
+    "RunPaperBasisPredicateClass",
+    "RunPaperBasisStatus",
     "RunPaperCaseRecord",
+    "RunPaperDecisionValidityStatus",
     "RunPaperDesignRecordBinding",
     "RunPaperPacket",
     "RunPaperReplayConflictError",

@@ -14,6 +14,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.scientist.evidence.claims.head_index import PacketBoundClaimLedgerSnapshot
     from polisyos.scientist.feedback.core import compare_observed_metric
     from polisyos.scientist.feedback.exploratory import (
         ExploratoryFamilyReading,
@@ -108,6 +109,7 @@ __all__ = [
     "DistributionalMeasurementBasis",
     "ClaimLedgerCurrentHeadProjection",
     "ClaimLedgerOwnerPort",
+    "PacketBoundClaimLedgerSnapshot",
     "ClaimLifecycleBridgeAdvanced",
     "EpochClaimLifecycleBridgeService",
     "ExperimentState",
@@ -299,6 +301,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "ClaimLedgerCurrentHeadProjection": (
         "polisyos.scientist.evidence.claims.head_index",
         "ClaimLedgerCurrentHeadProjection",
+    ),
+    "PacketBoundClaimLedgerSnapshot": (
+        "polisyos.scientist.evidence.claims.head_index",
+        "PacketBoundClaimLedgerSnapshot",
     ),
     "ClaimLedgerOwnerPort": (
         "polisyos.scientist.evidence.claims.head_index",

@@ -129,6 +129,10 @@ def _get_cycle_board_projection_service(request: Request) -> CycleBoardProjectio
             store=context.store,
             core_runs_root=context.core_runs_root,
             tenant_id=access_scope.tenant_id,
+            decision_validity_reader=(
+                container.decision_validity_service if container is not None else None
+            ),
+            claim_ledger_owner=(container.claim_ledger_owner if container is not None else None),
         ),
     )
 

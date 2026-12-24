@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hmac
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts
+from polisyos.core.contracts import DecisionValidityEvaluation
 from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services.adapters.core_run import (
     BOUND_RUN_MANIFEST_SCHEMA_VERSION,
@@ -27,6 +28,8 @@ from polisyos.runtime.http.services.run_paper_contracts import (
     CapacityCandidateRunPaperCase,
     RunPaperArtifactLink,
     RunPaperAuthorityNonReceipt,
+    RunPaperBasisBinding,
+    RunPaperBasisIssue,
     RunPaperPacket,
     RunPaperReplayConflictError,
     RunPaperReplayPins,
@@ -44,6 +47,10 @@ from polisyos.runtime.quality.capacity_candidate_handoff import (
     CAPACITY_CANDIDATE_HANDOFF_KIND,
     read_capacity_candidate_handoff,
 )
+from polisyos.scientist import (
+    ClaimLedgerOwnerPort,
+    PacketBoundClaimLedgerSnapshot,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -52,6 +59,16 @@ if TYPE_CHECKING:
 
     from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
     from polisyos.runtime.http.services.run_paper_contracts import RunPaperCaseRecord
+
+
+class _DecisionValidityReader(Protocol):
+    """Narrow read-only view of the registered Decision Validity owner."""
+
+    def read_registered_packet_ref(self, packet_ref: str) -> artifacts.ArtifactRef | None: ...
+
+    def read_run_index_projection(
+        self, selected_ref: artifacts.ArtifactRef
+    ) -> DecisionValidityEvaluation | None: ...
 
 
 class RunPaperProjectionService:
@@ -64,12 +81,16 @@ class RunPaperProjectionService:
         core_runs_root: Path,
         tenant_id: str,
         admit_capacity_source: Callable[[artifacts.ArtifactRef, str | None], None] | None = None,
+        decision_validity_reader: _DecisionValidityReader | None = None,
+        claim_ledger_owner: ClaimLedgerOwnerPort | None = None,
     ) -> None:
         self._store = store
         self._core_runs_root = core_runs_root
         self._resolver = RunBoundDesignRecordResolver(store, core_runs_root)
         self._tenant_id = tenant_id
         self._admit_capacity_source = admit_capacity_source
+        self._decision_validity_reader = decision_validity_reader
+        self._claim_ledger_owner = claim_ledger_owner
 
     def get(
         self,
@@ -185,12 +206,14 @@ class RunPaperProjectionService:
             environment=manifest.env,
             registry_bundle=manifest.registry_bundle,
         )
+        basis_binding = self._resolve_basis_binding(terminal)
         semantic_projection = build_run_paper_semantic_projection(
             run=paper_run,
             case_record=case_record,
             stage_trace=stage_trace,
             artifact_links=artifact_links,
             source=source,
+            basis_binding=basis_binding,
         )
         projection_hash = hash_export_projection(semantic_projection)
         pins = RunPaperReplayPins(
@@ -212,11 +235,184 @@ class RunPaperProjectionService:
             stage_trace=stage_trace,
             artifact_links=artifact_links,
             source=source,
+            basis_binding=basis_binding,
             replay_pins=pins,
             projection_hash=projection_hash,
             stable_address=stable_address,
             replay_address=replay_address,
             report_href=report_href,
+        )
+
+    def _resolve_basis_binding(self, terminal: TerminalCoreRunSource) -> RunPaperBasisBinding:
+        """Resolve one exact Decision Packet and current owner Claim head, failing closed."""
+
+        manifest = terminal.manifest
+        issues: list[RunPaperBasisIssue] = []
+        decision_packet_ref: artifacts.ArtifactRef | None = None
+        decision_packet_content_hash: str | None = None
+        decision_validity_status = "not_established"
+        decision_validity_evaluated_at = None
+        decision_validity_review_required: bool | None = None
+        decision_validity_superseded_by_ref: str | None = None
+        claim_head_ref: artifacts.ArtifactRef | None = None
+        claim_head_content_hash: str | None = None
+        claim_ledger_ref: artifacts.ArtifactRef | None = None
+        claim_ledger_content_hash: str | None = None
+        claim_head_generation: int | None = None
+        claim_currentness: str | None = None
+        claim_bridge_pending: bool | None = None
+        completed_batch_denominator_established: bool | None = None
+        claim_predicate_class: str | None = None
+        claim_lifecycle_limitations: tuple[str, ...] = ()
+
+        packet_refs = tuple(
+            ref for ref in manifest.outputs if ref.kind == "scientist.decision_packet"
+        )
+        if not packet_refs:
+            issues.append("decision_packet_absent")
+        elif len(packet_refs) != 1:
+            issues.append("decision_packet_ambiguous")
+        else:
+            decision_packet_ref = packet_refs[0]
+            if decision_packet_ref.media_type != "application/json" or not self._is_verified_ref(
+                decision_packet_ref
+            ):
+                issues.append("decision_packet_content_unverified")
+            else:
+                decision_packet_content_hash = str(decision_packet_ref.artifact_id)
+
+        if decision_packet_ref is not None and decision_packet_content_hash is not None:
+            reader = self._decision_validity_reader
+            owner = self._claim_ledger_owner
+            if reader is None or owner is None:
+                issues.append("basis_owner_unavailable")
+            else:
+                validity_current = False
+                try:
+                    registered_ref = reader.read_registered_packet_ref(
+                        str(decision_packet_ref.artifact_id)
+                    )
+                    if not isinstance(
+                        registered_ref, artifacts.ArtifactRef
+                    ) or artifacts.artifact_ref_identity_key(
+                        registered_ref
+                    ) != artifacts.artifact_ref_identity_key(decision_packet_ref):
+                        issues.append("decision_packet_not_registered")
+                    else:
+                        evaluation = reader.read_run_index_projection(decision_packet_ref)
+                        if (
+                            not isinstance(evaluation, DecisionValidityEvaluation)
+                            or evaluation.decision_packet_ref
+                            != str(decision_packet_ref.artifact_id)
+                            or evaluation.evaluated_at.utcoffset() is None
+                        ):
+                            issues.append("decision_validity_not_established")
+                        else:
+                            decision_validity_status = str(evaluation.status.value)
+                            decision_validity_evaluated_at = evaluation.evaluated_at
+                            decision_validity_review_required = evaluation.review_required
+                            decision_validity_superseded_by_ref = evaluation.superseded_by_ref
+                            if (
+                                decision_validity_status != "active"
+                                or evaluation.review_required
+                                or evaluation.superseded_by_ref is not None
+                            ):
+                                issues.append("decision_validity_not_current")
+                            else:
+                                validity_current = True
+
+                    if validity_current:
+                        snapshot = owner.resolve_current_for_packet(
+                            decision_packet_ref=decision_packet_ref
+                        )
+                        if not isinstance(snapshot, PacketBoundClaimLedgerSnapshot):
+                            issues.append("claim_head_not_established")
+                        elif artifacts.artifact_ref_identity_key(
+                            snapshot.decision_packet_ref
+                        ) != artifacts.artifact_ref_identity_key(
+                            decision_packet_ref
+                        ) or snapshot.decision_packet_content_hash != str(
+                            decision_packet_ref.artifact_id
+                        ):
+                            issues.append("claim_packet_binding_mismatch")
+                        else:
+                            head = snapshot.head
+                            current = snapshot.current_head_projection
+                            ledger_ref = head.statement.ledger_artifact_ref
+                            if current.run_id != manifest.run_id:
+                                issues.append("basis_scope_mismatch")
+                            if (
+                                current.head_ref != head.head_ref
+                                or current.head_content_hash != head.head_content_hash
+                                or current.ledger_artifact_ref != ledger_ref
+                                or current.ledger_raw_cas_hash != head.statement.ledger_raw_cas_hash
+                                or head.statement.ledger_raw_cas_hash != str(ledger_ref.artifact_id)
+                                or not self._is_verified_ref(head.head_ref)
+                                or not self._is_verified_ref(ledger_ref)
+                            ):
+                                issues.append("claim_head_not_established")
+                            claim_head_ref = head.head_ref
+                            claim_head_content_hash = head.head_content_hash
+                            claim_ledger_ref = ledger_ref
+                            claim_ledger_content_hash = head.statement.ledger_raw_cas_hash
+                            claim_head_generation = head.statement.generation
+                            claim_currentness = current.claim_currentness
+                            claim_bridge_pending = current.claim_bridge_pending
+                            completed_batch_denominator_established = (
+                                current.completed_batch_denominator_established
+                            )
+                            claim_predicate_class = current.predicate_class
+                            claim_lifecycle_limitations = tuple(
+                                f"{item.claim_id}:{item.action}"
+                                for item in current.lifecycle_limitations
+                            )
+                            if (
+                                current.claim_currentness != "current"
+                                or current.claim_bridge_pending
+                                or not current.completed_batch_denominator_established
+                                or current.predicate_class != "independently_reconciled"
+                            ):
+                                issues.append("claim_head_not_current")
+                except (
+                    AssertionError,
+                    AttributeError,
+                    KeyError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ):
+                    issues.append("basis_owner_unavailable")
+
+        canonical_issues = tuple(dict.fromkeys(issues))
+        binding_status = (
+            "current"
+            if not canonical_issues
+            else ("limited" if decision_packet_content_hash is not None else "not_established")
+        )
+        return RunPaperBasisBinding(
+            binding_status=binding_status,
+            predicate_class="recomputed" if binding_status == "current" else "not_established",
+            run_id=manifest.run_id,
+            tenant_id=manifest.tenant_id or self._tenant_id,
+            cell_id=manifest.cell_id,
+            decision_packet_ref=decision_packet_ref,
+            decision_packet_content_hash=decision_packet_content_hash,
+            decision_validity_status=decision_validity_status,
+            decision_validity_evaluated_at=decision_validity_evaluated_at,
+            decision_validity_review_required=decision_validity_review_required,
+            decision_validity_superseded_by_ref=decision_validity_superseded_by_ref,
+            claim_head_ref=claim_head_ref,
+            claim_head_content_hash=claim_head_content_hash,
+            claim_ledger_ref=claim_ledger_ref,
+            claim_ledger_content_hash=claim_ledger_content_hash,
+            claim_head_generation=claim_head_generation,
+            claim_currentness=claim_currentness,
+            claim_bridge_pending=claim_bridge_pending,
+            completed_batch_denominator_established=completed_batch_denominator_established,
+            claim_predicate_class=claim_predicate_class,
+            claim_lifecycle_limitations=claim_lifecycle_limitations,
+            issues=canonical_issues,
         )
 
     @staticmethod

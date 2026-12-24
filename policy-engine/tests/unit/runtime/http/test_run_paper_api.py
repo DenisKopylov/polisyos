@@ -25,6 +25,11 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
+from polisyos.core.contracts import (
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
@@ -56,6 +61,7 @@ from polisyos.runtime.http.services.run_paper_case_record import (
 from polisyos.runtime.http.services.run_paper_contracts import (
     AuthorityAbstainingRunPaperCase,
     RunPaperArtifactLink,
+    RunPaperBasisBinding,
     RunPaperBlocker,
     RunPaperCaseRecord,
     RunPaperPacket,
@@ -77,6 +83,7 @@ from polisyos.runtime.quality.workspace.s2_design_search_operation import (
     S2_DESIGN_SEARCH_OPERATION_ID,
     execute_s2_design_search_operation,
 )
+from polisyos.scientist import DecisionValidityService, build_default_claim_ledger_owner
 from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
@@ -224,6 +231,11 @@ def _packet_with_recomputed_case(
         )
     )
     source = RunPaperSourceBinding.model_validate(rebound["source"])
+    basis_binding = (
+        RunPaperBasisBinding.model_validate(rebound["basis_binding"])
+        if rebound.get("basis_binding") is not None
+        else None
+    )
     projection_hash = hash_export_projection(
         build_run_paper_semantic_projection(
             run=run,
@@ -231,6 +243,7 @@ def _packet_with_recomputed_case(
             stage_trace=stage_trace,
             artifact_links=artifact_links,
             source=source,
+            basis_binding=basis_binding,
         )
     )
     pins = dict(rebound["replay_pins"])
@@ -692,6 +705,121 @@ def test_run_paper_omits_eval_safety_projection_without_authority_surface_packet
 
     assert str(invalid_projection_ref.artifact_id) not in linked_artifact_ids
     assert str(persisted.design_record_ref.artifact_id) in linked_artifact_ids
+
+
+def test_run_paper_missing_decision_packet_basis_stays_not_established(
+    runtime_api_env,
+) -> None:
+    run_id = _install_http_bound_case_run(runtime_api_env, suffix="basis_absent")
+    response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+
+    assert response.status_code == 200
+    packet = RunPaperPacket.model_validate(response.json())
+    assert packet.basis_binding is not None
+    assert packet.basis_binding.binding_status == "not_established"
+    assert packet.basis_binding.predicate_class == "not_established"
+    assert packet.basis_binding.issues == ("decision_packet_absent",)
+    assert packet.basis_binding.decision_packet_ref is None
+    assert packet.basis_binding.claim_head_ref is None
+    assert packet.basis_binding.may_authorize is False
+
+    without_basis = packet.model_dump(mode="json")
+    without_basis["basis_binding"] = None
+    with pytest.raises(ValidationError, match="projection_hash"):
+        RunPaperPacket.model_validate(without_basis)
+
+
+def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.scientist.evidence.claims.test_head_index import (
+        _build_packet_bound_owner_case,
+    )
+
+    run_id = "packet-snapshot"
+    tenant_id = "tenant-bound"
+    cell_id = "cell-bound"
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant_id, cell_id)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        decision_validity = DecisionValidityService(store.for_tenant(tenant_id, cell_id))
+        claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
+            store=store,
+            head_index_root=tmp_path / "heads",
+            completed_batches=decision_validity,
+            selected_packet=True,
+        )
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key="fixture-lineage",
+            policy_fingerprint="fixture-lineage",
+        )
+        decision_validity.register_decision_packet(
+            packet_ref=str(decision_packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+            selected_packet_ref=decision_packet_ref,
+        )
+        _store, core_runs_root, _persisted, _manifest_ref = _build_bound_case_run(
+            tmp_path,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            store=store,
+            additional_outputs=(decision_packet_ref,),
+        )
+    service = RunPaperProjectionService(
+        store=store,
+        core_runs_root=core_runs_root,
+        tenant_id=tenant_id,
+        decision_validity_reader=decision_validity,
+        claim_ledger_owner=claim_owner,
+    )
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        packet = service.get(run_id)
+    assert packet.basis_binding is not None
+    assert packet.basis_binding.binding_status == "current", packet.basis_binding.issues
+    assert packet.basis_binding.predicate_class == "recomputed"
+    assert packet.basis_binding.decision_packet_ref == decision_packet_ref
+    assert packet.basis_binding.decision_packet_content_hash == str(decision_packet_ref.artifact_id)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        snapshot = claim_owner.resolve_current_for_packet(decision_packet_ref=decision_packet_ref)
+    assert packet.basis_binding.claim_head_ref == snapshot.head.head_ref
+    assert packet.basis_binding.claim_head_content_hash == snapshot.head.head_content_hash
+    assert packet.basis_binding.claim_ledger_ref == snapshot.head.statement.ledger_artifact_ref
+    assert (
+        packet.basis_binding.claim_ledger_content_hash
+        == snapshot.head.statement.ledger_raw_cas_hash
+    )
+    assert packet.basis_binding.decision_validity_status == "active"
+    assert packet.basis_binding.decision_validity_evaluated_at is not None
+    assert packet.basis_binding.may_authorize is False
+
+    changed_basis = packet.model_dump(mode="json")
+    changed_basis["basis_binding"]["claim_head_generation"] = 4
+    with pytest.raises(ValidationError, match="projection_hash"):
+        RunPaperPacket.model_validate(changed_basis)
+    missing_basis = packet.model_dump(mode="json")
+    missing_basis["basis_binding"] = None
+    with pytest.raises(ValidationError, match="projection_hash"):
+        RunPaperPacket.model_validate(missing_basis)
+
+    unappointed_service = RunPaperProjectionService(
+        store=store,
+        core_runs_root=core_runs_root,
+        tenant_id=tenant_id,
+        decision_validity_reader=decision_validity,
+        claim_ledger_owner=build_default_claim_ledger_owner(store=store),
+    )
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        limited = unappointed_service.get(run_id).basis_binding
+    assert limited is not None
+    assert limited.binding_status == "limited"
+    assert limited.predicate_class == "not_established"
+    assert limited.issues == ("claim_head_not_established",)
+    assert limited.may_authorize is False
 
 
 @pytest.mark.parametrize(

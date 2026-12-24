@@ -9418,11 +9418,14 @@ if router is not None:
                 else None
             ),
         )
+        container = get_runtime_container(request)
         service = RunPaperProjectionService(
             store=ctx.store,
             core_runs_root=ctx.core_runs_root,
             tenant_id=scope.tenant_id,
             admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
+            decision_validity_reader=container.decision_validity_service if container else None,
+            claim_ledger_owner=container.claim_ledger_owner if container else None,
         )
         packet = _resolve_replay_bound_paper_packet(
             request,
@@ -9475,12 +9478,17 @@ if router is not None:
                 else None
             ),
         )
+        container = get_runtime_container(request)
         service = CaseInspectionService(
             RunPaperProjectionService(
                 store=ctx.store,
                 core_runs_root=ctx.core_runs_root,
                 tenant_id=scope.tenant_id,
                 admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
+                decision_validity_reader=(
+                    container.decision_validity_service if container else None
+                ),
+                claim_ledger_owner=container.claim_ledger_owner if container else None,
             )
         )
         packet = _resolve_replay_bound_paper_packet(

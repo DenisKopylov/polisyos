@@ -10,6 +10,8 @@ from uuid import uuid4
 
 import pytest
 
+from tests._helpers.n7_fiscal_snapshot import build_fiscal_catalog_record
+
 
 def _fiscal_candidate_reply(
     source_recording: Mapping[str, object],
@@ -146,74 +148,6 @@ def _fiscal_candidate_reply(
         return reply
 
     return raw_request, envelope, expected_problem, compiler_reply
-
-
-def _filetabular_record(
-    *,
-    csv_path: Path,
-    profile_id: str,
-    record_id: str,
-    countries: tuple[str, ...] = ("UA", "CA"),
-    source_id: str = "files",
-) -> Any:
-    """Declare one bounded annual fixture row in the real published Catalog."""
-
-    from polisyos.data_forge.domains.catalog.knowledge.types import (
-        DatasetAccess,
-        DatasetCoverage,
-        DatasetQuality,
-        DatasetRecord,
-        DistributionRecord,
-    )
-    from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
-
-    distribution_id = f"dist-{record_id}"
-    return DatasetRecord(
-        id=record_id,
-        title="Controlled annual fiscal-balance fixture",
-        description="One declared prior observation for general government.",
-        publisher="PolicyOS bounded fixture inputs",
-        keywords=["economic.fiscal_balance", "annual observation", "local fixture"],
-        variables=["value", "cohort_code"],
-        formats=["CSV"],
-        distributions=[
-            DistributionRecord(
-                id=distribution_id,
-                url=csv_path.as_uri(),
-                format="CSV",
-                name="Controlled local fiscal measurement",
-                connector_type=FileTabularConnector.connector_id,
-                source_locator=str(csv_path),
-                profile_id=profile_id,
-                media_type="text/csv",
-                machine_readable=True,
-                parser_supported=True,
-                quality_score=1.0,
-            )
-        ],
-        polisyos_metrics=["economic.fiscal_balance"],
-        source_portal=source_id,
-        source=source_id,
-        dataset_id=str(csv_path),
-        source_dataset_id=str(csv_path),
-        execution_tier="transport_ready",
-        update_frequency="annual",
-        coverage=DatasetCoverage(
-            countries=list(countries),
-            time_start="2023",
-            time_end="2023",
-            granularity="annual",
-        ),
-        access=DatasetAccess(access_type="open", license="CC0-1.0", auth_required=False),
-        quality=DatasetQuality(
-            description_score=0.95,
-            machine_readable_score=1.0,
-            parser_support_score=1.0,
-            freshness_score=0.9,
-            execution_readiness_score=0.95,
-        ),
-        preferred_distribution_id=distribution_id,
-    )
 
 
 @pytest.mark.integration
@@ -493,13 +427,13 @@ async def test_fiscal_candidate_snapshot_is_consumed_by_ordinary_nl_worker_and_f
         load_fixture_source_registry,
     )
 
-    csv_record = _filetabular_record(
+    csv_record = build_fiscal_catalog_record(
         csv_path=csv_path,
         profile_id=profile_id,
         record_id=f"n7-fiscal-{fixture_id}",
         countries=("UA",),
     )
-    de_csv_record = _filetabular_record(
+    de_csv_record = build_fiscal_catalog_record(
         csv_path=de_csv_path,
         profile_id=de_profile_id,
         record_id=f"n7-fiscal-de-{fixture_id}",

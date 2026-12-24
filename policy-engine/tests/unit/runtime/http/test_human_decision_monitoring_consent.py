@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -369,6 +370,80 @@ def _create_decision(case: dict[str, Any], *, action: str) -> Any:
     )
 
 
+def _feedback_test_client(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Serve the real feedback route over the exact test packet and tenant scope."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from polisyos.core.contracts.runtime import ApiMeta, RunDetails, RunSummary
+    from polisyos.core.security import AccessScope
+    from polisyos.core.trace.record import RunTerminality
+    from polisyos.runtime.http.dependencies import get_runtime_api_context
+    from polisyos.runtime.http.routes import debug as debug_routes
+    from polisyos.runtime.http.services.feedback import FeedbackService
+    from polisyos.runtime.http.services.run_index import IndexedRunRecord
+
+    run_id = case["run_id"]
+    tenant_id = case["tenant_id"]
+    cell_id = case["base"].write_context.cell_id
+    details = RunDetails(
+        run_id=run_id,
+        source_kind="core_run",
+        status="completed",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+    summary = RunSummary(
+        run_id=run_id,
+        source_kind="core_run",
+        status="completed",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        run_terminality=RunTerminality.TERMINAL,
+    )
+    indexed_run = IndexedRunRecord(
+        run_id=run_id,
+        source_kind="core_run",
+        details=details,
+        summary=summary,
+        run_dir=tmp_path,
+        trace_path=None,
+        workflow_report_ref=None,
+        experiment_state_ref=None,
+        decision_packet_ref=case["packet_ref"],
+        manifest_errors=(),
+    )
+    run_index = SimpleNamespace(get_run=lambda requested_run_id: indexed_run)
+    feedback = FeedbackService(store=case["base"].store, run_index=run_index)
+    runtime_context = SimpleNamespace(run_index=run_index, feedback=feedback)
+    app = FastAPI()
+    app.include_router(debug_routes.router)
+    app.dependency_overrides[get_runtime_api_context] = lambda: runtime_context
+
+    def build_fixture_clock_meta(request: Any, *, source_kinds: list[str]) -> ApiMeta:
+        del request
+        return ApiMeta(
+            request_id="feedback-consent-test-request",
+            generated_at=hds_fixtures.NOW,
+            source_kinds=source_kinds,
+        )
+
+    monkeypatch.setattr(debug_routes, "build_meta", build_fixture_clock_meta)
+
+    @app.middleware("http")
+    async def attach_test_access_scope(request: Any, call_next: Any) -> Any:
+        request.state.access_scope = AccessScope.for_service(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            spiffe_id="test://monitoring-consent-feedback",
+        )
+        return await call_next(request)
+
+    return TestClient(app)
+
+
 def test_hds_budget_owner_record_establishes_only_exact_monitoring_consent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -422,6 +497,30 @@ def test_hds_budget_owner_record_establishes_only_exact_monitoring_consent(
     assert state.monitoring_contract_ref is not None
     assert state.lifecycle_jobs == []
     assert validity.list_pending_monitoring_jobs() == ()
+
+    with _feedback_test_client(case, tmp_path, monkeypatch) as client:
+        response = client.get(f"/api/v1/debug/runs/{case['run_id']}/feedback")
+    assert response.status_code == 200, response.text
+    meta_generated_at = datetime.fromisoformat(
+        response.json()["meta"]["generated_at"].replace("Z", "+00:00")
+    )
+    assert meta_generated_at == hds_fixtures.NOW
+    feedback = response.json()["feedback"]
+    lifecycle = feedback["decision_validity"]["lifecycle"]
+    consent = lifecycle["monitoring_consent"]
+    assert consent["status"] == "approved_pending_cost"
+    assert datetime.fromisoformat(consent["terms"]["expires_at"].replace("Z", "+00:00")) > (
+        meta_generated_at
+    )
+    assert consent["consent_record_ref"]["artifact_id"] == str(record_ref.artifact_id)
+    assert consent["monitoring_contract_ref"]["artifact_id"] == str(contract_ref.artifact_id)
+    assert consent["cost_assessment_ref"] is None
+    assert lifecycle["scheduled_jobs"] == []
+    assert feedback["decision_validity"]["checked_at"] is not None
+    assert feedback["readout"]["monitoring_subscription_status"] == "not_established"
+    assert feedback["readout"]["last_checked_at"] is None
+    assert feedback["readout"]["next_review_at"] is None
+    assert "monitoring_subscription_state_not_persisted" in feedback["readout"]["limitations"]
 
 
 def test_hds_monitoring_consent_rejects_a_signed_wrong_role(tmp_path: Path) -> None:
@@ -860,6 +959,37 @@ def test_monitoring_consent_revocation_cancels_before_control_reconciliation(
     )
     assert lifecycle_job.state == "pending"
 
+    with _feedback_test_client(case, tmp_path, monkeypatch) as client:
+        response = client.get(f"/api/v1/debug/runs/{case['run_id']}/feedback")
+    assert response.status_code == 200, response.text
+    meta_generated_at = datetime.fromisoformat(
+        response.json()["meta"]["generated_at"].replace("Z", "+00:00")
+    )
+    assert meta_generated_at == hds_fixtures.NOW
+    feedback = response.json()["feedback"]
+    lifecycle_summary = feedback["decision_validity"]["lifecycle"]
+    consent_summary = lifecycle_summary["monitoring_consent"]
+    assert consent_summary["status"] == "scheduled"
+    assert datetime.fromisoformat(consent_summary["terms"]["expires_at"].replace("Z", "+00:00")) > (
+        meta_generated_at
+    )
+    assert consent_summary["consent_record_ref"]["artifact_id"] == str(consent_ref.artifact_id)
+    assert consent_summary["monitoring_contract_ref"]["artifact_id"] == str(
+        contract_ref.artifact_id
+    )
+    assert consent_summary["cost_assessment_ref"]["artifact_id"] == str(cost_ref.artifact_id)
+    scheduled_job = next(
+        job for job in lifecycle_summary["scheduled_jobs"] if job["job_id"] == lifecycle_job.job_id
+    )
+    assert scheduled_job["state"] == "pending"
+    assert scheduled_job["reason"] == "signed_monitoring_consent_and_cost_assessment_verified"
+    scheduled_at = datetime.fromisoformat(scheduled_job["scheduled_for"].replace("Z", "+00:00"))
+    assert scheduled_at == hds_fixtures.NOW
+    assert feedback["readout"]["monitoring_subscription_status"] == "not_established"
+    assert feedback["readout"]["last_checked_at"] is None
+    assert feedback["readout"]["next_review_at"] is None
+    assert "monitoring_subscription_state_not_persisted" in feedback["readout"]["limitations"]
+
     control = _build_control_service(tmp_path, artifact_store=case["base"].store)
     control._decision_validity_service = validity
     source_dispatcher = _FixtureMonitoringSourceDispatcher(case["base"].store)
@@ -885,6 +1015,34 @@ def test_monitoring_consent_revocation_cancels_before_control_reconciliation(
             tenant_id=case["tenant_id"],
             run_id=case["run_id"],
         )
+        with _feedback_test_client(case, tmp_path, monkeypatch) as client:
+            response = client.get(f"/api/v1/debug/runs/{case['run_id']}/feedback")
+        assert response.status_code == 200, response.text
+        meta_generated_at = datetime.fromisoformat(
+            response.json()["meta"]["generated_at"].replace("Z", "+00:00")
+        )
+        assert meta_generated_at == hds_fixtures.NOW
+        feedback = response.json()["feedback"]
+        lifecycle_summary = feedback["decision_validity"]["lifecycle"]
+        consent_summary = lifecycle_summary["monitoring_consent"]
+        assert consent_summary["status"] == "revoked"
+        assert consent_summary["consent_record_ref"]["artifact_id"] == str(consent_ref.artifact_id)
+        assert consent_summary["cost_assessment_ref"]["artifact_id"] == str(cost_ref.artifact_id)
+        assert consent_summary["revocation_record_ref"]["artifact_id"] == str(
+            revocation_ref.artifact_id
+        )
+        lifecycle_summary_job = next(
+            job
+            for job in lifecycle_summary["scheduled_jobs"]
+            if job["job_id"] == lifecycle_job.job_id
+        )
+        assert lifecycle_summary_job["state"] == "cancelled"
+        assert lifecycle_summary_job["reason"] == "monitoring_consent_revoked"
+        assert feedback["decision_validity"]["checked_at"] is not None
+        assert feedback["readout"]["monitoring_subscription_status"] == "not_established"
+        assert feedback["readout"]["last_checked_at"] is None
+        assert feedback["readout"]["next_review_at"] is None
+        assert "monitoring_subscription_state_not_persisted" in feedback["readout"]["limitations"]
         stored = validity._state.load_packet(packet_id)
         assert stored is not None
         cancelled = next(job for job in stored.lifecycle_jobs if job.job_id == lifecycle_job.job_id)

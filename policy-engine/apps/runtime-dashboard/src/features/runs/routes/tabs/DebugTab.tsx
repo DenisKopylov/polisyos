@@ -10,6 +10,7 @@ import {
 } from "@/api/hooks/useRunTimeline";
 import { AuditTimeline } from "@/features/runs/components/AuditTimeline";
 import { buildAuditTrail } from "@/features/runs/domain/compare";
+import RunFeedbackPanel from "@/features/runs/components/debug/RunFeedbackPanel";
 import { MetricCard } from "@/features/runs/components/MetricCard";
 import { useRunInspector } from "@/features/runs/context/RunInspectorContext";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
@@ -213,6 +214,8 @@ export default function DebugTab() {
           value={selectedAlias ?? "-"}
         />
       </div>
+
+      <RunFeedbackPanel runId={coreRunId} />
 
       <FeatureAsyncBoundary
         feature="runs.debug.timeline"

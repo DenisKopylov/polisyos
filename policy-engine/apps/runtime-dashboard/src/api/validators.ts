@@ -8589,6 +8589,67 @@ export const nodeDebugSchema = z.object({
   debug: nodeDebugViewSchema,
 });
 
+const feedbackRecordRef = artifactRefSchema.extend({
+  artifact_id: z.string().min(1),
+  kind: z.string().min(1),
+  media_type: z.literal("application/json"),
+  manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+});
+const feedbackTime = z.iso.datetime({ offset: true });
+const feedbackDecisionRef = feedbackRecordRef.extend({
+  kind: z.literal("runtime_quality.agent_action_human_decision"),
+});
+const monitoringConsent = z.object({
+  status: z.enum(["scheduled", "approved_pending_cost", "expired", "revoked"]),
+  consent_record_ref: feedbackDecisionRef,
+  terms: z.object({
+    decision_packet_ref: feedbackRecordRef,
+    expires_at: feedbackTime,
+  }),
+  cost_assessment_ref: feedbackRecordRef
+    .extend({
+      kind: z.literal("scientist.decision_monitoring_cost_assessment"),
+    })
+    .nullable(),
+  revocation_record_ref: feedbackDecisionRef.nullable(),
+});
+
+/** Read only the recorded facts needed by the authenticated run inspector. */
+export const runFeedbackSnapshotSchema = z.object({
+  meta: apiMetaSchema.extend({ generated_at: feedbackTime }),
+  feedback: z.object({
+    run_id: z.string().min(1),
+    decision_packet_ref: artifactRefSchema.nullish(),
+    decision_validity: z
+      .object({
+        reasons: z.array(z.string()).default([]),
+        lifecycle: z.object({
+          monitoring_consent: monitoringConsent.nullable(),
+        }),
+      })
+      .nullish(),
+    readout: z.object({
+      status: z.enum([
+        "unknown",
+        "current",
+        "stale",
+        "degraded",
+        "review_required",
+        "superseded",
+        "reissued",
+        "withdrawn",
+        "revoked",
+      ]),
+      last_checked_at: feedbackTime.nullish(),
+      next_actions: z.array(z.string()).default([]),
+      limitations: z.array(z.string()).default([]),
+      monitoring_subscription_status: z.literal("not_established"),
+      actual_cost_status: z.literal("not_established"),
+      next_review_at: z.null().optional(),
+    }),
+  }),
+});
+
 export const runErrorsSchema = z.object({
   meta: apiMetaSchema,
   run_id: z.string(),

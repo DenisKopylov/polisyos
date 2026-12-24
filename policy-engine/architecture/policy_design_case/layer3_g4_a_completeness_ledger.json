@@ -6,33 +6,29 @@
   "requirements": [
     {
       "blocker_refs": [
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_missing_g1_grounded_source_contract"
       ],
       "claim_ref": "claim://ua-msme/firm-survival/source-data-grounding",
       "issue_codes": [
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_missing_g1_grounded_source_contract"
       ],
       "limitation_refs": [],
       "required_family": "g1_source_contract",
       "status": "fail",
-      "supporting_refs": [
-        "repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json#bindings/firm_survival"
-      ]
+      "supporting_refs": []
     },
     {
       "blocker_refs": [
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_missing_g1_grounded_source_contract"
       ],
       "claim_ref": "claim://ua-msme/firm-survival/source-data-grounding",
       "issue_codes": [
-        "layer3_g4_upstream_may_not_use_for_ignored"
+        "layer3_g4_missing_g1_grounded_source_contract"
       ],
       "limitation_refs": [],
       "required_family": "g1_source_contract",
       "status": "fail",
-      "supporting_refs": [
-        "repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json#bindings/firm_survival"
-      ]
+      "supporting_refs": []
     }
   ],
   "status": "pass"

@@ -5,7 +5,10 @@
   "blocker_refs": [
     "canonical_n9_promotion_sequence_required",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
-    "layer3_g4_upstream_may_not_use_for_ignored"
+    "layer3_g4_grounded_contract_ref_missing",
+    "layer3_g4_missing_g1_grounded_source_contract",
+    "layer3_g4_required_ref_unresolved",
+    "required_ref_rule_mismatch"
   ],
   "issue_codes": [],
   "limitation_refs": [],
@@ -57,7 +60,5 @@
     }
   ],
   "status": "pass",
-  "upstream_contract_refs": [
-    "repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json#bindings/firm_survival"
-  ]
+  "upstream_contract_refs": []
 }

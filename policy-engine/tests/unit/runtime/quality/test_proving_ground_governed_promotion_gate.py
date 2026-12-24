@@ -2,11 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from polisyos.fabric.connectors.contracts import (
+    SourceContract,
+    SourceContractSemantics,
+    SourceMetricDefinition,
+)
+from polisyos.fabric.connectors.sources._contracts import WDI_GENERIC_CONTRACT
+from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 FIXTURE_DIR = REPO_ROOT / "tests/fixtures/layer3/g4"
@@ -14,6 +23,13 @@ G4_SCHEMA_VERSION = "policyos.policy_design_case.layer3_g4_promotion_gate.v1"
 G4_RULE_VERSION = "policyos.layer3.g4.shadow_to_governed_promotion.v1"
 G4_SURFACE_ID = "layer3_g4_shadow_to_governed_promotion_surface"
 G4_READINESS_CHECK_ID = "layer3_g4_shadow_to_governed_promotion_gate"
+G1_ADAPTER_ADMISSION_REF = (
+    "repo://architecture/policy_design_case/"
+    "layer3_g1_adapter_admission_registry.json#adapter_admission_registry/records"
+)
+G1_CONFORMANCE_REF = (
+    "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report"
+)
 
 EXPECTED_PROMOTION_STATES = ("shadow", "governed_promoted", "promotion_blocked")
 EXPECTED_FINAL_PROMOTION_STATES = ("governed_promoted", "promotion_blocked")
@@ -217,11 +233,13 @@ def _assert_fixture_fails(name: str) -> Any:
 
 
 def _source_only_request_copy() -> dict[str, Any]:
-    return json.loads(
+    request = json.loads(
         json.dumps(
             _fixture("valid_source_only_promotion_input.json")["payload"]["promotion_requests"][0]
         )
     )
+    request["grounded_contract_rows"][0]["freshness_ref"] = "freshness://g4-test/current"
+    return request
 
 
 def test_policy_program_promotion_requires_composition_certificate(tmp_path: Path) -> None:
@@ -423,6 +441,7 @@ def test_fixture_scoped_grounding_cannot_emit_governed_promoted() -> None:
 
     assert weakest.promotion_state == "promotion_blocked"
     assert "layer3_g4_fixture_scoped_grounding_non_authoritative" in weakest.issue_codes
+    assert "layer3_g4_missing_g1_grounded_source_contract" in weakest.issue_codes
     assert {record.promotion_state for record in records} == {"promotion_blocked"}
 
 
@@ -519,35 +538,136 @@ def _write_gx_data_home_without_g4_requests(repo_root: Path) -> None:
     )
 
 
-def _repo_root_with_g1_binding(tmp_path: Path) -> Path:
+def _repo_root_with_g1_binding(
+    tmp_path: Path,
+    *,
+    adapter_admitted: bool = True,
+    conformance_status: str = "pass",
+    search_recall_status: str = "pass",
+    index_freshness_status: str = "pass",
+    observed_through: str | None = None,
+) -> Path:
     pdc_dir = tmp_path / "architecture/policy_design_case"
     pdc_dir.mkdir(parents=True)
+    source_contract = SourceContract.from_connector_schema_contract(
+        WDI_GENERIC_CONTRACT,
+        metadata=WorldBankConnector.metadata,
+        profile_id="worldbank_wdi",
+        reviewer="@g4-test-reviewer",
+    )
+    source_contract = source_contract.model_copy(
+        update={
+            "semantics": SourceContractSemantics(
+                domain=source_contract.semantics.domain,
+                metric_definitions=(
+                    SourceMetricDefinition(
+                        metric_id="firm_survival",
+                        unit="ratio",
+                        canonical_field="value",
+                    ),
+                ),
+                canonical_ids=source_contract.semantics.canonical_ids,
+            )
+        }
+    )
+    observed_date = observed_through or datetime.now(UTC).date().isoformat()
+    g1_base = {
+        "schema_version": "policyos.policy_design_case.layer3_g1_substrate_grounding.v1",
+        "rule_version": "policyos.layer3.g1.substrate_grounding_search.v1",
+    }
     (pdc_dir / "layer3_g1_grounded_source_contracts.json").write_text(
         json.dumps(
             {
-                "schema_version": "policyos.policy_design_case.layer3_g1_substrate_grounding.v1",
+                **g1_base,
                 "grounded_source_contracts": {
                     "bindings": [
                         {
                             "binding_id": "g1-binding:firm-survival",
                             "case_id": "ua-msme-affordable-loans-2022",
                             "construct_ref": "firm_survival",
-                            "source_contract_ref": (
-                                "source-contract://layer3.ua_msme.firm_survival.panel"
+                            "source_contract_ref": (f"source-contract://{source_contract.id}"),
+                            "source_contract_snapshot_ref": source_contract.content_hash,
+                            "source_contract_content_hash": source_contract.content_hash,
+                            "source_contract_snapshot": source_contract.model_dump(
+                                mode="json", by_alias=True
                             ),
-                            "source_contract_content_hash": "sha256:g1-test-binding",
                             "lineage_refs": ["repo://production_data/ua-msme/source-contract.json"],
+                            "grounding_status": "grounded_binding",
                             "may_not_use_for": [
                                 "claim_authority",
                                 "production_authority",
                             ],
+                            "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
+                            "freshness_ref": "freshness://g4-test/current",
+                            "observed_through": observed_date,
                         }
                     ],
                     "source_contract_snapshots": {
-                        "source-contract://layer3.ua_msme.firm_survival.panel": {
-                            "content_hash": "sha256:g1-test-binding",
+                        f"source-contract://{source_contract.id}": {
+                            "content_hash": source_contract.content_hash,
+                            "contract": source_contract.model_dump(mode="json", by_alias=True),
                         }
                     },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    adapter_id = "layer3-substrate-data-binding-to-source-contract"
+    adapter_path = "layer3_data_asset_port_to_source_contract"
+    (pdc_dir / "layer3_g1_adapter_admission_registry.json").write_text(
+        json.dumps(
+            {
+                **g1_base,
+                "adapter_admission_registry": {
+                    "records": [
+                        {
+                            "adapter_id": adapter_id,
+                            "admission_purpose": "binding",
+                            "admitted_for_binding": adapter_admitted,
+                            "admitted_for_gap_routing": False,
+                            "g0_admission_record": {
+                                "adapter_id": adapter_id,
+                                "admission_state": "admitted" if adapter_admitted else "blocked",
+                                "admitted": adapter_admitted,
+                                "conformance_status": conformance_status,
+                                "promotion_state": "shadow",
+                                "quarantine_check": "not_blocked",
+                                "adapter_contract_path_refs": [adapter_path],
+                            },
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pdc_dir / "layer3_g1_conformance_report.json").write_text(
+        json.dumps(
+            {
+                **g1_base,
+                "conformance_report": {
+                    "report_id": "layer3-g1-conformance-report:test",
+                    "status": conformance_status,
+                    "adapter_contract_path_count": 1,
+                    "adapter_path_ids": [adapter_path],
+                    "semantic_loss_event_count": 0,
+                    "issue_codes": [],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pdc_dir / "layer3_g1_search_recall_freshness.json").write_text(
+        json.dumps(
+            {
+                **g1_base,
+                "search_recall_freshness": {
+                    "search_recall_status": search_recall_status,
+                    "index_freshness_status": index_freshness_status,
+                    "corpus_snapshot_hash": "sha256:" + "1" * 64,
+                    "replay_expected_output_hash": "sha256:" + "2" * 64,
+                    "issue_codes": [],
                 },
             }
         ),
@@ -678,7 +798,18 @@ def _s7_human_decision_request_payload(request: dict[str, Any]) -> dict[str, Any
             "right_format_channel": "reviewer_console",
             "right_time": "Before governed promotion is recorded.",
         },
-        "available_actions": ["approve", "reject", "revise_scope"],
+        "five_rights_binding": {
+            "decision_class_id": "final_choice",
+            "decision_rights_matrix_ref": "pdc://layer2/s7/ua-msme/decision-rights-matrix",
+            "required_role": "principal",
+            "required_information_refs": [
+                "pdc://layer2/s7/ua-msme/disconfirming-evidence/final-choice"
+            ],
+            "required_channel": "reviewer_console",
+            "required_representation": "full",
+            "time_rule": "intersection_of_signed_validity_intervals_pre_action",
+        },
+        "available_actions": ["approve", "reject"],
         "attention_cost_rank": 1,
         "voi_rank": 1,
         "s6_mandate_record_ref": "pdc://layer2/s6/ua-msme/mandate-record",
@@ -1018,9 +1149,9 @@ def test_grounded_contract_set_normalizes_g1_rows_with_lineage_and_coverage_refs
             "binding_id": "g1-binding:firm-survival",
             "lineage_refs": ["repo://production_data/ua-msme/source-contract.json"],
             "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
-            "freshness_ref": "freshness://ukraine_server_support_20260410",
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+            "freshness_ref": "freshness://g4-test/current",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
         }
     )
 
@@ -1029,12 +1160,15 @@ def test_grounded_contract_set_normalizes_g1_rows_with_lineage_and_coverage_refs
     payload = _dump(contract_set)
     ref = payload["grounded_contract_refs"][0]
 
-    assert payload["status"] == "pass"
+    assert payload["status"] == "pass_with_limitations"
     assert ref["family"] == "g1_source_contract"
     assert ref["source_binding_ref"] == "g1-binding:firm-survival"
     assert ref["lineage_refs"] == ["repo://production_data/ua-msme/source-contract.json"]
     assert ref["coverage_refs"] == ["coverage-period://ua-msme/2022-02-open"]
-    assert ref["freshness_refs"] == ["freshness://ukraine_server_support_20260410"]
+    assert ref["freshness_refs"] == ["freshness://g4-test/current"]
+    assert "g1_coverage_period_interval_not_resolved" in ref["limitation_refs"]
+    assert "g1_requested_unit_not_bound" in ref["limitation_refs"]
+    assert ref["search_freshness_ref"] == g4.G4_G1_SEARCH_FRESHNESS_REF
     assert ref["adapter_admission_refs"]
     assert ref["conformance_refs"]
     assert set(ref["may_not_use_for"]) >= {"claim_authority", "production_authority"}
@@ -1373,13 +1507,8 @@ def _partial_source_request(*, requested_boundary: str) -> dict[str, Any]:
     )
     request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": (
-                "repo://architecture/policy_design_case/"
-                "layer3_g1_adapter_admission_registry.json#g1"
-            ),
-            "conformance_ref": (
-                "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
-            ),
+            "adapter_admission_ref": G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": G1_CONFORMANCE_REF,
         }
     )
     request["grounded_contract_rows"][0]["may_not_use_for"] = [
@@ -1389,7 +1518,7 @@ def _partial_source_request(*, requested_boundary: str) -> dict[str, Any]:
     return request
 
 
-def test_g4_governed_partial_evidence_promotes_with_visible_limitation(
+def test_g4_governed_partial_evidence_reaches_limited_boundary_before_n9(
     tmp_path: Path,
 ) -> None:
     g4 = _g4()
@@ -1405,9 +1534,12 @@ def test_g4_governed_partial_evidence_promotes_with_visible_limitation(
     assert _dump(contract_set)["status"] == "pass_with_limitations"
     assert _dump(ledger)["status"] == "pass"
     assert _dump(weakest)["status"] == "pass"
-    assert _dump(records[0])["promotion_state"] == "governed_promoted"
-    assert "limited_to_observable_source_subset" in _dump(records[0])["limitation_refs"]
-    assert "production_authority" in _dump(records[0])["may_not_use_for"]
+    assert _dump(weakest)["promotion_state"] == "governed_promoted"
+    record = _dump(records[0])
+    assert record["promotion_state"] == "promotion_blocked"
+    assert record["blocker_refs"] == [g4.CANONICAL_N9_PROMOTION_REQUIRED]
+    assert "limited_to_observable_source_subset" in record["limitation_refs"]
+    assert "production_authority" in record["may_not_use_for"]
 
 
 def test_g4_production_posture_blocks_partial_evidence_before_g5(tmp_path: Path) -> None:
@@ -1432,14 +1564,18 @@ def test_adapter_admission_and_conformance_must_be_pass_not_only_ref_present(
     tmp_path: Path,
 ) -> None:
     g4 = _g4()
-    repo_root = _repo_root_with_g1_binding(tmp_path)
+    repo_root = _repo_root_with_g1_binding(
+        tmp_path,
+        adapter_admitted=False,
+        conformance_status="fail",
+    )
     request = _source_only_request_copy()
     request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
-            "adapter_admission_status": "fail",
-            "adapter_conformance_status": "fail",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
+            "adapter_admission_status": "pass",
+            "adapter_conformance_status": "pass",
         }
     )
 
@@ -1455,14 +1591,18 @@ def test_adapter_admission_and_conformance_must_be_pass_not_only_ref_present(
 
 def test_search_health_and_stale_index_status_block_promotion(tmp_path: Path) -> None:
     g4 = _g4()
-    repo_root = _repo_root_with_g1_binding(tmp_path)
+    repo_root = _repo_root_with_g1_binding(
+        tmp_path,
+        search_recall_status="fail",
+        index_freshness_status="stale",
+    )
     request = _source_only_request_copy()
     request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
-            "search_recall_status": "fail",
-            "index_freshness_status": "stale",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
+            "search_recall_status": "pass",
+            "index_freshness_status": "pass",
         }
     )
 
@@ -1474,6 +1614,60 @@ def test_search_health_and_stale_index_status_block_promotion(tmp_path: Path) ->
         "layer3_g4_search_recall_dependency_unhealthy",
         "layer3_g4_stale_upstream_index_blocks_promotion",
     } <= set(_dump(ledger)["issue_codes"])
+
+
+def test_g4_rechecks_the_current_selected_g1_binding_at_consumption(tmp_path: Path) -> None:
+    g4 = _g4()
+    repo_root = _repo_root_with_g1_binding(tmp_path)
+    request = _source_only_request_copy()
+    input_set = g4.build_g4_promotion_input_set(repo_root, [request])
+    contract_set = g4.build_g4_grounded_contract_set(repo_root, input_set)
+    assert _dump(contract_set)["status"] == "pass_with_limitations"
+    limitations = set(_dump(contract_set)["grounded_contract_refs"][0]["limitation_refs"])
+    assert {
+        "g1_requested_unit_not_bound",
+        "g1_requested_period_not_bound",
+        "g1_coverage_period_interval_not_resolved",
+    } <= limitations
+
+    binding_path = (
+        repo_root / "architecture/policy_design_case/layer3_g1_grounded_source_contracts.json"
+    )
+    binding_payload = json.loads(binding_path.read_text(encoding="utf-8"))
+    binding = binding_payload["grounded_source_contracts"]["bindings"][0]
+    binding["freshness_ref"] = "freshness://g4-test/changed-after-selection"
+    binding_path.write_text(json.dumps(binding_payload), encoding="utf-8")
+
+    ledger = g4.build_g4_a_completeness_ledger(repo_root, input_set, contract_set)
+
+    assert _dump(ledger)["status"] == "fail"
+    assert "layer3_g4_grounded_contract_ref_missing" in set(_dump(ledger)["issue_codes"])
+
+
+def test_g4_rejects_candidate_supplied_noncanonical_owner_pointer(tmp_path: Path) -> None:
+    g4 = _g4()
+    repo_root = _repo_root_with_g1_binding(tmp_path)
+    request = _source_only_request_copy()
+    request["grounded_contract_rows"][0].update(
+        {
+            "adapter_admission_ref": (
+                "repo://architecture/policy_design_case/"
+                "layer3_g1_adapter_admission_registry.json#g1"
+            ),
+            "conformance_ref": (
+                "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
+            ),
+        }
+    )
+
+    input_set = g4.build_g4_promotion_input_set(repo_root, [request])
+    contract_set = g4.build_g4_grounded_contract_set(repo_root, input_set)
+
+    assert _dump(contract_set)["status"] == "fail"
+    assert {
+        "layer3_g4_adapter_admission_missing",
+        "layer3_g4_adapter_conformance_missing",
+    } <= set(_dump(contract_set)["issue_codes"])
 
 
 @pytest.mark.parametrize(
@@ -1586,8 +1780,8 @@ def test_weakest_boundary_promotes_only_declared_scope_when_a_complete(
     )
     request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
         }
     )
 
@@ -1771,7 +1965,7 @@ def test_non_high_stakes_bounded_scope_can_skip_human_decision_with_rationale() 
     assert _dump(gate)["issue_codes"] == []
 
 
-def test_promotion_records_emit_promoted_and_blocked_records_with_required_refs(
+def test_promotion_records_preserve_pre_n9_positive_and_block_without_n9(
     tmp_path: Path,
 ) -> None:
     g4 = _g4()
@@ -1779,8 +1973,8 @@ def test_promotion_records_emit_promoted_and_blocked_records_with_required_refs(
     promoted_request = _source_only_request_copy()
     promoted_request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
         }
     )
     promoted_inputs = g4.build_g4_promotion_input_set(repo_root, [promoted_request])
@@ -1834,50 +2028,57 @@ def test_promotion_records_emit_promoted_and_blocked_records_with_required_refs(
         blocked_human_gate,
     )
     payloads = [_dump(record) for record in records]
-    promoted_record = next(
-        record for record in payloads if record["promotion_state"] == "governed_promoted"
+    n9_blocked_record = next(
+        record
+        for record in payloads
+        if record["candidate_ref"] == promoted_request["candidate_ref"]
     )
-    blocked_record = next(
-        record for record in payloads if record["promotion_state"] == "promotion_blocked"
+    missing_g2_record = next(
+        record for record in payloads if record["candidate_ref"] == blocked_request["candidate_ref"]
     )
 
+    assert _dump(promoted_contracts)["status"] == "pass_with_limitations"
+    assert _dump(promoted_ledger)["status"] == "pass"
+    assert promoted_weakest.promotion_state == "governed_promoted"
+    assert n9_blocked_record["promotion_state"] == "promotion_blocked"
+    assert n9_blocked_record["blocker_refs"] == [g4.CANONICAL_N9_PROMOTION_REQUIRED]
     assert (
-        promoted_record["source_design_record_ref"]
+        n9_blocked_record["source_design_record_ref"]
         == promoted_request["source_design_record"]["ref"]
     )
-    assert promoted_record["grounded_contract_set_ref"].endswith(
+    assert n9_blocked_record["grounded_contract_set_ref"].endswith(
         "layer3_g4_grounded_contract_set.json"
     )
-    assert promoted_record["a_completeness_ledger_ref"].endswith(
+    assert n9_blocked_record["a_completeness_ledger_ref"].endswith(
         "layer3_g4_a_completeness_ledger.json"
     )
-    assert promoted_record["weakest_boundary_composition_ref"].endswith(
+    assert n9_blocked_record["weakest_boundary_composition_ref"].endswith(
         "layer3_g4_weakest_boundary_composition.json"
     )
-    assert promoted_record["human_decision_integrity_gate_ref"].endswith(
+    assert n9_blocked_record["human_decision_integrity_gate_ref"].endswith(
         "layer3_g4_human_decision_integrity_gate.json"
     )
-    assert promoted_record["closeout_consumer_gate_ref"].endswith(
+    assert n9_blocked_record["closeout_consumer_gate_ref"].endswith(
         "layer3_g4_closeout_consumer_gate.json"
     )
-    assert promoted_record["pdc_compiler_consumer_gate_ref"].endswith(
+    assert n9_blocked_record["pdc_compiler_consumer_gate_ref"].endswith(
         "layer3_g4_pdc_compiler_consumer_gate.json"
     )
-    assert promoted_record["g5_handoff_ref"].endswith("layer3_g4_g5_promotion_handoff.json")
-    assert promoted_record["registry_ratchet_delta_ref"].endswith(
+    assert n9_blocked_record["g5_handoff_ref"].endswith("layer3_g4_g5_promotion_handoff.json")
+    assert n9_blocked_record["registry_ratchet_delta_ref"].endswith(
         "layer3_g4_registry_ratchet_delta.json"
     )
-    assert promoted_record["upstream_contract_refs"]
-    assert set(promoted_record["may_not_use_for"]) >= EXPECTED_MAY_NOT_USE_FOR
-    assert "production_authority" not in set(promoted_record["authoritative_for"])
-    assert "layer3_g4_missing_g2_forecast_support" in blocked_record["blocker_refs"]
+    assert n9_blocked_record["upstream_contract_refs"]
+    assert set(n9_blocked_record["may_not_use_for"]) >= EXPECTED_MAY_NOT_USE_FOR
+    assert "production_authority" not in set(n9_blocked_record["authoritative_for"])
+    assert "layer3_g4_missing_g2_forecast_support" in missing_g2_record["blocker_refs"]
 
 
-def test_task6_g4_governed_upstream_artifact_insertion_promotes_after_admission(
+def test_task6_g4_owner_admission_clears_its_blocker_but_keeps_n9_gate(
     tmp_path: Path,
 ) -> None:
     g4 = _g4()
-    repo_root = _repo_root_with_g1_binding(tmp_path)
+    repo_root = _repo_root_with_g1_binding(tmp_path, adapter_admitted=False)
     request = _source_only_request_copy()
     request["grounded_contract_rows"][0].pop("adapter_admission_ref", None)
     request["grounded_contract_rows"][0].pop("conformance_ref", None)
@@ -1902,16 +2103,21 @@ def test_task6_g4_governed_upstream_artifact_insertion_promotes_after_admission(
         g4.build_g4_human_decision_integrity_gate(request),
     )
 
+    admission_path = (
+        repo_root / "architecture/policy_design_case/layer3_g1_adapter_admission_registry.json"
+    )
+    admission_payload = json.loads(admission_path.read_text(encoding="utf-8"))
+    record = admission_payload["adapter_admission_registry"]["records"][0]
+    record["admitted_for_binding"] = True
+    record["g0_admission_record"]["admission_state"] = "admitted"
+    record["g0_admission_record"]["admitted"] = True
+    admission_path.write_text(json.dumps(admission_payload), encoding="utf-8")
+
     admitted_request = json.loads(json.dumps(request))
     admitted_request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": (
-                "repo://architecture/policy_design_case/"
-                "layer3_g1_adapter_admission_registry.json#g1"
-            ),
-            "conformance_ref": (
-                "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
-            ),
+            "adapter_admission_ref": G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": G1_CONFORMANCE_REF,
         }
     )
     admitted_inputs = g4.build_g4_promotion_input_set(repo_root, [admitted_request])
@@ -1937,8 +2143,10 @@ def test_task6_g4_governed_upstream_artifact_insertion_promotes_after_admission(
     blocked = _dump(blocked_records[0])
     admitted = _dump(admitted_records[0])
     assert blocked["promotion_state"] == "promotion_blocked"
-    assert "layer3_g4_adapter_admission_missing" in blocked["blocker_refs"]
-    assert admitted["promotion_state"] == "governed_promoted"
+    assert "layer3_g4_adapter_admission_failed" in blocked["blocker_refs"]
+    assert _dump(admitted_contracts)["status"] == "pass_with_limitations"
+    assert admitted["promotion_state"] == "promotion_blocked"
+    assert admitted["blocker_refs"] == [g4.CANONICAL_N9_PROMOTION_REQUIRED]
     assert admitted["upstream_contract_refs"]
     assert set(admitted["may_not_use_for"]) >= EXPECTED_MAY_NOT_USE_FOR
     assert "production_authority" not in admitted["authoritative_for"]
@@ -1952,13 +2160,8 @@ def test_task9_g4_promotion_records_are_reducer_authored_waist_court(
     request = _source_only_request_copy()
     request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": (
-                "repo://architecture/policy_design_case/"
-                "layer3_g1_adapter_admission_registry.json#g1"
-            ),
-            "conformance_ref": (
-                "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
-            ),
+            "adapter_admission_ref": G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": G1_CONFORMANCE_REF,
         }
     )
 
@@ -2011,8 +2214,8 @@ def test_consumer_gates_and_g5_handoff_are_reference_only_and_preserve_boundarie
     promoted_request = _source_only_request_copy()
     promoted_request["grounded_contract_rows"][0].update(
         {
-            "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
-            "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+            "adapter_admission_ref": g4.G4_G1_ADAPTER_ADMISSION_REF,
+            "conformance_ref": g4.G4_G1_CONFORMANCE_REF,
         }
     )
     input_set = g4.build_g4_promotion_input_set(repo_root, [promoted_request])
@@ -2037,8 +2240,11 @@ def test_consumer_gates_and_g5_handoff_are_reference_only_and_preserve_boundarie
     pdc_payload = _dump(pdc_gate)
     handoff_payload = _dump(handoff)
 
+    assert weakest.promotion_state == "governed_promoted"
+    assert _dump(records[0])["promotion_state"] == "promotion_blocked"
+    assert _dump(records[0])["blocker_refs"] == [g4.CANONICAL_N9_PROMOTION_REQUIRED]
     assert closeout_payload["status"] == "pass"
-    assert closeout_payload["promotion_states"] == {"governed_promoted": 1}
+    assert closeout_payload["promotion_states"] == {"promotion_blocked": 1}
     assert set(closeout_payload["may_not_use_for"]) >= EXPECTED_MAY_NOT_USE_FOR
     assert not {"can_closeout", "approval_ready", "publishable", "useful_design_rate"} & set(
         closeout_payload
@@ -2050,8 +2256,8 @@ def test_consumer_gates_and_g5_handoff_are_reference_only_and_preserve_boundarie
     assert handoff_payload["promotion_scopes"][0] == promoted_request["promotion_scope"]
     assert handoff_payload["upstream_contract_refs"]
     assert set(handoff_payload["may_not_use_for"]) >= EXPECTED_MAY_NOT_USE_FOR
-    assert _dump(throughput)["admitted_count"] == 1
-    assert _dump(throughput)["blocked_count"] == 0
+    assert _dump(throughput)["admitted_count"] == 0
+    assert _dump(throughput)["blocked_count"] == 1
 
 
 def test_governance_throughput_delta_classifies_block_and_stall_reasons() -> None:
@@ -2271,6 +2477,64 @@ def test_task7_conformance_report_executes_all_negatives() -> None:
         assert result["pattern_ids"], negative_id
         assert result["capability_labels"], negative_id
     assert payload["performance_contract"]["status"] == "pass"
+
+
+def _isolated_g4_negative_pair(
+    tmp_path: Path,
+    negative_id: str,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    g4 = _g4()
+    repo_root = tmp_path / "isolated-owner-root"
+    try:
+        repo_root.resolve().relative_to(REPO_ROOT.resolve())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("synthetic conformance owner input must stay outside the checkout")
+
+    construct_ref = "firm_survival"
+    g4._write_isolated_g4_conformance_owner_inputs(repo_root, construct_ref)
+    baseline = g4._conformance_request_for_negative(
+        negative_id,
+        repo_root,
+        apply_negative=False,
+        construct_ref=construct_ref,
+    )
+    mutated = g4._conformance_request_for_negative(
+        negative_id,
+        repo_root,
+        construct_ref=construct_ref,
+    )
+    return (
+        g4._request_chain_issue_codes(repo_root, baseline),
+        g4._request_chain_issue_codes(repo_root, mutated),
+    )
+
+
+def test_missing_a_firewall_conformance_uses_a_full_g4_isolated_owner_input(
+    tmp_path: Path,
+) -> None:
+    baseline_issues, mutated_issues = _isolated_g4_negative_pair(
+        tmp_path,
+        "missing_a_firewall_ref_promoted",
+    )
+
+    assert "layer3_g4_missing_a_firewall_ref" not in baseline_issues
+    assert "layer3_g4_missing_a_firewall_ref" in mutated_issues
+    assert "required_ref_rule_mismatch" not in mutated_issues
+
+
+def test_upstream_may_not_use_conformance_uses_a_full_g4_isolated_owner_input(
+    tmp_path: Path,
+) -> None:
+    baseline_issues, mutated_issues = _isolated_g4_negative_pair(
+        tmp_path,
+        "upstream_may_not_use_for_ignored",
+    )
+
+    assert "layer3_g4_upstream_may_not_use_for_ignored" not in baseline_issues
+    assert "layer3_g4_upstream_may_not_use_for_ignored" in mutated_issues
+    assert "required_ref_rule_mismatch" not in mutated_issues
 
 
 def test_task7_performance_contract_blocks_unbounded_request_path_patterns() -> None:

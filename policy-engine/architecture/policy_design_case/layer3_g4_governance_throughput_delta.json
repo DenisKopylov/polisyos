@@ -1,7 +1,7 @@
 {
   "admitted_count": 0,
   "block_reason_counts": {
-    "hard_a_incompleteness": 0
+    "hard_a_incompleteness": 2
   },
   "blocked_count": 2,
   "human_review_routed_count": 0,

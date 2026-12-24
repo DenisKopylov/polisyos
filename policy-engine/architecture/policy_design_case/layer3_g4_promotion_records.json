@@ -9,7 +9,10 @@
       ],
       "blocker_refs": [
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g4_grounded_contract_ref_missing",
+        "layer3_g4_missing_g1_grounded_source_contract",
+        "layer3_g4_required_ref_unresolved",
+        "required_ref_rule_mismatch",
         "canonical_n9_promotion_sequence_required"
       ],
       "candidate_ref": "s2-design-candidate:ua-msme-credit-support",
@@ -43,13 +46,13 @@
       "pdc_compiler_consumer_gate_ref": "repo://architecture/policy_design_case/layer3_g4_pdc_compiler_consumer_gate.json",
       "produced_by": {
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:d92d35f7d68fbd6e3acc603afa54e284f5bb148a0f388e288f693420634bcadf",
-          "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:da3de15df7ad9da21159b9ccc7a9425104dc17f2dd495dada5fd915c9ec78162",
+          "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:4271015a3aef41e2b62a7cb7a3f801e765bf251f40a3cb801f48a69660c50ab9",
+          "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:f0d7e8b92186725d474690120fa6e1ee12fa62d895e2affc3552bdfbe9b5cb19",
           "repo://architecture/policy_design_case/layer3_g4_human_decision_integrity_gate.json": "sha256:aa18515e1e5907b6a99c490df8efb0acddc155923b7d5889d2a0ac9261e81a53",
-          "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:61b28210fd2722a9d08bd039780b22ab555955f864f15c45dd05ee050fc86f03",
-          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:4dfb6e483b197393f5df232e96f14f691476a47ea86074a7c0e2f5daeba571f8"
+          "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:92e2f977bf90a30ddaf9365f4b017c22bc282ff38542cc0301b871da3207291b",
+          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:2aabaf6f6e75c7c91666f80384cd1275f4690fbf85232e817e16d3ab06fa0a73"
         },
-        "output_hash": "sha256:f7a6080e8c2197d0686b603cae4446d6cd164bf85d5b3e02501689d1687b1262",
+        "output_hash": "sha256:ffacefaeb54ea755f7f3395ec1d378fd83deba5fe2073f871c0ea99506a239ea",
         "reducer_id": "reduce_g4_promotion_state",
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
@@ -72,9 +75,7 @@
       "schema_version": "policyos.policy_design_case.layer3_g4_promotion_gate.v1",
       "source_design_record_digest": "sha256:387c808045e3204fa0ea285fa7d2d4810ba9986989b752758150a160150b6b63",
       "source_design_record_ref": "cas://s2/design-record/ua-msme-credit-support",
-      "upstream_contract_refs": [
-        "repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json#bindings/firm_survival"
-      ],
+      "upstream_contract_refs": [],
       "weakest_boundary_composition_ref": "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json"
     },
     {
@@ -86,7 +87,10 @@
       ],
       "blocker_refs": [
         "layer3_g4_fixture_scoped_grounding_non_authoritative",
-        "layer3_g4_upstream_may_not_use_for_ignored",
+        "layer3_g4_grounded_contract_ref_missing",
+        "layer3_g4_missing_g1_grounded_source_contract",
+        "layer3_g4_required_ref_unresolved",
+        "required_ref_rule_mismatch",
         "canonical_n9_promotion_sequence_required"
       ],
       "candidate_ref": "s2-design-candidate:blocked-upstream-boundary",
@@ -120,13 +124,13 @@
       "pdc_compiler_consumer_gate_ref": "repo://architecture/policy_design_case/layer3_g4_pdc_compiler_consumer_gate.json",
       "produced_by": {
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:d92d35f7d68fbd6e3acc603afa54e284f5bb148a0f388e288f693420634bcadf",
-          "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:da3de15df7ad9da21159b9ccc7a9425104dc17f2dd495dada5fd915c9ec78162",
+          "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:4271015a3aef41e2b62a7cb7a3f801e765bf251f40a3cb801f48a69660c50ab9",
+          "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:f0d7e8b92186725d474690120fa6e1ee12fa62d895e2affc3552bdfbe9b5cb19",
           "repo://architecture/policy_design_case/layer3_g4_human_decision_integrity_gate.json": "sha256:aa18515e1e5907b6a99c490df8efb0acddc155923b7d5889d2a0ac9261e81a53",
-          "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:95543c745baef1d23a0deee45dafa014175fc9de3df72384b9cd73f92cd5901e",
-          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:0219b9806329bbb53661380b15fed65eda79c48efaefaef033b00c8c03e84b8d"
+          "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:f3d334ca7d3ec2385cf8ee47aec50394fea59c1e5366f73ae038fcccf5ae5745",
+          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:e2b2fe9e12decce0fac6f9dde095f18479efb0c600cd2c4e9bc41251b7c94cd6"
         },
-        "output_hash": "sha256:505df56020db689ebb7600b2f88a51b3a574c7cd074c0942deea90de7a8936c8",
+        "output_hash": "sha256:a92acbf7f5698e6e6e904b7175ab62650e3a6d917cba366f1278d48cd89e3598",
         "reducer_id": "reduce_g4_promotion_state",
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
@@ -149,9 +153,7 @@
       "schema_version": "policyos.policy_design_case.layer3_g4_promotion_gate.v1",
       "source_design_record_digest": "sha256:387c808045e3204fa0ea285fa7d2d4810ba9986989b752758150a160150b6b63",
       "source_design_record_ref": "cas://s2/design-record/ua-msme-credit-support",
-      "upstream_contract_refs": [
-        "repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json#bindings/firm_survival"
-      ],
+      "upstream_contract_refs": [],
       "weakest_boundary_composition_ref": "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json"
     }
   ],

@@ -1,24 +1,30 @@
 {
   "blocker_refs": [
-    "layer3_g4_upstream_may_not_use_for_ignored",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
+    "layer3_g4_grounded_contract_ref_missing",
+    "layer3_g4_missing_g1_grounded_source_contract",
+    "layer3_g4_required_ref_unresolved",
+    "required_ref_rule_mismatch",
     "canonical_n9_promotion_sequence_required",
     "layer3_g4_dependency_not_ready:fail"
   ],
   "issue_codes": [
-    "layer3_g4_upstream_may_not_use_for_ignored",
     "layer3_g4_fixture_scoped_grounding_non_authoritative",
+    "layer3_g4_grounded_contract_ref_missing",
+    "layer3_g4_missing_g1_grounded_source_contract",
+    "layer3_g4_required_ref_unresolved",
+    "required_ref_rule_mismatch",
     "canonical_n9_promotion_sequence_required",
     "layer3_g4_dependency_not_ready:fail"
   ],
   "limitation_refs": [],
   "produced_by": {
     "input_hashes": {
-      "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:bfb3336b6ca5c6c23bf042283db3693b130b43cec19ee7efe41f11075ef271d9",
-      "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:79c5a3b9ac60c527ea9bf35d870a1130fd32908dca6b0d9e47a4a2913d25a025",
-      "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:4c3c170f4ebbc8478925b4084e61331f1f0da4d5a9feac0c831883683d549156"
+      "repo://architecture/policy_design_case/layer3_g4_a_completeness_ledger.json": "sha256:d1035a53039c11c2cd7ba6c5e812fe0820a3a1807115ce9eaee28d36005d87c3",
+      "repo://architecture/policy_design_case/layer3_g4_grounded_contract_set.json": "sha256:f0d7e8b92186725d474690120fa6e1ee12fa62d895e2affc3552bdfbe9b5cb19",
+      "repo://architecture/policy_design_case/layer3_g4_promotion_input_set.json": "sha256:fb821846de3153d38ab126f2434a5fd69aade513281e28c416e56418fd04ab4a"
     },
-    "output_hash": "sha256:cab1863cccf475c544e10cd0a09509df5fd1ec8a2b3898dc67bc2dfbc8a05c18",
+    "output_hash": "sha256:9c70ccce675605e518944472316fcb301db217f4e926ea4fd3a4228b803243f5",
     "reducer_id": "reduce_g4_promotion_state",
     "reducer_version": "v1",
     "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
@@ -27,5 +33,5 @@
   "promotion_scope": {},
   "promotion_state": "promotion_blocked",
   "status": "fail",
-  "weakest_boundary_reason": "layer3_g4_upstream_may_not_use_for_ignored;layer3_g4_fixture_scoped_grounding_non_authoritative;canonical_n9_promotion_sequence_required;layer3_g4_dependency_not_ready:fail"
+  "weakest_boundary_reason": "layer3_g4_fixture_scoped_grounding_non_authoritative;layer3_g4_grounded_contract_ref_missing;layer3_g4_missing_g1_grounded_source_contract;layer3_g4_required_ref_unresolved;required_ref_rule_mismatch;canonical_n9_promotion_sequence_required;layer3_g4_dependency_not_ready:fail"
 }

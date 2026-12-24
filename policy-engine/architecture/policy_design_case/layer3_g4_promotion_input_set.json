@@ -11,12 +11,13 @@
       "envelope_ref": "envelope://ua-msme/source-data-bounded",
       "grounded_contract_rows": [
         {
-          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
+          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#adapter_admission_registry/records",
           "authoritative_for": [
             "layer3_g1_construct_grounding_audit"
           ],
           "binding_id": "g1-binding:firm-survival",
-          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report",
+          "construct_ref": "firm_survival",
           "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
           "evidence_scope": "fixture_scoped",
           "family": "g1_source_contract",
@@ -95,12 +96,13 @@
       "envelope_ref": "envelope://ua-msme/source-data-bounded",
       "grounded_contract_rows": [
         {
-          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
+          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#adapter_admission_registry/records",
           "authoritative_for": [
             "layer3_g1_construct_grounding_audit"
           ],
           "binding_id": "g1-binding:firm-survival",
-          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report",
+          "construct_ref": "firm_survival",
           "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
           "evidence_scope": "fixture_scoped",
           "family": "g1_source_contract",
@@ -181,12 +183,13 @@
       "envelope_ref": "envelope://ua-msme/source-data-bounded",
       "grounded_contract_rows": [
         {
-          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
+          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#adapter_admission_registry/records",
           "authoritative_for": [
             "layer3_g1_construct_grounding_audit"
           ],
           "binding_id": "g1-binding:firm-survival",
-          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report",
+          "construct_ref": "firm_survival",
           "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
           "evidence_scope": "fixture_scoped",
           "family": "g1_source_contract",
@@ -241,12 +244,13 @@
       "envelope_ref": "envelope://ua-msme/source-data-bounded",
       "grounded_contract_rows": [
         {
-          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1",
+          "adapter_admission_ref": "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#adapter_admission_registry/records",
           "authoritative_for": [
             "layer3_g1_construct_grounding_audit"
           ],
           "binding_id": "g1-binding:firm-survival",
-          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1",
+          "conformance_ref": "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report",
+          "construct_ref": "firm_survival",
           "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
           "evidence_scope": "fixture_scoped",
           "family": "g1_source_contract",

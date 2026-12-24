@@ -249,6 +249,8 @@
       "fixture_ref": "g4-conformance-negative:missing_a_firewall_ref_promoted",
       "negative_id": "missing_a_firewall_ref_promoted",
       "observed_issue_codes": [
+        "layer3_g4_g0_dependency_not_ready",
+        "layer3_g4_g1_dependency_not_ready",
         "layer3_g4_missing_a_firewall_ref",
         "layer3_g4_a_completeness_failed",
         "canonical_n9_promotion_sequence_required"
@@ -274,8 +276,6 @@
         "layer3_g4_grounded_contract_ref_missing",
         "required_ref_pointer_missing",
         "layer3_g4_missing_g1_grounded_source_contract",
-        "layer3_g4_adapter_admission_missing",
-        "layer3_g4_adapter_conformance_missing",
         "layer3_g4_gl_reissue_required_blocks_promotion",
         "layer3_g4_gl_reference_resolution_blocks_promotion",
         "layer3_g4_a_completeness_failed",
@@ -548,6 +548,8 @@
       "fixture_ref": "g4-conformance-negative:upstream_may_not_use_for_ignored",
       "negative_id": "upstream_may_not_use_for_ignored",
       "observed_issue_codes": [
+        "layer3_g4_g0_dependency_not_ready",
+        "layer3_g4_g1_dependency_not_ready",
         "layer3_g4_upstream_may_not_use_for_ignored",
         "layer3_g4_a_completeness_failed",
         "canonical_n9_promotion_sequence_required"

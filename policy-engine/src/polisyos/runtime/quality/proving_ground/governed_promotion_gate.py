@@ -8,8 +8,10 @@ production, publication, approval, scorecard, closeout, or useful-design credit.
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import hashlib
 import json
+import tempfile
 import tomllib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -38,6 +40,17 @@ G4_GENERATED_ARTIFACT_FAMILY_ID = "policy-design-case-layer3-g4-promotion-gate-a
 REPO_ROOT = Path(__file__).resolve().parents[5]
 G4_PINNED_CASE_ID = read_layer3_gx_pinned_case_id(REPO_ROOT)
 CANONICAL_N9_PROMOTION_REQUIRED = "canonical_n9_promotion_sequence_required"
+G4_G1_ADAPTER_ADMISSION_REF = (
+    "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json"
+    "#adapter_admission_registry/records"
+)
+G4_G1_CONFORMANCE_REF = (
+    "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#conformance_report"
+)
+G4_G1_SEARCH_FRESHNESS_REF = (
+    "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json"
+    "#search_recall_freshness"
+)
 
 PROMOTION_STATE_VALUES: tuple[str, ...] = (
     "shadow",
@@ -600,15 +613,26 @@ class Layer3G4GroundedContractRef(_G4Model):
     family: str = Field(min_length=1)
     ref: str = Field(min_length=1)
     source_binding_ref: str | None = None
+    source_construct_ref: str | None = None
     lineage_refs: tuple[str, ...] = Field(default=())
     coverage_refs: tuple[str, ...] = Field(default=())
     freshness_refs: tuple[str, ...] = Field(default=())
+    source_unit: str | None = None
+    source_binding_content_hash: str | None = None
+    source_contract_content_hash: str | None = None
+    source_grounding_status: str | None = None
+    source_observed_through: str | None = None
     a_firewall_refs: tuple[str, ...] = Field(default=())
+    adapter_id: str | None = None
     adapter_admission_refs: tuple[str, ...] = Field(default=())
     adapter_admission_status: str | None = None
+    adapter_admission_content_hash: str | None = None
     conformance_refs: tuple[str, ...] = Field(default=())
     adapter_conformance_status: str | None = None
+    conformance_content_hash: str | None = None
+    search_freshness_ref: str | None = None
     search_recall_status: str | None = None
+    search_recall_content_hash: str | None = None
     index_freshness_status: str | None = None
     grounded_forecast_handoff_ref: str | None = None
     forecast_support_binding_ref: str | None = None
@@ -1100,7 +1124,7 @@ def _status_value(value: str | None) -> str:
 
 def _status_is_nonpassing(value: str | None) -> bool:
     status = _status_value(value)
-    return bool(status) and status not in G4_PASSING_STATUS_VALUES
+    return status not in G4_PASSING_STATUS_VALUES
 
 
 def _stakes_profile_from_scope(scope: Mapping[str, Any]) -> dict[str, Any]:
@@ -1477,6 +1501,12 @@ def build_g4_grounded_contract_set(
             ref = row.get("ref")
             family = row.get("family")
             family_id = str(family or "")
+            fixture_scoped_g1 = (
+                family_id == "g1_source_contract"
+                and _optional_str(row.get("evidence_scope")) == "fixture_scoped"
+            )
+            if fixture_scoped_g1:
+                issue_codes.append("layer3_g4_fixture_scoped_grounding_non_authoritative")
             if family_id == "search_ledger":
                 issue_codes.append("layer3_g4_search_ledger_only_promotion")
                 continue
@@ -1511,7 +1541,32 @@ def build_g4_grounded_contract_set(
                 if family_id == "g1_source_contract":
                     issue_codes.append("layer3_g4_missing_g1_grounded_source_contract")
                 continue
+            source_binding: Mapping[str, Any] | None = None
+            source_unit: str | None = None
+            source_binding_hash: str | None = None
+            source_contract_hash: str | None = None
+            source_grounding_status: str | None = None
+            source_observed_through: str | None = None
+            source_limitations: tuple[str, ...] = ()
+            if family_id == "g1_source_contract":
+                source_resolution = _resolve_g1_source_binding(root, str(ref), row)
+                if not source_resolution["valid"]:
+                    issue_codes.extend(source_resolution["issue_codes"])
+                    continue
+                source_binding_value = source_resolution["binding"]
+                source_binding = (
+                    source_binding_value if isinstance(source_binding_value, Mapping) else {}
+                )
+                source_unit = _optional_str(source_resolution.get("source_unit"))
+                source_binding_hash = _optional_str(source_resolution.get("binding_hash"))
+                source_contract_hash = _optional_str(source_resolution.get("source_contract_hash"))
+                source_grounding_status = _optional_str(source_resolution.get("grounding_status"))
+                source_observed_through = _optional_str(source_resolution.get("observed_through"))
+                source_limitations = _as_str_tuple(source_resolution.get("limitations", ()))
+                if source_limitations:
+                    limited = True
             limitation_refs = _as_str_tuple(row.get("limitation_refs", ()))
+            limitation_refs = tuple(dict.fromkeys((*limitation_refs, *source_limitations)))
             amendment_status = row.get("amendment_lineage_status")
             reference_status = row.get("reference_resolution_status")
             if (
@@ -1526,16 +1581,61 @@ def build_g4_grounded_contract_set(
             conformance_refs = _as_str_tuple(
                 row.get("conformance_refs", ()) or row.get("conformance_ref")
             )
-            adapter_admission_status = _optional_str(row.get("adapter_admission_status"))
-            adapter_conformance_status = _optional_str(
-                row.get("adapter_conformance_status") or row.get("conformance_status")
-            )
-            search_recall_status = _optional_str(
-                row.get("search_recall_status") or row.get("search_health_status")
-            )
-            index_freshness_status = _optional_str(
-                row.get("index_freshness_status") or row.get("freshness_status")
-            )
+            adapter_id: str | None = None
+            adapter_admission_status: str | None = None
+            adapter_admission_content_hash: str | None = None
+            adapter_conformance_status: str | None = None
+            conformance_content_hash: str | None = None
+            search_freshness_ref: str | None = None
+            search_recall_content_hash: str | None = None
+            if family_id == "g1_source_contract":
+                from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+                    G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID,
+                )
+
+                adapter_id = G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID
+                if not adapter_admission_refs:
+                    adapter_admission_refs = (G4_G1_ADAPTER_ADMISSION_REF,)
+                if not conformance_refs:
+                    conformance_refs = (G4_G1_CONFORMANCE_REF,)
+                admission_status = _resolve_g1_adapter_admission(
+                    root,
+                    adapter_admission_refs,
+                    expected_adapter_id=adapter_id,
+                )
+                conformance_status = _resolve_g1_conformance(
+                    root,
+                    conformance_refs,
+                    expected_adapter_id=adapter_id,
+                    expected_path_refs=_as_str_tuple(
+                        admission_status.get("adapter_contract_path_refs", ())
+                    ),
+                )
+                adapter_admission_status = _optional_str(admission_status.get("status"))
+                adapter_admission_content_hash = _optional_str(admission_status.get("content_hash"))
+                adapter_conformance_status = _optional_str(conformance_status.get("status"))
+                conformance_content_hash = _optional_str(conformance_status.get("content_hash"))
+                search_freshness = _resolve_g1_search_freshness(root)
+                search_freshness_ref = G4_G1_SEARCH_FRESHNESS_REF
+                search_recall_status = _optional_str(search_freshness.get("search_recall_status"))
+                index_freshness_status = _optional_str(
+                    search_freshness.get("index_freshness_status")
+                )
+                search_recall_content_hash = _optional_str(search_freshness.get("content_hash"))
+                for evidence_resolution in (admission_status, conformance_status, search_freshness):
+                    if not evidence_resolution.get("valid"):
+                        issue_codes.extend(
+                            _as_str_tuple(evidence_resolution.get("issue_codes", ()))
+                        )
+            else:
+                adapter_admission_refs = ()
+                conformance_refs = ()
+                search_recall_status = _optional_str(
+                    row.get("search_recall_status") or row.get("search_health_status")
+                )
+                index_freshness_status = _optional_str(
+                    row.get("index_freshness_status") or row.get("freshness_status")
+                )
             row_issue_codes = list(_as_str_tuple(row.get("issue_codes", ())))
             may_not_use_for = list(_as_str_tuple(row.get("may_not_use_for", ())))
             evidence_scope = _optional_str(row.get("evidence_scope"))
@@ -1544,33 +1644,54 @@ def build_g4_grounded_contract_set(
                     row_issue_codes.append("layer3_g4_fixture_scoped_grounding_non_authoritative")
                 if "layer3_g4_governed_promotion_state" not in may_not_use_for:
                     may_not_use_for.append("layer3_g4_governed_promotion_state")
-                issue_codes.append("layer3_g4_fixture_scoped_grounding_non_authoritative")
+                if not fixture_scoped_g1:
+                    issue_codes.append("layer3_g4_fixture_scoped_grounding_non_authoritative")
             refs.append(
                 Layer3G4GroundedContractRef(
                     family=family_id,
                     ref=str(ref),
                     source_binding_ref=str(
-                        row.get("binding_id")
+                        (source_binding or {}).get("binding_id")
+                        or row.get("binding_id")
                         or row.get("source_binding_ref")
                         or row.get("forecast_support_binding_ref")
                         or row.get("proof_ref")
                         or row.get("handoff_id")
                         or ref
                     ),
+                    source_construct_ref=(
+                        _optional_str(source_binding.get("construct_ref"))
+                        if source_binding is not None
+                        else _optional_str(row.get("construct_ref"))
+                    ),
                     lineage_refs=_as_str_tuple(row.get("lineage_refs", ())),
-                    coverage_refs=_as_str_tuple(
-                        row.get("coverage_refs", ()) or row.get("coverage_period_ref")
+                    coverage_refs=(
+                        _as_str_tuple(
+                            row.get("coverage_refs", ()) or row.get("coverage_period_ref")
+                        )
+                        if source_binding is None
+                        else (_optional_str(source_binding.get("coverage_period_ref")) or "",)
                     ),
-                    freshness_refs=_as_str_tuple(
-                        row.get("freshness_refs", ()) or row.get("freshness_ref")
+                    freshness_refs=(
+                        _as_str_tuple(row.get("freshness_refs", ()) or row.get("freshness_ref"))
+                        if source_binding is None
+                        else (_optional_str(source_binding.get("freshness_ref")) or "",)
                     ),
+                    source_unit=source_unit,
+                    source_binding_content_hash=source_binding_hash,
+                    source_contract_content_hash=source_contract_hash,
+                    source_grounding_status=source_grounding_status,
+                    source_observed_through=source_observed_through,
                     a_firewall_refs=_as_str_tuple(row.get("a_firewall_refs", ())),
+                    adapter_id=adapter_id,
                     adapter_admission_refs=adapter_admission_refs,
-                    adapter_admission_status=adapter_admission_status
-                    or ("pass" if adapter_admission_refs else None),
+                    adapter_admission_status=adapter_admission_status,
+                    adapter_admission_content_hash=adapter_admission_content_hash,
                     conformance_refs=conformance_refs,
-                    adapter_conformance_status=adapter_conformance_status
-                    or ("pass" if conformance_refs else None),
+                    adapter_conformance_status=adapter_conformance_status,
+                    conformance_content_hash=conformance_content_hash,
+                    search_freshness_ref=search_freshness_ref,
+                    search_recall_content_hash=search_recall_content_hash,
                     search_recall_status=search_recall_status,
                     index_freshness_status=index_freshness_status,
                     grounded_forecast_handoff_ref=(
@@ -1649,16 +1770,96 @@ def build_g4_grounded_contract_set(
     )
 
 
-def _g4_g1_binding_ref_exists(
+def _read_resolved_json_ref_target(
+    repo_root: Path,
+    ref: str,
+    *,
+    expected_schema_version: str,
+    expected_rule_version: str,
+) -> dict[str, Any]:
+    """Read a current owner pointer and bind the returned object hash to the read."""
+
+    resolution = resolve_required_ref(
+        repo_root,
+        ref,
+        expected_schema_version=expected_schema_version,
+        expected_rule_version=expected_rule_version,
+    )
+    issues = list(resolution.issue_codes)
+    if not resolution.exists or not resolution.artifact_path:
+        return {"valid": False, "target": None, "content_hash": None, "issue_codes": issues}
+    try:
+        payload = _read_json(Path(repo_root) / resolution.artifact_path)
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {
+            "valid": False,
+            "target": None,
+            "content_hash": None,
+            "issue_codes": [*issues, "required_ref_artifact_unreadable"],
+        }
+    target: Any = payload
+    pointer = str(resolution.json_pointer or "").removeprefix("/")
+    if pointer:
+        for raw_token in pointer.split("/"):
+            token = raw_token.replace("~1", "/").replace("~0", "~")
+            if isinstance(target, Mapping) and token in target:
+                target = target[token]
+            elif isinstance(target, Sequence) and not isinstance(target, str | bytes):
+                try:
+                    target = target[int(token)]
+                except (ValueError, IndexError):
+                    target = None
+                    break
+            else:
+                target = None
+                break
+    content_hash = _g4_json_content_hash(target) if target is not None else None
+    if content_hash != resolution.content_hash:
+        issues.append("required_ref_stale_content_hash")
+    return {
+        "valid": target is not None and not issues,
+        "target": target,
+        "content_hash": content_hash,
+        "issue_codes": list(dict.fromkeys(issues)),
+    }
+
+
+def _g4_json_content_hash(payload: object) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def _resolve_g1_source_binding(
     repo_root: Path,
     ref: str,
     row: Mapping[str, Any],
-) -> bool:
+) -> dict[str, Any]:
+    """Resolve the exact selected G1 binding, its SourceContract, and declared period."""
+
+    from polisyos.fabric import SourceContract
+    from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+        LAYER3_G1_RULE_VERSION,
+        LAYER3_G1_SCHEMA_VERSION,
+    )
+
     if not ref.startswith("repo://"):
-        return False
-    ref_body = ref.removeprefix("repo://")
-    rel_path, _, fragment = ref_body.partition("#")
-    payload = _read_json(repo_root / rel_path)
+        return {"valid": False, "issue_codes": ["layer3_g4_required_ref_unresolved"]}
+    resolution = resolve_required_ref(
+        repo_root,
+        ref,
+        expected_schema_version=LAYER3_G1_SCHEMA_VERSION,
+        expected_rule_version=LAYER3_G1_RULE_VERSION,
+    )
+    if not resolution.exists or not resolution.artifact_path:
+        return {
+            "valid": False,
+            "issue_codes": [
+                "layer3_g4_required_ref_unresolved",
+                "layer3_g4_grounded_contract_ref_missing",
+                *resolution.issue_codes,
+            ],
+        }
+    payload = _read_json(Path(repo_root) / resolution.artifact_path)
     raw_bindings = _dig(payload, ("grounded_source_contracts", "bindings")) or payload.get(
         "bindings"
     )
@@ -1667,26 +1868,315 @@ def _g4_g1_binding_ref_exists(
         if isinstance(raw_bindings, Sequence) and not isinstance(raw_bindings, str | bytes)
         else ()
     )
-    if not bindings:
-        return False
-    fragment_target = fragment.split("/", 1)[1] if fragment.startswith("bindings/") else fragment
-    expected_refs = {
-        _g4_normalize_binding_selector(fragment_target),
-        _g4_normalize_binding_selector(_optional_str(row.get("binding_id"))),
-        _g4_normalize_binding_selector(_optional_str(row.get("source_binding_ref"))),
+    fragment = str(resolution.json_pointer or "")
+    selector = fragment.split("/", 1)[1] if fragment.startswith("bindings/") else ""
+    requested_binding_id = _optional_str(row.get("binding_id") or row.get("source_binding_ref"))
+    requested_construct = _optional_str(row.get("construct_ref"))
+    normalized_selectors = {
+        value
+        for value in (
+            _g4_normalize_binding_selector(selector),
+            _g4_normalize_binding_selector(requested_binding_id),
+            _g4_normalize_binding_selector(requested_construct),
+        )
+        if value
     }
-    expected_refs.discard("")
-    if not expected_refs:
-        return False
-    for binding in bindings:
-        candidates = {
+    matching = tuple(
+        binding
+        for binding in bindings
+        if normalized_selectors
+        & {
             _g4_normalize_binding_selector(_optional_str(binding.get("binding_id"))),
             _g4_normalize_binding_selector(_optional_str(binding.get("construct_ref"))),
             _g4_normalize_binding_selector(_optional_str(binding.get("source_contract_ref"))),
         }
-        if expected_refs & candidates:
-            return True
-    return False
+    )
+    if len(matching) != 1:
+        return {
+            "valid": False,
+            "issue_codes": [
+                "layer3_g4_required_ref_unresolved",
+                "layer3_g4_grounded_contract_ref_missing",
+            ],
+        }
+    binding = matching[0]
+    binding_id = _optional_str(binding.get("binding_id"))
+    construct_ref = _optional_str(binding.get("construct_ref"))
+    if (
+        not binding_id
+        or not construct_ref
+        or (requested_binding_id and requested_binding_id != binding_id)
+        or (requested_construct and requested_construct != construct_ref)
+        or (selector and _g4_normalize_binding_selector(selector) != construct_ref)
+    ):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    binding_hash = _g4_json_content_hash(binding)
+    if binding_hash != resolution.content_hash:
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_required_ref_unresolved", "required_ref_stale_content_hash"],
+        }
+    snapshot = binding.get("source_contract_snapshot")
+    if not isinstance(snapshot, Mapping):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    try:
+        source_contract = SourceContract.model_validate(snapshot)
+    except (TypeError, ValueError):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    contract_hash = _optional_str(binding.get("source_contract_content_hash"))
+    snapshot_ref = _optional_str(binding.get("source_contract_snapshot_ref"))
+    if (
+        source_contract.status != "active"
+        or not source_contract.owner.strip()
+        or not source_contract.reviewer.strip()
+        or source_contract.content_hash != contract_hash
+        or snapshot_ref != contract_hash
+    ):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    coverage_period_ref = _optional_str(binding.get("coverage_period_ref"))
+    freshness_ref = _optional_str(binding.get("freshness_ref"))
+    observed_through_text = _optional_str(binding.get("observed_through"))
+    try:
+        observed_through = dt.date.fromisoformat(observed_through_text or "")
+    except ValueError:
+        observed_through = None
+    age_days = (
+        (dt.datetime.now(dt.UTC).date() - observed_through).days if observed_through else None
+    )
+    freshness_slo_days = max(0, source_contract.sla.freshness_slo_seconds // 86_400)
+    if (
+        not coverage_period_ref
+        or not freshness_ref
+        or observed_through is None
+        or age_days is None
+        or age_days < 0
+        or age_days > freshness_slo_days
+        or (
+            _optional_str(row.get("coverage_period_ref"))
+            and _optional_str(row.get("coverage_period_ref")) != coverage_period_ref
+        )
+        or (
+            _optional_str(row.get("freshness_ref"))
+            and _optional_str(row.get("freshness_ref")) != freshness_ref
+        )
+    ):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    metric_units = {
+        metric.unit.strip()
+        for metric in source_contract.semantics.metric_definitions
+        if metric.metric_id == construct_ref and metric.unit and metric.unit.strip()
+    }
+    source_unit = next(iter(metric_units)) if len(metric_units) == 1 else None
+    requested_unit = _optional_str(row.get("unit"))
+    if requested_unit and (
+        source_unit is None or requested_unit.casefold() != source_unit.casefold()
+    ):
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    limitations: list[str] = []
+    if _optional_str(binding.get("grounding_status")) == "observed_but_uncertain":
+        limitations.append("g1_binding_observed_but_uncertain")
+    elif _optional_str(binding.get("grounding_status")) != "grounded_binding":
+        return {
+            "valid": False,
+            "issue_codes": ["layer3_g4_grounded_contract_ref_missing"],
+        }
+    if source_unit is None:
+        limitations.append("g1_source_unit_not_established")
+    if not requested_unit:
+        limitations.append("g1_requested_unit_not_bound")
+    if not _optional_str(row.get("coverage_period_ref")):
+        limitations.append("g1_requested_period_not_bound")
+    limitations.append("g1_coverage_period_interval_not_resolved")
+    return {
+        "valid": True,
+        "binding": binding,
+        "binding_hash": binding_hash,
+        "source_contract_hash": contract_hash,
+        "grounding_status": _optional_str(binding.get("grounding_status")),
+        "observed_through": observed_through.isoformat(),
+        "source_unit": source_unit,
+        "limitations": tuple(limitations),
+        "issue_codes": (),
+    }
+
+
+def _resolve_g1_adapter_admission(
+    repo_root: Path,
+    refs: Sequence[str],
+    *,
+    expected_adapter_id: str,
+) -> dict[str, Any]:
+    from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+        LAYER3_G1_RULE_VERSION,
+        LAYER3_G1_SCHEMA_VERSION,
+    )
+
+    if tuple(refs) != (G4_G1_ADAPTER_ADMISSION_REF,):
+        return {
+            "valid": False,
+            "status": None,
+            "content_hash": None,
+            "issue_codes": ["layer3_g4_adapter_admission_missing"],
+        }
+    resolved = _read_resolved_json_ref_target(
+        repo_root,
+        refs[0],
+        expected_schema_version=LAYER3_G1_SCHEMA_VERSION,
+        expected_rule_version=LAYER3_G1_RULE_VERSION,
+    )
+    rows = resolved.get("target")
+    records = (
+        tuple(item for item in rows if isinstance(item, Mapping))
+        if isinstance(rows, Sequence) and not isinstance(rows, str | bytes)
+        else ()
+    )
+    matching = tuple(item for item in records if item.get("adapter_id") == expected_adapter_id)
+    if not resolved.get("valid") or len(matching) != 1:
+        return {
+            "valid": False,
+            "status": None,
+            "content_hash": resolved.get("content_hash"),
+            "issue_codes": ["layer3_g4_adapter_admission_failed"],
+        }
+    record = matching[0]
+    g0_record_value = record.get("g0_admission_record")
+    g0_record = g0_record_value if isinstance(g0_record_value, Mapping) else {}
+    path_refs = _as_str_tuple(g0_record.get("adapter_contract_path_refs", ()))
+    passed = (
+        record.get("admission_purpose") == "binding"
+        and record.get("admitted_for_binding") is True
+        and g0_record.get("adapter_id") == expected_adapter_id
+        and g0_record.get("admission_state") == "admitted"
+        and g0_record.get("admitted") is True
+        and _status_value(_optional_str(g0_record.get("conformance_status")))
+        in G4_PASSING_STATUS_VALUES
+        and g0_record.get("quarantine_check") == "not_blocked"
+        and g0_record.get("promotion_state") == "shadow"
+        and bool(path_refs)
+    )
+    return {
+        "valid": passed,
+        "status": "pass" if passed else None,
+        "content_hash": resolved.get("content_hash"),
+        "adapter_contract_path_refs": path_refs,
+        "issue_codes": [] if passed else ["layer3_g4_adapter_admission_failed"],
+    }
+
+
+def _resolve_g1_conformance(
+    repo_root: Path,
+    refs: Sequence[str],
+    *,
+    expected_adapter_id: str,
+    expected_path_refs: Sequence[str],
+) -> dict[str, Any]:
+    from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+        LAYER3_G1_RULE_VERSION,
+        LAYER3_G1_SCHEMA_VERSION,
+    )
+
+    if tuple(refs) != (G4_G1_CONFORMANCE_REF,) or not expected_path_refs:
+        return {
+            "valid": False,
+            "status": None,
+            "content_hash": None,
+            "issue_codes": ["layer3_g4_adapter_conformance_missing"],
+        }
+    resolved = _read_resolved_json_ref_target(
+        repo_root,
+        refs[0],
+        expected_schema_version=LAYER3_G1_SCHEMA_VERSION,
+        expected_rule_version=LAYER3_G1_RULE_VERSION,
+    )
+    report = resolved.get("target")
+    if not isinstance(report, Mapping):
+        return {
+            "valid": False,
+            "status": None,
+            "content_hash": resolved.get("content_hash"),
+            "issue_codes": ["layer3_g4_adapter_conformance_failed"],
+        }
+    adapter_paths = set(_as_str_tuple(report.get("adapter_path_ids", ())))
+    passed = (
+        bool(resolved.get("valid"))
+        and report.get("status") == "pass"
+        and not _as_str_tuple(report.get("issue_codes", ()))
+        and int(report.get("semantic_loss_event_count") or 0) == 0
+        and set(expected_path_refs).issubset(adapter_paths)
+        and int(report.get("adapter_contract_path_count") or 0) >= len(set(expected_path_refs))
+        and bool(expected_adapter_id)
+    )
+    return {
+        "valid": passed,
+        "status": "pass" if passed else None,
+        "content_hash": resolved.get("content_hash"),
+        "issue_codes": [] if passed else ["layer3_g4_adapter_conformance_failed"],
+    }
+
+
+def _resolve_g1_search_freshness(repo_root: Path) -> dict[str, Any]:
+    from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+        LAYER3_G1_RULE_VERSION,
+        LAYER3_G1_SCHEMA_VERSION,
+    )
+
+    resolved = _read_resolved_json_ref_target(
+        repo_root,
+        G4_G1_SEARCH_FRESHNESS_REF,
+        expected_schema_version=LAYER3_G1_SCHEMA_VERSION,
+        expected_rule_version=LAYER3_G1_RULE_VERSION,
+    )
+    report = resolved.get("target")
+    if not isinstance(report, Mapping):
+        return {
+            "valid": False,
+            "search_recall_status": None,
+            "index_freshness_status": None,
+            "content_hash": resolved.get("content_hash"),
+            "issue_codes": ["layer3_g4_search_recall_dependency_unhealthy"],
+        }
+    recall_status = _optional_str(report.get("search_recall_status"))
+    freshness_status = _optional_str(report.get("index_freshness_status"))
+    report_issues = _as_str_tuple(report.get("issue_codes", ()))
+    valid = (
+        bool(resolved.get("valid"))
+        and recall_status in G4_PASSING_STATUS_VALUES
+        and freshness_status in G4_PASSING_STATUS_VALUES
+        and not report_issues
+        and bool(_optional_str(report.get("corpus_snapshot_hash")))
+        and bool(_optional_str(report.get("replay_expected_output_hash")))
+    )
+    return {
+        "valid": valid,
+        "search_recall_status": recall_status,
+        "index_freshness_status": freshness_status,
+        "content_hash": resolved.get("content_hash"),
+        "issue_codes": []
+        if valid
+        else [
+            "layer3_g4_search_recall_dependency_unhealthy"
+            if recall_status not in G4_PASSING_STATUS_VALUES or report_issues
+            else "layer3_g4_stale_upstream_index_blocks_promotion"
+        ],
+    }
 
 
 def _is_required_cross_slice_ref(ref: str) -> bool:
@@ -1867,6 +2357,7 @@ def _contract_support_issue_codes(
     required_family: str,
     refs: Sequence[Layer3G4GroundedContractRef],
     promotion_scope: Mapping[str, Any],
+    repo_root: Path | None,
 ) -> tuple[str, ...]:
     issues: list[str] = []
     if not refs:
@@ -1884,14 +2375,78 @@ def _contract_support_issue_codes(
         return tuple(issues)
 
     for ref in refs:
-        if not ref.adapter_admission_refs:
-            issues.append("layer3_g4_adapter_admission_missing")
-        elif _status_is_nonpassing(ref.adapter_admission_status):
-            issues.append("layer3_g4_adapter_admission_failed")
-        if not ref.conformance_refs:
-            issues.append("layer3_g4_adapter_conformance_missing")
-        elif _status_is_nonpassing(ref.adapter_conformance_status):
-            issues.append("layer3_g4_adapter_conformance_failed")
+        if required_family == "g1_source_contract":
+            if not repo_root or not ref.adapter_id or not ref.adapter_admission_refs:
+                issues.append("layer3_g4_adapter_admission_missing")
+            else:
+                admission_status = _resolve_g1_adapter_admission(
+                    repo_root,
+                    ref.adapter_admission_refs,
+                    expected_adapter_id=ref.adapter_id,
+                )
+                if (
+                    not admission_status.get("valid")
+                    or admission_status.get("status") != "pass"
+                    or admission_status.get("content_hash") != ref.adapter_admission_content_hash
+                ):
+                    issues.append("layer3_g4_adapter_admission_failed")
+                if not ref.conformance_refs:
+                    issues.append("layer3_g4_adapter_conformance_missing")
+                else:
+                    conformance_status = _resolve_g1_conformance(
+                        repo_root,
+                        ref.conformance_refs,
+                        expected_adapter_id=ref.adapter_id,
+                        expected_path_refs=_as_str_tuple(
+                            admission_status.get("adapter_contract_path_refs", ())
+                        ),
+                    )
+                    if (
+                        not conformance_status.get("valid")
+                        or conformance_status.get("status") != "pass"
+                        or conformance_status.get("content_hash") != ref.conformance_content_hash
+                    ):
+                        issues.append("layer3_g4_adapter_conformance_failed")
+            if not repo_root:
+                issues.append("layer3_g4_required_ref_unresolved")
+            else:
+                source_resolution = _resolve_g1_source_binding(
+                    repo_root,
+                    ref.ref,
+                    {
+                        "binding_id": ref.source_binding_ref,
+                        "construct_ref": ref.source_construct_ref,
+                        "coverage_period_ref": ref.coverage_refs[0] if ref.coverage_refs else None,
+                        "freshness_ref": ref.freshness_refs[0] if ref.freshness_refs else None,
+                        "unit": ref.source_unit,
+                    },
+                )
+                if (
+                    not source_resolution.get("valid")
+                    or source_resolution.get("binding_hash") != ref.source_binding_content_hash
+                    or source_resolution.get("source_contract_hash")
+                    != ref.source_contract_content_hash
+                    or source_resolution.get("source_unit") != ref.source_unit
+                ):
+                    issues.append("layer3_g4_grounded_contract_ref_missing")
+                if ref.search_freshness_ref != G4_G1_SEARCH_FRESHNESS_REF:
+                    issues.append("layer3_g4_required_ref_unresolved")
+                search_freshness = _resolve_g1_search_freshness(repo_root)
+                if (
+                    not search_freshness.get("valid")
+                    or search_freshness.get("content_hash") != ref.search_recall_content_hash
+                ):
+                    if search_freshness.get(
+                        "search_recall_status"
+                    ) not in G4_PASSING_STATUS_VALUES or search_freshness.get("issue_codes"):
+                        issues.append("layer3_g4_search_recall_dependency_unhealthy")
+                    if (
+                        search_freshness.get("index_freshness_status")
+                        not in G4_PASSING_STATUS_VALUES
+                    ):
+                        issues.append("layer3_g4_stale_upstream_index_blocks_promotion")
+                    if search_freshness.get("valid"):
+                        issues.append("layer3_g4_stale_upstream_index_blocks_promotion")
         if (
             ref.search_recall_status
             and _status_value(ref.search_recall_status) in G4_SEARCH_HEALTH_BLOCKING_STATUSES
@@ -1947,7 +2502,7 @@ def build_g4_a_completeness_ledger(
 ) -> Layer3G4ACompletenessLedger:
     """Build the A-completeness ledger for the declared promotion scope."""
 
-    del repo_root
+    root = Path(repo_root) if repo_root is not None else None
     if isinstance(promotion_input_set, Layer3G4PromotionInputSet):
         input_set = promotion_input_set
     else:
@@ -1961,6 +2516,8 @@ def build_g4_a_completeness_ledger(
     blocker_refs: list[str] = []
     issue_codes.extend(input_set.issue_codes)
     blocker_refs.extend(input_set.issue_codes)
+    issue_codes.extend(contract_set.issue_codes)
+    blocker_refs.extend(contract_set.issue_codes)
     for promotion_input in input_set.promotion_inputs:
         required_families = _required_families_for_input(promotion_input)
         posture_codes = _declared_posture_issue_codes(
@@ -2013,6 +2570,7 @@ def build_g4_a_completeness_ledger(
                     required_family,
                     family_refs,
                     promotion_input.promotion_scope,
+                    root,
                 )
                 family_supporting_refs = tuple(ref.ref for ref in family_refs)
                 family_limitations = tuple(
@@ -3031,22 +3589,41 @@ def _authority_bypass_issue_codes(repo_root: Path, negative_id: str) -> tuple[st
     return _validation_report_issue_codes(validate_layer3_g4_bundle(repo_root, payload))
 
 
-def _conformance_request_for_negative(negative_id: str) -> dict[str, Any]:
+def _conformance_request_for_negative(
+    negative_id: str,
+    repo_root: Path | None = None,
+    *,
+    apply_negative: bool = True,
+    construct_ref: str | None = None,
+) -> dict[str, Any]:
+    root = REPO_ROOT if repo_root is None else Path(repo_root)
     request = json.loads(json.dumps(_default_g4_promoted_request()))
     if negative_id in {
         "missing_a_firewall_ref_promoted",
         "upstream_may_not_use_for_ignored",
     }:
-        construct_ref = _default_g4_grounded_construct_ref(REPO_ROOT)
+        selected_construct_ref = construct_ref or _default_g4_grounded_construct_ref(root)
         request["grounded_contract_rows"][0].update(
             {
                 "ref": (
-                    "repo://tests/fixtures/layer3/g4/"
-                    f"g1_grounded_source_contracts_valid.json#bindings/{construct_ref}"
+                    "repo://architecture/policy_design_case/"
+                    "layer3_g1_grounded_source_contracts.json"
+                    f"#bindings/{selected_construct_ref}"
                 ),
-                "binding_id": f"g1-binding:{construct_ref.replace('_', '-')}",
+                "binding_id": f"g1-binding:{selected_construct_ref.replace('_', '-')}",
+                "construct_ref": selected_construct_ref,
             }
         )
+        if root.resolve() != REPO_ROOT.resolve():
+            row = request["grounded_contract_rows"][0]
+            row.pop("evidence_scope", None)
+            row.pop("fixture_scope_reason", None)
+            row["lineage_refs"] = ["g4-conformance-input://isolated/non-production"]
+            row["coverage_period_ref"] = "coverage-period://g4-conformance-isolated/unknown"
+            row["freshness_ref"] = "freshness://g4-conformance-isolated/current"
+            row["may_not_use_for"] = ["claim_authority", "production_authority"]
+    if not apply_negative:
+        return request
     if negative_id == "shadow_design_record_self_promotes":
         request["candidate_source"] = "llm_candidate"
         request["promotion_asserted_by"] = "candidate_self_attested"
@@ -3197,6 +3774,11 @@ def _conformance_observed_issue_codes(
     repo_root: Path,
     negative_id: str,
 ) -> tuple[str, ...]:
+    if negative_id in {
+        "missing_a_firewall_ref_promoted",
+        "upstream_may_not_use_for_ignored",
+    }:
+        return _isolated_g4_conformance_issue_codes(negative_id)
     if negative_id in {"dependency_artifact_shape_mismatch", "manifest_runtime_drift"}:
         return G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative_id]
     if negative_id in {
@@ -3221,6 +3803,208 @@ def _conformance_observed_issue_codes(
     return _request_chain_issue_codes(
         repo_root,
         _conformance_request_for_negative(negative_id),
+    )
+
+
+def _isolated_g4_conformance_issue_codes(negative_id: str) -> tuple[str, ...]:
+    """Run selected G4 negative controls against throwaway owner-shaped inputs.
+
+    The temporary root is outside the checkout and only observed issue codes leave
+    this function. Its synthetic SourceContract cannot become a production G1
+    binding or be written into any generated G4 artifact.
+    """
+
+    if negative_id not in {
+        "missing_a_firewall_ref_promoted",
+        "upstream_may_not_use_for_ignored",
+    }:
+        raise ValueError(f"Unsupported isolated G4 conformance negative: {negative_id}")
+
+    with tempfile.TemporaryDirectory(prefix="polisyos-g4-conformance-") as temporary_root:
+        isolated_root = Path(temporary_root).resolve()
+        try:
+            isolated_root.relative_to(REPO_ROOT.resolve())
+        except ValueError:
+            pass
+        else:
+            raise ValueError("G4 conformance owner inputs must remain outside the product root")
+
+        construct_ref = "firm_survival"
+        _write_isolated_g4_conformance_owner_inputs(isolated_root, construct_ref)
+        baseline_request = _conformance_request_for_negative(
+            negative_id,
+            isolated_root,
+            apply_negative=False,
+            construct_ref=construct_ref,
+        )
+        baseline_issues = set(_request_chain_issue_codes(isolated_root, baseline_request))
+        mutated_request = _conformance_request_for_negative(
+            negative_id,
+            isolated_root,
+            construct_ref=construct_ref,
+        )
+        mutated_issues = _request_chain_issue_codes(isolated_root, mutated_request)
+
+    expected_codes = set(G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative_id])
+    if baseline_issues & expected_codes or not expected_codes <= set(mutated_issues):
+        return tuple(code for code in mutated_issues if code not in expected_codes)
+    return mutated_issues
+
+
+def _write_isolated_g4_conformance_owner_inputs(
+    repo_root: Path,
+    construct_ref: str,
+) -> None:
+    """Write disposable, explicitly synthetic owner-shaped inputs for G4 probes."""
+
+    from polisyos.fabric.connectors.contracts import (
+        SourceContract,
+        SourceContractLineage,
+        SourceContractQuality,
+        SourceContractReplay,
+        SourceContractSchema,
+        SourceContractSecurity,
+        SourceContractSemantics,
+        SourceContractSLA,
+        SourceContractSource,
+        SourceContractTerms,
+        SourceContractTrust,
+        SourceFieldAccessPolicy,
+        SourceMetricDefinition,
+    )
+    from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
+        G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID,
+        LAYER3_G1_RULE_VERSION,
+        LAYER3_G1_SCHEMA_VERSION,
+    )
+
+    source_contract = SourceContract(
+        id="g4_conformance.isolated_source",
+        version="1.0.0",
+        owner="g4-conformance-isolated-input",
+        reviewer="g4-conformance-isolated-input",
+        source=SourceContractSource(
+            connector_id="g4.conformance",
+            dataset_pattern="g4-conformance-only",
+            profile_id="g4_conformance",
+            source_name="Ephemeral G4 negative-control input",
+        ),
+        schema=SourceContractSchema(schema_contract_ref="g4-conformance://schema"),
+        semantics=SourceContractSemantics(
+            domain="g4_conformance",
+            metric_definitions=(
+                SourceMetricDefinition(
+                    metric_id=construct_ref,
+                    unit="ratio",
+                    canonical_field="value",
+                ),
+            ),
+        ),
+        security=SourceContractSecurity(field_policies=(SourceFieldAccessPolicy(field_id="*"),)),
+        quality=SourceContractQuality(contract_ref="g4-conformance://quality"),
+        sla=SourceContractSLA(),
+        terms=SourceContractTerms(allowed_uses=("conformance_test_only",)),
+        replay=SourceContractReplay(
+            required=False,
+            non_replayable_reason="Ephemeral G4 negative-control input; not source evidence.",
+        ),
+        lineage=SourceContractLineage(seed_node_kind="g4_conformance_isolated_input"),
+        source_trust=SourceContractTrust(
+            tier="synthetic",
+            calibration_status="unknown",
+            rationale="Ephemeral conformance input; never production evidence.",
+        ),
+        created_at=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+    )
+    source_contract_ref = f"source-contract://{source_contract.id}"
+    binding_id = f"g1-binding:{construct_ref.replace('_', '-')}"
+    binding = {
+        "binding_id": binding_id,
+        "case_id": G4_PINNED_CASE_ID,
+        "construct_ref": construct_ref,
+        "source_contract_ref": source_contract_ref,
+        "source_contract_snapshot_ref": source_contract.content_hash,
+        "source_contract_content_hash": source_contract.content_hash,
+        "source_contract_snapshot": source_contract.model_dump(mode="json", by_alias=True),
+        "lineage_refs": ["g4-conformance-input://isolated/non-production"],
+        "grounding_status": "observed_but_uncertain",
+        "may_not_use_for": ["claim_authority", "production_authority"],
+        "coverage_period_ref": "coverage-period://g4-conformance-isolated/unknown",
+        "freshness_ref": "freshness://g4-conformance-isolated/current",
+        "observed_through": dt.datetime.now(dt.UTC).date().isoformat(),
+    }
+    pdc_dir = repo_root / POLICY_DESIGN_CASE_DIR
+    pdc_dir.mkdir(parents=True, exist_ok=True)
+
+    def write(name: str, payload: Mapping[str, Any]) -> None:
+        path = pdc_dir / name
+        path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    g1_base = {
+        "schema_version": LAYER3_G1_SCHEMA_VERSION,
+        "rule_version": LAYER3_G1_RULE_VERSION,
+    }
+    write(
+        "layer3_g1_grounded_source_contracts.json",
+        {
+            **g1_base,
+            "grounded_source_contracts": {"bindings": [binding]},
+        },
+    )
+    adapter_path = "layer3_data_asset_port_to_source_contract"
+    write(
+        "layer3_g1_adapter_admission_registry.json",
+        {
+            **g1_base,
+            "adapter_admission_registry": {
+                "records": [
+                    {
+                        "adapter_id": G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID,
+                        "admission_purpose": "binding",
+                        "admitted_for_binding": True,
+                        "g0_admission_record": {
+                            "adapter_id": G1_SUBSTRATE_DATA_BINDING_ADAPTER_ID,
+                            "admission_state": "admitted",
+                            "admitted": True,
+                            "conformance_status": "pass",
+                            "promotion_state": "shadow",
+                            "quarantine_check": "not_blocked",
+                            "adapter_contract_path_refs": [adapter_path],
+                        },
+                    }
+                ]
+            },
+        },
+    )
+    write(
+        "layer3_g1_conformance_report.json",
+        {
+            **g1_base,
+            "conformance_report": {
+                "report_id": "layer3-g1-conformance-report:g4-isolated-test",
+                "status": "pass",
+                "adapter_contract_path_count": 1,
+                "adapter_path_ids": [adapter_path],
+                "semantic_loss_event_count": 0,
+                "issue_codes": [],
+            },
+        },
+    )
+    write(
+        "layer3_g1_search_recall_freshness.json",
+        {
+            **g1_base,
+            "search_recall_freshness": {
+                "search_recall_status": "pass",
+                "index_freshness_status": "pass",
+                "corpus_snapshot_hash": f"sha256:{'1' * 64}",
+                "replay_expected_output_hash": f"sha256:{'2' * 64}",
+                "issue_codes": [],
+            },
+        },
     )
 
 
@@ -3490,15 +4274,12 @@ def _default_g4_grounded_g1_row() -> dict[str, Any]:
             f"layer3_g1_grounded_source_contracts.json#bindings/{construct_ref}"
         ),
         "binding_id": f"g1-binding:{construct_ref.replace('_', '-')}",
+        "construct_ref": construct_ref,
         "lineage_refs": ["repo://production_data/ua-msme/source-contract.json"],
         "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
         "freshness_ref": "freshness://ukraine_server_support_20260410",
-        "adapter_admission_ref": (
-            "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1"
-        ),
-        "conformance_ref": (
-            "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
-        ),
+        "adapter_admission_ref": G4_G1_ADAPTER_ADMISSION_REF,
+        "conformance_ref": G4_G1_CONFORMANCE_REF,
         "authoritative_for": ["layer3_g1_construct_grounding_audit"],
         "may_not_use_for": ["claim_authority", "production_authority"],
     }
@@ -3523,6 +4304,7 @@ def _fixture_g4_grounded_g1_row(
             f"g1_grounded_source_contracts_valid.json#bindings/{construct_ref}"
         ),
         "binding_id": f"g1-binding:{construct_ref.replace('_', '-')}",
+        "construct_ref": construct_ref,
         "lineage_refs": ["repo://tests/fixtures/layer3/g4/g1_grounded_source_contracts_valid.json"],
         "evidence_scope": "fixture_scoped",
         "fixture_scope_reason": (
@@ -3532,12 +4314,8 @@ def _fixture_g4_grounded_g1_row(
         ),
         "coverage_period_ref": "coverage-period://ua-msme/2022-02-open",
         "freshness_ref": "freshness://ukraine_server_support_20260410",
-        "adapter_admission_ref": (
-            "repo://architecture/policy_design_case/layer3_g1_adapter_admission_registry.json#g1"
-        ),
-        "conformance_ref": (
-            "repo://architecture/policy_design_case/layer3_g1_conformance_report.json#g1"
-        ),
+        "adapter_admission_ref": G4_G1_ADAPTER_ADMISSION_REF,
+        "conformance_ref": G4_G1_CONFORMANCE_REF,
         "authoritative_for": ["layer3_g1_construct_grounding_audit"],
         "may_not_use_for": may_not_use_for,
     }

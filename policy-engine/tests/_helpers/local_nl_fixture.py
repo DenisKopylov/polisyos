@@ -56,6 +56,21 @@ _ALLOWED_SEQUENCE: tuple[tuple[str, str | None, str | None], ...] = (
 )
 
 
+def _allowed_sequence(
+    *, include_consolidation: bool
+) -> tuple[tuple[str, str | None, str | None], ...]:
+    """Add one declared consolidation operation after the two review passes."""
+    if type(include_consolidation) is not bool:
+        raise TypeError("local_nl_fixture_consolidation_scope_invalid")
+    if include_consolidation:
+        return (
+            *_ALLOWED_SEQUENCE[:4],
+            (_N4Kind, "drafter_consolidation", "consolidation"),
+            *_ALLOWED_SEQUENCE[4:],
+        )
+    return _ALLOWED_SEQUENCE
+
+
 @dataclass(slots=True)
 class _JobSequence:
     """Remember one authenticated synthetic run and its next permitted call."""
@@ -74,6 +89,7 @@ def install_local_nl_fixture(
     model_id: str,
     questions: tuple[str, ...],
     preselected_frame: bool = False,
+    include_consolidation: bool = False,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
@@ -96,6 +112,7 @@ def install_local_nl_fixture(
             for question in questions
         )
         or len(set(questions)) != len(questions)
+        or type(include_consolidation) is not bool
     ):
         raise ValueError("local_nl_fixture_configuration_invalid")
 
@@ -130,6 +147,7 @@ def install_local_nl_fixture(
     cas = FileSystemCAS(fixture_root / "cas")
     ledger_root = fixture_root / "ledgers"
     lock = threading.RLock()
+    sequence = _allowed_sequence(include_consolidation=include_consolidation)
     sequences: dict[str, _JobSequence] = {}
     ledgers: dict[str, FileBudgetLedger] = {}
 
@@ -189,7 +207,7 @@ def install_local_nl_fixture(
 
         n4_context: dict[str, object] | None = None
         if operation.operation_kind == _CompilerKind:
-            sequence_item = _ALLOWED_SEQUENCE[0]
+            sequence_item = sequence[0]
             if operation.n4_binding is not None:
                 raise LLMSettlementOwnershipError("nl_local_fixture_compiler_n4_binding_refused")
         elif operation.operation_kind == _N4Kind:
@@ -220,7 +238,7 @@ def install_local_nl_fixture(
             raise LLMSettlementOwnershipError("nl_local_fixture_operation_kind_invalid")
 
         try:
-            sequence_index = _ALLOWED_SEQUENCE.index(sequence_item)
+            sequence_index = sequence.index(sequence_item)
         except ValueError as exc:
             raise LLMSettlementOwnershipError(
                 "nl_local_fixture_operation_sequence_invalid"
@@ -246,7 +264,7 @@ def install_local_nl_fixture(
                 )
             if (
                 current.next_index != sequence_index
-                or sequence_index >= len(_ALLOWED_SEQUENCE)
+                or sequence_index >= len(sequence)
                 or operation.operation_id in current.operation_ids
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_operation_sequence_refused")
@@ -330,7 +348,12 @@ def install_local_nl_fixture(
 
 
 def assert_local_nl_fixture_run(
-    tmp_path: Path, run_id: str, job_id: str, *, preselected_frame: bool = False
+    tmp_path: Path,
+    run_id: str,
+    job_id: str,
+    *,
+    preselected_frame: bool = False,
+    include_consolidation: bool = False,
 ) -> None:
     """Reopen the durable ledger and account for every expected producer operation."""
     run_digest = sha256(run_id.encode("utf-8")).hexdigest()
@@ -338,7 +361,8 @@ def assert_local_nl_fixture_run(
         tmp_path / "local-nl-fixture" / "ledgers" / run_digest / "budget.json"
     ).snapshot()
     key = f"nl-run:{run_id}"
-    expected = [kind for kind, _, _ in _ALLOWED_SEQUENCE[int(preselected_frame) :]]
+    sequence = _allowed_sequence(include_consolidation=include_consolidation)
+    expected = [kind for kind, _, _ in sequence[int(preselected_frame) :]]
     assert snapshot.state.limits[key].max_usd == _SHARED_CAP_USD
     assert snapshot.state.reserved == {key: _REQUEST_CAP_USD * len(expected)}
     assert not snapshot.state.spent.get(key)

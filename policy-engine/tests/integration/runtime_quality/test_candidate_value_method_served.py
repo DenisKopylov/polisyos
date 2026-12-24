@@ -962,15 +962,50 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
     record_property: Callable[[str, object], None],
 ) -> None:
     """A local N8 mismatch preserves N5, tries its ranked sibling, and survives fresh GET."""
+    from dataclasses import replace
+
     from fastapi.testclient import TestClient
 
     from polisyos.core.contracts import ModelInputScope
     from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
     from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.services.control import generation_cycle as compiler_owner
     from polisyos.runtime.quality import candidate_value_method as method_owner
     from polisyos.runtime.quality import generation_cycle as gc
+    from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
     from tests._helpers.control_worker import dispatch_one_control_job
-    from tests._helpers.local_nl_fixture import install_local_nl_fixture
+    from tests._helpers.local_nl_fixture import (
+        assert_local_nl_fixture_run,
+        install_local_nl_fixture,
+    )
+
+    # Exercise the production scope check with the real, worker-issued scopes.
+    # Each changed field must be refused before the simulation is entered.
+    original_binding_check = compiler_owner._require_local_fixture_simulation_binding
+    scope_controls: list[str] = []
+
+    def check_simulation_scope(**kwargs: Any) -> None:
+        fixture = kwargs["fixture"]
+        changed_fixture = replace(
+            fixture,
+            authenticated=fixture.authenticated.model_copy(update={"tenant_id": "other-tenant"}),
+        )
+        for label, changed in (
+            ("tenant", {"fixture": changed_fixture}),
+            ("question", {"raw_request": kwargs["raw_request"] + " changed"}),
+            ("run", {"producer_run_id": "other-run"}),
+            ("budget", {"physical_n5_budget_scope": None}),
+            ("simulation_owner", {"generic_resolver": None}),
+            ("stale_job", {"currentness_resolver": lambda: False}),
+        ):
+            with pytest.raises(DesignProblemAuthorityError):
+                original_binding_check(**{**kwargs, **changed})
+            scope_controls.append(label)
+        original_binding_check(**kwargs)
+
+    monkeypatch.setattr(
+        compiler_owner, "_require_local_fixture_simulation_binding", check_simulation_scope
+    )
 
     scope = ModelInputScope(
         population_ref="population:declared-candidate-panel",
@@ -1013,6 +1048,7 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
             tmp_path,
             model_id=model_id,
             questions=(raw_request,),
+            include_consolidation=True,
         )
         prepared.request_json["llm_profile_ids"] = [profile_id]
         accepted = client.post(
@@ -1032,6 +1068,7 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
         )
         job = service._control_store.get_job(job_id)
         assert job is not None and job.state == "completed", getattr(job, "error_message", None)
+        assert_local_nl_fixture_run(tmp_path, str(job.run_id), job_id, include_consolidation=True)
         run_id = str(job.progress["core_run_id"])
         initial = client.get(f"/api/v1/runs/{run_id}")
         assert initial.status_code == 200, initial.text
@@ -1042,6 +1079,14 @@ async def test_ordinary_candidate_executes_source_rows_persists_and_fresh_gets(
             prepared=prepared, job=job, generic=generic, attempt=attempt, selected=selected
         )
 
+    assert scope_controls == [
+        "tenant",
+        "question",
+        "run",
+        "budget",
+        "simulation_owner",
+        "stale_job",
+    ]
     assert len(observed["actual_n4_organs"]) == 1
     assert sum(not call["used_prefetched_organ"] for call in observed["n4_port_calls"]) == 1
     actual_organ = observed["actual_n4_organs"][0]

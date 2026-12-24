@@ -2141,6 +2141,87 @@ def _generic_root_n4_generation_port(
     )
 
 
+def _require_local_fixture_simulation_binding(
+    *,
+    fixture: object,
+    raw_request: str,
+    producer_run_id: str | None,
+    verified_nl_job_scope: VerifiedNLJobScope | None,
+    physical_n5_budget_scope: VerifiedNLJobBudgetScope | None,
+    generic_owner: GenericCycleSimulationAdmissionOwner | None,
+    leaf_owner: RecursiveLeafContextOwner | None,
+    generic_resolver: (
+        Callable[[DesignProblem], GenericCycleSimulationContextHandoffV1 | None] | None
+    ),
+    currentness_resolver: Callable[[], bool] | None,
+) -> None:
+    """Bind an isolated proposal fixture to a separately admitted simulation job.
+
+    The fixture grants only its own compiler/N4 calls. The generic owner must
+    still select and re-open the exact simulation profile and context, and the
+    physical executor must admit each simulation against its budget.
+    """
+    from polisyos.runtime.quality.cycle_substrate import (
+        VerifiedNLJobBudgetScope,
+        VerifiedNLJobScope,
+    )
+
+    from .nl_fixture_bridge import LocalNLFixtureJob
+
+    scope = verified_nl_job_scope
+    budget = physical_n5_budget_scope
+    if (
+        type(fixture) is not LocalNLFixtureJob
+        or fixture.question != raw_request
+        or type(scope) is not VerifiedNLJobScope
+        or not scope._was_issued_by_verified_nl_execution_owner
+        or type(budget) is not VerifiedNLJobBudgetScope
+        or not budget._was_issued_by_verified_nl_budget_owner
+        or type(generic_owner) is not GenericCycleSimulationAdmissionOwner
+        or type(leaf_owner) is not RecursiveLeafContextOwner
+        or leaf_owner._generic_admission_owner is not generic_owner
+        or leaf_owner._verified_nl_job_scope is not scope
+        or not callable(generic_resolver)
+        or not callable(currentness_resolver)
+        or budget.effective_execution_profile != "dev"
+        or producer_run_id != scope.run_id
+        or (
+            fixture.authenticated.job_id,
+            fixture.authenticated.run_id,
+            fixture.authenticated.tenant_id,
+            fixture.authenticated.cell_id,
+            fixture.authenticated.actor_id,
+        )
+        != (scope.job_id, scope.run_id, scope.tenant_id, scope.cell_id, scope.actor_subject)
+        or any(
+            getattr(scope, key) != getattr(budget, key)
+            for key in (
+                "job_id",
+                "run_id",
+                "tenant_id",
+                "cell_id",
+                "worker_id",
+                "attempt",
+                "actor_subject",
+                "intent_digest",
+            )
+        )
+    ):
+        raise DesignProblemAuthorityError(
+            "nl_fixture_simulation_scope_not_established",
+            "The simulation requires its own current job, profile and budget owners.",
+        )
+    try:
+        if currentness_resolver() is not True:
+            raise ValueError("nl_fixture_simulation_job_not_current")
+        budget.require_current_physical_budget_scope()
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise DesignProblemAuthorityError(
+            "nl_fixture_simulation_budget_not_current",
+            "The simulation budget could not be replayed for this job.",
+        ) from exc
+
+
 async def compile_and_run_recursive_generation_cycle(
     *,
     raw_request: str,
@@ -2433,17 +2514,38 @@ async def compile_and_run_recursive_generation_cycle(
 
     from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
 
+    fixture_simulation = LOCAL_FIXTURE_CONTEXT in context and execution_intent == "simulate_only"
     if LOCAL_FIXTURE_CONTEXT in context:
         from .nl_pipeline import _nl_gateway_client
 
         if (
-            execution_intent != "candidate_only"
+            execution_intent not in {"candidate_only", "simulate_only"}
             or root_n4_generation_client is not None
             or root_n4_generation_port is not None
             or compiler_gateway is not None
         ):
             raise DesignProblemAuthorityError(
                 "nl_fixture_owner_conflict", "The local job must own every candidate call."
+            )
+        if fixture_simulation:
+            if (
+                n4_proposal_only
+                or n4_recursive_source is not None
+                or controller is not None
+                or root_evaluation_context is not None
+                or joint_interaction_candidate_intent is not None
+            ):
+                raise DesignProblemAuthorityError("nl_fixture_simulation_route_not_established")
+            _require_local_fixture_simulation_binding(
+                fixture=context[LOCAL_FIXTURE_CONTEXT],
+                raw_request=raw_request,
+                producer_run_id=producer_run_id,
+                verified_nl_job_scope=verified_nl_job_scope,
+                physical_n5_budget_scope=physical_n5_budget_scope,
+                generic_owner=generic_cycle_simulation_admission_owner,
+                leaf_owner=recursive_leaf_context_owner,
+                generic_resolver=generic_cycle_simulation_handoff_resolver,
+                currentness_resolver=generic_cycle_simulation_currentness_resolver,
             )
         root_n4_generation_client = _nl_gateway_client(
             context=context,
@@ -2694,12 +2796,24 @@ async def compile_and_run_recursive_generation_cycle(
             generic_n4_child_profile_limitation_code = "generic_n4_child_profile_not_resolved"
     if generic_cycle_simulation_handoff is None:
         _resolve_candidate_context()
-    if LOCAL_FIXTURE_CONTEXT in context and (
-        cycle_substrate_context is not None or n4_recursive_source is not None
-    ):
-        raise DesignProblemAuthorityError(
-            "nl_fixture_route_changed", "Local fixture calls are limited to the root candidate."
-        )
+    if LOCAL_FIXTURE_CONTEXT in context:
+        if fixture_simulation:
+            # The proposal can reach only one root generic profile, freshly
+            # selected and reopened by its independent owner. Child model
+            # calls and caller-supplied N4 sources remain outside this grant.
+            if (
+                generic_cycle_simulation_handoff is None
+                or generic_cycle_simulation_handoff.n4_child_profile_family_ref is not None
+                or candidate_simulation_handoff is not None
+                or n4_recursive_source is not None
+                or generic_cycle_simulation_currentness_resolver is None
+                or generic_cycle_simulation_currentness_resolver() is not True
+            ):
+                raise DesignProblemAuthorityError("nl_fixture_simulation_handoff_not_established")
+        elif cycle_substrate_context is not None or n4_recursive_source is not None:
+            raise DesignProblemAuthorityError(
+                "nl_fixture_route_changed", "Local fixture calls are limited to the root candidate."
+            )
     if generic_cycle_simulation_handoff is None and (
         generic_cycle_simulation_currentness_resolver is not None
         or (

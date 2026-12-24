@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
@@ -12,6 +15,11 @@ from polisyos.core.canon import CanonSpec
 SCHEMA_VERSION = "policyos.foundry.causal_statistical_validity.v1"
 REPORT_KIND = "foundry.causal_statistical_validity_report"
 REPORT_REF_KEY = "causal_statistical_validity_report_ref"
+AIPW_REFERENCE_ORACLE_KIND = "foundry.aipw_synthetic_reference_oracle"
+AIPW_REFERENCE_COMPARISON_KIND = "foundry.aipw_synthetic_reference_comparison"
+_AIPW_REFERENCE_FQN = "causal.treatment_effects.aipw@1.0.0"
+_AIPW_ORACLE_SCHEMA = "polisyos.foundry.AIPWSyntheticReferenceOracle"
+_AIPW_COMPARISON_SCHEMA = "polisyos.foundry.AIPWSyntheticReferenceComparison"
 
 _PASS_STATUSES = {"pass", "passed", "ok", "success"}
 _DEGRADED_STATUSES = {"degraded", "degrade", "failed", "fail", "blocked"}
@@ -127,7 +135,109 @@ class _ArtifactJsonStore(Protocol):
         opts: ArtifactWriteOptions,
         *,
         canon_spec: CanonSpec | None = None,
+        return_selected_profile: bool = False,
     ) -> ArtifactRef: ...
+
+    def get_bytes(self, artifact_id: ArtifactRef | str) -> bytes: ...
+
+    def get_manifest(self, artifact_id: ArtifactRef | str) -> object: ...
+
+    def verify(self, ref: ArtifactRef) -> object: ...
+
+
+class AIPWSyntheticReferenceOracle(BaseModel):
+    """Finite synthetic potential outcomes bound to one pinned AIPW input."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.foundry.aipw_synthetic_reference_oracle.v1"] = (
+        "policyos.foundry.aipw_synthetic_reference_oracle.v1"
+    )
+    oracle_id: str = Field(min_length=1, max_length=128)
+    method_fqn: Literal["causal.treatment_effects.aipw@1.0.0"] = _AIPW_REFERENCE_FQN
+    source_ref: ArtifactRef
+    estimand: Literal["ATE"] = "ATE"
+    outcome_unit: str = Field(min_length=1, max_length=128)
+    control_potential_outcomes: tuple[float, ...] = Field(min_length=2)
+    treated_potential_outcomes: tuple[float, ...] = Field(min_length=2)
+    tolerance: float = Field(ge=0.0, allow_inf_nan=False)
+    authority_scope: Literal["synthetic_numerical_reference_only"] = (
+        "synthetic_numerical_reference_only"
+    )
+
+    @model_validator(mode="after")
+    def _validate_fixture_bindings(self) -> AIPWSyntheticReferenceOracle:
+        if self.source_ref.manifest_profile_sha256 is None:
+            raise ValueError("aipw_reference_source_selected_profile_required")
+        if len(self.control_potential_outcomes) != len(self.treated_potential_outcomes):
+            raise ValueError("aipw_reference_potential_outcome_shape_mismatch")
+        values = (
+            *self.control_potential_outcomes,
+            *self.treated_potential_outcomes,
+            self.tolerance,
+        )
+        if not all(math.isfinite(value) for value in values):
+            raise ValueError("aipw_reference_numeric_values_must_be_finite")
+        return self
+
+
+class AIPWSyntheticReferenceComparison(BaseModel):
+    """One source-bound numerical comparison with no scientific or publication authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.foundry.aipw_synthetic_reference_comparison.v1"] = (
+        "policyos.foundry.aipw_synthetic_reference_comparison.v1"
+    )
+    oracle_ref: ArtifactRef
+    source_ref: ArtifactRef
+    method_result_ref: ArtifactRef
+    method_evidence_ref: ArtifactRef
+    causal_report_ref: ArtifactRef
+    method_fqn: Literal["causal.treatment_effects.aipw@1.0.0"] = _AIPW_REFERENCE_FQN
+    estimand: Literal["ATE"] = "ATE"
+    outcome_unit: str = Field(min_length=1, max_length=128)
+    expected_effect: float = Field(allow_inf_nan=False)
+    observed_effect: float = Field(allow_inf_nan=False)
+    absolute_error: float = Field(ge=0.0, allow_inf_nan=False)
+    tolerance: float = Field(ge=0.0, allow_inf_nan=False)
+    status: Literal["within_tolerance", "outside_tolerance"]
+    authority_scope: Literal["synthetic_numerical_reference_only"] = (
+        "synthetic_numerical_reference_only"
+    )
+    method_validity: Literal["not_established"] = "not_established"
+    publication_authority: Literal[False] = False
+
+    @model_validator(mode="after")
+    def _validate_comparison_math(self) -> AIPWSyntheticReferenceComparison:
+        refs = (
+            self.oracle_ref,
+            self.source_ref,
+            self.method_result_ref,
+            self.method_evidence_ref,
+            self.causal_report_ref,
+        )
+        if any(ref.manifest_profile_sha256 is None for ref in refs):
+            raise ValueError("aipw_reference_comparison_selected_profile_required")
+        if not all(
+            math.isfinite(value)
+            for value in (
+                self.expected_effect,
+                self.observed_effect,
+                self.absolute_error,
+                self.tolerance,
+            )
+        ):
+            raise ValueError("aipw_reference_comparison_numeric_values_must_be_finite")
+        expected_error = abs(self.observed_effect - self.expected_effect)
+        if not math.isclose(self.absolute_error, expected_error, rel_tol=0.0, abs_tol=1e-15):
+            raise ValueError("aipw_reference_comparison_absolute_error_mismatch")
+        expected_status = (
+            "within_tolerance" if expected_error <= self.tolerance else "outside_tolerance"
+        )
+        if self.status != expected_status:
+            raise ValueError("aipw_reference_comparison_status_mismatch")
+        return self
 
 
 def _to_trimmed_text(value: object) -> str:
@@ -818,11 +928,395 @@ def persist_causal_statistical_validity_report(
     )
 
 
+def persist_aipw_synthetic_reference_oracle(
+    store: _ArtifactJsonStore,
+    oracle: AIPWSyntheticReferenceOracle,
+) -> ArtifactRef:
+    """Persist a finite potential-outcome oracle bound to its exact AIPW source."""
+    oracle = AIPWSyntheticReferenceOracle.model_validate(oracle.model_dump(mode="python"))
+    _require_selected_artifact(store, oracle.source_ref, "aipw_reference_source_unavailable")
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+
+    ref = store.put_json(
+        oracle.model_dump(mode="json"),
+        ArtifactWriteOptions(
+            kind=AIPW_REFERENCE_ORACLE_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_AIPW_ORACLE_SCHEMA, version="1.0"),
+            inputs=[input_ref_from_artifact_ref(oracle.source_ref, role="synthetic_source")],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    return ArtifactRef.model_validate(ref.model_dump(mode="python"))
+
+
+def build_aipw_synthetic_reference_comparison(
+    store: _ArtifactJsonStore,
+    *,
+    oracle_ref: ArtifactRef,
+    method_result_ref: ArtifactRef,
+    method_evidence_ref: ArtifactRef,
+    causal_report_ref: ArtifactRef,
+) -> AIPWSyntheticReferenceComparison:
+    """Recompute one pinned AIPW estimate against its source-bound synthetic truth.
+
+    The result is only an arithmetic comparison for one finite synthetic source.
+    It does not establish identification, general method validity, publication
+    authority, or eligibility on other sources.
+    """
+    oracle_manifest = _require_selected_artifact(
+        store,
+        oracle_ref,
+        "aipw_reference_oracle_unavailable",
+        kind=AIPW_REFERENCE_ORACLE_KIND,
+        schema_name=_AIPW_ORACLE_SCHEMA,
+        schema_version="1.0",
+    )
+    oracle = AIPWSyntheticReferenceOracle.model_validate(
+        _load_core_json(store, oracle_ref, "aipw_reference_oracle_unavailable")
+    )
+    _require_manifest_edge(
+        oracle_manifest,
+        oracle.source_ref,
+        role="synthetic_source",
+        error_code="aipw_reference_oracle_source_binding_mismatch",
+    )
+    _require_selected_artifact(
+        store,
+        oracle.source_ref,
+        "aipw_reference_source_unavailable",
+        kind="ir.observational_data",
+    )
+    source = _load_core_json(store, oracle.source_ref, "aipw_reference_source_unavailable")
+    if not isinstance(source, Mapping):
+        raise ValueError("aipw_reference_source_payload_invalid")
+    metadata = source.get("metadata")
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    if metadata.get("outcome_unit") != oracle.outcome_unit:
+        raise ValueError("aipw_reference_outcome_unit_mismatch")
+    outcome = _finite_vector(source.get("outcome"), "aipw_reference_source_outcome_invalid")
+    treatment = _finite_vector(source.get("treatment"), "aipw_reference_source_treatment_invalid")
+    if len(outcome) != len(treatment) or len(outcome) != len(oracle.control_potential_outcomes):
+        raise ValueError("aipw_reference_source_denominator_mismatch")
+    for index, (observed, assigned, control, treated) in enumerate(
+        zip(
+            outcome,
+            treatment,
+            oracle.control_potential_outcomes,
+            oracle.treated_potential_outcomes,
+            strict=True,
+        )
+    ):
+        if assigned not in (0.0, 1.0) or not math.isclose(
+            observed,
+            treated if assigned == 1.0 else control,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        ):
+            raise ValueError(f"aipw_reference_observed_outcome_not_from_oracle:{index}")
+    expected_effect = math.fsum(
+        treated - control
+        for control, treated in zip(
+            oracle.control_potential_outcomes,
+            oracle.treated_potential_outcomes,
+            strict=True,
+        )
+    ) / len(outcome)
+
+    result_manifest = _require_selected_artifact(
+        store,
+        method_result_ref,
+        "aipw_reference_method_result_unavailable",
+        kind=method_result_ref.kind,
+        schema_name="polisyos.scientist.MethodResult",
+    )
+    _require_manifest_edge(
+        result_manifest,
+        oracle.source_ref,
+        error_code="aipw_reference_method_source_mismatch",
+    )
+    method_result = _load_core_json(
+        store, method_result_ref, "aipw_reference_method_result_unavailable"
+    )
+    if not isinstance(method_result, Mapping):
+        raise ValueError("aipw_reference_method_result_payload_invalid")
+    result_payload = method_result.get("result")
+    result_payload = result_payload if isinstance(result_payload, Mapping) else {}
+    report_payload = method_result.get("report")
+    if not isinstance(report_payload, Mapping):
+        raise ValueError("aipw_reference_native_report_missing")
+
+    evidence_manifest = _require_selected_artifact(
+        store,
+        method_evidence_ref,
+        "aipw_reference_method_evidence_unavailable",
+        kind="scientist.method_evidence",
+        schema_name="polisyos.scientist.MethodExecutionEvidence",
+        schema_version="0.1.0",
+    )
+    _require_manifest_edge(
+        evidence_manifest,
+        method_result_ref,
+        role="method_result",
+        error_code="aipw_reference_evidence_result_binding_mismatch",
+    )
+    evidence = _load_core_json(
+        store, method_evidence_ref, "aipw_reference_method_evidence_unavailable"
+    )
+    if not isinstance(evidence, Mapping):
+        raise ValueError("aipw_reference_method_evidence_payload_invalid")
+    if evidence.get("method_fqn") != oracle.method_fqn:
+        raise ValueError("aipw_reference_method_fqn_binding_mismatch")
+    evidence_version = evidence.get("method_version")
+    # The lightweight runner evidence binds the version in the versioned FQN;
+    # the richer runner also emits a separate `method_version` field.
+    if evidence_version is not None and evidence_version != "1.0.0":
+        raise ValueError("aipw_reference_method_version_binding_mismatch")
+    try:
+        evidence_result_ref = ArtifactRef.model_validate(evidence.get("method_result_ref"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("aipw_reference_evidence_result_reference_mismatch") from exc
+    if evidence_result_ref != method_result_ref:
+        raise ValueError("aipw_reference_evidence_result_reference_mismatch")
+
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir.analytics.causal import (
+        CausalEffectReport,
+        CausalMethod,
+        EstimationStatus,
+        load_causal_effect_report,
+    )
+    from polisyos.ir.registry.refs import CausalEffectReportRef
+
+    report_artifact_ref = CausalEffectReportRef.model_validate(
+        causal_report_ref.model_dump(mode="python")
+    )
+    report_manifest = _require_selected_artifact(
+        store,
+        causal_report_ref,
+        "aipw_reference_causal_report_unavailable",
+        kind="ir.causal_effect_report",
+        schema_name="ir.causal_effect_report",
+        schema_version="1.1",
+    )
+    _require_manifest_edge(
+        report_manifest,
+        method_result_ref,
+        role="native_method_result",
+        error_code="aipw_reference_report_result_binding_mismatch",
+    )
+    report = load_causal_effect_report(ensure_ir_artifact_store(store), report_artifact_ref)
+    output_report = CausalEffectReport.model_validate(report_payload)
+    if output_report.model_dump(mode="json") != report.model_dump(mode="json"):
+        raise ValueError("aipw_reference_native_report_binding_mismatch")
+    if (
+        report.method is not CausalMethod.AIPW
+        or report.status is not EstimationStatus.SUCCESS
+        or report.estimand != oracle.estimand
+        or report.metadata.get("producer_fqn") != oracle.method_fqn
+        or report.point_estimate is None
+    ):
+        raise ValueError("aipw_reference_report_method_or_estimand_mismatch")
+    observed_effect = _parse_optional_float(result_payload.get("ate"))
+    if observed_effect is None or not math.isclose(
+        observed_effect, report.point_estimate, rel_tol=0.0, abs_tol=1e-12
+    ):
+        raise ValueError("aipw_reference_result_report_value_mismatch")
+    absolute_error = abs(observed_effect - expected_effect)
+    return AIPWSyntheticReferenceComparison(
+        oracle_ref=oracle_ref,
+        source_ref=oracle.source_ref,
+        method_result_ref=method_result_ref,
+        method_evidence_ref=method_evidence_ref,
+        causal_report_ref=causal_report_ref,
+        outcome_unit=oracle.outcome_unit,
+        expected_effect=expected_effect,
+        observed_effect=observed_effect,
+        absolute_error=absolute_error,
+        tolerance=oracle.tolerance,
+        status="within_tolerance" if absolute_error <= oracle.tolerance else "outside_tolerance",
+    )
+
+
+def persist_aipw_synthetic_reference_comparison(
+    store: _ArtifactJsonStore,
+    *,
+    oracle_ref: ArtifactRef,
+    method_result_ref: ArtifactRef,
+    method_evidence_ref: ArtifactRef,
+    causal_report_ref: ArtifactRef,
+) -> ArtifactRef:
+    """Persist one recomputed AIPW comparison with exact selected CAS lineage."""
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+
+    comparison = build_aipw_synthetic_reference_comparison(
+        store,
+        oracle_ref=oracle_ref,
+        method_result_ref=method_result_ref,
+        method_evidence_ref=method_evidence_ref,
+        causal_report_ref=causal_report_ref,
+    )
+    inputs = [
+        input_ref_from_artifact_ref(ref, role=role)
+        for ref, role in (
+            (comparison.oracle_ref, "oracle"),
+            (comparison.source_ref, "synthetic_source"),
+            (comparison.method_result_ref, "method_result"),
+            (comparison.method_evidence_ref, "method_evidence"),
+            (comparison.causal_report_ref, "causal_report"),
+        )
+    ]
+    ref = store.put_json(
+        comparison.model_dump(mode="json"),
+        ArtifactWriteOptions(
+            kind=AIPW_REFERENCE_COMPARISON_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_AIPW_COMPARISON_SCHEMA, version="1.0"),
+            inputs=inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    return ArtifactRef.model_validate(ref.model_dump(mode="python"))
+
+
+def read_aipw_synthetic_reference_comparison(
+    store: _ArtifactJsonStore,
+    ref: ArtifactRef,
+) -> AIPWSyntheticReferenceComparison:
+    """Freshly read and recompute one persisted AIPW synthetic comparison."""
+    manifest = _require_selected_artifact(
+        store,
+        ref,
+        "aipw_reference_comparison_unavailable",
+        kind=AIPW_REFERENCE_COMPARISON_KIND,
+        schema_name=_AIPW_COMPARISON_SCHEMA,
+        schema_version="1.0",
+    )
+    saved = AIPWSyntheticReferenceComparison.model_validate(
+        _load_core_json(store, ref, "aipw_reference_comparison_unavailable")
+    )
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+
+    expected_inputs = [
+        input_ref_from_artifact_ref(saved.oracle_ref, role="oracle"),
+        input_ref_from_artifact_ref(saved.source_ref, role="synthetic_source"),
+        input_ref_from_artifact_ref(saved.method_result_ref, role="method_result"),
+        input_ref_from_artifact_ref(saved.method_evidence_ref, role="method_evidence"),
+        input_ref_from_artifact_ref(saved.causal_report_ref, role="causal_report"),
+    ]
+    if _sorted_input_identity(manifest.inputs) != _sorted_input_identity(expected_inputs):
+        raise ValueError("aipw_reference_comparison_manifest_lineage_mismatch")
+    recomputed = build_aipw_synthetic_reference_comparison(
+        store,
+        oracle_ref=saved.oracle_ref,
+        method_result_ref=saved.method_result_ref,
+        method_evidence_ref=saved.method_evidence_ref,
+        causal_report_ref=saved.causal_report_ref,
+    )
+    if saved != recomputed:
+        raise ValueError("aipw_reference_comparison_content_mismatch")
+    return saved
+
+
+def _require_selected_artifact(
+    store: _ArtifactJsonStore,
+    ref: ArtifactRef,
+    error_code: str,
+    *,
+    kind: str | None = None,
+    schema_name: str | None = None,
+    schema_version: str | None = None,
+) -> Any:
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError(f"{error_code}:selected_profile_required")
+    try:
+        if getattr(store.verify(ref), "ok", False) is not True:
+            raise ValueError(error_code)
+        manifest = store.get_manifest(ref)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(error_code) from exc
+    if kind is not None and (ref.kind != kind or manifest.kind != kind):
+        raise ValueError(f"{error_code}:kind_mismatch")
+    if schema_name is not None:
+        schema = getattr(manifest, "artifact_schema", None)
+        if schema is None or schema.name != schema_name:
+            raise ValueError(f"{error_code}:schema_mismatch")
+        if schema_version is not None and schema.version != schema_version:
+            raise ValueError(f"{error_code}:schema_version_mismatch")
+    if manifest.media_type != "application/json":
+        raise ValueError(f"{error_code}:media_type_mismatch")
+    return manifest
+
+
+def _load_core_json(store: _ArtifactJsonStore, ref: ArtifactRef, error_code: str) -> Any:
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    try:
+        return load_core_json_artifact(store, ref)
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise ValueError(error_code) from exc
+
+
+def _require_manifest_edge(
+    manifest: object,
+    ref: ArtifactRef,
+    *,
+    error_code: str,
+    role: str | None = None,
+) -> None:
+    edges = [
+        edge
+        for edge in getattr(manifest, "inputs", ())
+        if str(edge.artifact_id) == str(ref.artifact_id) and (role is None or edge.role == role)
+    ]
+    if len(edges) != 1:
+        raise ValueError(error_code)
+    if edges[0].manifest_profile_sha256 != ref.manifest_profile_sha256:
+        raise ValueError(error_code)
+
+
+def _finite_vector(value: object, error_code: str) -> tuple[float, ...]:
+    if not isinstance(value, list | tuple) or not value:
+        raise ValueError(error_code)
+    try:
+        vector = tuple(float(item) for item in value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(error_code) from exc
+    if not all(math.isfinite(item) for item in vector):
+        raise ValueError(error_code)
+    return vector
+
+
+def _sorted_input_identity(inputs: object) -> tuple[tuple[str, str, str | None], ...]:
+    if not isinstance(inputs, list | tuple):
+        return ()
+    return tuple(
+        sorted(
+            (
+                str(item.artifact_id),
+                str(item.role),
+                item.manifest_profile_sha256,
+            )
+            for item in inputs
+        )
+    )
+
+
 __all__ = [
+    "AIPW_REFERENCE_COMPARISON_KIND",
+    "AIPW_REFERENCE_ORACLE_KIND",
+    "AIPWSyntheticReferenceComparison",
+    "AIPWSyntheticReferenceOracle",
     "REPORT_KIND",
     "REPORT_REF_KEY",
     "SCHEMA_VERSION",
+    "build_aipw_synthetic_reference_comparison",
     "build_causal_statistical_validity_report",
     "normalize_causal_statistical_validity_report",
+    "persist_aipw_synthetic_reference_comparison",
+    "persist_aipw_synthetic_reference_oracle",
     "persist_causal_statistical_validity_report",
+    "read_aipw_synthetic_reference_comparison",
 ]

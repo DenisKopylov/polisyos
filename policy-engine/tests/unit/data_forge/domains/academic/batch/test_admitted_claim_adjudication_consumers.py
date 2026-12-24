@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import duckdb
 import pytest
 
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
@@ -17,8 +18,11 @@ from polisyos.data_forge.domains.academic.batch.claim_adjudication_verifier impo
 )
 from polisyos.data_forge.domains.academic.batch.claim_adjudicator import (
     _input_items,
+    apply_claim_adjudication_status_replay_to_skg,
     materialize_claim_adjudication_result,
     produce_claim_adjudication_input,
+    read_claim_adjudication_status_replay,
+    replay_claim_adjudication_input_at,
     validate_claim_adjudication_input_batch,
 )
 from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
@@ -27,6 +31,8 @@ from polisyos.data_forge.domains.academic.batch.graph_builder import (
     build_graph,
     run_graph_load,
 )
+from polisyos.data_forge.domains.academic.knowledge.search import ScholarKnowledgeGraph
+from polisyos.data_forge.domains.academic.knowledge.skg_store import ensure_skg_schema
 from polisyos.data_forge.domains.academic.knowledge.types import (
     WorkRecord,
 )
@@ -321,6 +327,263 @@ def test_claim_adjudication_replay_keeps_review_status_unknown_until_reinstateme
     reinstated = validate_claim_adjudication_input_batch(store, reinstated_ref)
     assert [item.openalex_id for item in reinstated.items] == [article.openalex_id]
     assert uncertain_ref.artifact_id != reinstated_ref.artifact_id
+
+
+def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snap")
+    affected = _fixture_article()
+    sibling = affected.model_copy(
+        update={
+            "openalex_id": "W2",
+            "title": "Unaffected sibling",
+            "causal_claims": [affected.causal_claims[0].model_copy(update={"claim_id": "c-2"})],
+        }
+    )
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        affected.model_dump_json() + "\n" + sibling.model_dump_json() + "\n", encoding="utf-8"
+    )
+    active_event = {
+        "event_type": "active",
+        "effective_at": "2024-01-01T00:00:00Z",
+        "source_ref": "sha256:" + "a" * 64,
+    }
+    status_rows = [
+        {
+            "id": "W1",
+            "publication_status_events": [
+                {**active_event, "event_id": "w1-active"},
+                {
+                    "event_id": "w1-retracted",
+                    "event_type": "retraction",
+                    "effective_at": "2025-01-01T00:00:00Z",
+                    "source_ref": "sha256:" + "b" * 64,
+                },
+                {
+                    "event_id": "w1-concern",
+                    "event_type": "expression_of_concern",
+                    "effective_at": "2025-02-01T00:00:00Z",
+                    "source_ref": "sha256:" + "c" * 64,
+                },
+                {
+                    "event_id": "w1-reinstated",
+                    "event_type": "reinstatement",
+                    "effective_at": "2025-03-01T00:00:00Z",
+                    "source_ref": "sha256:" + "d" * 64,
+                },
+            ],
+        },
+        {"id": "W2", "publication_status_events": [{**active_event, "event_id": "w2-active"}]},
+    ]
+    _write_jsonl(config.merged_records_path, status_rows)
+    store = FileSystemCAS(config.claim_adjudication_cas_root)
+    current_ref = produce_claim_adjudication_input(config, store=store)
+    assert {
+        item.openalex_id
+        for item in validate_claim_adjudication_input_batch(store, current_ref).items
+    } == {"W1", "W2"}
+
+    def replay(date: datetime):
+        ref = replay_claim_adjudication_input_at(store, current_ref, effective_at=date)
+        return ref, read_claim_adjudication_status_replay(store, ref)
+
+    active_ref, active = replay(datetime(2024, 6, 1, tzinfo=UTC))
+    retracted_ref, retracted = replay(datetime(2025, 1, 15, tzinfo=UTC))
+    uncertain_ref, uncertain = replay(datetime(2025, 2, 15, tzinfo=UTC))
+    reinstated_ref, reinstated = replay(datetime(2025, 4, 1, tzinfo=UTC))
+    assert {item.openalex_id for item in active.items} == {"W1", "W2"}
+    assert retracted.schema_version == "1.0"
+    assert {item.openalex_id for item in retracted.items} == {"W2"}
+    assert {item.openalex_id for item in uncertain.items} == {"W2"}
+    assert {item.openalex_id for item in reinstated.items} == {"W1", "W2"}
+
+    alternate_status_rows = [dict(row) for row in status_rows]
+    alternate_status_rows[0] = {
+        **alternate_status_rows[0],
+        "capture_revision": "independent-capture",
+    }
+    _write_jsonl(config.merged_records_path, alternate_status_rows)
+    alternate_current_ref = produce_claim_adjudication_input(config, store=store)
+    equal_time_conflict_ref = replay_claim_adjudication_input_at(
+        store,
+        alternate_current_ref,
+        effective_at=datetime(2025, 1, 15, tzinfo=UTC),
+    )
+    assert equal_time_conflict_ref != retracted_ref
+
+    historical_manifest = store.get_manifest(retracted_ref)
+    missing_status_link_ref = store.put_json(
+        load_core_json_artifact(store, retracted_ref),
+        ArtifactWriteOptions(
+            kind=historical_manifest.kind,
+            media_type=historical_manifest.media_type,
+            schema=historical_manifest.artifact_schema,
+            producer=historical_manifest.producer,
+            inputs=[historical_manifest.inputs[0]],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+    skg_path = tmp_path / "scoped-skg.duckdb"
+    with duckdb.connect(str(skg_path)) as skg_conn:
+        ensure_skg_schema(skg_conn)
+        skg_conn.execute(
+            """
+            INSERT INTO ac_skg_articles(
+                openalex_id, title, year, extraction_json, context_json, retracted, skg_version
+            ) VALUES
+                ('W1', 'Affected work', 2020, '{}', '{}', FALSE, 1),
+                ('W2', 'Unaffected sibling', 2021, '{}', '{}', FALSE, 1),
+                ('W3', 'Unrelated work', 2022, '{}', '{}', FALSE, 1)
+            """
+        )
+        skg_conn.execute(
+            """
+            INSERT INTO ac_skg_edges(
+                edge_id, src, dst, direction, n_articles, article_refs,
+                evidence_strength, confidence
+            ) VALUES
+                ('e-shared', 'x', 'y', 'positive', 2, '["W1", "W2"]', 'rct', 0.9),
+                ('e-unrelated', 'x', 'z', 'positive', 1, '["W3"]', 'observational', 0.5)
+            """
+        )
+        skg_conn.execute(
+            """
+            INSERT INTO ac_skg_edge_evidence(
+                edge_id, claim_id, openalex_id, src, dst, direction,
+                evidence_strength, confidence, skg_version
+            ) VALUES
+                ('e-shared', 'c-1', 'W1', 'x', 'y', 'positive', 'rct', 0.9, 1),
+                ('e-shared', 'c-2', 'W2', 'x', 'y', 'positive', 'observational', 0.6, 1),
+                ('e-unrelated', 'c-3', 'W3', 'x', 'z', 'positive', 'observational', 0.5, 1)
+            """
+        )
+        skg_conn.execute(
+            """
+            INSERT INTO ac_skg_simulation_parameters(
+                numeric_id, openalex_id, canonical_name, estimate_type,
+                point_estimate, evidence_strength, linked_claim_ids_json, linked_edges_json
+            ) VALUES
+                ('p-w1', 'W1', 'macro.x', 'ate', 100.0, 'rct', '["c-1"]', '["e-shared"]'),
+                ('p-w2', 'W2', 'macro.x', 'ate', 10.0, 'observational', '["c-2"]', '["e-shared"]')
+            """
+        )
+
+    with duckdb.connect(str(skg_path)) as skg_conn:
+        retraction_report = apply_claim_adjudication_status_replay_to_skg(
+            skg_conn, store, retracted_ref
+        )
+        with pytest.raises(ValueError, match="claim-adjudication status replay lineage mismatch"):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, missing_status_link_ref)
+        with pytest.raises(ValueError, match="publication status replay stale for work: W1"):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, active_ref)
+        with pytest.raises(
+            ValueError,
+            match="publication status replay equal-time conflict for work: W1",
+        ):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, equal_time_conflict_ref)
+        after_missing_link = skg_conn.execute(
+            "SELECT retracted FROM ac_skg_articles WHERE openalex_id = 'W1'"
+        ).fetchone()
+        first_edge = skg_conn.execute(
+            "SELECT article_refs, n_articles FROM ac_skg_edges WHERE edge_id = 'e-shared'"
+        ).fetchone()
+        unrelated_edge = skg_conn.execute(
+            "SELECT article_refs, n_articles FROM ac_skg_edges WHERE edge_id = 'e-unrelated'"
+        ).fetchone()
+
+    assert retraction_report["updated_work_ids"] == ["W1"]
+    assert retraction_report["affected_edges"] == ["e-shared"]
+    assert retraction_report["removed_edges"] == []
+    assert after_missing_link == (True,)
+    assert first_edge == ('["W2"]', 1)
+    assert unrelated_edge == ('["W3"]', 1)
+    graph = ScholarKnowledgeGraph(skg_path, tmp_path / "prior-index-retracted")
+    try:
+        retracted_prior = graph.get_parameter_prior("macro.x")
+    finally:
+        graph.close()
+    assert retracted_prior is not None
+    assert retracted_prior.n_studies == 1
+    assert retracted_prior.prior_mean == pytest.approx(10.0)
+
+    with duckdb.connect(str(skg_path)) as skg_conn:
+        concern_report = apply_claim_adjudication_status_replay_to_skg(
+            skg_conn, store, uncertain_ref
+        )
+        unknown_edge_quality = skg_conn.execute(
+            "SELECT quality_signals_json FROM ac_skg_edges WHERE edge_id = 'e-shared'"
+        ).fetchone()
+
+    assert concern_report["unknown_work_ids"] == ["W1"]
+    assert unknown_edge_quality is not None
+    assert json.loads(str(unknown_edge_quality[0]))["publication_status_unknown_work_ids"] == ["W1"]
+    graph = ScholarKnowledgeGraph(skg_path, tmp_path / "prior-index-unknown")
+    try:
+        uncertain_prior = graph.get_parameter_prior("macro.x")
+    finally:
+        graph.close()
+    assert uncertain_prior is not None
+    assert uncertain_prior.n_studies == 1
+    assert uncertain_prior.prior_mean == pytest.approx(10.0)
+
+    with duckdb.connect(str(skg_path)) as skg_conn:
+        reinstatement_report = apply_claim_adjudication_status_replay_to_skg(
+            skg_conn, store, reinstated_ref
+        )
+        with pytest.raises(ValueError, match="publication status replay stale for work: W1"):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, retracted_ref)
+        final_article = skg_conn.execute(
+            "SELECT retracted, skg_version FROM ac_skg_articles WHERE openalex_id = 'W1'"
+        ).fetchone()
+        final_head = skg_conn.execute(
+            "SELECT description FROM ac_skg_versions WHERE version_id = ?",
+            [final_article[1]],
+        ).fetchone()
+        historical_head = skg_conn.execute(
+            "SELECT description FROM ac_skg_versions WHERE version_id = ?",
+            [retraction_report["version_id"]],
+        ).fetchone()
+        final_edge = skg_conn.execute(
+            "SELECT article_refs, n_articles, quality_signals_json "
+            "FROM ac_skg_edges WHERE edge_id = 'e-shared'"
+        ).fetchone()
+
+    assert reinstatement_report["updated_work_ids"] == ["W1"]
+    assert final_article is not None
+    assert final_article[0] is False
+    assert final_head is not None
+    replay_head = json.loads(str(final_head[0]))
+    assert replay_head["status_replay_ref"] == str(reinstated_ref.artifact_id)
+    assert replay_head["effective_at"] == "2025-04-01T00:00:00+00:00"
+    assert historical_head is not None
+    historical_replay_head = json.loads(str(historical_head[0]))
+    assert historical_replay_head["status_replay_ref"] == str(retracted_ref.artifact_id)
+    assert historical_replay_head["effective_at"] == "2025-01-15T00:00:00+00:00"
+    assert final_edge is not None
+    assert final_edge[:2] == ('["W1", "W2"]', 2)
+    assert json.loads(str(final_edge[2]))["publication_status_replay_ref"] == str(
+        reinstated_ref.artifact_id
+    )
+    graph = ScholarKnowledgeGraph(skg_path, tmp_path / "prior-index-reinstated")
+    try:
+        reinstated_prior = graph.get_parameter_prior("macro.x")
+    finally:
+        graph.close()
+    assert reinstated_prior is not None
+    assert reinstated_prior.n_studies == 2
+    assert reinstated_prior.prior_mean == pytest.approx((100.0 + 10.0 * 0.3) / 1.3)
+
+    assert read_claim_adjudication_status_replay(store, retracted_ref) == retracted
+    assert {
+        item.openalex_id
+        for item in validate_claim_adjudication_input_batch(store, current_ref).items
+    } == {"W1", "W2"}
 
 
 def test_claim_adjudication_same_time_conflicting_statuses_persist_as_unknown(tmp_path) -> None:

@@ -11,6 +11,8 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import BaseModel, ConfigDict
+
 from polisyos.core.artifacts import (
     ArtifactRef,
     ArtifactWriteOptions,
@@ -40,6 +42,8 @@ from polisyos.ir.analytics.literature import (
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import duckdb
+
     from polisyos.core.artifacts import CoreJSONArtifactStore
     from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
 
@@ -47,6 +51,8 @@ _INPUT_KIND = "data_forge.academic.claim_adjudication.input_batch"
 _INPUT_SCHEMA = "polisyos.ir.analytics.literature.ClaimAdjudicationInputBatch"
 _SOURCE_KIND = "data_forge.academic.claim_adjudication.extraction_source"
 _RETRACTION_KIND = "data_forge.academic.claim_adjudication.retraction_source"
+_STATUS_REPLAY_KIND = "data_forge.academic.claim_adjudication.status_replay"
+_STATUS_REPLAY_SCHEMA = "polisyos.data_forge.academic.ClaimAdjudicationStatusReplay"
 _RESULT_KIND = "scientist.claim_adjudication.admitted_batch"
 _RESULT_SCHEMA = "polisyos.ir.analytics.literature.AdmittedClaimAdjudicationBatch"
 _INPUT_PRODUCER = "polisyos.data_forge.domains.academic.batch.claim_adjudicator"
@@ -61,6 +67,20 @@ _STATUS_EVENT_OUTCOME: dict[str, _PublicationStatus] = {
     "expression_of_concern": "unknown",
     "unknown": "unknown",
 }
+
+
+class _PublicationStatusReplay(BaseModel):
+    """Retained scoped replay receipt for claim-adjudication status events."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    authority_purpose: Literal["candidate_evidence_recalculation"]
+    source_input_ref: ArtifactRef
+    status_source_ref: ArtifactRef
+    effective_at: datetime
+    publication_statuses: dict[str, _PublicationStatus]
+    replayed_batch: ClaimAdjudicationInputBatch
 
 
 def _active_store(
@@ -108,9 +128,17 @@ def _parse_article_results(data: bytes) -> list[ArticleExtractionResult]:
     return rows
 
 
-def _publication_status_from_row(row: dict[str, Any], *, line_number: int) -> _PublicationStatus:
-    """Return a conservative current status from one merged work record."""
+def _publication_status_from_row(
+    row: dict[str, Any],
+    *,
+    line_number: int,
+    publication_status_as_of: datetime | None = None,
+) -> _PublicationStatus:
+    """Return conservative work status from the latest event effective at the selected time."""
     event_payloads = row.get("publication_status_events")
+    if publication_status_as_of is not None and event_payloads is None:
+        # A current boolean snapshot has no historical effective-time semantics.
+        return "unknown"
     if event_payloads is not None:
         if not isinstance(event_payloads, list) or not event_payloads:
             raise ValueError(f"publication status events at line {line_number} must be nonempty")
@@ -140,25 +168,30 @@ def _publication_status_from_row(row: dict[str, Any], *, line_number: int) -> _P
                 raise ValueError(
                     f"publication status event time must be timezone-aware at line {line_number}"
                 )
+            occurred_at = occurred_at.astimezone(UTC)
             normalized_type = event_type.strip().casefold().replace("-", "_").replace(" ", "_")
             event_status = _STATUS_EVENT_OUTCOME.get(normalized_type, "unknown")
             basis_ref = source_ref.strip() if isinstance(source_ref, str) else ""
             if not basis_ref:
                 event_status = "unknown"
-            payload_identity = (occurred_at, normalized_type, event_status, basis_ref)
+            identity = (occurred_at, normalized_type, event_status, basis_ref)
             prior = by_event_id.get(event_id.strip())
-            if prior is not None and prior != payload_identity:
+            if prior is not None and prior != identity:
                 raise ValueError(f"publication status event id conflict at line {line_number}")
-            by_event_id[event_id.strip()] = payload_identity
-        latest_time = max(event[0] for event in by_event_id.values())
+            by_event_id[event_id.strip()] = identity
+        candidates = tuple(by_event_id.values())
+        if publication_status_as_of is not None:
+            selected_time = publication_status_as_of.astimezone(UTC)
+            candidates = tuple(event for event in candidates if event[0] <= selected_time)
+        if not candidates:
+            return "unknown"
+        latest_time = max(event[0] for event in candidates)
         latest_outcomes = {
             status
-            for occurred_at, _kind, status, _basis in by_event_id.values()
+            for occurred_at, _kind, status, _basis in candidates
             if occurred_at == latest_time
         }
-        if len(latest_outcomes) != 1:
-            return "unknown"
-        return next(iter(latest_outcomes))
+        return next(iter(latest_outcomes)) if len(latest_outcomes) == 1 else "unknown"
 
     metadata = row.get("metadata")
     metadata_status = metadata.get("is_retracted") if isinstance(metadata, dict) else None
@@ -170,7 +203,6 @@ def _publication_status_from_row(row: dict[str, Any], *, line_number: int) -> _P
     retracted_status: _PublicationStatus | None = None
     if flags:
         retracted_status = "retracted" if flags[0] else "active"
-
     declared_status = row.get("publication_status")
     if declared_status is None:
         return retracted_status or "unknown"
@@ -183,8 +215,14 @@ def _publication_status_from_row(row: dict[str, Any], *, line_number: int) -> _P
     return explicit_status
 
 
-def _parse_publication_statuses(data: bytes) -> dict[str, _PublicationStatus]:
-    """Parse explicit work status; missing, conflicting, and review states stay unknown."""
+def _parse_publication_statuses(
+    data: bytes,
+    *,
+    publication_status_as_of: datetime | None = None,
+) -> dict[str, _PublicationStatus]:
+    """Parse status records, optionally bounded by event effective time."""
+    if publication_status_as_of is not None and publication_status_as_of.tzinfo is None:
+        raise ValueError("publication status replay time must be timezone-aware")
     statuses: dict[str, _PublicationStatus] = {}
     for line_number, raw_line in enumerate(data.decode("utf-8").splitlines(), start=1):
         if not raw_line.strip():
@@ -199,7 +237,9 @@ def _parse_publication_statuses(data: bytes) -> dict[str, _PublicationStatus]:
         if not isinstance(work_id, str) or not work_id.strip():
             continue
         normalized_id = work_id.strip()
-        status = _publication_status_from_row(row, line_number=line_number)
+        status = _publication_status_from_row(
+            row, line_number=line_number, publication_status_as_of=publication_status_as_of
+        )
         prior_status = statuses.get(normalized_id)
         statuses[normalized_id] = status if prior_status in {None, status} else "unknown"
     return statuses
@@ -347,6 +387,55 @@ def _strict_selected_lineage(
     return {item.role: selected_artifact_ref_for_input(store, item) for item in inputs}
 
 
+def _input_batch_from_sources(
+    source_ref: ArtifactRef,
+    retraction_ref: ArtifactRef | None,
+    source_bytes: bytes,
+    retraction_bytes: bytes,
+    *,
+    publication_status_as_of: datetime | None = None,
+) -> ClaimAdjudicationInputBatch:
+    """Recompute a claim denominator from retained extraction and status source bytes."""
+    article_results = _parse_article_results(source_bytes)
+    publication_statuses = (
+        _parse_publication_statuses(
+            retraction_bytes, publication_status_as_of=publication_status_as_of
+        )
+        if retraction_ref is not None
+        else {}
+    )
+    if article_results and retraction_ref is None:
+        raise ValueError("claim-adjudication publication status unavailable")
+    extracted_work_ids = {result.openalex_id for result in article_results}
+    if extracted_work_ids - set(publication_statuses):
+        raise ValueError("claim-adjudication publication status missing for extracted works")
+    retracted_ids = {work for work, status in publication_statuses.items() if status == "retracted"}
+    unknown_ids = {work for work, status in publication_statuses.items() if status == "unknown"}
+    return ClaimAdjudicationInputBatch(
+        source_artifact_ref=str(source_ref.artifact_id),
+        retraction_artifact_ref=str(retraction_ref.artifact_id) if retraction_ref else None,
+        items=_input_items(
+            article_results, retracted_ids=retracted_ids, unknown_status_ids=unknown_ids
+        ),
+    )
+
+
+def _publication_status_snapshot_from_sources(
+    source_bytes: bytes,
+    status_bytes: bytes,
+    *,
+    effective_at: datetime,
+) -> dict[str, _PublicationStatus]:
+    """Select the replayed status of each work in the retained extraction source."""
+    article_results = _parse_article_results(source_bytes)
+    extracted_work_ids = {result.openalex_id for result in article_results}
+    statuses = _parse_publication_statuses(status_bytes, publication_status_as_of=effective_at)
+    missing_ids = extracted_work_ids - set(statuses)
+    if missing_ids:
+        raise ValueError("claim-adjudication publication status missing for extracted works")
+    return {work_id: statuses[work_id] for work_id in sorted(extracted_work_ids)}
+
+
 def produce_claim_adjudication_input(
     config: AcademicBatchConfig,
     *,
@@ -357,7 +446,6 @@ def produce_claim_adjudication_input(
     active_store = _active_store(config, store)
     source_path = _source_path(config)
     source_bytes = source_path.read_bytes() if source_path.exists() else b""
-    article_results = _parse_article_results(source_bytes)
     source_ref = _put_bytes(
         active_store,
         source_bytes,
@@ -367,7 +455,6 @@ def produce_claim_adjudication_input(
 
     retraction_ref: ArtifactRef | None = None
     retraction_bytes = b""
-    publication_statuses: dict[str, _PublicationStatus] = {}
     if config.merged_records_path.exists():
         retraction_bytes = config.merged_records_path.read_bytes()
         retraction_ref = _put_bytes(
@@ -376,31 +463,8 @@ def produce_claim_adjudication_input(
             kind=_RETRACTION_KIND,
             schema_name="polisyos.data_forge.academic.MergedRecord.ndjson",
         )
-        publication_statuses = _parse_publication_statuses(retraction_bytes)
-    elif article_results:
-        raise ValueError("claim-adjudication publication status unavailable")
-
-    extracted_work_ids = {result.openalex_id for result in article_results}
-    missing_status_ids = extracted_work_ids - set(publication_statuses)
-    if missing_status_ids:
-        raise ValueError("claim-adjudication publication status missing for extracted works")
-    retracted_ids = {
-        work_id for work_id, status in publication_statuses.items() if status == "retracted"
-    }
-    unknown_status_ids = {
-        work_id for work_id, status in publication_statuses.items() if status == "unknown"
-    }
-
-    input_batch = ClaimAdjudicationInputBatch(
-        source_artifact_ref=str(source_ref.artifact_id),
-        retraction_artifact_ref=(
-            str(retraction_ref.artifact_id) if retraction_ref is not None else None
-        ),
-        items=_input_items(
-            article_results,
-            retracted_ids=retracted_ids,
-            unknown_status_ids=unknown_status_ids,
-        ),
+    input_batch = _input_batch_from_sources(
+        source_ref, retraction_ref, source_bytes, retraction_bytes
     )
     inputs = [input_ref_from_artifact_ref(source_ref, role="extraction_source")]
     if retraction_ref is not None:
@@ -456,6 +520,8 @@ def validate_claim_adjudication_input_batch(
     ):
         raise ValueError("claim-adjudication input producer mismatch")
     batch = ClaimAdjudicationInputBatch.model_validate(load_core_json_artifact(store, ref))
+    if manifest.artifact_schema.version != batch.schema_version:
+        raise ValueError("claim-adjudication input schema mismatch")
     selected_lineage = _strict_selected_lineage(store, manifest.inputs)
     expected_ids = {"extraction_source": batch.source_artifact_ref}
     if batch.retraction_artifact_ref is not None:
@@ -494,7 +560,160 @@ def validate_claim_adjudication_input_batch(
             or source_manifest.producer.version != "1.0"
         ):
             raise ValueError(f"claim-adjudication input source profile mismatch:{role}")
+    expected = _input_batch_from_sources(
+        selected_lineage["extraction_source"],
+        selected_lineage.get("retraction_source"),
+        store.get_bytes(selected_lineage["extraction_source"]),
+        (
+            store.get_bytes(selected_lineage["retraction_source"])
+            if selected_lineage.get("retraction_source") is not None
+            else b""
+        ),
+    )
+    if batch != expected:
+        raise ValueError("claim-adjudication input derived content mismatch")
     return batch
+
+
+def replay_claim_adjudication_input_at(
+    store: CoreJSONArtifactStore,
+    ref: ArtifactRef,
+    *,
+    effective_at: datetime,
+) -> ArtifactRef:
+    """Persist a scoped claim-input replay from its selected status event source."""
+    from polisyos.core.artifacts import input_ref_from_artifact_ref
+
+    if effective_at.tzinfo is None:
+        raise ValueError("publication status replay time must be timezone-aware")
+    validate_claim_adjudication_input_batch(store, ref)
+    manifest = store.get_manifest(ref)
+    selected_lineage = _strict_selected_lineage(store, manifest.inputs)
+    status_ref = selected_lineage.get("retraction_source")
+    if status_ref is None:
+        raise ValueError("publication status replay source missing")
+    extraction_bytes = store.get_bytes(selected_lineage["extraction_source"])
+    status_bytes = store.get_bytes(status_ref)
+    replay_time = effective_at.astimezone(UTC)
+    replay = _input_batch_from_sources(
+        selected_lineage["extraction_source"],
+        status_ref,
+        extraction_bytes,
+        status_bytes,
+        publication_status_as_of=replay_time,
+    )
+    receipt = _PublicationStatusReplay(
+        authority_purpose="candidate_evidence_recalculation",
+        source_input_ref=ref,
+        status_source_ref=status_ref,
+        effective_at=replay_time,
+        publication_statuses=_publication_status_snapshot_from_sources(
+            extraction_bytes, status_bytes, effective_at=replay_time
+        ),
+        replayed_batch=replay,
+    )
+    replay_ref = store.put_json(
+        receipt,
+        ArtifactWriteOptions(
+            kind=_STATUS_REPLAY_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_STATUS_REPLAY_SCHEMA, version=receipt.schema_version),
+            producer=ProducerInfo(component=_INPUT_PRODUCER, version="1.0"),
+            inputs=[
+                input_ref_from_artifact_ref(ref, role="source_input"),
+                input_ref_from_artifact_ref(status_ref, role="status_source"),
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    return require_selected_artifact_ref(replay_ref, field="status_replay")
+
+
+def _load_verified_claim_adjudication_status_replay(
+    store: CoreJSONArtifactStore,
+    ref: ArtifactRef,
+) -> _PublicationStatusReplay:
+    """Load a scoped status replay after resolving and recomputing its lineage."""
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    require_selected_artifact_ref(ref, field="status_replay")
+    manifest = store.get_manifest(ref)
+    if (
+        manifest.kind != _STATUS_REPLAY_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _STATUS_REPLAY_SCHEMA
+        or manifest.artifact_schema.version != "1.0"
+        or manifest.producer is None
+        or str(manifest.producer.component) != _INPUT_PRODUCER
+        or manifest.producer.version != "1.0"
+    ):
+        raise ValueError("claim-adjudication status replay profile mismatch")
+    receipt = _PublicationStatusReplay.model_validate(load_core_json_artifact(store, ref))
+    if manifest.artifact_schema.version != receipt.schema_version:
+        raise ValueError("claim-adjudication status replay profile mismatch")
+    if receipt.effective_at.tzinfo is None:
+        raise ValueError("publication status replay time must be timezone-aware")
+
+    replay_lineage = _strict_selected_lineage(store, manifest.inputs)
+    expected_replay_lineage = {
+        "source_input": receipt.source_input_ref,
+        "status_source": receipt.status_source_ref,
+    }
+    if replay_lineage != expected_replay_lineage:
+        raise ValueError("claim-adjudication status replay lineage mismatch")
+
+    validate_claim_adjudication_input_batch(store, receipt.source_input_ref)
+    source_manifest = store.get_manifest(receipt.source_input_ref)
+    source_lineage = _strict_selected_lineage(store, source_manifest.inputs)
+    if source_lineage.get("retraction_source") != receipt.status_source_ref:
+        raise ValueError("claim-adjudication status replay lineage mismatch")
+    extraction_bytes = store.get_bytes(source_lineage["extraction_source"])
+    status_bytes = store.get_bytes(receipt.status_source_ref)
+    expected_statuses = _publication_status_snapshot_from_sources(
+        extraction_bytes,
+        status_bytes,
+        effective_at=receipt.effective_at.astimezone(UTC),
+    )
+    expected_batch = _input_batch_from_sources(
+        source_lineage["extraction_source"],
+        receipt.status_source_ref,
+        extraction_bytes,
+        status_bytes,
+        publication_status_as_of=receipt.effective_at.astimezone(UTC),
+    )
+    if receipt.publication_statuses != expected_statuses:
+        raise ValueError("claim-adjudication status replay derived status mismatch")
+    if receipt.replayed_batch != expected_batch:
+        raise ValueError("claim-adjudication status replay derived content mismatch")
+    return receipt
+
+
+def read_claim_adjudication_status_replay(
+    store: CoreJSONArtifactStore,
+    ref: ArtifactRef,
+) -> ClaimAdjudicationInputBatch:
+    """Read back a replay only after resolving and recomputing its retained lineage."""
+    return _load_verified_claim_adjudication_status_replay(store, ref).replayed_batch
+
+
+def apply_claim_adjudication_status_replay_to_skg(
+    conn: duckdb.DuckDBPyConnection,
+    store: CoreJSONArtifactStore,
+    ref: ArtifactRef,
+) -> dict[str, object]:
+    """Apply a content-checked scoped status replay to candidate SKG edges and priors."""
+    from polisyos.data_forge.domains.academic.knowledge.skg_versioning import SKGVersionManager
+
+    receipt = _load_verified_claim_adjudication_status_replay(store, ref)
+    return SKGVersionManager().apply_publication_status_replay(
+        conn,
+        publication_statuses=receipt.publication_statuses,
+        effective_at=receipt.effective_at,
+        status_replay_ref=str(ref.artifact_id),
+        status_source_ref=str(receipt.status_source_ref.artifact_id),
+    )
 
 
 def load_admitted_claim_adjudication_batch(
@@ -628,7 +847,10 @@ def materialize_claim_adjudication_result(
 
 
 __all__ = [
+    "apply_claim_adjudication_status_replay_to_skg",
     "load_admitted_claim_adjudication_batch",
     "materialize_claim_adjudication_result",
     "produce_claim_adjudication_input",
+    "read_claim_adjudication_status_replay",
+    "replay_claim_adjudication_input_at",
 ]

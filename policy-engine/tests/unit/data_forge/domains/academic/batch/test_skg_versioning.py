@@ -283,3 +283,111 @@ def test_retraction_rolls_back_status_and_edges_when_recompute_fails(monkeypatch
 
     assert article == (False,)
     assert edge == ('["W1"]', 1, 0.9)
+
+
+def test_publication_status_replay_is_monotonic_idempotent_and_atomic(
+    tmp_path, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    with tempfile.TemporaryDirectory(dir=tmp_path) as tmpdir:
+        db_path = Path(tmpdir) / "skg.duckdb"
+        con = duckdb.connect(str(db_path))
+        try:
+            ensure_skg_schema(con)
+            con.execute(
+                """
+                INSERT INTO ac_skg_articles(
+                    openalex_id, title, year, extraction_json, context_json, retracted, skg_version
+                ) VALUES ('W1', 'A', 2020, '{}', '{}', FALSE, 1)
+                """
+            )
+            con.execute(
+                """
+                INSERT INTO ac_skg_edges(
+                    edge_id, src, dst, direction, n_articles, article_refs,
+                    evidence_strength, confidence
+                ) VALUES ('e1', 'x', 'y', 'positive', 1, '["W1"]', 'rct', 0.9)
+                """
+            )
+            con.execute(
+                """
+                INSERT INTO ac_skg_edge_evidence(
+                    edge_id, claim_id, openalex_id, src, dst, direction,
+                    evidence_strength, confidence, skg_version
+                ) VALUES ('e1', 'c1', 'W1', 'x', 'y', 'positive', 'rct', 0.9, 1)
+                """
+            )
+            manager = SKGVersionManager()
+            first_ref = "sha256:" + "a" * 64
+            first_source = "sha256:" + "b" * 64
+            first = manager.apply_publication_status_replay(
+                con,
+                publication_statuses={"W1": "retracted"},
+                effective_at=datetime(2025, 1, 1, tzinfo=UTC),
+                status_replay_ref=first_ref,
+                status_source_ref=first_source,
+            )
+            repeated = manager.apply_publication_status_replay(
+                con,
+                publication_statuses={"W1": "retracted"},
+                effective_at=datetime(2025, 1, 1, tzinfo=UTC),
+                status_replay_ref=first_ref,
+                status_source_ref=first_source,
+            )
+            with pytest.raises(ValueError, match="publication status replay stale for work: W1"):
+                manager.apply_publication_status_replay(
+                    con,
+                    publication_statuses={"W1": "active"},
+                    effective_at=datetime(2024, 6, 1, tzinfo=UTC),
+                    status_replay_ref="sha256:" + "c" * 64,
+                    status_source_ref="sha256:" + "d" * 64,
+                )
+            with pytest.raises(
+                ValueError,
+                match="publication status replay equal-time conflict for work: W1",
+            ):
+                manager.apply_publication_status_replay(
+                    con,
+                    publication_statuses={"W1": "active"},
+                    effective_at=datetime(2025, 1, 1, tzinfo=UTC),
+                    status_replay_ref="sha256:" + "e" * 64,
+                    status_source_ref="sha256:" + "f" * 64,
+                )
+            version_count_before_failure = con.execute(
+                "SELECT COUNT(*) FROM ac_skg_versions"
+            ).fetchone()[0]
+
+            def fail_recompute(*_args, **_kwargs):
+                raise RuntimeError("injected replay recomputation failure")
+
+            monkeypatch.setattr(
+                SKGVersionManager,
+                "_recompute_publication_edges_for_works",
+                staticmethod(fail_recompute),
+            )
+            with pytest.raises(RuntimeError, match="injected replay recomputation failure"):
+                manager.apply_publication_status_replay(
+                    con,
+                    publication_statuses={"W1": "active"},
+                    effective_at=datetime(2025, 2, 1, tzinfo=UTC),
+                    status_replay_ref="sha256:" + "1" * 64,
+                    status_source_ref="sha256:" + "2" * 64,
+                )
+            article = con.execute(
+                "SELECT retracted, skg_version FROM ac_skg_articles WHERE openalex_id = 'W1'"
+            ).fetchone()
+            edge_count = con.execute("SELECT COUNT(*) FROM ac_skg_edges").fetchone()[0]
+            version_count_after_failure = con.execute(
+                "SELECT COUNT(*) FROM ac_skg_versions"
+            ).fetchone()[0]
+        finally:
+            con.close()
+
+    assert first["updated_work_ids"] == ["W1"]
+    assert first["version_id"] == 2
+    assert repeated["version_id"] is None
+    assert repeated["replayed_work_ids"] == []
+    assert article == (True, 2)
+    assert edge_count == 0
+    assert version_count_before_failure == version_count_after_failure == 1

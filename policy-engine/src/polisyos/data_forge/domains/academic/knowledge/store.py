@@ -173,6 +173,14 @@ class ScholarKnowledgeStore:
     # Vector index loading (lazy)
     # ------------------------------------------------------------------
 
+    def _table_exists(self, table_name: str) -> bool:
+        """Return whether the read-only snapshot contains a named table."""
+        row = self._con.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_name = ? LIMIT 1",
+            [table_name],
+        ).fetchone()
+        return row is not None
+
     @property
     def vector_index_refusal_reason(self) -> str | None:
         """Return the reason the latest selected work index was not admitted."""
@@ -348,6 +356,8 @@ class ScholarKnowledgeStore:
     # ------------------------------------------------------------------
 
     def get_estimates_for_work(self, work_id: str) -> list[ParameterEstimateResult]:
+        if not self._table_exists("ac_skg_articles"):
+            return []
         rows = self._con.execute(
             "SELECT e.id, e.work_id, e.variable_name, e.estimate, e.ci_low, e.ci_high, "
             "e.std_error, e.unit, e.domain, e.study_design, e.sample_size, "
@@ -355,6 +365,7 @@ class ScholarKnowledgeStore:
             "w.title, w.year "
             "FROM ac_parameter_estimates e "
             "JOIN ac_works w ON e.work_id = w.id "
+            "JOIN ac_skg_articles a ON a.openalex_id = e.work_id AND a.retracted IS FALSE "
             "WHERE e.work_id = ?",
             [work_id],
         ).fetchall()
@@ -366,6 +377,8 @@ class ScholarKnowledgeStore:
         domain: str | None = None,
         country: str | None = None,
     ) -> list[ParameterEstimateResult]:
+        if not self._table_exists("ac_skg_articles"):
+            return []
         filters = ["e.variable_name = ?"]
         params: list = [variable_name]
         if domain:
@@ -381,6 +394,7 @@ class ScholarKnowledgeStore:
             "w.title, w.year "
             "FROM ac_parameter_estimates e "
             "JOIN ac_works w ON e.work_id = w.id "
+            "JOIN ac_skg_articles a ON a.openalex_id = e.work_id AND a.retracted IS FALSE "
             f"WHERE {' AND '.join(filters)} "
             "ORDER BY e.trust_score DESC",
             params,

@@ -36,6 +36,13 @@ def _seed_skg_tables(db_path) -> None:
         con.execute("CREATE TABLE ac_skg_versions (version_id INTEGER)")
         con.execute("CREATE TABLE ac_works (id VARCHAR PRIMARY KEY, title VARCHAR, year INTEGER)")
         con.execute(
+            "CREATE TABLE ac_skg_articles (openalex_id VARCHAR PRIMARY KEY, retracted BOOLEAN)"
+        )
+        con.executemany(
+            "INSERT INTO ac_skg_articles VALUES (?, FALSE)",
+            [(work_id,) for work_id in ("W1", "W2", "W3", "W4", "W_cee", "W_runtime", "W_sim")],
+        )
+        con.execute(
             "CREATE TABLE ac_causal_claims ("
             "id VARCHAR PRIMARY KEY, work_id VARCHAR NOT NULL, cause VARCHAR NOT NULL, "
             "effect VARCHAR NOT NULL, direction VARCHAR, strength VARCHAR, mechanism VARCHAR, "

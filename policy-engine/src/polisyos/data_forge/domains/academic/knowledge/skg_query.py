@@ -773,32 +773,37 @@ class SKGQuery:
         )
         extra_select = []
         extra_select.append(
-            "confidence_interval_json" if has_ci else "'[]' AS confidence_interval_json"
+            "p.confidence_interval_json" if has_ci else "'[]' AS confidence_interval_json"
         )
-        extra_select.append("std_error" if has_std_error else "NULL AS std_error")
+        extra_select.append("p.std_error" if has_std_error else "NULL AS std_error")
         extra_select.append(
-            "source_layer" if has_source_layer else "'simulation_ready' AS source_layer"
-        )
-        extra_select.append(
-            "uncertainty_source" if has_uncertainty_source else "'' AS uncertainty_source"
+            "p.source_layer" if has_source_layer else "'simulation_ready' AS source_layer"
         )
         extra_select.append(
-            "quality_flags_json" if has_quality_flags else "'[]' AS quality_flags_json"
+            "p.uncertainty_source" if has_uncertainty_source else "'' AS uncertainty_source"
+        )
+        extra_select.append(
+            "p.quality_flags_json" if has_quality_flags else "'[]' AS quality_flags_json"
         )
         origin_select = (
-            "evidence_strength_origin"
+            "p.evidence_strength_origin"
             if self._column_exists("ac_skg_simulation_parameters", "evidence_strength_origin")
             else "NULL AS evidence_strength_origin"
         )
 
+        if not self._table_exists("ac_skg_articles"):
+            return []
         rows = self._con.execute(
             f"""
-            SELECT numeric_id, openalex_id, canonical_name, estimate_type, point_estimate,
-                   estimate_sign, unit, evidence_strength,
+            SELECT p.numeric_id, p.openalex_id, p.canonical_name, p.estimate_type,
+                   p.point_estimate, p.estimate_sign, p.unit, p.evidence_strength,
                    {", ".join(extra_select)},
-                   linked_claim_ids_json, linked_edges_json, context_json, {origin_select}
-            FROM ac_skg_simulation_parameters
-            WHERE canonical_name = ?
+                   p.linked_claim_ids_json, p.linked_edges_json, p.context_json,
+                   {origin_select}
+            FROM ac_skg_simulation_parameters AS p
+            JOIN ac_skg_articles AS a
+              ON a.openalex_id = p.openalex_id AND a.retracted IS FALSE
+            WHERE p.canonical_name = ?
             LIMIT ?
             """,
             [parameter_name, int(limit)],
@@ -867,11 +872,15 @@ class SKGQuery:
     ) -> list[ParameterCandidate]:
         if not self._table_exists("ac_skg_parameters"):
             return []
+        if not self._table_exists("ac_skg_articles"):
+            return []
         rows = self._con.execute(
             """
-            SELECT parameter_json, context_json
-            FROM ac_skg_parameters
-            WHERE canonical_name = ?
+            SELECT p.parameter_json, p.context_json
+            FROM ac_skg_parameters AS p
+            JOIN ac_skg_articles AS a
+              ON a.openalex_id = p.openalex_id AND a.retracted IS FALSE
+            WHERE p.canonical_name = ?
             LIMIT ?
             """,
             [parameter_name, int(limit)],

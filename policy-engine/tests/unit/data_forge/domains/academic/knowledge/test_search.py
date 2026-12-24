@@ -21,6 +21,10 @@ def _graph(tmp_path: Path, rows: list[tuple[float, str]]) -> ScholarKnowledgeGra
     db_path = tmp_path / "fixture.duckdb"
     with duckdb.connect(str(db_path)) as con:
         ensure_skg_schema(con)
+        con.execute(
+            "INSERT INTO ac_skg_articles (openalex_id, title, extraction_json, skg_version) "
+            "VALUES ('W', 'Prior work', '{}', 1)"
+        )
         if rows:
             con.executemany(
                 "INSERT INTO ac_skg_simulation_parameters "

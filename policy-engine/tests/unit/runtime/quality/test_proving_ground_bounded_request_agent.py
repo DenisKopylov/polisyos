@@ -325,7 +325,7 @@ def test_g6_candidate_ledgers_block_agent_parse_as_claim_authority() -> None:
         job_id="g6-job-1",
         envelope=envelope,
         candidates=(candidate,),
-        tool_call_refs=(),
+        tool_call_results=(),
     )
     hypothesis = g6.build_g6_hypothesis_ledger_projection(
         run_id="g6-run-1",
@@ -356,7 +356,7 @@ def test_g6_prompt_tool_ledger_pass_cannot_be_read_as_claim_authority() -> None:
             policy_grammar_projection=_policy_grammar_projection_fixture("req-ledger-negative"),
         ),
         candidates=(),
-        tool_call_refs=("tool-call://fixture/g5-bundle",),
+        tool_call_results=(),
         force_authority_summary_status="pass",
     )
 
@@ -415,9 +415,13 @@ def test_g6_orchestration_choice_audit_fails_without_rejected_branch_memory() ->
 
 
 @pytest.mark.asyncio
-async def test_g6_agent_loop_uses_llm_tool_loop_and_emits_search_ledger() -> None:
+async def test_g6_agent_loop_uses_persisted_tool_results_in_prompt_ledger(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.runtime.quality.proving_ground import bounded_request_agent as g6
+    from polisyos.scientist.agent.tools.registry import load_tool_execution_artifact
 
+    store = FileSystemCAS(tmp_path / "tool-results")
     result = await g6.run_layer3_g6_bounded_agent_loop(
         repo_root=Path("."),
         raw_request="Can Ukraine improve affordable loans for wartime MSMEs?",
@@ -427,14 +431,55 @@ async def test_g6_agent_loop_uses_llm_tool_loop_and_emits_search_ledger() -> Non
             tool_sequence=("layer3_g6_classify_request", "layer3_g6_build_g5_bundle"),
         ),
         max_iterations=3,
+        result_store=store,
     )
 
     assert result.agent_loop_trace.status == "pass"
     assert result.search_ledger.status == "pass"
+    prompt_projection = result.prompt_tool_ledger_projection
+    assert prompt_projection.status == "pass"
+    (step,) = prompt_projection.prompt_tool_ledger.steps
+    assert len(step.tool_call_refs) == 2
+    assert prompt_projection.tool_call_refs == tuple(
+        record.call_ref for record in step.tool_call_refs
+    )
+    for record in step.tool_call_refs:
+        persisted = load_tool_execution_artifact(
+            store,
+            ArtifactRef.model_validate_json(record.call_ref),
+        )
+        assert persisted.run_id == "layer3-g6-run:req-msme-loop-1"
+        assert persisted.status == "completed"
+        assert record.status == "pass"
     assert result.search_ledger.selected_candidate_refs
     assert result.search_ledger.rejected_candidate_refs
     assert result.search_ledger.authoritative_for == ()
     assert result.orchestration_choice_audit.replayable is True
+
+
+@pytest.mark.asyncio
+async def test_g6_tool_calls_without_persisted_results_are_not_admitted_to_ledger() -> None:
+    from polisyos.runtime.quality.proving_ground import bounded_request_agent as g6
+
+    result = await g6.run_layer3_g6_bounded_agent_loop(
+        repo_root=Path("."),
+        raw_request="Can Ukraine improve affordable loans for wartime MSMEs?",
+        request_id="req-unpersisted-tool-result",
+        policy_grammar_projection=_policy_grammar_projection_fixture("req-unpersisted-tool-result"),
+        client=g6.FakeG6ToolCallingClient(
+            tool_sequence=("layer3_g6_classify_request",),
+        ),
+        max_iterations=2,
+    )
+
+    projection = result.prompt_tool_ledger_projection
+    assert result.status == "fail"
+    assert result.agent_loop_trace.status == "fail"
+    assert "layer3_g6_tool_result_artifact_missing" in result.agent_loop_trace.issue_codes
+    assert projection.status == "fail"
+    assert "layer3_g6_tool_execution_artifact_missing" in projection.issue_codes
+    assert projection.tool_call_refs == ()
+    assert projection.prompt_tool_ledger.steps[0].tool_call_refs == ()
 
 
 @pytest.mark.asyncio

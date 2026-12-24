@@ -23,6 +23,11 @@ from polisyos.pdc import (
     SearchTerminalKind,
     VOISelectionAudit,
 )
+from polisyos.runtime.quality.prompt_tool_ledger import (
+    PromptToolLedgerError,
+    ToolCallRecord,
+    tool_call_record_from_result,
+)
 
 AGENT_PROPOSAL_BRIDGE_RULE_VERSION = "policyos.gy.phase2.agent.v1"
 
@@ -62,6 +67,7 @@ class AgentEventBridge:
         candidate_operations: list[OperationClass],
         toolkit: object | None = None,
         max_iterations: int = 10,
+        result_store: ArtifactStore | None = None,
     ) -> AgentEventBundle | AgentNoClientBlock:
         """Run the existing Scientist tool loop and persist its Ring-1 event."""
 
@@ -72,16 +78,37 @@ class AgentEventBridge:
         knowledge_toolkit_cls = scientist.KnowledgeToolkit
         build_knowledge_tool_registry = scientist.build_knowledge_tool_registry
         resolved_toolkit = toolkit or knowledge_toolkit_cls()
+        tool_loop_options = (
+            {"run_id": invocation_id, "result_store": result_store}
+            if result_store is not None
+            else {}
+        )
         loop_result = await tool_loop_module.run_tool_loop(
             client=client,
             system=system,
             user=user,
             tool_registry=build_knowledge_tool_registry(resolved_toolkit),
             max_iterations=max_iterations,
+            **tool_loop_options,
         )
         tool_calls = getattr(loop_result, "tool_calls_made", None)
         if tool_calls is None:
             tool_calls = getattr(loop_result, "tool_calls", [])
+        tool_results = tuple(tool_calls) if isinstance(tool_calls, list) else ()
+        tool_execution_records: list[ToolCallRecord] = []
+        if result_store is None:
+            tool_execution_status: Literal["persisted", "not_configured", "failed", "no_calls"] = (
+                "not_configured"
+            )
+        elif not tool_results:
+            tool_execution_status = "no_calls"
+        else:
+            tool_execution_status = "persisted"
+            for result in tool_results:
+                try:
+                    tool_execution_records.append(tool_call_record_from_result(result))
+                except PromptToolLedgerError:
+                    tool_execution_status = "failed"
         return self.record_tool_loop(
             workspace_id=workspace_id,
             invocation_id=invocation_id,
@@ -89,6 +116,8 @@ class AgentEventBridge:
             selected_proposal_ref=f"tool-loop-result-{_slug(invocation_id)}",
             tool_calls=_tool_call_names(tool_calls),
             candidate_operations=candidate_operations,
+            tool_execution_records=tuple(tool_execution_records),
+            tool_execution_status=tool_execution_status,
         )
 
     def record_tool_loop(
@@ -100,6 +129,10 @@ class AgentEventBridge:
         selected_proposal_ref: str | None,
         tool_calls: list[str],
         candidate_operations: list[OperationClass],
+        tool_execution_records: tuple[ToolCallRecord, ...] = (),
+        tool_execution_status: Literal[
+            "persisted", "not_configured", "failed", "no_calls"
+        ] = "not_configured",
     ) -> AgentEventBundle:
         """Persist one candidate-only tool-loop decision."""
 
@@ -114,6 +147,10 @@ class AgentEventBridge:
             selected_proposal_ref=selected_proposal_ref,
             tool_calls=tool_calls,
             candidate_operations=candidate_operations,
+            tool_execution_records=tuple(
+                record.model_dump(mode="json") for record in tool_execution_records
+            ),
+            tool_execution_status=tool_execution_status,
         )
         return AgentEventBundle(
             decision_record=records["decision_record"],  # type: ignore[arg-type]

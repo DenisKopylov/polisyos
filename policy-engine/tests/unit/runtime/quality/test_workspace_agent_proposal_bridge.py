@@ -176,11 +176,24 @@ async def test_agent_event_bridge_persists_unmocked_tool_loop_event_bundle(store
         toolkit=_DeterministicToolkit(),
         candidate_operations=[OperationClass.ESTIMATE],
         max_iterations=2,
+        result_store=store,
     )
 
     assert client.calls == 2
     assert event.decision_record.candidate_only is True
     assert event.invocation.tool_calls == ["search_datasets"]
+    trace = event.invocation.internal_trace
+    assert trace["tool_execution_status"] == "persisted"
+    (tool_record,) = trace["tool_execution_records"]
+    from polisyos.core.artifacts.manifest import ArtifactRef as CoreArtifactRef
+    from polisyos.scientist.agent.tools.registry import load_tool_execution_artifact
+
+    persisted = load_tool_execution_artifact(
+        store,
+        CoreArtifactRef.model_validate_json(tool_record["call_ref"]),
+    )
+    assert persisted.status == "completed"
+    assert tool_record["status"] == "pass"
     refs = AgentEventBridge().persist_event_bundle(store=store, bundle=event)
     assert {ref.artifact_type for ref in refs} == {
         "AgentDecisionRecord",

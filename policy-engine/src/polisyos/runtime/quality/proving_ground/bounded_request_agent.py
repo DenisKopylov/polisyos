@@ -14,9 +14,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
 
 from polisyos.pdc import (
     AgentDecisionRecord,
@@ -50,9 +53,11 @@ from polisyos.runtime.quality.prompt_tool_ledger import (
     OrchestrationChoiceContext,
     PromptToolLedgerError,
     PromptToolParserAuthorityLedger,
+    ToolCallRecord,
     build_compression_loss_receipt,
     build_compression_terminal_result,
     build_orchestration_authority_deltas,
+    tool_call_record_from_result,
     validate_compression_loss_receipt,
     validate_orchestration_authority_delta_completeness,
 )
@@ -1590,7 +1595,7 @@ def build_g6_prompt_tool_ledger_projection(
     job_id: str,
     envelope: Layer3G6RequestEnvelope,
     candidates: tuple[Layer3G6GrammarExpansionCandidate, ...],
-    tool_call_refs: tuple[str, ...],
+    tool_call_results: tuple[Any, ...] = (),
     force_authority_summary_status: str | None = None,
 ) -> Layer3G6PromptToolLedgerProjection:
     """Build G6 prompt/tool lineage without admitting candidate authority."""
@@ -1606,15 +1611,22 @@ def build_g6_prompt_tool_ledger_projection(
         }
         for name in tool_allowlist
     ]
-    tool_calls = [
-        {
-            "tool_name": "layer3_g6_build_g5_bundle",
-            "call_ref": f"layer3-g6://tool-call/{run_id}/{index}",
-            "output_ref": ref,
-            "status": "pass",
-        }
-        for index, ref in enumerate(tool_call_refs, start=1)
-    ]
+    issue_codes: list[str] = []
+    all_tool_call_records: list[ToolCallRecord] = []
+    admitted_tool_call_records: list[ToolCallRecord] = []
+    for result in tool_call_results:
+        try:
+            record = tool_call_record_from_result(result)
+        except PromptToolLedgerError:
+            issue_codes.append("layer3_g6_tool_execution_artifact_missing")
+            continue
+        all_tool_call_records.append(record)
+        if record.tool_name not in tool_allowlist:
+            issue_codes.append("layer3_g6_non_allowlisted_tool_call_record")
+            continue
+        admitted_tool_call_records.append(record)
+    tool_call_refs = tuple(record.call_ref for record in all_tool_call_records)
+    tool_calls = [record.model_dump(mode="json") for record in admitted_tool_call_records]
     ledger = PromptToolParserAuthorityLedger.model_validate(
         {
             "run_id": run_id,
@@ -1709,7 +1721,6 @@ def build_g6_prompt_tool_ledger_projection(
             ],
         }
     )
-    issue_codes: list[str] = []
     if force_authority_summary_status in {"pass", "ok", "passed"}:
         issue_codes.append("layer3_g6_prompt_tool_ledger_misread_as_authority")
     status: Literal["pass", "fail"] = "fail" if issue_codes else "pass"
@@ -1720,7 +1731,7 @@ def build_g6_prompt_tool_ledger_projection(
         prompt_tool_ledger=ledger,
         candidate_refs=candidate_refs,
         tool_call_refs=tuple(tool_call_refs),
-        issue_codes=tuple(issue_codes),
+        issue_codes=tuple(dict.fromkeys(issue_codes)),
     )
 
 
@@ -1921,6 +1932,7 @@ async def run_layer3_g6_bounded_agent_loop(
     policy_grammar_projection: Layer3G6PolicyGrammarProjection | Mapping[str, Any],
     client: G6ToolCallingClient | None = None,
     max_iterations: int = 3,
+    result_store: ArtifactStore | None = None,
 ) -> Layer3G6BoundedAgentLoopResult:
     """Run the bounded G6 LLM/tool producer and project replayable audit records."""
 
@@ -1953,6 +1965,9 @@ async def run_layer3_g6_bounded_agent_loop(
             job_id=job_id,
         )
 
+    tool_loop_options = (
+        {"run_id": run_id, "result_store": result_store} if result_store is not None else {}
+    )
     loop_result = await run_tool_loop(
         client=client,
         system=_g6_agent_system_prompt(),
@@ -1963,12 +1978,18 @@ async def run_layer3_g6_bounded_agent_loop(
         ),
         tool_registry=registry,
         max_iterations=max_iterations,
+        **tool_loop_options,
     )
     selected_tool_names = tuple(
         dict.fromkeys(
             call.tool_name
             for call in loop_result.tool_calls_made
-            if call.error is None and call.tool_name in G6_ALLOWED_TOOL_NAMES
+            if (
+                call.error is None
+                and call.result_status == "available"
+                and call.persistence_status == "persisted"
+                and call.tool_name in G6_ALLOWED_TOOL_NAMES
+            )
         )
     )
     selected_evidence_refs = (
@@ -1977,16 +1998,12 @@ async def run_layer3_g6_bounded_agent_loop(
     )
     rejected_tool_names = ("unbounded_web_search",)
     rejected_branch_refs = (f"candidate://g6/{request_id}/rejected/legal-advice-answer",)
-    tool_call_refs = tuple(
-        f"layer3-g6://tool-call/{request_id}/{index}-{call.tool_name}"
-        for index, call in enumerate(loop_result.tool_calls_made, start=1)
-    )
     prompt_tool_ledger = build_g6_prompt_tool_ledger_projection(
         run_id=run_id,
         job_id=job_id,
         envelope=envelope,
         candidates=(candidate,),
-        tool_call_refs=tool_call_refs,
+        tool_call_results=tuple(loop_result.tool_calls_made),
     )
     hypothesis_ledger = build_g6_hypothesis_ledger_projection(
         run_id=run_id,
@@ -2047,6 +2064,7 @@ async def run_layer3_g6_bounded_agent_loop(
             agent_loop_trace.status == "pass"
             and search_ledger.status == "pass"
             and orchestration_choice_audit.status == "pass"
+            and prompt_tool_ledger.status == "pass"
             and tool_contract_summary.status == "pass"
         )
         else "fail"
@@ -2295,9 +2313,7 @@ def build_layer3_g6_agent_run_record(
         job_id=job_id,
         envelope=envelope,
         candidates=(candidate,),
-        tool_call_refs=tuple(
-            f"layer3-g6://tool-call/{request_id}/{name}" for name in selected_tool_names
-        ),
+        tool_call_results=(),
     )
     hypothesis_ledger = build_g6_hypothesis_ledger_projection(
         run_id=run_id,
@@ -3052,7 +3068,7 @@ def _blocked_g6_agent_loop_result(
         job_id=job_id,
         envelope=envelope,
         candidates=(candidate,),
-        tool_call_refs=(),
+        tool_call_results=(),
     )
     hypothesis_ledger = build_g6_hypothesis_ledger_projection(
         run_id=run_id,
@@ -3658,7 +3674,7 @@ def _g6_conformance_prompt_tool_check(
         job_id="layer3-g6-job:conformance-prompt-tool-negative",
         envelope=envelope,
         candidates=(candidate,),
-        tool_call_refs=(),
+        tool_call_results=(),
         force_authority_summary_status="pass",
     )
     observed = (
@@ -4016,6 +4032,13 @@ def _project_tool_loop_to_g6_trace(
         issue_codes.append("layer3_g6_tool_loop_transcript_only_not_audit")
     if any(call.error is not None for call in loop_result.tool_calls_made):
         issue_codes.append("layer3_g6_tool_contract_not_ready")
+    if loop_result.tool_calls_made and not any(
+        call.error is None
+        and call.result_status == "available"
+        and call.persistence_status == "persisted"
+        for call in loop_result.tool_calls_made
+    ):
+        issue_codes.append("layer3_g6_tool_result_artifact_missing")
     if loop_result.degraded_events:
         issue_codes.append("layer3_g6_agent_loop_trace_missing")
     if tool_contract_summary.status == "fail":
@@ -4072,6 +4095,10 @@ def build_gy_phase2_agent_event_records(
     selected_proposal_ref: str | None,
     tool_calls: list[str],
     candidate_operations: list[OperationClass],
+    tool_execution_records: tuple[dict[str, Any], ...] = (),
+    tool_execution_status: Literal["persisted", "not_configured", "failed", "no_calls"] = (
+        "not_configured"
+    ),
 ) -> dict[str, AgentDecisionRecord | OperationInvocationRecord | SearchLedgerEvent | MethodPlan]:
     """Project a G6/tool-loop action into GY Ring-1 candidate-only records."""
 
@@ -4115,7 +4142,11 @@ def build_gy_phase2_agent_event_records(
         selected_by={"kind": "agent_proposer", "rule_version": "policyos.gy.phase2.agent.v1"},
         input_artifacts=[],
         parameters={"role": role, "candidate_only": True},
-        internal_trace={"selected_proposal_ref": method_plan.plan_id},
+        internal_trace={
+            "selected_proposal_ref": method_plan.plan_id,
+            "tool_execution_records": list(tool_execution_records),
+            "tool_execution_status": tool_execution_status,
+        },
         tool_calls=tool_calls,
         output_artifacts=[],
         applicability_result="applicability-agent-tool-loop",

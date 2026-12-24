@@ -55,12 +55,22 @@ class _Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
+class _ObservedToolCall(_Contract):
+    """One normalized, non-executed tool call observed in a synthetic probe."""
+
+    id: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=128)
+    arguments: dict[str, object]
+
+
 class _ObservedProbe(_Contract):
     event: LLMProducerEvent
     synthetic_answer: str = Field(max_length=8192)
     prompt_tokens: int = Field(gt=0)
     completion_tokens: int = Field(gt=0)
     verification: dict[str, object]
+    finish_reason: str | None = Field(default=None, max_length=64)
+    tool_calls: list[_ObservedToolCall] = Field(default_factory=list, max_length=1)
 
 
 class GatewayRouteTariff(_Contract):
@@ -276,7 +286,12 @@ class GatewayRouteBudget:
         self, observed: _ObservedProbe, verification: ProviderCapabilityVerification
     ) -> None:
         """Rebuild the permitted synthetic body and compare its semantic result and bounds."""
-        from .factory import GatewayLLMConfig, _probe_answer_matches, _synthetic_request
+        from .factory import (
+            GatewayLLMConfig,
+            _normalize_probe_tool_calls,
+            _probe_answer_matches,
+            _synthetic_request,
+        )
         from .prepared_request import freeze_wire_object
 
         binding = self.operation_binding
@@ -288,11 +303,26 @@ class GatewayRouteBudget:
         request = _synthetic_request(config, self)
         body = config._completion_bytes(self.tariff.model, request)
         fmt = request.get("response_format")
+        tools = request.get("tools")
         format_digest = sha256(freeze_wire_object(fmt)).hexdigest() if fmt else None
-        expected = ["chat", "json_schema"] if fmt else ["chat"]
+        tools_digest = (
+            sha256(
+                freeze_wire_object({"tools": tools, "tool_choice": request.get("tool_choice")})
+            ).hexdigest()
+            if tools
+            else None
+        )
+        expected = (
+            ["chat", "tool_calling"] if tools else (["chat", "json_schema"] if fmt else ["chat"])
+        )
         tokens = observed.prompt_tokens + observed.completion_tokens
         event = observed.event
         rows = verification.successful_probe_observations
+        tool_calls_match = (
+            _normalize_probe_tool_calls(observed.tool_calls, observed.finish_reason) is not None
+            if tools
+            else not observed.tool_calls and observed.finish_reason is None
+        )
         if (
             verification.verified_capabilities != expected
             or [item.capability for item in rows] != expected
@@ -302,10 +332,14 @@ class GatewayRouteBudget:
             or observed.completion_tokens > request["max_tokens"]
             or "sha256:" + sha256(body).hexdigest() != binding.input_sha256
             or sha256(observed.synthetic_answer.encode()).hexdigest() != event.response_digest
-            or not _probe_answer_matches(request, observed.synthetic_answer)
+            or (
+                not tool_calls_match
+                if tools
+                else not _probe_answer_matches(request, observed.synthetic_answer)
+            )
             or any(
                 item.format_sha256 != format_digest
-                or item.tools_sha256 is not None
+                or item.tools_sha256 != tools_digest
                 or item.probe_payload_sha256 != event.physical_payload_sha256
                 or item.producer_event_id != event.event_id
                 or item.physical_attempt_id != event.physical_attempt_id
@@ -343,9 +377,19 @@ class GatewayRouteBudget:
         record = self.read_admitted(attempt, observations[0].probe_payload_sha256)
         if (
             not isinstance(reply, LLMSettledResponse)
-            or reply.tool_calls
             or reply.usage.usage_status != "known"
             or reply.usage.prompt_tokens + reply.usage.completion_tokens != reply.usage.total_tokens
+        ):
+            raise ValueError("gateway_capability_reply_invalid")
+        from .factory import _normalize_probe_tool_calls, _probe_finish_reason
+
+        is_tool_probe = binding.operation_ref.kind == "scientist.gateway.tool_probe"
+        finish_reason = _probe_finish_reason(reply) if is_tool_probe else None
+        normalized_tool_calls = (
+            _normalize_probe_tool_calls(reply.tool_calls, finish_reason) if is_tool_probe else []
+        )
+        if (is_tool_probe and normalized_tool_calls is None) or (
+            not is_tool_probe and reply.tool_calls
         ):
             raise ValueError("gateway_capability_reply_invalid")
         event = reply.settlement.event
@@ -364,6 +408,10 @@ class GatewayRouteBudget:
             synthetic_answer=reply.content,
             prompt_tokens=reply.usage.prompt_tokens,
             completion_tokens=reply.usage.completion_tokens,
+            finish_reason=finish_reason,
+            tool_calls=[
+                _ObservedToolCall.model_validate(item) for item in normalized_tool_calls or []
+            ],
             verification=verification.model_dump(mode="json"),
         )
         self._check_observed_probe(observed, verification)

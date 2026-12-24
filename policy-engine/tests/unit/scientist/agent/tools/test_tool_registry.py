@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from polisyos.scientist.agent.tools.registry import ToolCallResult, ToolRegistry
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.scientist.agent.tools.registry import (
+    ToolCallResult,
+    ToolRegistry,
+    load_tool_execution_artifact,
+)
 from polisyos.scientist.agent.tools.schema import ToolDefinition
 
 
@@ -225,6 +230,72 @@ class TestToolRegistry:
         assert result.error_type == "invalid_arguments"
         assert result.error_details is not None
         assert result.error_details["violations"][0]["path"] == "$"
+
+    @pytest.mark.asyncio
+    async def test_aexecute_persists_result_and_refusal_with_exact_call_identity(self, tmp_path):
+        store = FileSystemCAS(tmp_path / "cas")
+        registry = ToolRegistry()
+        registry.register(_make_definition(), _echo_handler)
+
+        result = await registry.aexecute(
+            "echo_tool",
+            {"text": "persisted"},
+            result_store=store,
+            run_id="run-tool-1",
+            call_id="1:call-1",
+            expected_definition_sha256=registry.definition_fingerprint("echo_tool"),
+        )
+
+        assert result.error is None
+        assert result.call_ref == result.output_ref
+        assert result.persistence_status == "persisted"
+        artifact = load_tool_execution_artifact(store, result.output_ref)
+        assert artifact.run_id == "run-tool-1"
+        assert artifact.call_id == "1:call-1"
+        assert artifact.status == "completed"
+        assert artifact.result == {"echo": {"text": "persisted"}}
+        assert artifact.arguments_sha256
+
+        refused = registry.record_refusal(
+            "missing_tool",
+            {},
+            error_type="tool_not_admitted",
+            result_store=store,
+            run_id="run-tool-1",
+            call_id="1:call-2",
+        )
+        assert refused.error_type == "tool_not_admitted"
+        assert refused.call_ref is not None and refused.output_ref is None
+        refusal_artifact = load_tool_execution_artifact(store, refused.call_ref)
+        assert refusal_artifact.status == "blocked"
+        assert refusal_artifact.error_type == "tool_not_admitted"
+
+    def test_empty_result_is_labeled_and_zero_remains_data(self):
+        registry = ToolRegistry()
+        registry.register(
+            ToolDefinition(
+                name="empty_tool",
+                description="Return no records.",
+                parameters={"type": "object", "properties": {}},
+            ),
+            lambda: [],
+        )
+        registry.register(
+            ToolDefinition(
+                name="zero_tool",
+                description="Return a numeric measurement.",
+                parameters={"type": "object", "properties": {}},
+            ),
+            lambda: 0,
+        )
+
+        empty = registry.execute("empty_tool", {})
+        zero = registry.execute("zero_tool", {})
+
+        assert empty.error is None
+        assert empty.result_status == "empty"
+        assert zero.error is None
+        assert zero.result_status == "available"
 
 
 class TestToolCallResult:

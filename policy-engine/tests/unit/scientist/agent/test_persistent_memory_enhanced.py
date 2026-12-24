@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import concurrent.futures
-import json
 import math
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.agent.persistent_memory import (
     MemoryEntry,
     MemoryKind,
@@ -21,31 +21,18 @@ from polisyos.scientist.agent.persistent_memory import (
 # ---------------------------------------------------------------------------
 
 
-class FakeArtifactStore:
-    """In-memory artifact store for testing."""
+def _make_store(root: Path) -> FileSystemCAS:
+    """Build a real CAS with a counter for bounded payload-read assertions."""
+    store = FileSystemCAS(root / "cas")
+    store.get_bytes_calls = 0
+    get_bytes = store.get_bytes
 
-    def __init__(self):
-        self._data: dict[str, bytes] = {}
-        self._counter = 0
-        self.get_bytes_calls = 0
+    def _counted_get_bytes(artifact_id):
+        store.get_bytes_calls += 1
+        return get_bytes(artifact_id)
 
-    def put_json(self, data, options=None):
-        self._counter += 1
-        aid = f"sha256:{self._counter:064d}"
-        self._data[aid] = json.dumps(data, default=str).encode()
-        kind = "memory_entry"
-        media_type = "application/json"
-        if options is not None:
-            kind = getattr(options, "kind", kind) or kind
-            media_type = getattr(options, "media_type", media_type) or media_type
-        return ArtifactRef(artifact_id=aid, kind=kind, media_type=media_type)
-
-    def get_bytes(self, artifact_id) -> bytes:
-        self.get_bytes_calls += 1
-        key = str(artifact_id)
-        if key not in self._data:
-            raise KeyError(key)
-        return self._data[key]
+    store.get_bytes = _counted_get_bytes
+    return store
 
 
 class FakeVectorStore:
@@ -121,8 +108,8 @@ class TestContentHashDedup:
 
 
 class TestDeduplication:
-    def test_duplicate_content_not_stored_twice(self):
-        store = FakeArtifactStore()
+    def test_duplicate_content_not_stored_twice(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         e1 = _make_entry("same content here")
@@ -133,8 +120,8 @@ class TestDeduplication:
 
         assert len(mem.index.entries) == 1
 
-    def test_different_content_stored(self):
-        store = FakeArtifactStore()
+    def test_different_content_stored(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("content A"))
@@ -142,8 +129,8 @@ class TestDeduplication:
 
         assert len(mem.index.entries) == 2
 
-    def test_long_content_dedup_uses_full_content_hash(self):
-        store = FakeArtifactStore()
+    def test_long_content_dedup_uses_full_content_hash(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
         long_content = "x" * 240 + "suffix"
 
@@ -153,8 +140,8 @@ class TestDeduplication:
         assert str(ref1.artifact_id) == str(ref2.artifact_id)
         assert len(mem.index.entries) == 1
 
-    def test_concurrent_duplicate_content_stored_once(self):
-        store = FakeArtifactStore()
+    def test_concurrent_duplicate_content_stored_once(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         def _store_same_content():
@@ -173,8 +160,8 @@ class TestDeduplication:
 
 
 class TestSemanticSearch:
-    def test_semantic_search_with_embedder(self):
-        store = FakeArtifactStore()
+    def test_semantic_search_with_embedder(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         embedder = FakeEmbedder()
         vector_store = FakeVectorStore()
         mem = PersistentMemoryStore(store, embedder=embedder, vector_store=vector_store)
@@ -185,8 +172,8 @@ class TestSemanticSearch:
         results = mem.query(MemoryQuery(query_text="tax policy reform"))
         assert len(results) > 0
 
-    def test_fallback_to_keyword_without_embedder(self):
-        store = FakeArtifactStore()
+    def test_fallback_to_keyword_without_embedder(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("keyword based search test"))
@@ -201,8 +188,8 @@ class TestSemanticSearch:
 
 
 class TestConfidenceWeighting:
-    def test_high_confidence_ranked_higher(self):
-        store = FakeArtifactStore()
+    def test_high_confidence_ranked_higher(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("same topic content A", confidence=0.3))
@@ -213,8 +200,8 @@ class TestConfidenceWeighting:
         # Higher confidence should be first
         assert results[0].confidence >= results[1].confidence
 
-    def test_index_confidence_prevents_loading_filtered_entries(self):
-        store = FakeArtifactStore()
+    def test_index_confidence_prevents_loading_filtered_entries(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
         mem.store_memory(_make_entry("low confidence", confidence=0.1))
         mem.store_memory(_make_entry("high confidence", confidence=0.9))
@@ -233,8 +220,8 @@ class TestConfidenceWeighting:
 
 
 class TestTTLPruning:
-    def test_expired_entries_pruned(self):
-        store = FakeArtifactStore()
+    def test_expired_entries_pruned(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         expired = _make_entry(
@@ -250,16 +237,16 @@ class TestTTLPruning:
         assert count == 1
         assert len(mem.index.entries) == 1
 
-    def test_no_ttl_entries_kept(self):
-        store = FakeArtifactStore()
+    def test_no_ttl_entries_kept(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("no expiry"))
         count = mem.prune_expired()
         assert count == 0
 
-    def test_prune_expired_does_not_load_each_payload_when_index_has_ttl(self):
-        store = FakeArtifactStore()
+    def test_prune_expired_does_not_load_each_payload_when_index_has_ttl(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(
@@ -288,8 +275,8 @@ class TestTTLPruning:
 
 
 class TestConsolidation:
-    def test_similar_entries_merged(self):
-        store = FakeArtifactStore()
+    def test_similar_entries_merged(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         embedder = FakeEmbedder()
         vector_store = FakeVectorStore()
         mem = PersistentMemoryStore(store, embedder=embedder, vector_store=vector_store)
@@ -305,8 +292,8 @@ class TestConsolidation:
         removed = mem.consolidate(similarity_threshold=0.0)  # very low threshold
         assert removed >= 0  # May or may not merge depending on embeddings
 
-    def test_no_consolidation_for_single_entry(self):
-        store = FakeArtifactStore()
+    def test_no_consolidation_for_single_entry(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
         mem.store_memory(_make_entry("only one"))
         assert mem.consolidate() == 0
@@ -318,8 +305,8 @@ class TestConsolidation:
 
 
 class TestIndexPersistence:
-    def test_load_restores_content_hashes(self):
-        store = FakeArtifactStore()
+    def test_load_restores_content_hashes(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("unique content"))
@@ -331,8 +318,8 @@ class TestIndexPersistence:
         assert len(mem2._content_hashes) == 1
         assert _content_hash("unique content") in mem2._content_hashes
 
-    def test_save_and_load_roundtrip(self):
-        store = FakeArtifactStore()
+    def test_save_and_load_roundtrip(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
 
         mem.store_memory(_make_entry("entry 1"))
@@ -343,8 +330,8 @@ class TestIndexPersistence:
         mem2.load_index(ref)
         assert len(mem2.index.entries) == 2
 
-    def test_load_restores_full_hash_for_long_content(self):
-        store = FakeArtifactStore()
+    def test_load_restores_full_hash_for_long_content(self, tmp_path: Path):
+        store = _make_store(tmp_path)
         mem = PersistentMemoryStore(store)
         long_content = "long-content-" * 30
 

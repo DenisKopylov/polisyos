@@ -17,7 +17,7 @@ from polisyos.scientist.agent.reflexion_evaluator import (
 )
 from polisyos.scientist.orchestration.engine.error_semantics import emit_degraded_path
 
-from .registry import ToolCallResult, ToolRegistry
+from .registry import ToolCallResult, ToolRegistry, load_tool_execution_artifact
 
 if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.convergence import ConvergenceConfig
@@ -247,13 +247,57 @@ async def _execute_tool_call(
     tool_registry: ToolRegistry,
     tool_call: ParsedToolCall,
     ready_at_by_tool: dict[str, float],
+    result_store: Any | None,
+    run_id: str | None,
+    execution_id: str,
+    expected_definition_sha256: str,
 ) -> ToolCallResult:
     ready_at = ready_at_by_tool.get(tool_call.name)
     if ready_at is not None:
         delay = ready_at - asyncio.get_running_loop().time()
         if delay > 0:
             await asyncio.sleep(delay)
-    return await tool_registry.aexecute(tool_call.name, tool_call.arguments)
+    result = await tool_registry.aexecute(
+        tool_call.name,
+        tool_call.arguments,
+        result_store=result_store,
+        run_id=run_id,
+        call_id=execution_id,
+        expected_definition_sha256=expected_definition_sha256,
+    )
+    if result_store is None or result.call_ref is None:
+        return result
+    try:
+        artifact = load_tool_execution_artifact(result_store, result.call_ref)
+        if (
+            artifact.run_id != run_id
+            or artifact.call_id != execution_id
+            or artifact.tool_name != tool_call.name
+            or artifact.definition_sha256 != result.definition_sha256
+        ):
+            raise ValueError("tool_execution_readback_identity_mismatch")
+        if result.error is None:
+            if (
+                result.output_ref != result.call_ref
+                or artifact.status not in {"completed", "empty"}
+                or artifact.result_sha256 != result.result_sha256
+            ):
+                raise ValueError("tool_execution_output_ref_mismatch")
+            return result.model_copy(update={"result": artifact.result})
+        if result.output_ref is not None or artifact.error_type != result.error_type:
+            raise ValueError("tool_execution_refusal_readback_mismatch")
+    except Exception as exc:
+        return result.model_copy(
+            update={
+                "error": "Tool execution artifact could not be verified.",
+                "error_type": "artifact_readback_failed",
+                "error_details": {"exception_type": type(exc).__name__},
+                "result": None,
+                "result_status": "unavailable",
+                "output_ref": None,
+            }
+        )
+    return result
 
 
 def _build_initial_messages(system: str, user: str) -> list[dict[str, Any]]:
@@ -308,7 +352,9 @@ def _score_loop_progress(
 ) -> tuple[float, ReflexionScorecard | None, bool, str]:
     """Score one loop state using rubric/evidence signals."""
     if reflexion_evaluator is None:
-        success_count = sum(1 for item in tool_calls if item.error is None)
+        success_count = sum(
+            1 for item in tool_calls if item.error is None and item.result_status != "empty"
+        )
         tool_success_ratio = success_count / max(len(tool_calls), 1)
         content_score = min(1.0, len((content or "").strip()) / 240.0)
         evidence_count = len(_extract_citations_from_tool_calls(tool_calls))
@@ -404,6 +450,8 @@ async def run_tool_loop(
     compaction_config: ToolLoopCompactionConfig | None = None,
     tool_discovery_threshold: int = 24,
     tool_discovery_max_tools: int = 12,
+    run_id: str | None = None,
+    result_store: Any | None = None,
 ) -> ToolLoopResult:
     """Run an agentic tool-use loop.
 
@@ -423,14 +471,22 @@ async def run_tool_loop(
     """
     from polisyos.scientist.orchestration.engine.convergence import ConvergenceDetector
 
+    if (result_store is None) != (run_id is None):
+        raise ValueError("tool result persistence requires both result_store and run_id")
+
     registry_size = len(tool_registry.list_definitions())
     if registry_size > max(0, int(tool_discovery_threshold)):
-        tools = tool_registry.to_openai_tools(
+        selected_definitions = tool_registry.select_definitions(
             query_text=user,
             max_tools=max(1, int(tool_discovery_max_tools)),
         )
     else:
-        tools = tool_registry.to_openai_tools()
+        selected_definitions = tool_registry.select_definitions()
+    tools = [definition.to_openai_tool() for definition in selected_definitions]
+    selected_tool_fingerprints = {
+        definition.name: ToolRegistry.fingerprint_definition(definition)
+        for definition in selected_definitions
+    }
     messages: list[dict[str, Any]] = []
     all_tool_calls: list[ToolCallResult] = []
     total_tokens = 0
@@ -645,18 +701,33 @@ async def run_tool_loop(
             immediate_results: dict[str, ToolCallResult] = {}
             executable_calls: list[ParsedToolCall] = []
             for tc in layer:
+                if tc.name not in selected_tool_fingerprints:
+                    immediate_results[tc.id] = tool_registry.record_refusal(
+                        tc.name,
+                        tc.arguments,
+                        error_type=(
+                            "tool_not_admitted"
+                            if tool_registry.definition_fingerprint(tc.name) is not None
+                            else "unknown_tool"
+                        ),
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
+                    )
+                    continue
                 if not _dependencies_satisfied(
                     tc.name,
                     completed_tools=completed_tools,
                     requested_tools=requested_tools,
                     tool_dependencies=tool_dependencies,
                 ):
-                    immediate_results[tc.id] = ToolCallResult(
-                        tool_name=tc.name,
-                        arguments=tc.arguments,
-                        error=f"unmet dependency for {tc.name}",
+                    immediate_results[tc.id] = tool_registry.record_refusal(
+                        tc.name,
+                        tc.arguments,
                         error_type="unmet_dependency",
-                        error_details={"tool_name": tc.name},
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
                     )
                     continue
 
@@ -676,6 +747,10 @@ async def run_tool_loop(
                             tool_registry=tool_registry,
                             tool_call=tc,
                             ready_at_by_tool=tool_retry_ready_at,
+                            result_store=result_store,
+                            run_id=run_id,
+                            execution_id=f"{iteration + 1}:{tc.id}",
+                            expected_definition_sha256=selected_tool_fingerprints[tc.name],
                         )
                         for tc in executable_calls
                     ],
@@ -688,12 +763,13 @@ async def run_tool_loop(
                 tc.id: (
                     result
                     if isinstance(result, ToolCallResult)
-                    else ToolCallResult(
-                        tool_name=tc.name,
-                        arguments=tc.arguments,
-                        error=f"{type(result).__name__}: {result}",
+                    else tool_registry.record_refusal(
+                        tc.name,
+                        tc.arguments,
                         error_type="task_exception",
-                        error_details={"tool_call_id": tc.id},
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
                     )
                 )
                 for tc, result in zip(executable_calls, executed_results, strict=True)
@@ -702,16 +778,17 @@ async def run_tool_loop(
             for tc in layer:
                 result = immediate_results.get(tc.id) or executed_by_id.get(tc.id)
                 if result is None:
-                    result = ToolCallResult(
-                        tool_name=tc.name,
-                        arguments=tc.arguments,
-                        error="tool execution did not produce a result",
+                    result = tool_registry.record_refusal(
+                        tc.name,
+                        tc.arguments,
                         error_type="missing_result",
-                        error_details={"tool_call_id": tc.id},
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
                     )
                 all_tool_calls.append(result)
 
-                if result.error is None:
+                if result.error is None and result.result_status != "empty":
                     tool_failures.pop(tc.name, None)
                     tool_retry_ready_at.pop(tc.name, None)
                     completed_tools.add(tc.name)
@@ -727,7 +804,13 @@ async def run_tool_loop(
                     tool_retry_ready_at.pop(tc.name, None)
 
                 if audit_log:
-                    action = "TOOL_COMPLETED" if result.error is None else "TOOL_FAILED"
+                    action = (
+                        "TOOL_FAILED"
+                        if result.error is not None
+                        else "TOOL_OUTPUT_EMPTY"
+                        if result.result_status == "empty"
+                        else "TOOL_COMPLETED"
+                    )
                     audit_log.append(
                         run_id="",
                         actor="tool_loop",
@@ -736,13 +819,32 @@ async def run_tool_loop(
                             "tool": tc.name,
                             "duration_ms": result.duration_ms,
                             "error": result.error,
+                            "tool_call_ref": (
+                                result.call_ref.model_dump(mode="json")
+                                if result.call_ref is not None
+                                else None
+                            ),
+                            "tool_output_ref": (
+                                result.output_ref.model_dump(mode="json")
+                                if result.output_ref is not None
+                                else None
+                            ),
+                            "result_status": result.result_status,
+                            "persistence_status": result.persistence_status,
                         },
                     )
 
-                result_content = json.dumps(
-                    result.result if result.error is None else _tool_error_payload(result),
-                    default=str,
-                )
+                if result.error is not None:
+                    message_payload = _tool_error_payload(result)
+                elif result.result_status == "empty":
+                    message_payload = {
+                        "result_status": "empty",
+                        "limitation": "The registered tool completed without returning content.",
+                        "result": result.result,
+                    }
+                else:
+                    message_payload = result.result
+                result_content = json.dumps(message_payload, default=str)
                 messages.append(
                     {
                         "role": "tool",

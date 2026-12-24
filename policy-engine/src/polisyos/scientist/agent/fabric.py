@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
@@ -50,8 +51,12 @@ from polisyos.scientist.agent.workers import (
     draft_from_payload,
 )
 from polisyos.scientist.orchestration.llm.provider_verification import (
-    is_provider_capability_verified,
+    is_model_profile_capability_verified,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.llm import LLMProducerOperationBinding
+    from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
 
 __all__ = [
     "ScientistAgentFabric",
@@ -166,6 +171,8 @@ class ScientistAgentFabricRequest:
     search_service: ScholarDeepSearchService | None = None
     search_constraints: SearchConstraints | None = None
     search_budgets: SearchBudgetControls | None = None
+    tool_calling_route_budget: GatewayRouteBudget | None = None
+    tool_calling_operation_binding: LLMProducerOperationBinding | None = None
 
 
 @dataclass
@@ -437,7 +444,22 @@ class ScientistAgentFabric:
             }
             return
 
-        if request.llm_client is None or not _tool_calling_allowed(request.model_name):
+        tool_registry = build_scholar_search_tool_registry(search_service)
+        tool_schema_sha256 = _selected_scholar_tool_schema_sha256(
+            tool_registry,
+            user=state.problem_frame.problem_statement,
+            discovery_threshold=self._config.tool_discovery_threshold,
+            max_tools=self._config.tool_discovery_max_tools,
+        )
+        denial_reason = _tool_calling_denial_reason(
+            client=request.llm_client,
+            model_name=request.model_name,
+            route_budget=request.tool_calling_route_budget,
+            operation_binding=request.tool_calling_operation_binding,
+            tools_sha256=tool_schema_sha256,
+        )
+        if denial_reason is not None:
+            state.traces["tool_loop"] = {"used": False, "reason": denial_reason}
             return
 
         state.tool_loop_result = await run_tool_loop(
@@ -447,17 +469,37 @@ class ScientistAgentFabric:
                 "fresh factual evidence and answer with a concise cited research memo."
             ),
             user=state.problem_frame.problem_statement,
-            tool_registry=build_scholar_search_tool_registry(search_service),
+            tool_registry=tool_registry,
             max_iterations=self._config.max_tool_loop_iterations,
             persistent_memory=state.memory_store if self._config.reflexion_enabled else None,
             reflexion_evaluator=state.evaluator if self._config.reflexion_enabled else None,
             compaction_config=ToolLoopCompactionConfig(),
             tool_discovery_threshold=self._config.tool_discovery_threshold,
             tool_discovery_max_tools=self._config.tool_discovery_max_tools,
+            run_id=request.run_id,
+            result_store=request.artifact_store,
         )
         state.traces["tool_loop"] = {
             "iterations": state.tool_loop_result.iterations,
             "tool_calls": len(state.tool_loop_result.tool_calls_made),
+            "execution_refs": [
+                {
+                    "tool_name": result.tool_name,
+                    "status": result.result_status,
+                    "persistence": result.persistence_status,
+                    "call_ref": (
+                        result.call_ref.model_dump(mode="json")
+                        if result.call_ref is not None
+                        else None
+                    ),
+                    "output_ref": (
+                        result.output_ref.model_dump(mode="json")
+                        if result.output_ref is not None
+                        else None
+                    ),
+                }
+                for result in state.tool_loop_result.tool_calls_made
+            ],
             "final_score": state.tool_loop_result.final_score,
             "convergence_reason": state.tool_loop_result.convergence_reason,
             "retrieved_memories": len(state.tool_loop_result.retrieved_memories),
@@ -980,27 +1022,181 @@ def _citation_coverage(
     return covered / len(supports)
 
 
-def _tool_calling_allowed(model_name: str | None) -> bool:
-    if not model_name:
-        return False
-    lowered = model_name.lower()
-    if "qwen" in lowered:
-        return (
-            _as_bool(
-                os.getenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_EMERGENCY_OVERRIDE"),
-                default=False,
-            )
-            or _as_bool(
-                os.getenv("POLISYOS_QWEN_GONKA_TOOL_CALLING_VERIFIED"),
-                default=False,
-            )
-            or is_provider_capability_verified(
-                provider="gonka",
-                model_id=model_name,
-                capability="tool_calling",
-            )
+def _tool_calling_denial_reason(
+    *,
+    client: Any | None,
+    model_name: str | None,
+    route_budget: GatewayRouteBudget | None,
+    operation_binding: LLMProducerOperationBinding | None,
+    tools_sha256: str,
+) -> str | None:
+    """Return why the live tool loop cannot start, or ``None`` when admitted.
+
+    A configured model name or local verification file is not spend authority.
+    Live admission requires the exact routed client, selected profile, typed
+    operation binding, route budget, and a CAS/ledger-reconciled observation of
+    this tool schema. The route boundary repeats admission for every physical
+    request. Simulation remains local and requires the actual simulator client.
+    """
+    from polisyos.core.llm import LLMProducerOperationBinding, TracedLLMClient
+    from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
+    from polisyos.scientist.orchestration.llm.fallback_router import FallbackRouter
+    from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
+    from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        normalize_provider_endpoint,
+        provider_endpoint_fingerprint,
+    )
+    from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
+
+    if client is None:
+        return "llm_client_unavailable"
+
+    simulation_mode = _as_bool(os.getenv("POLISYOS_LLM_SIMULATION_MODE"), default=False)
+    if simulation_mode:
+        if (
+            type(client) is TracedLLMClient
+            and type(client.unwrap()) is SimulatedGatewayLLMClient
+            and type(model_name) is str
+            and model_name == client._model_name == client.unwrap().model
+            and route_budget is None
+            and operation_binding is None
+        ):
+            return None
+        return "simulation_mode_requires_exact_simulated_client"
+
+    if type(client) is not TracedLLMClient:
+        return "live_tool_calling_requires_traced_gateway_client"
+    if type(model_name) is not str or not model_name.strip() or client._model_name != model_name:
+        return "selected_model_mismatch"
+    if type(route_budget) is not GatewayRouteBudget:
+        return "selected_route_budget_missing_or_untyped"
+    if type(operation_binding) is not LLMProducerOperationBinding:
+        return "selected_operation_binding_missing_or_untyped"
+    if (
+        route_budget.operation_binding != operation_binding
+        or route_budget.budget_key != operation_binding.spend_identity
+    ):
+        return "selected_route_budget_binding_mismatch"
+
+    try:
+        selected_profile = ModelProfileRegistry.get_instance().get(operation_binding.profile_id)
+        if type(selected_profile) is not ModelProfile or not selected_profile.enabled:
+            return "selected_profile_unavailable"
+        if (
+            selected_profile.model_id != model_name
+            or client._provider_name != selected_profile.provider
+            or operation_binding.profile_fingerprint != selected_profile.verification_fingerprint
+            or operation_binding.endpoint_fingerprint
+            != provider_endpoint_fingerprint(selected_profile.base_url)
+        ):
+            return "selected_profile_binding_mismatch"
+
+        raw_client = client.unwrap()
+        if type(raw_client) is not FallbackRouter:
+            return "selected_route_not_budgeted_gateway"
+        route_states = raw_client._states
+        if (
+            raw_client._operation_binding != operation_binding
+            or type(route_states) is not list
+            or len(route_states) != 1
+        ):
+            return "selected_route_binding_mismatch"
+        endpoint = route_states[0].config
+        selected_endpoint = normalize_provider_endpoint(selected_profile.base_url)
+        if (
+            normalize_provider_endpoint(endpoint.url) != selected_endpoint
+            or endpoint.model != selected_profile.model_id
+            or endpoint.provider_hint != selected_profile.provider
+            or normalize_provider_endpoint(route_budget.tariff.provider_route) != selected_endpoint
+            or route_budget.tariff.model != selected_profile.model_id
+            or route_budget.tariff.tools_allowed is not True
+            or provider_endpoint_fingerprint(route_budget.tariff.provider_route)
+            != operation_binding.endpoint_fingerprint
+        ):
+            return "selected_route_profile_mismatch"
+    except (AttributeError, TypeError, ValueError):
+        return "selected_route_profile_unresolved"
+
+    if (
+        type(tools_sha256) is not str
+        or len(tools_sha256) != 64
+        or any(character not in "0123456789abcdef" for character in tools_sha256)
+    ):
+        return "tool_schema_fingerprint_invalid"
+
+    def reconcile_observed_tools(verification: Any) -> bool:
+        observations = [
+            observation
+            for observation in verification.successful_probe_observations
+            if observation.capability == "tool_calling"
+        ]
+        if not observations or any(
+            observation.tools_sha256 != tools_sha256
+            or not observation.physical_attempt_id
+            or not observation.producer_event_id
+            for observation in observations
+        ):
+            return False
+        try:
+            return route_budget.reconcile_capability_observation(verification)
+        except Exception:
+            return False
+
+    try:
+        verified = is_model_profile_capability_verified(
+            profile_id=selected_profile.profile_id,
+            provider=selected_profile.provider,
+            model_id=selected_profile.model_id,
+            base_url=selected_profile.base_url,
+            requested_capabilities=("tool_calling",),
+            tools_sha256=tools_sha256,
+            reconcile=reconcile_observed_tools,
         )
-    return True
+    except Exception:
+        verified = False
+    return None if verified else "tool_calling_observation_not_reconciled"
+
+
+def _tool_calling_allowed(
+    model_name: str | None,
+    *,
+    client: Any | None = None,
+    route_budget: GatewayRouteBudget | None = None,
+    operation_binding: LLMProducerOperationBinding | None = None,
+    tools_sha256: str = "",
+) -> bool:
+    """Compatibility predicate; model names alone never authorize tool calls."""
+    return (
+        _tool_calling_denial_reason(
+            client=client,
+            model_name=model_name,
+            route_budget=route_budget,
+            operation_binding=operation_binding,
+            tools_sha256=tools_sha256,
+        )
+        is None
+    )
+
+
+def _selected_scholar_tool_schema_sha256(
+    tool_registry: Any,
+    *,
+    user: str,
+    discovery_threshold: int,
+    max_tools: int,
+) -> str:
+    """Fingerprint exactly the tool list the first tool-loop call will send."""
+    from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
+
+    definitions = tool_registry.list_definitions()
+    selected = (
+        tool_registry.select_definitions(query_text=user, max_tools=max(1, max_tools))
+        if len(definitions) > max(0, discovery_threshold)
+        else tool_registry.select_definitions()
+    )
+    tools = [definition.to_openai_tool() for definition in selected]
+    return sha256(freeze_wire_object({"tools": tools, "tool_choice": None})).hexdigest()
 
 
 def _read_memory_index_ref(path: Path) -> str | None:

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import json
+from pathlib import Path
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.agent.failure_card import (
     FailureCard,
     FailureSource,
@@ -20,28 +20,15 @@ from polisyos.scientist.agent.reflexion import (
 from polisyos.scientist.agent.reflexion_evaluator import RubricReflexionEvaluator
 
 
-class _FakeArtifactStore:
-    def __init__(self) -> None:
-        self._payloads: dict[str, bytes] = {}
-        self._counter = 0
-
-    def put_json(self, data, options=None):
-        del options
-        self._counter += 1
-        artifact_id = f"sha256:{self._counter:064d}"
-        self._payloads[artifact_id] = json.dumps(data, default=str).encode()
-        return ArtifactRef(
-            artifact_id=artifact_id,
-            kind="test",
-            media_type="application/json",
-        )
-
-    def get_bytes(self, artifact_id):
-        return self._payloads[str(artifact_id)]
+def _make_store(root: Path) -> FileSystemCAS:
+    """Build a supported CAS for memory records and index reloads."""
+    return FileSystemCAS(root / "cas")
 
 
-def test_store_and_recall_reflexion_memory_by_problem_and_error_pattern() -> None:
-    memory = PersistentMemoryStore(_FakeArtifactStore())
+def test_store_and_recall_reflexion_memory_by_problem_and_error_pattern(
+    tmp_path: Path,
+) -> None:
+    memory = PersistentMemoryStore(_make_store(tmp_path))
     memory.store_reflexion_memory(
         problem_statement="Design a transport subsidy policy",
         reflection="Use tighter tool args and cite transport ministry sources.",
@@ -63,8 +50,10 @@ def test_store_and_recall_reflexion_memory_by_problem_and_error_pattern() -> Non
     assert tool_error_pattern_tag("scholar_web_search:invalid_arguments") in recalled[0].tags
 
 
-def test_reflexion_orchestrator_injects_prior_reflections_and_stores_retry_outcome() -> None:
-    memory = PersistentMemoryStore(_FakeArtifactStore())
+def test_reflexion_orchestrator_injects_prior_reflections_and_stores_retry_outcome(
+    tmp_path: Path,
+) -> None:
+    memory = PersistentMemoryStore(_make_store(tmp_path))
     memory.store_reflexion_memory(
         problem_statement="Design a carbon tax policy",
         reflection="When schema validation fails, regenerate only the malformed field and reuse known-good sections.",

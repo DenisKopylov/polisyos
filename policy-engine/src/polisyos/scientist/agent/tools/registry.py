@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import (
+    ArtifactGovernanceInfo,
+    ArtifactRef,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
+)
+from polisyos.core.canon import CanonSpec
 
 from .schema import ToolDefinition
 
@@ -34,6 +43,182 @@ class ToolCallResult(BaseModel):
     error_type: str | None = None
     error_details: dict[str, Any] | None = None
     duration_ms: int = 0
+    call_id: str | None = None
+    call_ref: ArtifactRef | None = None
+    output_ref: ArtifactRef | None = None
+    definition_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    result_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    result_status: Literal["available", "empty", "unavailable", "not_established"] = (
+        "not_established"
+    )
+    persistence_status: Literal["persisted", "failed", "not_configured"] = "not_configured"
+
+
+class ToolExecutionArtifact(BaseModel):
+    """Persisted, content-bound result or refusal for one registered tool call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["polisyos.scientist.tool_execution.v1"] = (
+        "polisyos.scientist.tool_execution.v1"
+    )
+    run_id: str = Field(min_length=1)
+    call_id: str = Field(min_length=1)
+    tool_name: str = Field(min_length=1)
+    definition_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    arguments_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: Literal["completed", "empty", "blocked", "failed"]
+    result: Any = None
+    result_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    error_type: str | None = None
+    duration_ms: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_result_binding(self) -> ToolExecutionArtifact:
+        if self.status in {"completed", "empty"}:
+            if self.error_type is not None or self.result_sha256 is None:
+                raise ValueError("successful tool execution requires a result digest")
+            if _json_sha256(self.result) != self.result_sha256:
+                raise ValueError("tool result digest mismatch")
+            if _is_empty_tool_result(self.result) != (self.status == "empty"):
+                raise ValueError("tool empty-result status mismatch")
+        elif self.error_type is None or self.result_sha256 is not None:
+            raise ValueError("failed tool execution requires only an error type")
+        return self
+
+
+def load_tool_execution_artifact(store: Any, ref: ArtifactRef) -> ToolExecutionArtifact:
+    """Load and validate the persisted result of one tool invocation."""
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    return ToolExecutionArtifact.model_validate(load_core_json_artifact(store, ref))
+
+
+def _json_sha256(value: Any) -> str:
+    raw = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _is_empty_tool_result(value: Any) -> bool:
+    return (
+        value is None
+        or (isinstance(value, str) and not value.strip())
+        or (isinstance(value, (dict, list, tuple)) and not value)
+    )
+
+
+def _tool_status(result: ToolCallResult) -> Literal["completed", "empty", "blocked", "failed"]:
+    if result.error is not None:
+        if result.error_type in {
+            "unknown_tool",
+            "invalid_arguments",
+            "circuit_breaker_open",
+            "unmet_dependency",
+            "tool_not_admitted",
+        }:
+            return "blocked"
+        return "failed"
+    return "empty" if _is_empty_tool_result(result.result) else "completed"
+
+
+def _tool_definition_sha256(definition: ToolDefinition) -> str:
+    return _json_sha256(definition.model_dump(mode="json"))
+
+
+def _record_tool_execution(
+    result: ToolCallResult,
+    *,
+    definition: ToolDefinition | None,
+    store: Any | None,
+    run_id: str | None,
+    call_id: str | None,
+) -> ToolCallResult:
+    status = _tool_status(result)
+    result_digest = _json_sha256(result.result) if result.error is None else None
+    updated = result.model_copy(
+        update={
+            "call_id": call_id,
+            "definition_sha256": (
+                _tool_definition_sha256(definition) if definition is not None else None
+            ),
+            "result_status": ("empty" if status == "empty" else "available")
+            if result.error is None
+            else "unavailable",
+            "result_sha256": result_digest,
+            "persistence_status": "not_configured",
+        }
+    )
+    if store is None:
+        return updated
+    if not run_id or not call_id:
+        return updated.model_copy(
+            update={
+                "error": "Persisted tool execution requires run and call identities.",
+                "error_type": "artifact_identity_missing",
+                "error_details": {"original_error_type": result.error_type},
+                "result": None,
+                "result_sha256": None,
+                "result_status": "unavailable",
+                "persistence_status": "failed",
+            }
+        )
+    definition_digest = _tool_definition_sha256(definition) if definition is not None else None
+    try:
+        artifact = ToolExecutionArtifact(
+            run_id=run_id,
+            call_id=call_id,
+            tool_name=result.tool_name,
+            definition_sha256=definition_digest,
+            arguments_sha256=_json_sha256(result.arguments),
+            status=status,
+            result=result.result if result.error is None else None,
+            result_sha256=result_digest,
+            error_type=result.error_type,
+            duration_ms=result.duration_ms,
+        )
+        ref = store.put_json(
+            artifact,
+            PutOptions(
+                kind="scientist.tool_execution",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.agent.tools.ToolExecutionArtifact",
+                    version="1",
+                ),
+                producer=ProducerInfo(
+                    component="polisyos.scientist.agent.tools.registry",
+                    version="1",
+                ),
+                governance=ArtifactGovernanceInfo(classification="internal"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    except Exception as exc:
+        return updated.model_copy(
+            update={
+                "error": "Tool execution could not be persisted.",
+                "error_type": "artifact_persistence_failed",
+                "error_details": {"exception_type": type(exc).__name__},
+                "result": None,
+                "result_sha256": None,
+                "result_status": "unavailable",
+                "persistence_status": "failed",
+            }
+        )
+    return updated.model_copy(
+        update={
+            "call_ref": ref,
+            "output_ref": ref if result.error is None else None,
+            "persistence_status": "persisted",
+        }
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,15 +255,64 @@ class ToolRegistry:
 
     def register(self, definition: ToolDefinition, handler: Callable[..., Any]) -> None:
         """Register a tool definition with its handler function."""
-        self._tools[definition.name] = (definition, handler)
+        self._tools[definition.name] = (definition.model_copy(deep=True), handler)
 
     def get(self, name: str) -> tuple[ToolDefinition, Callable[..., Any]]:
         """Look up a tool by name.  Raises ``KeyError`` if not found."""
-        return self._tools[name]
+        definition, handler = self._tools[name]
+        return definition.model_copy(deep=True), handler
+
+    def record_refusal(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        error_type: str,
+        result_store: Any | None = None,
+        run_id: str | None = None,
+        call_id: str | None = None,
+        expected_definition_sha256: str | None = None,
+    ) -> ToolCallResult:
+        """Record a tool call refused before its handler ran."""
+        definition_and_handler = self._tools.get(name)
+        definition = definition_and_handler[0] if definition_and_handler is not None else None
+        if (
+            definition is not None
+            and expected_definition_sha256 is not None
+            and _tool_definition_sha256(definition) != expected_definition_sha256
+        ):
+            error_type = "tool_contract_changed"
+        return _record_tool_execution(
+            ToolCallResult(
+                tool_name=name,
+                arguments=arguments if isinstance(arguments, dict) else {},
+                error=(
+                    f"unknown tool: {name}"
+                    if error_type == "unknown_tool"
+                    else f"tool call refused: {error_type}"
+                ),
+                error_type=error_type,
+                error_details={"tool_name": name},
+            ),
+            definition=definition,
+            store=result_store,
+            run_id=run_id,
+            call_id=call_id,
+        )
 
     def list_definitions(self) -> list[ToolDefinition]:
         """Return all registered tool definitions."""
-        return [defn for defn, _ in self._tools.values()]
+        return [defn.model_copy(deep=True) for defn, _ in self._tools.values()]
+
+    def definition_fingerprint(self, name: str) -> str | None:
+        """Return the current registered contract digest for a tool name."""
+        entry = self._tools.get(name)
+        return None if entry is None else self.fingerprint_definition(entry[0])
+
+    @staticmethod
+    def fingerprint_definition(definition: ToolDefinition) -> str:
+        """Fingerprint one selected immutable snapshot of a tool contract."""
+        return _tool_definition_sha256(definition)
 
     def select_definitions(
         self,
@@ -118,40 +352,81 @@ class ToolRegistry:
             )
         ]
 
-    def execute(self, name: str, arguments: dict[str, Any]) -> ToolCallResult:
+    def execute(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        result_store: Any | None = None,
+        run_id: str | None = None,
+        call_id: str | None = None,
+        expected_definition_sha256: str | None = None,
+    ) -> ToolCallResult:
         """Execute a tool synchronously."""
         t0 = time.perf_counter()
         try:
             defn, handler = self._tools[name]
         except KeyError:
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments if isinstance(arguments, dict) else {},
-                error=f"unknown tool: {name}",
-                error_type="unknown_tool",
-                error_details={"tool_name": name},
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                    error=f"unknown tool: {name}",
+                    error_type="unknown_tool",
+                    error_details={"tool_name": name},
+                ),
+                definition=None,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
+            )
+
+        if (
+            expected_definition_sha256 is not None
+            and _tool_definition_sha256(defn) != expected_definition_sha256
+        ):
+            return self.record_refusal(
+                name,
+                arguments,
+                error_type="tool_contract_changed",
+                result_store=result_store,
+                run_id=run_id,
+                call_id=call_id,
+                expected_definition_sha256=expected_definition_sha256,
             )
 
         validation_error = _validate_arguments(defn.parameters, arguments)
         if validation_error is not None:
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments if isinstance(arguments, dict) else {},
-                error=validation_error["message"],
-                error_type="invalid_arguments",
-                error_details=validation_error,
-                duration_ms=int((time.perf_counter() - t0) * 1000),
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                    error=validation_error["message"],
+                    error_type="invalid_arguments",
+                    error_details=validation_error,
+                    duration_ms=int((time.perf_counter() - t0) * 1000),
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
 
         # Circuit breaker check
         if self._circuit_breakers is not None:
             if not self._circuit_breakers.allow_request(name):
-                return ToolCallResult(
-                    tool_name=name,
-                    arguments=arguments,
-                    error=f"circuit_breaker_open: {name}",
-                    error_type="circuit_breaker_open",
-                    error_details={"tool_name": name},
+                return _record_tool_execution(
+                    ToolCallResult(
+                        tool_name=name,
+                        arguments=arguments,
+                        error=f"circuit_breaker_open: {name}",
+                        error_type="circuit_breaker_open",
+                        error_details={"tool_name": name},
+                    ),
+                    definition=defn,
+                    store=result_store,
+                    run_id=run_id,
+                    call_id=call_id,
                 )
 
         try:
@@ -159,27 +434,48 @@ class ToolRegistry:
             duration_ms = int((time.perf_counter() - t0) * 1000)
             if self._circuit_breakers is not None:
                 self._circuit_breakers.record_success(name)
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments,
-                result=_render_tool_result(result, defn),
-                duration_ms=duration_ms,
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments,
+                    result=_render_tool_result(result, defn),
+                    duration_ms=duration_ms,
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
         except Exception as exc:
             duration_ms = int((time.perf_counter() - t0) * 1000)
             logger.debug("Tool %s execution failed: %s", name, exc)
             if self._circuit_breakers is not None:
                 self._circuit_breakers.record_failure(name)
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments,
-                error=str(exc),
-                error_type="handler_error",
-                error_details={"exception_type": type(exc).__name__},
-                duration_ms=duration_ms,
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments,
+                    error=str(exc),
+                    error_type="handler_error",
+                    error_details={"exception_type": type(exc).__name__},
+                    duration_ms=duration_ms,
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
 
-    async def aexecute(self, name: str, arguments: dict[str, Any]) -> ToolCallResult:
+    async def aexecute(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        result_store: Any | None = None,
+        run_id: str | None = None,
+        call_id: str | None = None,
+        expected_definition_sha256: str | None = None,
+    ) -> ToolCallResult:
         """Execute a tool, awaiting if the handler is async.
 
         Respects per-tool ``timeout_s`` and optional circuit breaker.
@@ -188,34 +484,66 @@ class ToolRegistry:
         try:
             defn, handler = self._tools[name]
         except KeyError:
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments if isinstance(arguments, dict) else {},
-                error=f"unknown tool: {name}",
-                error_type="unknown_tool",
-                error_details={"tool_name": name},
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                    error=f"unknown tool: {name}",
+                    error_type="unknown_tool",
+                    error_details={"tool_name": name},
+                ),
+                definition=None,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
+            )
+
+        if (
+            expected_definition_sha256 is not None
+            and _tool_definition_sha256(defn) != expected_definition_sha256
+        ):
+            return self.record_refusal(
+                name,
+                arguments,
+                error_type="tool_contract_changed",
+                result_store=result_store,
+                run_id=run_id,
+                call_id=call_id,
+                expected_definition_sha256=expected_definition_sha256,
             )
 
         validation_error = _validate_arguments(defn.parameters, arguments)
         if validation_error is not None:
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments if isinstance(arguments, dict) else {},
-                error=validation_error["message"],
-                error_type="invalid_arguments",
-                error_details=validation_error,
-                duration_ms=int((time.perf_counter() - t0) * 1000),
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments if isinstance(arguments, dict) else {},
+                    error=validation_error["message"],
+                    error_type="invalid_arguments",
+                    error_details=validation_error,
+                    duration_ms=int((time.perf_counter() - t0) * 1000),
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
 
         # Circuit breaker check
         if self._circuit_breakers is not None:
             if not self._circuit_breakers.allow_request(name):
-                return ToolCallResult(
-                    tool_name=name,
-                    arguments=arguments,
-                    error=f"circuit_breaker_open: {name}",
-                    error_type="circuit_breaker_open",
-                    error_details={"tool_name": name},
+                return _record_tool_execution(
+                    ToolCallResult(
+                        tool_name=name,
+                        arguments=arguments,
+                        error=f"circuit_breaker_open: {name}",
+                        error_type="circuit_breaker_open",
+                        error_details={"tool_name": name},
+                    ),
+                    definition=defn,
+                    store=result_store,
+                    run_id=run_id,
+                    call_id=call_id,
                 )
 
         timeout = defn.timeout_s
@@ -228,37 +556,55 @@ class ToolRegistry:
             duration_ms = int((time.perf_counter() - t0) * 1000)
             if self._circuit_breakers is not None:
                 self._circuit_breakers.record_success(name)
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments,
-                result=_render_tool_result(result, defn),
-                duration_ms=duration_ms,
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments,
+                    result=_render_tool_result(result, defn),
+                    duration_ms=duration_ms,
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
         except TimeoutError:
             duration_ms = int((time.perf_counter() - t0) * 1000)
             logger.debug("Tool %s timed out after %.1fs", name, timeout)
             if self._circuit_breakers is not None:
                 self._circuit_breakers.record_failure(name)
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments,
-                error=f"timeout after {timeout}s",
-                error_type="timeout",
-                error_details={"timeout_s": timeout},
-                duration_ms=duration_ms,
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments,
+                    error=f"timeout after {timeout}s",
+                    error_type="timeout",
+                    error_details={"timeout_s": timeout},
+                    duration_ms=duration_ms,
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
         except Exception as exc:
             duration_ms = int((time.perf_counter() - t0) * 1000)
             logger.debug("Tool %s async execution failed: %s", name, exc)
             if self._circuit_breakers is not None:
                 self._circuit_breakers.record_failure(name)
-            return ToolCallResult(
-                tool_name=name,
-                arguments=arguments,
-                error=str(exc),
-                error_type="handler_error",
-                error_details={"exception_type": type(exc).__name__},
-                duration_ms=duration_ms,
+            return _record_tool_execution(
+                ToolCallResult(
+                    tool_name=name,
+                    arguments=arguments,
+                    error=str(exc),
+                    error_type="handler_error",
+                    error_details={"exception_type": type(exc).__name__},
+                    duration_ms=duration_ms,
+                ),
+                definition=defn,
+                store=result_store,
+                run_id=run_id,
+                call_id=call_id,
             )
 
 

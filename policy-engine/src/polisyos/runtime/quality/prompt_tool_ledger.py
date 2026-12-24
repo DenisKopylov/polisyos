@@ -1360,6 +1360,60 @@ class ToolCallRecord(BaseModel):
         return self
 
 
+def tool_call_record_from_result(result: Any) -> ToolCallRecord:
+    """Bind one persisted tool execution to the prompt/tool ledger contract.
+
+    Successful calls need a persisted output reference. Refusals and failures
+    retain their persisted call record as the rejection reference.
+    """
+    call_ref = getattr(result, "call_ref", None)
+    if not isinstance(call_ref, ArtifactRef):
+        raise PromptToolLedgerError("tool_execution_record_missing")
+
+    def reference_text(value: ArtifactRef) -> str:
+        return value.model_dump_json(exclude_none=True)
+
+    output_ref = getattr(result, "output_ref", None)
+    error = getattr(result, "error", None)
+    result_status = getattr(result, "result_status", "not_established")
+    if error is None:
+        if (
+            not isinstance(output_ref, ArtifactRef)
+            or getattr(result, "persistence_status", None) != "persisted"
+        ):
+            raise PromptToolLedgerError("tool_execution_output_ref_missing")
+        if result_status == "empty":
+            return ToolCallRecord(
+                tool_name=str(result.tool_name),
+                call_ref=reference_text(call_ref),
+                output_ref=reference_text(output_ref),
+                rejection_ref=reference_text(call_ref),
+                status="fail",
+            )
+        if result_status != "available":
+            raise PromptToolLedgerError("tool_execution_status_not_established")
+        return ToolCallRecord(
+            tool_name=str(result.tool_name),
+            call_ref=reference_text(call_ref),
+            output_ref=reference_text(output_ref),
+            status="pass",
+        )
+
+    blocked = getattr(result, "error_type", None) in {
+        "unknown_tool",
+        "invalid_arguments",
+        "circuit_breaker_open",
+        "unmet_dependency",
+        "tool_not_admitted",
+    }
+    return ToolCallRecord(
+        tool_name=str(result.tool_name),
+        call_ref=reference_text(call_ref),
+        rejection_ref=reference_text(call_ref),
+        status="blocked" if blocked else "fail",
+    )
+
+
 class ParserContract(BaseModel):
     """Parser contract used to turn model output into runtime artifacts."""
 
@@ -2232,6 +2286,7 @@ __all__ = [
     "prompt_tool_repair_fmea_closeout_record",
     "prompt_tool_repair_machinery_failures",
     "serialize_prompt_tool_ledger",
+    "tool_call_record_from_result",
     "validate_compression_loss_receipt",
     "validate_orchestration_authority_delta_completeness",
     "validate_prompt_tool_parser_authority",

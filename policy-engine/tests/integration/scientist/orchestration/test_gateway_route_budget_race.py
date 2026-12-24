@@ -30,12 +30,33 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteTariff
 
 _ACCOUNT = "shared-training-account"
+_TOOL_ACCOUNT = "isolated-tool-probe-account"
 _MODEL = "local-contract-meter-v32"
 _SOURCE = "Controlled payload for the primary recipient only."
 _SCALE = Decimal(1_000_000)
 _CEILING_MICROS = 20_000
 _PRIMARY_PROMPT = f"15 minus 4\n{_SOURCE}"
 _NESTED_PROMPT = f"29 minus 8\n{_SOURCE}"
+_TOOL_PROBE_NAME = "record_probe"
+_TOOL_PROBE_ARGUMENTS = {"value": 7}
+
+
+def _tool_probe_tools() -> list[dict[str, object]]:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": _TOOL_PROBE_NAME,
+                "description": "Synthetic probe only; no external action is performed.",
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["value"],
+                    "properties": {"value": {"type": "integer"}},
+                },
+            },
+        }
+    ]
 
 
 def _json_bytes(value: object) -> bytes:
@@ -72,10 +93,25 @@ def _serve_metered_model(root: Path) -> None:
                     "sha256": received_digest,
                 },
             )
-            formula, _source = request["messages"][-1]["content"].splitlines()
-            left, right = map(int, formula.split(" minus "))
-            result = left - right
             assert request["model"] == _MODEL
+            tool_probe = request.get("tools") is not None
+            if tool_probe:
+                assert request["tools"] == _tool_probe_tools()
+                assert request["tool_choice"] == {
+                    "type": "function",
+                    "function": {"name": _TOOL_PROBE_NAME},
+                }
+                assert request["messages"][0]["content"] == (
+                    "Use the supplied tool exactly once with value 7. Do not execute any "
+                    "external action. Do not answer with prose."
+                )
+                assert request["messages"][-1]["content"] == "Call the synthetic probe tool now."
+                left, right, result = 3, 4, 7
+                _source = ""
+            else:
+                formula, _source = request["messages"][-1]["content"].splitlines()
+                left, right = map(int, formula.split(" minus "))
+                result = left - right
             stop_at = time.monotonic() + 15
             while route == "primary" and not (root / "release-success").exists():
                 if time.monotonic() >= stop_at:
@@ -116,7 +152,26 @@ def _serve_metered_model(root: Path) -> None:
             )
             mode_path = root / "response-mode"
             mode = mode_path.read_text() if mode_path.exists() else "success"
-            message: dict[str, object] = {"content": str(result)}
+            message: dict[str, object] = {"content": None if tool_probe else str(result)}
+            finish_reason = "tool_calls" if tool_probe else "stop"
+            if tool_probe:
+                mode = mode_path.read_text() if mode_path.exists() else "success"
+                tool_name = "wrong_probe" if mode == "wrong-tool" else _TOOL_PROBE_NAME
+                tool_arguments: object = _TOOL_PROBE_ARGUMENTS
+                if mode == "wrong-arguments":
+                    tool_arguments = {"value": "7"}
+                if mode == "bad-finish":
+                    finish_reason = "stop"
+                message["tool_calls"] = [
+                    {
+                        "id": "call_probe_01",
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": json.dumps(tool_arguments, separators=(",", ":")),
+                        },
+                    }
+                ]
             if mode == "empty":
                 message["content"] = "   "
             if mode == "unsolicited-tool":
@@ -131,7 +186,7 @@ def _serve_metered_model(root: Path) -> None:
                 {
                     "id": provider_id,
                     "model": _MODEL,
-                    "choices": [{"message": message}],
+                    "choices": [{"message": message, "finish_reason": finish_reason}],
                     "usage": {
                         "prompt_tokens": prompt_units,
                         "completion_tokens": len(str(result)),
@@ -849,8 +904,211 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 )
                 resumed.settle(late)
                 assert resumed.read_settled(only.attempt_id) == late
+
         finally:
             await client.aclose()
+    finally:
+        (root / "stop").touch()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            worker.kill()
+            worker.join(timeout=5)
+    assert worker.exitcode == 0
+
+
+@pytest.mark.asyncio
+async def test_selected_tool_probe_uses_independent_bounded_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Tool evidence is metered on its own bounded account and exact local route."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershipError
+    from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
+    from polisyos.scientist.orchestration.llm.dispatch_budget import (
+        GatewayRouteBudget,
+        SignedGatewayProviderReceipt,
+    )
+    from polisyos.scientist.orchestration.llm.factory import (
+        GatewayLLMConfig,
+        verify_selected_tool,
+    )
+    from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
+    from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.provider_verification import (
+        load_provider_verification,
+    )
+
+    root = tmp_path / "tool-provider"
+    root.mkdir()
+    (root / "release-success").touch()
+    worker = multiprocessing.get_context("spawn").Process(target=_serve_metered_model, args=(root,))
+    worker.start()
+    try:
+        endpoints = json.loads(await _read_when_present(root / "ready.json", timeout=45))
+        url = endpoints["primary"]["url"]
+        registry = ModelProfileRegistry()
+        monkeypatch.setattr(ModelProfileRegistry, "_instance", registry)
+        monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "tool-proofs"))
+        registry.register(
+            ModelProfile(
+                profile_id="primary",
+                display_name="Local probe model",
+                provider="primary",
+                model_id=_MODEL,
+                base_url=url,
+            )
+        )
+        config = GatewayLLMConfig(
+            base_url=url,
+            api_key="",
+            timeout_s=4,
+            max_retries=0,
+            default_provider="primary",
+            cache_maxsize=0,
+            profile_registry=registry,
+        )
+        profile_fingerprint, endpoint_fingerprint = config.profile_fingerprints("primary")
+        cas = FileSystemCAS(tmp_path / "tool-cas")
+        ledger = FileBudgetLedger(tmp_path / "tool-budget.json")
+        ledger.load_or_bootstrap(
+            BudgetState(
+                limits={
+                    _TOOL_ACCOUNT: BudgetLimit(
+                        key=_TOOL_ACCOUNT,
+                        max_usd=Decimal("0.020"),
+                    )
+                }
+            )
+        )
+        synthetic = config.synthetic_tool_probe()
+        binding = LLMProducerOperationBinding(
+            operation_ref=_operation_ref(cas, "scientist.gateway.tool_probe", "record-probe-v1"),
+            input_refs=(
+                _operation_ref(
+                    cas,
+                    "test.synthetic",
+                    json.dumps(synthetic, ensure_ascii=False, sort_keys=True),
+                ),
+            ),
+            input_sha256=config.completion_input_sha256(model_name=_MODEL, request=synthetic),
+            result_schema_ref=_operation_ref(
+                cas,
+                "test.schema",
+                json.dumps(synthetic["tools"], ensure_ascii=False, sort_keys=True),
+            ),
+            consumer_ref=_operation_ref(cas, "test.consumer", "verify-tool-probe"),
+            permission_ref=_operation_ref(cas, "test.permission", "synthetic-only"),
+            operation_id="tool-probe-success",
+            profile_id="primary",
+            profile_fingerprint=profile_fingerprint,
+            endpoint_fingerprint=endpoint_fingerprint,
+            spend_identity=_TOOL_ACCOUNT,
+        )
+        tariff = _route_tariff("primary", endpoints["primary"]).model_copy(
+            update={
+                "max_charge_usd": Decimal("0.005"),
+                "max_request_bytes": 6_000,
+                "max_completion_tokens": 96,
+                "tools_allowed": True,
+            }
+        )
+        budget = GatewayRouteBudget(
+            ledger=ledger,
+            cas=cas,
+            tariff=tariff,
+            budget_key=_TOOL_ACCOUNT,
+            attempt_number=1,
+            operation_binding=binding,
+        )
+        approved: list[GatewayDispatch] = []
+
+        def admit_tool_probe(dispatch: GatewayDispatch) -> AbstractContextManager[None]:
+            assert dispatch.operation_binding == binding
+            assert dispatch.url == url
+            assert dispatch.requires_tools and dispatch.tools_sha256
+            approved.append(dispatch)
+            return nullcontext()
+
+        measured = await verify_selected_tool(
+            config=config,
+            budget=budget,
+            dispatch_admission=admit_tool_probe,
+        )
+        [dispatch] = approved
+        assert measured.tool_calls is not None
+        assert measured.tool_calls[0].name == _TOOL_PROBE_NAME
+        assert measured.tool_calls[0].arguments == _TOOL_PROBE_ARGUMENTS
+        record = budget.read_admitted(dispatch.attempt_id, dispatch.payload_sha256)
+        assert record.selected_observation_ref is not None
+        stored_probe = json.loads(cas.get_bytes(record.selected_observation_ref))
+        assert stored_probe["finish_reason"] == "tool_calls"
+        assert stored_probe["tool_calls"] == [
+            {
+                "id": "call_probe_01",
+                "name": _TOOL_PROBE_NAME,
+                "arguments": _TOOL_PROBE_ARGUMENTS,
+            }
+        ]
+        proof = load_provider_verification(
+            provider="primary",
+            model_id=_MODEL,
+            profile_id="primary",
+        )
+        assert proof is not None and proof.verified_capabilities == ["chat", "tool_calling"]
+        assert proof.successful_probe_observations[1].tools_sha256 == dispatch.tools_sha256
+        assert budget.reconcile_capability_observation(proof)
+        budget.settle(
+            SignedGatewayProviderReceipt.model_validate_json(
+                (root / "receipts" / f"{dispatch.attempt_id}.json").read_bytes()
+            )
+        )
+
+        wrong_schema = proof.model_copy(deep=True)
+        wrong_schema.successful_probe_observations[1].tools_sha256 = "d" * 64
+        with pytest.raises(ValueError, match="capability_measurement_mismatch"):
+            budget.bind_capability_observation(wrong_schema, reply=measured)
+
+        for mode in ("wrong-tool", "wrong-arguments", "bad-finish"):
+            (root / "response-mode").write_text(mode)
+            wrong_binding = binding.model_copy(update={"operation_id": f"tool-probe-{mode}"})
+            wrong_budget = replace(budget, operation_binding=wrong_binding)
+            malformed: list[GatewayDispatch] = []
+
+            def reject_malformed_probe(
+                selected_dispatch: GatewayDispatch,
+                selected_binding: LLMProducerOperationBinding = wrong_binding,
+                log: list[GatewayDispatch] = malformed,
+            ) -> AbstractContextManager[None]:
+                assert selected_dispatch.operation_binding == selected_binding
+                log.append(selected_dispatch)
+                return nullcontext()
+
+            with pytest.raises(LLMSettlementOwnershipError, match="probe_response_unverified"):
+                await verify_selected_tool(
+                    config=config,
+                    budget=wrong_budget,
+                    dispatch_admission=reject_malformed_probe,
+                )
+            [malformed_dispatch] = malformed
+            assert (
+                load_provider_verification(
+                    provider="primary",
+                    model_id=_MODEL,
+                    profile_id="primary",
+                )
+                == proof
+            )
+            wrong_budget.settle(
+                SignedGatewayProviderReceipt.model_validate_json(
+                    (root / "receipts" / f"{malformed_dispatch.attempt_id}.json").read_bytes()
+                )
+            )
+
+        snapshot = FileBudgetLedger(tmp_path / "tool-budget.json").snapshot()
+        assert snapshot.state.spent[_TOOL_ACCOUNT] == Decimal("0.020")
+        assert snapshot.state.reserved[_TOOL_ACCOUNT] == 0
+        assert len(snapshot.compute_reservations) == 4
     finally:
         (root / "stop").touch()
         worker.join(timeout=5)

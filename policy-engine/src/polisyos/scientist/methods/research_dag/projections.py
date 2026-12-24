@@ -245,9 +245,18 @@ def project_tool_call_result_to_research_node(
     raw_error = getattr(tool_call_result, "error", None)
     raw_payload = raw_error if raw_error is not None else raw_result
     raw_text = _safe_json_text(raw_payload)
+    call_ref = getattr(tool_call_result, "call_ref", None)
+    output_ref = getattr(tool_call_result, "output_ref", None)
+    artifact_refs = [ref for ref in (call_ref, output_ref) if isinstance(ref, ArtifactRef)]
+    result_status = str(getattr(tool_call_result, "result_status", "not_established"))
+    persistence_status = str(getattr(tool_call_result, "persistence_status", "not_configured"))
     metadata = {
         "tool_name": tool_name,
         "status": "error" if raw_error is not None else "ok",
+        "result_status": result_status,
+        "persistence_status": persistence_status,
+        "call_id": getattr(tool_call_result, "call_id", None),
+        "result_sha256": getattr(tool_call_result, "result_sha256", None),
         "duration_ms": int(getattr(tool_call_result, "duration_ms", 0) or 0),
         "argument_fingerprint": stable_fingerprint(
             getattr(tool_call_result, "arguments", {}) or {}
@@ -263,6 +272,7 @@ def project_tool_call_result_to_research_node(
         producer=f"tool:{tool_name}",
         summary=f"Tool {tool_name} returned {'an error' if raw_error is not None else 'untrusted output'}; raw content redacted.",
         node_id=node_id or f"tool:{tool_name}",
+        artifact_refs=artifact_refs,
         metadata=metadata,
         untrusted_text=raw_text,
     )

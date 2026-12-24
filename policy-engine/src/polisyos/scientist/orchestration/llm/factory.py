@@ -366,9 +366,39 @@ class GatewayLLMConfig:
         }
 
     @staticmethod
+    def synthetic_tool_probe() -> dict[str, Any]:
+        """Return one fixed, side-effect-free function-call capability probe."""
+        tool_name = "record_probe"
+        return {
+            "system": (
+                "Use the supplied tool exactly once with value 7. Do not execute any external "
+                "action. Do not answer with prose."
+            ),
+            "user": "Call the synthetic probe tool now.",
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": tool_name,
+                        "description": "Synthetic probe only; no external action is performed.",
+                        "parameters": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["value"],
+                            "properties": {"value": {"type": "integer"}},
+                        },
+                    },
+                }
+            ],
+            "tool_choice": {"type": "function", "function": {"name": tool_name}},
+            "max_tokens": 96,
+            "temperature": 0.0,
+        }
+
+    @staticmethod
     def synthetic_context_probe(citation_ids: tuple[str, ...]) -> dict[str, Any]:
         """Construct a fixed synthetic trial for one public candidate wire format."""
-        from polisyos.core.llm.context_schema import context_candidate_format
+        from polisyos.core.llm import context_candidate_format
 
         return {
             "user": json.dumps(
@@ -509,6 +539,8 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
     """Rebuild a closed synthetic request without relaying caller strings or a supplied schema."""
     binding = budget.operation_binding
     if binding is not None:
+        if binding.operation_ref.kind == "scientist.gateway.tool_probe":
+            return config.synthetic_tool_probe()
         if binding.operation_ref.kind == "scientist.gateway.chat_probe":
             return config.synthetic_chat_probe()
         if binding.operation_ref.kind == "scientist.gateway.schema_probe":
@@ -528,10 +560,10 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
 def _probe_answer_matches(request: Mapping[str, Any], content: str) -> bool:
     if "response_format" not in request:
         return content.strip() == "11"
-    from polisyos.core.llm.context_schema import _ModelOutput
+    from polisyos.core.llm import ContextCandidateOutput
 
     try:
-        answer = _ModelOutput.model_validate_json(content)
+        answer = ContextCandidateOutput.model_validate_json(content)
     except ValueError:
         return False
     labels = tuple(item["id"] for item in json.loads(request["user"])["sources"])
@@ -540,6 +572,45 @@ def _probe_answer_matches(request: Mapping[str, Any], content: str) -> bool:
         and bool(answer.explanation.strip())
         and sorted(answer.citation_ids) == sorted(labels)
     )
+
+
+def _probe_finish_reason(reply: Any) -> str | None:
+    """Read the first physical choice's exact provider finish reason."""
+    raw = getattr(reply, "raw", None)
+    choices = raw.get("choices") if isinstance(raw, dict) else None
+    first = choices[0] if type(choices) is list and len(choices) == 1 else None
+    if not isinstance(first, dict):
+        return None
+    finish_reason = first.get("finish_reason")
+    return finish_reason if type(finish_reason) is str else None
+
+
+def _normalize_probe_tool_calls(
+    tool_calls: Any,
+    finish_reason: str | None,
+) -> list[dict[str, Any]] | None:
+    """Validate and normalize the one non-executed synthetic tool response."""
+    if type(tool_calls) is not list or len(tool_calls) != 1 or finish_reason != "tool_calls":
+        return None
+    call = tool_calls[0]
+    call_id = getattr(call, "id", None)
+    name = getattr(call, "name", None)
+    arguments = getattr(call, "arguments", None)
+    normalized_id = call_id.strip() if type(call_id) is str else ""
+    if (
+        not normalized_id
+        or len(normalized_id) > 128
+        or any(not character.isprintable() for character in normalized_id)
+        or type(name) is not str
+        or name != "record_probe"
+        or getattr(call, "error_envelope", None) is not None
+        or type(arguments) is not dict
+        or set(arguments) != {"value"}
+        or type(arguments.get("value")) is not int
+        or arguments["value"] != 7
+    ):
+        return None
+    return [{"id": normalized_id, "name": name, "arguments": {"value": 7}}]
 
 
 def _require_operation_dispatch(
@@ -570,9 +641,10 @@ def _require_operation_dispatch(
     if binding.operation_ref.kind in {
         "scientist.gateway.chat_probe",
         "scientist.gateway.schema_probe",
+        "scientist.gateway.tool_probe",
     }:
         # Rebuild the *entire* permitted body. A copied operation kind cannot
-        # grant a bootstrap exception for arbitrary messages or extensions.
+        # grant a bootstrap exception for arbitrary messages, schemas, or tools.
         if (
             config.default_preset is not None
             or config._plugins()
@@ -647,16 +719,17 @@ def _operation_body_fence(
         yield
 
 
-async def verify_selected_chat(
+async def _verify_selected_probe(
     *,
     config: GatewayLLMConfig,
     budget: GatewayRouteBudget,
     dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None]],
+    expected_operation_kind: str,
 ) -> LLMSettledResponse:
-    """Measure one selected profile through a metered, synthetic completion.
+    """Measure one exact synthetic capability request through the metered route.
 
-    A correct completion proves chat and only the exact format exercised. The returned
-    producer envelope is independent of any later provider billing receipt.
+    Only the fixed chat, schema, and tool probes can enter this helper. Tool
+    calls are recorded as evidence and are never executed here.
     """
     from polisyos.core.llm import LLMSettledResponse, verify_producer_operation_binding
 
@@ -669,6 +742,8 @@ async def verify_selected_chat(
     binding = budget.operation_binding
     if binding is None:
         raise LLMSettlementOwnershipError("gateway_probe_binding_required")
+    if binding.operation_ref.kind != expected_operation_kind:
+        raise LLMSettlementOwnershipError("gateway_probe_operation_kind_mismatch")
     request = _synthetic_request(config, budget)
     chosen = config._selected_profile(binding.profile_id)
     seen: list[GatewayDispatch] = []
@@ -700,12 +775,23 @@ async def verify_selected_chat(
     verify_producer_operation_binding(event, binding)
     budget.read_admitted(dispatch.attempt_id, dispatch.payload_sha256)
     usage = reply.usage
+    request_has_tools = bool(request.get("tools"))
+    request_has_format = bool(request.get("response_format"))
+    finish_reason = _probe_finish_reason(reply)
+    tool_calls = reply.tool_calls or []
+    if request_has_tools:
+        response_matches = _normalize_probe_tool_calls(tool_calls, finish_reason) is not None
+    else:
+        response_matches = not tool_calls and _probe_answer_matches(request, reply.content)
     if (
         event.kind != "provider"
         or event.physical_attempt_id != dispatch.attempt_id
         or event.physical_payload_sha256 != dispatch.payload_sha256
-        or not _probe_answer_matches(request, reply.content)
-        or reply.tool_calls
+        or not response_matches
+        or dispatch.requires_tools != request_has_tools
+        or (request_has_tools and not dispatch.tools_sha256)
+        or (not request_has_tools and dispatch.tools_sha256 is not None)
+        or dispatch.requires_response_format != request_has_format
         or usage.usage_status != "known"
         or usage.prompt_tokens <= 0
         or not 0 < usage.completion_tokens <= request["max_tokens"]
@@ -713,7 +799,11 @@ async def verify_selected_chat(
     ):
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified")
     _require_operation_dispatch(config, binding, dispatch, budget)
-    capabilities = ["chat", "json_schema"] if dispatch.requires_json_schema else ["chat"]
+    capabilities = ["chat"]
+    if request_has_tools:
+        capabilities.append("tool_calling")
+    elif dispatch.requires_json_schema:
+        capabilities.append("json_schema")
     verification = ProviderCapabilityVerification(
         diagnostic_only=False,
         profile_id=chosen.profile_id,
@@ -733,6 +823,7 @@ async def verify_selected_chat(
                 probe_payload_sha256=dispatch.payload_sha256,
                 physical_attempt_id=dispatch.attempt_id,
                 producer_event_id=event.event_id,
+                tools_sha256=dispatch.tools_sha256,
             )
             for feature in capabilities
         ],
@@ -745,6 +836,46 @@ async def verify_selected_chat(
     budget.bind_capability_observation(verification, reply=reply)
     save_provider_verification(verification)
     return reply
+
+
+async def verify_selected_chat(
+    *,
+    config: GatewayLLMConfig,
+    budget: GatewayRouteBudget,
+    dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None]],
+) -> LLMSettledResponse:
+    """Measure chat and only the exact fixed response format exercised."""
+    binding = budget.operation_binding
+    if binding is None or binding.operation_ref.kind not in {
+        "scientist.gateway.chat_probe",
+        "scientist.gateway.schema_probe",
+    }:
+        raise LLMSettlementOwnershipError("gateway_probe_binding_required")
+    return await _verify_selected_probe(
+        config=config,
+        budget=budget,
+        dispatch_admission=dispatch_admission,
+        expected_operation_kind=binding.operation_ref.kind,
+    )
+
+
+async def verify_selected_tool(
+    *,
+    config: GatewayLLMConfig,
+    budget: GatewayRouteBudget,
+    dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None]],
+) -> LLMSettledResponse:
+    """Measure one fixed function-call schema without invoking the named tool.
+
+    The evidence covers the exact synthetic ``record_probe`` schema only. It
+    does not establish capability for other provider tool schemas.
+    """
+    return await _verify_selected_probe(
+        config=config,
+        budget=budget,
+        dispatch_admission=dispatch_admission,
+        expected_operation_kind="scientist.gateway.tool_probe",
+    )
 
 
 def create_traced_gateway_client(

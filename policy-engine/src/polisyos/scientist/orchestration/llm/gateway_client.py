@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -12,6 +13,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -48,7 +50,10 @@ if TYPE_CHECKING:
     from aiohttp.abc import AbstractStreamWriter
 
     from polisyos.common.producer_request import PreparedProducerEmission as _PreparedEmission
+    from polisyos.core.llm import LLMProducerOperationBinding
 
+    from .dispatch_budget import GatewayRouteBudget
+    from .fallback_router import GatewayDispatch
     from .streaming import StreamChunk
 
 
@@ -278,6 +283,26 @@ def _plain_json_payload(previous: dict[str, Any]) -> dict[str, Any]:
     if "response_format" not in previous:
         raise ValueError("gateway_plain_json_projection_without_response_format")
     return {key: value for key, value in previous.items() if key != "response_format"}
+
+
+def _is_explicit_loopback_stream_route(base_url: str) -> bool:
+    """Return whether a streaming rehearsal targets an explicit loopback IP."""
+    try:
+        parsed = urlsplit(base_url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or parsed.hostname is None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or "%" in parsed.hostname
+        ):
+            return False
+        _ = parsed.port  # Access validates malformed or out-of-range ports.
+        return ipaddress.ip_address(parsed.hostname).is_loopback
+    except (TypeError, ValueError):
+        return False
 
 
 class GatewayLLMClient:
@@ -592,69 +617,200 @@ class GatewayLLMClient:
         preset: str | None = None,
         plugins: list[dict[str, Any]] | None = None,
         timeout: float | None = None,
+        operation_binding: LLMProducerOperationBinding | None = None,
+        route_budget: GatewayRouteBudget | None = None,
+        dispatch_admission: Callable[[GatewayDispatch], AbstractContextManager[None] | None]
+        | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[StreamChunk]:
-        """Stream a chat completion, yielding ``StreamChunk`` objects.
+        """Run a loopback-only synthetic streaming rehearsal.
 
-        Requires ``polisyos.scientist.orchestration.llm.streaming`` (imported lazily).
+        This method does not establish production streaming capability. It requires
+        an exact operation, matching per-route budget, and a live dispatch fence;
+        the selected route must be an explicit loopback IP literal. Tool fragments
+        stay private until a clean terminal stream is verified.
         """
-        from .streaming import parse_sse_stream
+        from polisyos.core.llm import (
+            LLMProducerOperationBinding,
+            producer_operation_binding_digest,
+        )
 
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": self._build_messages(
-                system=system,
-                user=user,
-                messages=messages,
-            ),
-            "stream": True,
-        }
-        if response_format is not None and not self._response_format_unsupported:
-            payload["response_format"] = response_format
-        if tools is not None:
-            payload["tools"] = tools
-        if tool_choice is not None:
-            payload["tool_choice"] = tool_choice
-        if temperature is not None:
-            payload["temperature"] = float(temperature)
-        if max_tokens is not None:
-            payload["max_tokens"] = int(max_tokens)
-        if seed is not None:
-            payload["seed"] = int(seed)
-        if metadata is not None:
-            payload["metadata"] = metadata
-        effective_preset = _resolve_preset(preset, self.preset)
-        if effective_preset is not None:
-            payload["preset"] = effective_preset
-        merged_plugins = _merge_plugins(self.default_plugins, plugins)
-        if merged_plugins:
-            payload["plugins"] = merged_plugins
-        for key, value in kwargs.items():
-            if value is not None:
-                payload[key] = value
+        from .dispatch_budget import GatewayRouteBudget
+        from .fallback_router import GatewayDispatch
+        from .streaming import StreamAccumulator, StreamChunk, parse_sse_stream
 
+        if type(operation_binding) is not LLMProducerOperationBinding:
+            raise LLMSettlementOwnershipError("gateway_stream_operation_binding_required")
+        if type(route_budget) is not GatewayRouteBudget or (
+            route_budget.operation_binding != operation_binding
+        ):
+            raise LLMSettlementOwnershipError("gateway_stream_route_budget_scope_mismatch")
+        selected_route = self.base_url
+        selected_model = self.model
+        if not _is_explicit_loopback_stream_route(selected_route):
+            raise LLMSettlementOwnershipError("gateway_stream_synthetic_loopback_only")
+        if (
+            route_budget.tariff.provider_route != selected_route
+            or route_budget.tariff.model != selected_model
+        ):
+            raise LLMSettlementOwnershipError("gateway_stream_route_budget_scope_mismatch")
+        if dispatch_admission is None:
+            raise LLMSettlementOwnershipError("gateway_stream_dispatch_admission_required")
+        if max_tokens is None or type(max_tokens) is not int or max_tokens < 1:
+            raise LLMSettlementOwnershipError("gateway_stream_completion_ceiling_required")
+        if any(key in kwargs for key in ("model", "messages", "stream")):
+            raise LLMSettlementOwnershipError("gateway_stream_reserved_payload_field")
+
+        payload = self.completion_request_payload(
+            system=system,
+            user=user,
+            messages=messages,
+            response_format=response_format,
+            tools=tools,
+            tool_choice=tool_choice,
+            stream=True,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            seed=seed,
+            metadata=metadata,
+            preset=preset,
+            plugins=plugins,
+            timeout=timeout,
+            **kwargs,
+        )
+        if payload.get("model") != self.model or payload.get("stream") is not True:
+            raise LLMSettlementOwnershipError("gateway_stream_payload_identity_mismatch")
+        _validate_prepared_payload(payload, None)
+
+        payload_bytes = freeze_wire_object(payload)
+        attempt_id = uuid.uuid4().hex
+        payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
+        if operation_binding.input_sha256 != f"sha256:{payload_sha256}":
+            raise LLMSettlementOwnershipError("gateway_stream_operation_input_mismatch")
+        binding_digest = producer_operation_binding_digest(operation_binding)
+        tariff_digest = route_budget._profile()
         effective_timeout = float(timeout) if timeout is not None else self.timeout_s
-        url = f"{self.base_url}/chat/completions"
-        headers = self._build_request_headers()
+        url = f"{selected_route}/chat/completions"
+        dispatch = GatewayDispatch(
+            url=selected_route,
+            provider=self.provider_hint,
+            model=selected_model,
+            primary=True,
+            timeout_s=effective_timeout,
+            requires_tools=bool(payload.get("tools")),
+            requires_response_format=bool(payload.get("response_format")),
+            attempt_id=attempt_id,
+            payload_sha256=payload_sha256,
+            request_size_bytes=len(payload_bytes),
+            max_completion_tokens=max_tokens,
+            operation_binding=operation_binding,
+            requires_json_schema=(
+                isinstance(payload.get("response_format"), dict)
+                and payload["response_format"].get("type") == "json_schema"
+            ),
+        )
+
+        headers = self._build_request_headers(idempotency_key=attempt_id)
+        for name in tuple(headers):
+            if name.casefold() in {"accept", "x-idempotency-key"}:
+                headers.pop(name)
+        headers["Accept"] = "text/event-stream"
+        headers["x-idempotency-key"] = attempt_id
 
         session = await self._ensure_session(effective_timeout)
-        resp = await session.post(
-            url,
-            json=payload,
-            headers=headers,
-            timeout=self._request_timeout(effective_timeout),
-        )
+        if (
+            self.base_url != selected_route
+            or self.model != selected_model
+            or route_budget.tariff.provider_route != selected_route
+            or route_budget.tariff.model != selected_model
+            or route_budget._profile() != tariff_digest
+            or producer_operation_binding_digest(operation_binding) != binding_digest
+            or route_budget._operation_binding_digest() != binding_digest
+        ):
+            raise LLMSettlementOwnershipError("gateway_stream_scope_changed_during_setup")
+        response: aiohttp.ClientResponse | None = None
+        admitted = False
+        unknown_marked = False
+
+        def mark_unknown() -> None:
+            nonlocal unknown_marked
+            if admitted and not unknown_marked:
+                route_budget.mark_unknown(dispatch)
+                unknown_marked = True
+
+        def release_response() -> None:
+            nonlocal response
+            if response is not None:
+                response.release()
+                response = None
+
         try:
-            if resp.status >= 400:
-                text = await resp.text()
-                raise _HTTPError(
-                    f"Gateway stream request failed ({resp.status}): {text[:400]}",
-                    status=resp.status,
+            fence = dispatch_admission(dispatch)
+            if fence is None or not all(
+                callable(getattr(fence, method, None)) for method in ("__enter__", "__exit__")
+            ):
+                raise LLMSettlementOwnershipError("gateway_stream_live_fence_missing")
+            route_budget.admit(dispatch)
+            admitted = True
+            body = _CurrentBody(payload_bytes, fence)
+            try:
+                response = await session.post(
+                    url,
+                    data=body,
+                    headers=headers,
+                    timeout=self._request_timeout(effective_timeout),
+                    allow_redirects=False,
                 )
-            async for chunk in parse_sse_stream(resp):
-                yield chunk
+            except _TRANSPORT_ERRORS as exc:
+                if body.refusal is not None:
+                    raise body.refusal from exc
+                raise
+            if response.status != 200:
+                text = await response.text()
+                raise _HTTPError(
+                    f"Gateway stream request failed ({response.status}): {text[:400]}",
+                    status=response.status,
+                )
+            content_type = _read_response_header(response.headers, "content-type")
+            if not content_type or content_type.split(";", 1)[0].strip().casefold() != (
+                "text/event-stream"
+            ):
+                raise RuntimeError("Gateway stream response content type is not text/event-stream")
+
+            accumulator = StreamAccumulator(expected_model=self.model)
+            async for chunk in parse_sse_stream(response):
+                accumulator.feed(chunk)
+                if chunk.stream_terminal:
+                    mark_unknown()
+                    release_response()
+                    yield StreamChunk(
+                        stream_terminal=True,
+                        final_result=accumulator.to_result(),
+                    )
+                    return
+                # Provider fragments are internal until one complete call is verified.
+                yield StreamChunk(
+                    delta_content=chunk.delta_content,
+                    finish_reason=chunk.finish_reason,
+                    usage_delta=chunk.usage_delta,
+                    error_envelope=chunk.error_envelope,
+                    interruption_reason=chunk.interruption_reason,
+                )
+
+            mark_unknown()
+            release_response()
+            yield StreamChunk(final_result=accumulator.to_result())
         finally:
-            resp.release()
+            release_response()
+            try:
+                mark_unknown()
+            except Exception as exc:
+                _gateway_degraded(
+                    operation="generate_stream",
+                    reason="stream_unknown_reservation_write_failed",
+                    exc=exc,
+                    details={"attempt_id": attempt_id},
+                )
 
     def _build_messages(
         self,

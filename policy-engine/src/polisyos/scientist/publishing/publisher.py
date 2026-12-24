@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -32,6 +33,7 @@ from polisyos.scientist.evidence.claims.head_index import (
     ClaimLedgerOwnerPort,
     project_claim_ledger_current_head,
 )
+from polisyos.scientist.evidence.claims.models import ClaimPublishability
 from polisyos.scientist.governance.continuous.reports import (
     DecisionValidityReport,
     export_public_validity_report,
@@ -135,6 +137,14 @@ class DecisionGradeExport(BaseModel):
             current_head=current_head,
             schema_version=self.schema_version,
         )
+        governance = self.payload.get("continuous_governance")
+        if (
+            isinstance(governance, Mapping)
+            and "status" in governance
+            and "continuous_governance_status" in trust
+            and governance.get("status") != trust.get("continuous_governance_status")
+        ):
+            raise ValueError("decision_grade_export_validity_status_mismatch")
 
         blocked_count = _blocked_count(self.payload)
         visible_blocked = _has_visible_blocked_claims(self.payload)
@@ -428,7 +438,7 @@ def compile_decision_grade_exports(
 def assert_decision_grade_exports_consistent(
     exports: Any,
 ) -> None:
-    """Ensure output tiers derive from one claim ledger and one Research DAG."""
+    """Ensure output tiers share one Claim head, status and readiness summary."""
 
     export_list = list(exports)
     if not export_list:
@@ -437,24 +447,202 @@ def assert_decision_grade_exports_consistent(
     dag_refs = {_artifact_ref_key(item.research_dag_ref) for item in export_list}
     if len(claims_refs) != 1 or len(dag_refs) != 1:
         raise ValueError("decision-grade exports must share claims_ref and research_dag_ref")
-    owner_views = {
-        (
-            _artifact_ref_mapping_key(
-                item.payload["trust_provenance"].get("claim_head_ref"),
-                schema_version=item.schema_version,
-            ),
-            item.payload["trust_provenance"].get("claim_head_content_hash"),
-            item.payload["trust_provenance"].get("claim_head_generation"),
-            item.payload["trust_provenance"].get("claim_currentness"),
-            tuple(item.payload["trust_provenance"].get("pending_receipt_refs", ())),
-            tuple(item.payload["trust_provenance"].get("pending_batch_receipt_refs", ())),
-            tuple(item.payload["trust_provenance"].get("pending_affected_claim_ids", ())),
-            item.payload["trust_provenance"].get("pending_mapping_unresolved"),
+    current_head_views: set[str] = set()
+    ledger_summaries: set[str] = set()
+    validity_statuses: set[str] = set()
+    validity_bindings: set[str] = set()
+    validity_report_refs: set[str] = set()
+    metadata_views: set[str] = set()
+    run_ids: set[str] = set()
+    schema_versions: set[str] = set()
+    audiences: set[OutputAudience] = set()
+    non_public_claim_projections: list[dict[str, str]] = []
+    public_export: DecisionGradeExport | None = None
+    for item in export_list:
+        if item.audience in audiences:
+            raise ValueError("decision-grade exports must have one output per audience")
+        audiences.add(item.audience)
+        schema_versions.add(item.schema_version)
+        if item.payload.get("run_id") != item.run_id:
+            raise ValueError("decision-grade export run binding mismatch")
+        if item.payload.get("audience") != item.audience.value:
+            raise ValueError("decision-grade export audience binding mismatch")
+        run_ids.add(item.run_id)
+        metadata_views.add(_projection_json_key(item.payload.get("metadata")))
+        if item.audience is OutputAudience.PUBLIC:
+            public_export = item
+        current_head = ClaimLedgerCurrentHeadProjection.model_validate(
+            item.payload.get("claim_current_head")
         )
-        for item in export_list
+        current_head_views.add(
+            json.dumps(
+                current_head.model_dump(mode="json"),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+        ledger_summary = item.payload.get("claim_ledger_summary")
+        if not isinstance(ledger_summary, Mapping):
+            raise ValueError("decision-grade exports require a claim ledger summary")
+        ledger_summaries.add(
+            json.dumps(
+                ledger_summary,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        )
+        governance = item.payload.get("continuous_governance")
+        trust = item.payload.get("trust_provenance")
+        if not isinstance(governance, Mapping) or not isinstance(trust, Mapping):
+            raise ValueError("decision-grade exports require validity status projections")
+        governance_status = governance.get("status")
+        trust_status = trust.get("continuous_governance_status")
+        if governance_status != trust_status:
+            raise ValueError("decision-grade export validity status projections disagree")
+        validity_statuses.add(_projection_json_key(governance_status))
+        validity_bindings.add(_validity_binding_projection(governance))
+        sidecar_refs = trust.get("sidecar_refs")
+        report_ref = (
+            sidecar_refs.get("continuous_governance_report_ref")
+            if isinstance(sidecar_refs, Mapping)
+            else None
+        )
+        validity_report_refs.add(_projection_json_key(report_ref))
+        if item.audience is not OutputAudience.PUBLIC:
+            rows = item.payload.get("claim_ledger_export")
+            if not isinstance(rows, Mapping) or not isinstance(rows.get("claims"), list):
+                raise ValueError("non-public decision-grade exports require claim status rows")
+            non_public_claim_projections.append(_claim_projection(rows["claims"], public=False))
+
+    if audiences != set(OutputAudience):
+        raise ValueError("decision-grade export bundle must include every output audience")
+    if len(schema_versions) != 1:
+        raise ValueError("decision-grade exports must share one schema version")
+    if len(run_ids) != 1:
+        raise ValueError("decision-grade exports must share one run")
+    if len(metadata_views) != 1:
+        raise ValueError("decision-grade exports must share one decision metadata projection")
+    if len(current_head_views) != 1:
+        raise ValueError("decision-grade exports must share one exact Claim head projection")
+    if len(ledger_summaries) != 1:
+        raise ValueError("decision-grade exports must share one Claim readiness summary")
+    if len(validity_statuses) != 1:
+        raise ValueError("decision-grade exports must share one current validity status")
+    if len(validity_bindings) != 1 or len(validity_report_refs) != 1:
+        raise ValueError("decision-grade exports must share one validity source binding")
+    if non_public_claim_projections and any(
+        status_view != non_public_claim_projections[0]
+        for status_view in non_public_claim_projections[1:]
+    ):
+        raise ValueError("decision-grade exports disagree on claim projections")
+    if public_export is not None and non_public_claim_projections:
+        _assert_public_claim_projection(
+            public_export,
+            non_public_claim_projections[0],
+        )
+
+
+def _projection_json_key(value: Any) -> str:
+    """Return one canonical comparison key for JSON-shaped projection data."""
+
+    try:
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("decision-grade projection is not canonical JSON") from exc
+
+
+def _claim_projection(
+    claim_rows: object,
+    *,
+    public: bool,
+) -> dict[str, str]:
+    """Return a claim-ID keyed projection of public decision-bearing fields."""
+
+    if not isinstance(claim_rows, list):
+        raise ValueError("decision-grade export claim rows are not a list")
+    fields = (
+        "text",
+        "claim_type",
+        "support_status",
+        "publishability",
+        "readiness_level",
+        "source_attribution",
+    )
+    result: dict[str, str] = {}
+    for row in claim_rows:
+        if not isinstance(row, Mapping):
+            raise ValueError("decision-grade export claim row is not a mapping")
+        claim_id = row.get("claim_id")
+        if not isinstance(claim_id, str) or not claim_id.strip() or claim_id in result:
+            raise ValueError("decision-grade export claim IDs are missing or duplicated")
+        if public and row.get("publishability") != ClaimPublishability.PUBLISHABLE.value:
+            raise ValueError("public decision-grade claims must retain publishable status")
+        result[claim_id] = _projection_json_key(tuple(row.get(field) for field in fields))
+    return result
+
+
+def _validity_binding_projection(governance: Mapping[str, Any]) -> str:
+    """Return the decision packet and status source identity for one audience."""
+
+    packet_ref = governance.get("decision_packet_ref")
+    if isinstance(packet_ref, Mapping):
+        packet_id = packet_ref.get("artifact_id")
+        if not isinstance(packet_id, str) or not packet_id.strip():
+            raise ValueError("decision-grade validity packet reference is invalid")
+    elif isinstance(packet_ref, ArtifactRef):
+        packet_id = str(packet_ref.artifact_id)
+    elif isinstance(packet_ref, str) or packet_ref is None:
+        packet_id = packet_ref
+        if isinstance(packet_id, str) and not packet_id.strip():
+            raise ValueError("decision-grade validity packet reference is invalid")
+    else:
+        raise ValueError("decision-grade validity packet reference is invalid")
+    return _projection_json_key(
+        {
+            "schema_version": governance.get("schema_version"),
+            "status": governance.get("status"),
+            "decision_packet_id": packet_id,
+        }
+    )
+
+
+def _assert_public_claim_projection(
+    public_export: DecisionGradeExport,
+    non_public_projections: Mapping[str, str],
+) -> None:
+    """Check visible claim projections and require reasons for hidden claims."""
+
+    public_statuses = _claim_projection(
+        public_export.payload.get("approved_claims"),
+        public=True,
+    )
+    if any(
+        non_public_projections.get(claim_id) != status
+        for claim_id, status in public_statuses.items()
+    ):
+        raise ValueError("public decision-grade claim projections diverge from the owner export")
+
+    expected_omission_paths = {
+        f"claim_ledger_export.claims[{claim_id}]"
+        for claim_id in non_public_projections.keys() - public_statuses.keys()
     }
-    if len(owner_views) != 1:
-        raise ValueError("decision-grade exports must share one current Claim owner projection")
+    actual_omission_paths = {
+        omission.field_path
+        for omission in public_export.omissions
+        if omission.field_path.startswith("claim_ledger_export.claims[")
+    }
+    if actual_omission_paths != expected_omission_paths:
+        raise ValueError("public decision-grade claim omissions are incomplete or unexplained")
 
 
 def decision_grade_export_inputs(export: DecisionGradeExport) -> list[InputRef]:
@@ -802,6 +990,7 @@ def _visible_claims(claim_export_payload: Mapping[str, Any]) -> list[dict[str, A
                     "text": claim.get("text"),
                     "claim_type": claim.get("claim_type"),
                     "support_status": claim.get("support_status"),
+                    "publishability": claim.get("publishability"),
                     "readiness_level": claim.get("readiness_level"),
                     "source_attribution": list(claim.get("source_attribution", []) or []),
                 }

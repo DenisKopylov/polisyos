@@ -42,6 +42,24 @@ class TestDecisionCard:
             badge.label for badge in card2.diagnostic_badges
         ]
 
+    def test_legacy_packet_verdict_remains_candidate_only(self) -> None:
+        card = DecisionCard.from_packet(
+            SimpleNamespace(
+                run_id="legacy_candidate",
+                generated_at="2026-12-20T00:00:00+00:00",
+                feedback={"verdict": "APPROVE", "issues": []},
+                simulation_results={},
+                policy_ir=None,
+            )
+        )
+
+        assert card.verdict is Verdict.REVIEW
+        assert card.decision_suitability == "unknown"
+        assert card.decision_authority_scope == "legacy_packet_candidate_only"
+        assert card.decision_can_authorize_action is False
+        assert "legacy_candidate_verdict=APPROVE" in card.decision_warnings
+        assert "decision_grade_export=not_established" in card.decision_warnings
+
     def test_render_markdown_pure(self) -> None:
         card = DecisionCard(
             run_id="test_001",
@@ -446,6 +464,21 @@ def _decision_grade_card_export(
         "summary": "A governed policy summary.",
         "continuous_governance": ({"status": status} if status is not None else {}),
         "blocked_claim_summary": {"blocked_count": 0},
+        "claim_ledger_summary": {
+            "claim_count": 1,
+            "publishability_counts": {
+                "publishable": 1,
+                "blocked": 0,
+                "review_required": 0,
+                "internal_only": 0,
+                "draft": 0,
+            },
+            "blocked_claim_ids": [],
+            "review_required_claim_ids": [],
+            "publication_ready": True,
+            "claim_currentness": "current",
+            "claim_bridge_pending": False,
+        },
         "trust_provenance": {
             "claims_ref": {"artifact_id": "sha256:" + "b" * 64},
             "research_dag_ref": {"artifact_id": "sha256:" + "c" * 64},
@@ -523,6 +556,105 @@ def test_decision_grade_card_composes_status_with_zero_blockers(
     assert card.decision_next_step
     assert status in card.render_markdown()
     assert card.to_dict()["decision_status"] == status
+
+
+@pytest.mark.parametrize(
+    ("summary", "expected_issue"),
+    [
+        ({}, "not_established"),
+        (
+            {
+                "claim_count": 1,
+                "publishability_counts": {
+                    "publishable": 0,
+                    "blocked": 0,
+                    "review_required": 0,
+                    "internal_only": 0,
+                    "draft": 1,
+                },
+                "blocked_claim_ids": [],
+                "review_required_claim_ids": [],
+                "publication_ready": True,
+                "claim_currentness": "current",
+                "claim_bridge_pending": False,
+            },
+            "mismatch",
+        ),
+        (
+            {
+                "claim_count": 1,
+                "publishability_counts": {
+                    "publishable": 0,
+                    "blocked": 0,
+                    "review_required": 0,
+                    "internal_only": 1,
+                    "draft": 0,
+                },
+                "blocked_claim_ids": [],
+                "review_required_claim_ids": [],
+                "publication_ready": False,
+                "claim_currentness": "current",
+                "claim_bridge_pending": False,
+            },
+            "not_ready",
+        ),
+    ],
+    ids=["missing", "false-declaration", "internal-only"],
+)
+def test_decision_grade_card_requires_reconciled_publication_readiness(
+    summary: dict[str, object],
+    expected_issue: str,
+) -> None:
+    card = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(extra_payload={"claim_ledger_summary": summary})
+    )
+
+    assert card.verdict is Verdict.REVIEW
+    assert card.decision_suitability == "limited"
+    assert any(
+        f"claim_ledger_summary.publication_ready={expected_issue}" in warning
+        for warning in card.decision_warnings
+    )
+
+
+@pytest.mark.parametrize("status", ["draft", "internal_only"])
+def test_nonpublishable_claim_status_limits_the_card_without_blocker_count(
+    status: str,
+) -> None:
+    card = DecisionCard.from_decision_grade_export(
+        _decision_grade_card_export(
+            extra_payload={"claim_ledger_export": {"claims": [{"publishability": status}]}}
+        )
+    )
+
+    assert card.issues.blocker_count == 0
+    assert card.verdict is Verdict.REVIEW
+    assert card.decision_suitability == "limited"
+    assert any(status in warning for warning in card.decision_warnings)
+
+
+def test_unrecognized_validity_status_preserves_its_exact_source_value() -> None:
+    raw_status = " valid "
+    card = DecisionCard.from_decision_grade_export(_decision_grade_card_export(status=raw_status))
+    raw_warning = 'payload.continuous_governance.status.raw=" valid "'
+
+    assert card.decision_status == "unknown"
+    assert card.decision_status_source == "payload.continuous_governance.status"
+    assert card.verdict is Verdict.REVIEW
+    assert raw_warning in card.decision_warnings
+    assert raw_warning in card.to_dict()["decision_warnings"]
+    assert raw_warning in card.render_markdown()
+
+
+def test_malformed_claim_currentness_is_not_established_without_raising() -> None:
+    export = _decision_grade_card_export()
+    export.payload["claim_ledger_summary"]["claim_currentness"] = []
+
+    card = DecisionCard.from_decision_grade_export(export)
+
+    assert card.verdict is Verdict.REVIEW
+    assert card.decision_suitability == "limited"
+    assert "claim_ledger_summary.publication_ready=not_established" in card.decision_warnings
 
 
 @pytest.mark.parametrize("status", ["warn", "warning", "partial", "near_binding", "contested"])

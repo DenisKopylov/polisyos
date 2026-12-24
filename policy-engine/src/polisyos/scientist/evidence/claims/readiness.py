@@ -46,6 +46,17 @@ DECISION_BEARING_CLAIM_TYPES: frozenset[ClaimType] = frozenset(
     }
 )
 
+_DERIVED_REVIEW_REASON_CODES = frozenset(
+    {
+        "counterevidence_requires_review",
+        "high_stakes_claim_missing_evidence",
+        "decision_bearing_claim_not_supported",
+        "weak_support_requires_review",
+        "contested_claim_requires_review",
+        "external_claim_missing_source_attribution",
+    }
+)
+
 
 def readiness_rank(level: DecisionReadiness) -> int:
     """Return the stable ordinal for the public DecisionReadiness level."""
@@ -62,7 +73,17 @@ def readiness_at_least(level: DecisionReadiness, minimum: DecisionReadiness) -> 
 def assess_claim_readiness(claim: ClaimRecord) -> ClaimReadinessAssessment:
     """Resolve claim publishability from support, counterevidence, and readiness."""
 
-    blocking: list[str] = list(claim.blocked_reasons)
+    # ``normalize_claim_readiness`` stores derived review reasons in the legacy
+    # blocked_reasons field. Recompute those reasons from the current claim so
+    # a resolved review does not become a permanent blocker on the next pass.
+    blocking: list[str] = [
+        reason
+        for reason in claim.blocked_reasons
+        if not (
+            reason.startswith("review_required:")
+            and reason.partition(":")[2] in _DERIVED_REVIEW_REASON_CODES
+        )
+    ]
     review: list[str] = []
 
     if claim.support_status is ClaimSupportStatus.REFUTED:
@@ -115,8 +136,7 @@ def normalize_claim_readiness(claim: ClaimRecord) -> ClaimRecord:
     """Return a copy whose publishability and blocked reasons match current rules."""
 
     assessment = assess_claim_readiness(claim)
-    blocked_reasons = list(claim.blocked_reasons)
-    blocked_reasons.extend(assessment.blocking_reasons)
+    blocked_reasons = list(assessment.blocking_reasons)
     if assessment.publishability is ClaimPublishability.REVIEW_REQUIRED:
         blocked_reasons.extend(
             f"review_required:{reason}" for reason in assessment.review_required_reasons

@@ -6,7 +6,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
@@ -207,24 +207,44 @@ class DecisionCard:
 
         total_duration_ms = _extract_duration_ms(packet)
         source_hash = _compute_source_hash(packet)
+        candidate_verdict = verdict
+        issues = replace(issues, warning_count=max(1, issues.warning_count))
+        legacy_warnings = tuple(
+            sorted(
+                {
+                    *review_codes,
+                    "decision_grade_export=not_established",
+                    f"legacy_candidate_verdict={candidate_verdict.value}",
+                }
+            )
+        )
 
         return cls(
             run_id=run_id,
             source_hash=source_hash,
-            verdict=verdict,
-            confidence=confidence,
+            verdict=Verdict.REVIEW,
+            confidence=Confidence.from_blocker_count(
+                issues.blocker_count,
+                issues.warning_count,
+            ),
             policy_summary=policy_summary,
             intervention_count=intervention_count,
             key_metrics=key_metrics,
             diagnostic_badges=diagnostic_badges,
             issues=issues,
-            decision_warnings=review_codes,
+            decision_status="unknown",
+            decision_status_source="packet.current_validity=not_established",
+            decision_version_source="packet.claim_current_head=not_established",
+            decision_audience="unknown",
+            decision_suitability="unknown",
+            decision_freshness="unknown",
             decision_next_step=(
-                "Check the selected model, source population, observation period and hard constraints."
-                if review_codes
-                else None
+                "Verify a current Claim Ledger head and decision validity before relying on this "
+                "candidate."
             ),
-            decision_can_authorize_action=False if review_codes else None,
+            decision_warnings=legacy_warnings,
+            decision_authority_scope="legacy_packet_candidate_only",
+            decision_can_authorize_action=False,
             distributional=distributional,
             total_duration_ms=total_duration_ms,
             generated_at=generated_at,
@@ -508,6 +528,8 @@ _DECISION_LIMITING_SIGNALS = frozenset(
         "partial",
         "near_binding",
         "contested",
+        "draft",
+        "internal_only",
         "stale",
         "review_required",
         "monitoring",
@@ -666,6 +688,14 @@ def _decision_grade_presentation(
 
     ledger_summary = payload.get("claim_ledger_summary")
     if isinstance(ledger_summary, Mapping):
+        publication_readiness_issue = _publication_readiness_issue(
+            ledger_summary,
+            current_head=current_head,
+        )
+        if publication_readiness_issue is not None:
+            warning_values.add(
+                "claim_ledger_summary.publication_ready=" + publication_readiness_issue
+            )
         publishability_counts = ledger_summary.get("publishability_counts")
         if isinstance(publishability_counts, Mapping):
             review_count = publishability_counts.get("review_required")
@@ -676,6 +706,8 @@ def _decision_grade_presentation(
         review_claim_ids = ledger_summary.get("review_required_claim_ids")
         if isinstance(review_claim_ids, (list, tuple)) and review_claim_ids:
             warning_values.add("claim_ledger_summary.review_required_claim_ids=present")
+    else:
+        warning_values.add("claim_ledger_summary.publication_ready=not_established")
 
     if not blocker_count_known:
         warning_values.add("blocked_claim_count=unresolved")
@@ -683,6 +715,14 @@ def _decision_grade_presentation(
         warning_values.add("decision_grade_export.audience=unknown")
     if status == "unknown":
         warning_values.add(f"{_DECISION_STATUS_SOURCE}=unknown")
+        raw_status_literal = json.dumps(
+            raw_status,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        warning_values.add(f"{_DECISION_STATUS_SOURCE}.raw={raw_status_literal}")
     if version is None:
         warning_values.add(f"{_DECISION_VERSION_SOURCE}=unknown")
     if status == "valid" and version is not None and not head_is_current:
@@ -745,6 +785,69 @@ def _decision_grade_presentation(
         next_step=next_step,
         warnings=tuple(sorted(warning_values)),
     )
+
+
+def _publication_readiness_issue(
+    ledger_summary: Mapping[str, Any],
+    *,
+    current_head: Any | None,
+) -> str | None:
+    """Reconcile publication readiness with the current owner projection."""
+
+    from polisyos.scientist.evidence.claims.models import ClaimPublishability
+
+    claim_count = ledger_summary.get("claim_count")
+    publication_ready = ledger_summary.get("publication_ready")
+    publishability_counts = ledger_summary.get("publishability_counts")
+    blocked_claim_ids = ledger_summary.get("blocked_claim_ids")
+    review_required_claim_ids = ledger_summary.get("review_required_claim_ids")
+    claim_currentness = ledger_summary.get("claim_currentness")
+    claim_bridge_pending = ledger_summary.get("claim_bridge_pending")
+    if (
+        type(publication_ready) is not bool
+        or type(claim_count) is not int
+        or claim_count < 0
+        or not isinstance(publishability_counts, Mapping)
+        or not isinstance(blocked_claim_ids, (list, tuple))
+        or any(not isinstance(item, str) for item in blocked_claim_ids)
+        or not isinstance(review_required_claim_ids, (list, tuple))
+        or any(not isinstance(item, str) for item in review_required_claim_ids)
+        or not isinstance(claim_currentness, str)
+        or claim_currentness not in {"current", "not_established"}
+        or type(claim_bridge_pending) is not bool
+        or current_head is None
+    ):
+        return "not_established"
+
+    if (
+        claim_currentness != current_head.claim_currentness
+        or claim_bridge_pending != current_head.claim_bridge_pending
+    ):
+        return "mismatch"
+
+    counts: list[int] = []
+    for status in ClaimPublishability:
+        count = publishability_counts.get(status.value, 0)
+        if type(count) is not int or count < 0:
+            return "not_established"
+        counts.append(count)
+    if sum(counts) != claim_count:
+        return "mismatch"
+
+    from polisyos.scientist.evidence.claims.export import _claim_publication_ready
+
+    recomputed = _claim_publication_ready(
+        publishability_counts,
+        blocked_claim_ids=blocked_claim_ids,
+        review_required_claim_ids=review_required_claim_ids,
+        has_lifecycle_limitations=bool(current_head.lifecycle_limitations),
+        claim_currentness=claim_currentness,
+        claim_bridge_pending=claim_bridge_pending,
+        require_current_head=True,
+    )
+    if publication_ready != recomputed:
+        return "mismatch"
+    return None if publication_ready else "not_ready"
 
 
 def _collect_decision_signals(payload: dict[str, Any]) -> tuple[set[str], bool]:

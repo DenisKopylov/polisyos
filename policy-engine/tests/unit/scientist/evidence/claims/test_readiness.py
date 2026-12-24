@@ -60,6 +60,75 @@ def test_supported_claim_with_evidence_becomes_publishable() -> None:
     assert normalized.publishability is ClaimPublishability.PUBLISHABLE
 
 
+def test_recomputed_review_reasons_clear_after_the_claim_is_resolved() -> None:
+    unresolved = normalize_claim_readiness(
+        ClaimRecord(
+            claim_id="claim_legal_review",
+            run_id="run_1",
+            claim_type=ClaimType.LEGAL,
+            text="The authority remains in force.",
+            support_status=ClaimSupportStatus.UNSUPPORTED,
+            publishability=ClaimPublishability.DRAFT,
+            readiness_level=DecisionReadiness.EXTERNAL_BRIEFING,
+            counterevidence_refs=[_ref()],
+        )
+    )
+    assert unresolved.publishability is ClaimPublishability.REVIEW_REQUIRED
+    assert any(reason.startswith("review_required:") for reason in unresolved.blocked_reasons)
+
+    resolved = normalize_claim_readiness(
+        unresolved.model_copy(
+            update={
+                "support_status": ClaimSupportStatus.SUPPORTED,
+                "evidence_refs": [_ref()],
+                "counterevidence_refs": [],
+            }
+        )
+    )
+
+    assert resolved.publishability is ClaimPublishability.PUBLISHABLE
+    assert resolved.blocked_reasons == []
+    assert normalize_claim_readiness(resolved) == resolved
+
+
+def test_recomputed_review_reasons_do_not_clear_owner_blockers() -> None:
+    claim = ClaimRecord(
+        claim_id="claim_legal_blocked",
+        run_id="run_1",
+        claim_type=ClaimType.LEGAL,
+        text="The authority remains in force.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.DRAFT,
+        readiness_level=DecisionReadiness.EXTERNAL_BRIEFING,
+        evidence_refs=[_ref()],
+        blocked_reasons=["owner_mandate_not_established"],
+    )
+
+    normalized = normalize_claim_readiness(claim)
+
+    assert normalized.publishability is ClaimPublishability.BLOCKED
+    assert normalized.blocked_reasons == ["owner_mandate_not_established"]
+
+
+def test_unknown_review_reason_remains_a_blocker() -> None:
+    claim = ClaimRecord(
+        claim_id="claim_unknown_review_reason",
+        run_id="run_1",
+        claim_type=ClaimType.FACTUAL,
+        text="The result has an owner-defined review condition.",
+        support_status=ClaimSupportStatus.SUPPORTED,
+        publishability=ClaimPublishability.DRAFT,
+        readiness_level=DecisionReadiness.ANALYST_ADVISORY,
+        evidence_refs=[_ref()],
+        blocked_reasons=["review_required:owner_defined_condition"],
+    )
+
+    normalized = normalize_claim_readiness(claim)
+
+    assert normalized.publishability is ClaimPublishability.BLOCKED
+    assert normalized.blocked_reasons == ["review_required:owner_defined_condition"]
+
+
 def test_ledger_summary_surfaces_blockers_and_counts() -> None:
     supported = normalize_claim_readiness(
         ClaimRecord(

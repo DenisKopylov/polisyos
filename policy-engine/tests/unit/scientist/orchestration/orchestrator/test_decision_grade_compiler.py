@@ -305,6 +305,130 @@ def test_compiles_four_audience_tiers_from_same_claim_ledger_and_dag() -> None:
     assert machine.payload["frontend_trust_view"]["research_step_count"] == 3
 
 
+def test_compiled_card_keeps_stale_validity_limited_with_zero_claim_blockers() -> None:
+    claims_ref = _ref("claims", kind="scientist.claim_ledger_v2")
+    dag_ref = _ref("dag", kind="scientist.research_dag")
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_compiler",
+        current_claims=[_claim("claim_public", publishability=ClaimPublishability.PUBLISHABLE)],
+    )
+    claim_owner, owner_key = _stable_owner(ledger, claims_ref)
+    common = {
+        "run_id": "run_compiler",
+        "research_dag_ref": dag_ref,
+        "claim_owner": claim_owner,
+        "claim_owner_key": owner_key,
+        "research_dag": _dag(),
+    }
+    report = {
+        "schema_version": "1.0",
+        "decision_packet_ref": _ref("decision-packet").model_dump(mode="json"),
+    }
+    valid_exports = compile_decision_grade_exports(
+        **common,
+        continuous_governance_report={**report, "status": "valid"},
+    )
+    stale_exports = compile_decision_grade_exports(
+        **common,
+        continuous_governance_report={**report, "status": "stale"},
+    )
+
+    valid_card = DecisionCard.from_decision_grade_export(valid_exports[OutputAudience.PUBLIC])
+    stale_card = DecisionCard.from_decision_grade_export(stale_exports[OutputAudience.PUBLIC])
+
+    assert valid_card.issues.blocker_count == stale_card.issues.blocker_count == 0
+    assert valid_card.verdict.value == "APPROVE", (
+        valid_card.decision_suitability,
+        valid_card.decision_status,
+        valid_card.decision_warnings,
+    )
+    assert stale_card.verdict.value == "REVIEW"
+    assert stale_card.decision_status == "stale"
+    assert stale_card.decision_suitability == "limited"
+
+
+def test_audience_bundle_rejects_status_and_claim_projection_drift() -> None:
+    claims_ref = _ref("claims", kind="scientist.claim_ledger_v2")
+    dag_ref = _ref("dag", kind="scientist.research_dag")
+    claim_owner, owner_key = _stable_owner(_ledger(), claims_ref)
+    exports = compile_decision_grade_exports(
+        run_id="run_compiler",
+        research_dag_ref=dag_ref,
+        claim_owner=claim_owner,
+        claim_owner_key=owner_key,
+        research_dag=_dag(),
+    )
+    with pytest.raises(ValueError, match="include every output audience"):
+        assert_decision_grade_exports_consistent(list(exports.values())[:-1])
+    with pytest.raises(ValueError, match="one output per audience"):
+        assert_decision_grade_exports_consistent(
+            [*exports.values(), exports[OutputAudience.PUBLIC]]
+        )
+    reviewer = exports[OutputAudience.REVIEWER]
+
+    payload_audience_drift = reviewer.model_dump(mode="json")
+    payload_audience_drift["payload"]["audience"] = OutputAudience.EXPERT.value
+    mismatched_audience_reviewer = DecisionGradeExport.model_validate(payload_audience_drift)
+    with pytest.raises(ValueError, match="audience binding mismatch"):
+        assert_decision_grade_exports_consistent(
+            [
+                exports[OutputAudience.PUBLIC],
+                mismatched_audience_reviewer,
+                exports[OutputAudience.EXPERT],
+                exports[OutputAudience.MACHINE],
+            ]
+        )
+
+    mismatched_status = reviewer.model_dump(mode="json")
+    mismatched_status["payload"]["continuous_governance"]["status"] = "stale"
+    with pytest.raises(ValidationError, match="decision_grade_export_validity_status_mismatch"):
+        DecisionGradeExport.model_validate(mismatched_status)
+
+    stale_payload = reviewer.model_dump(mode="json")
+    stale_payload["payload"]["continuous_governance"]["status"] = "stale"
+    stale_payload["payload"]["trust_provenance"]["continuous_governance_status"] = "stale"
+    stale_reviewer = DecisionGradeExport.model_validate(stale_payload)
+    with pytest.raises(ValueError, match="one current validity status"):
+        assert_decision_grade_exports_consistent(
+            [
+                exports[OutputAudience.PUBLIC],
+                stale_reviewer,
+                exports[OutputAudience.EXPERT],
+                exports[OutputAudience.MACHINE],
+            ]
+        )
+
+    changed_claim_payload = reviewer.model_dump(mode="json")
+    changed_claim_payload["payload"]["claim_ledger_export"]["claims"][0]["support_status"] = (
+        "weakly_supported"
+    )
+    changed_claim_reviewer = DecisionGradeExport.model_validate(changed_claim_payload)
+    with pytest.raises(ValueError, match="disagree on claim projections"):
+        assert_decision_grade_exports_consistent(
+            [
+                exports[OutputAudience.PUBLIC],
+                changed_claim_reviewer,
+                exports[OutputAudience.EXPERT],
+                exports[OutputAudience.MACHINE],
+            ]
+        )
+
+    changed_source_payload = reviewer.model_dump(mode="json")
+    changed_source_payload["payload"]["claim_ledger_export"]["claims"][0]["source_attribution"] = [
+        "different source"
+    ]
+    changed_source_reviewer = DecisionGradeExport.model_validate(changed_source_payload)
+    with pytest.raises(ValueError, match="disagree on claim projections"):
+        assert_decision_grade_exports_consistent(
+            [
+                exports[OutputAudience.PUBLIC],
+                changed_source_reviewer,
+                exports[OutputAudience.EXPERT],
+                exports[OutputAudience.MACHINE],
+            ]
+        )
+
+
 @pytest.mark.parametrize(
     "owner_text",
     [
@@ -367,6 +491,7 @@ def test_public_summary_uses_owner_claim_over_unbound_candidate_text(owner_text:
             "text": owner_claim.text,
             "claim_type": owner_claim.claim_type.value,
             "support_status": owner_claim.support_status.value,
+            "publishability": owner_claim.publishability.value,
             "readiness_level": owner_claim.readiness_level.value,
             "source_attribution": owner_claim.source_attribution,
         }

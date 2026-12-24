@@ -190,6 +190,27 @@ class ProviderSyntheticProbeObservation(BaseModel):
     tools_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
+class _ProviderSyntheticProbeFailureObservation(BaseModel):
+    """One exact attempted synthetic probe that failed verification after dispatch."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    capability: ProviderCapabilityName
+    input_bytes: int = Field(gt=0)
+    context_tokens: int | None = Field(default=None, gt=0)
+    max_completion_tokens: int = Field(gt=0)
+    probe_payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    physical_attempt_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    producer_event_id: str = Field(min_length=1)
+    producer_event_payload_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    producer_response_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    structured_response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    operation_binding_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    format_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    tools_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    failure_code: str = Field(pattern=r"^[a-z][a-z0-9_]{0,95}$")
+
+
 class ProviderCapabilityVerification(BaseModel):
     """Persistent provider/model verification artifact."""
 
@@ -287,6 +308,27 @@ class ProviderCapabilityVerification(BaseModel):
                 raise ValueError("trusted_verification_attempt_link_missing")
         if self.checked_at.tzinfo is None or self.checked_at.utcoffset() is None:
             raise ValueError("provider_verification_time_must_be_timezone_aware")
+        return self
+
+
+class _StoredProviderVerification(BaseModel):
+    """One immutable source verification plus explicit negative observations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    verification: ProviderCapabilityVerification
+    failed_capabilities: list[ProviderCapabilityName]
+    failed_probe_observations: list[_ProviderSyntheticProbeFailureObservation] | None = None
+
+    @model_validator(mode="after")
+    def _deduplicate_failures(self) -> _StoredProviderVerification:
+        self.failed_capabilities = list(dict.fromkeys(self.failed_capabilities))
+        observed_failures = self.failed_probe_observations or []
+        if any(
+            observation.capability not in self.failed_capabilities
+            for observation in observed_failures
+        ):
+            raise ValueError("provider_failed_probe_capability_not_recorded")
         return self
 
 
@@ -937,6 +979,112 @@ def provider_verification_path(
     return root / f"{safe_provider}__{safe_model}__{_safe_slug(profile_id)}.json"
 
 
+def _provider_verification_history_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.proofs")
+
+
+def _stored_verification_payload(record: _StoredProviderVerification) -> bytes:
+    return json.dumps(
+        record.model_dump(mode="json", exclude_none=True),
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _stored_verification_digest(record: _StoredProviderVerification) -> str:
+    return hashlib.sha256(_stored_verification_payload(record)).hexdigest()
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    temporary = path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
+    )
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _load_provider_verification_history(
+    *,
+    provider: str,
+    model_id: str,
+    profile_id: str,
+    base_dir: str | Path | None,
+) -> list[_StoredProviderVerification] | None:
+    """Load exact scoped snapshots; malformed history fails closed."""
+    path = provider_verification_path(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile_id,
+        base_dir=base_dir,
+    )
+    history_path = _provider_verification_history_path(path)
+    if path.is_symlink() or history_path.is_symlink():
+        return None
+    if path.exists():
+        latest = load_provider_verification(
+            provider=provider,
+            model_id=model_id,
+            profile_id=profile_id,
+            base_dir=base_dir,
+        )
+        if latest is None:
+            return None
+    else:
+        latest = None
+
+    records: list[_StoredProviderVerification] = []
+    if history_path.exists():
+        if not history_path.is_dir():
+            return None
+        try:
+            history_files = sorted(history_path.glob("*.json"))
+            for item_path in history_files:
+                if item_path.is_symlink() or not item_path.is_file():
+                    return None
+                record = _StoredProviderVerification.model_validate_json(item_path.read_bytes())
+                if item_path.name != f"{_stored_verification_digest(record)}.json":
+                    return None
+                records.append(record)
+        except _PROVIDER_VERIFICATION_LOAD_ERRORS as exc:
+            emit_degraded_path(
+                component="scientist.llm.provider_verification",
+                operation="load_provider_verification_history",
+                reason="verification_history_load_failed",
+                exc=exc,
+                details={"path": str(history_path), "provider": provider, "model_id": model_id},
+                log=logger,
+            )
+            return None
+        except OSError as exc:
+            emit_degraded_path(
+                component="scientist.llm.provider_verification",
+                operation="load_provider_verification_history",
+                reason="verification_history_load_failed",
+                exc=exc,
+                details={"path": str(history_path), "provider": provider, "model_id": model_id},
+                log=logger,
+            )
+            return None
+
+    if latest is not None and not any(
+        record.verification.model_dump(mode="json", exclude_none=True)
+        == latest.model_dump(mode="json", exclude_none=True)
+        for record in records
+    ):
+        records.append(_StoredProviderVerification(verification=latest, failed_capabilities=[]))
+    return records
+
+
 def load_provider_verification(
     *,
     provider: str,
@@ -971,6 +1119,21 @@ def save_provider_verification(
     verification: ProviderCapabilityVerification,
     *,
     base_dir: str | Path | None = None,
+    failed_capabilities: Collection[str] = (),
+) -> Path:
+    return _save_provider_verification_record(
+        verification,
+        base_dir=base_dir,
+        failed_capabilities=failed_capabilities,
+    )
+
+
+def _save_provider_verification_record(
+    verification: ProviderCapabilityVerification,
+    *,
+    base_dir: str | Path | None = None,
+    failed_capabilities: Collection[str] = (),
+    failed_probe_observations: Collection[_ProviderSyntheticProbeFailureObservation] = (),
 ) -> Path:
     path = provider_verification_path(
         provider=verification.provider,
@@ -991,10 +1154,58 @@ def save_provider_verification(
         and verification.checked_at < existing.checked_at
     ):
         raise ValueError("provider_verification_time_reordered")
+    if isinstance(failed_capabilities, (str, bytes)) or not isinstance(
+        failed_capabilities, Collection
+    ):
+        raise ValueError("provider_verification_failed_capabilities_invalid")
+    normalized_failures = [
+        value.strip().lower().replace("-", "_")
+        for value in failed_capabilities
+        if isinstance(value, str)
+    ]
+    if len(normalized_failures) != len(failed_capabilities) or not set(
+        normalized_failures
+    ).issubset(_PROVIDER_CAPABILITY_NAMES):
+        raise ValueError("provider_verification_failed_capabilities_invalid")
+    if isinstance(failed_probe_observations, (str, bytes)) or not isinstance(
+        failed_probe_observations, Collection
+    ):
+        raise ValueError("provider_verification_failed_observations_invalid")
+    if any(
+        type(observation) is not _ProviderSyntheticProbeFailureObservation
+        for observation in failed_probe_observations
+    ):
+        raise ValueError("provider_verification_failed_observations_invalid")
+    normalized_failures = list(
+        dict.fromkeys(
+            [*normalized_failures, *(item.capability for item in failed_probe_observations)]
+        )
+    )
+    if normalized_failures and verification.profile_id is None:
+        raise ValueError("scoped_failure_without_profile_id")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        verification.model_dump_json(indent=2, exclude_none=True),
-        encoding="utf-8",
+    if verification.profile_id is not None:
+        history_path = _provider_verification_history_path(path)
+        if history_path.is_symlink():
+            raise ValueError("provider_verification_history_path_invalid")
+        history_path.mkdir(parents=True, exist_ok=True)
+        record = _StoredProviderVerification(
+            verification=verification,
+            failed_capabilities=normalized_failures,
+            failed_probe_observations=(
+                list(failed_probe_observations) if failed_probe_observations else None
+            ),
+        )
+        history_bytes = _stored_verification_payload(record)
+        history_file = history_path / f"{_stored_verification_digest(record)}.json"
+        if history_file.exists():
+            if history_file.is_symlink() or history_file.read_bytes() != history_bytes:
+                raise ValueError("provider_verification_history_digest_conflict")
+        else:
+            _atomic_write(history_file, history_bytes)
+    _atomic_write(
+        path,
+        verification.model_dump_json(indent=2, exclude_none=True).encode("utf-8"),
     )
     return path
 
@@ -1032,6 +1243,18 @@ def is_provider_capability_verified(
     return bool(getattr(verification, capability_key, False))
 
 
+def _observation_matches_requested_purpose(
+    observation: ProviderSyntheticProbeObservation | _ProviderSyntheticProbeFailureObservation,
+    *,
+    capability: str,
+    format_sha256: str | None,
+    tools_sha256: str | None,
+) -> bool:
+    if observation.capability != capability:
+        return False
+    return observation.format_sha256 == format_sha256 and observation.tools_sha256 == tools_sha256
+
+
 def is_model_profile_capability_verified(
     *,
     profile_id: str,
@@ -1049,13 +1272,14 @@ def is_model_profile_capability_verified(
 ) -> bool:
     """Admit a scoped capability only from fresh evidence for the exact profile.
 
-    ``context_tokens`` and ``input_bytes`` are per-request requirements. The
-    artifact records only the largest successful synthetic probe it observed,
-    which is a lower bound on supported use rather than a provider maximum.
-    Missing evidence for a requested feature or bound fails closed. This
-    function performs local artifact reads only and never probes a provider.
-    Dispatch must supply its durable reconciliation callback. Without that
-    owner the result is suitable for capability discovery only.
+    ``context_tokens`` and ``input_bytes`` are per-request requirements checked
+    against one exact observation per capability. Format, tools, and endpoint
+    fingerprints stay attached to each source snapshot. Missing evidence for a
+    requested feature or bound fails closed. This function performs local
+    artifact reads only and never probes a provider. Dispatch must supply its
+    durable reconciliation callback; it is called on each selected original
+    snapshot, never on a synthesized combination. Without that owner the
+    result is suitable for capability discovery only.
     """
     if (
         not isinstance(profile_id, str)
@@ -1087,69 +1311,120 @@ def is_model_profile_capability_verified(
         return False
     if not requested or not requested.issubset(_PROVIDER_CAPABILITY_NAMES):
         return False
-    verification = load_provider_verification(
+    stored_records = _load_provider_verification_history(
         provider=provider,
         model_id=model_id,
         profile_id=profile_id,
         base_dir=base_dir,
     )
-    if verification is None:
+    if stored_records is None or not stored_records:
         return False
     now = datetime.now(UTC)
     freshness_cutoff = now - timedelta(days=max_age_days)
-    if (
-        verification.checked_at.tzinfo is None
-        or verification.checked_at.utcoffset() is None
-        or not freshness_cutoff <= verification.checked_at <= now
-        or verification.profile_id != profile_id
-        or verification.provider.strip().lower() != provider.strip().lower()
-        or verification.model_id != model_id
-        or verification.base_url != normalized_endpoint
-        or verification.endpoint_fingerprint != provider_endpoint_fingerprint(normalized_endpoint)
-        or verification.profile_fingerprint != expected_fingerprint
-        or not verification.model_available_verified
-        or verification.diagnostic_only
-        or not requested.issubset(set(verification.verified_capabilities))
-    ):
-        return False
-    if context_tokens is not None and (
-        verification.largest_successful_context_tokens is None
-        or context_tokens > verification.largest_successful_context_tokens
-    ):
-        return False
-    if input_bytes is not None and (
-        verification.largest_successful_input_bytes is None
-        or input_bytes > verification.largest_successful_input_bytes
-    ):
-        return False
-    if input_bytes is not None or context_tokens is not None:
-        for capability in requested:
-            if not any(
-                observation.capability == capability
-                and (
-                    capability not in {"json", "json_schema"}
-                    or format_sha256 is None
-                    or observation.format_sha256 == format_sha256
-                )
-                and (
-                    capability != "tool_calling"
-                    or tools_sha256 is None
-                    or observation.tools_sha256 == tools_sha256
-                )
-                and (input_bytes is None or observation.input_bytes >= input_bytes)
-                and (
-                    context_tokens is None
-                    or (
-                        observation.context_tokens is not None
-                        and observation.context_tokens >= context_tokens
-                    )
-                )
-                and observation.physical_attempt_id
-                and observation.producer_event_id
-                for observation in verification.successful_probe_observations
+    selected: dict[str, _StoredProviderVerification] = {}
+    selected_digests: set[str] = set()
+    for capability in requested:
+        relevant: list[
+            tuple[_StoredProviderVerification, list[ProviderSyntheticProbeObservation]]
+        ] = []
+        for record in stored_records:
+            verification = record.verification
+            if (
+                verification.profile_id != profile_id
+                or verification.provider.strip().lower() != provider.strip().lower()
+                or verification.model_id != model_id
+                or verification.base_url != normalized_endpoint
+                or verification.endpoint_fingerprint
+                != provider_endpoint_fingerprint(normalized_endpoint)
+                or verification.profile_fingerprint != expected_fingerprint
             ):
-                return False
-    return reconcile(verification) if reconcile is not None else True
+                continue
+            if not freshness_cutoff <= verification.checked_at <= now:
+                continue
+            if capability in record.failed_capabilities:
+                capability_failures = [
+                    observation
+                    for observation in record.failed_probe_observations or []
+                    if observation.capability == capability
+                ]
+                if not capability_failures or any(
+                    _observation_matches_requested_purpose(
+                        observation,
+                        capability=capability,
+                        format_sha256=format_sha256,
+                        tools_sha256=tools_sha256,
+                    )
+                    for observation in capability_failures
+                ):
+                    relevant.append((record, []))
+                continue
+
+            capability_observations = [
+                observation
+                for observation in verification.successful_probe_observations
+                if observation.capability == capability
+            ]
+            matching_observations = [
+                observation
+                for observation in capability_observations
+                if _observation_matches_requested_purpose(
+                    observation,
+                    capability=capability,
+                    format_sha256=format_sha256,
+                    tools_sha256=tools_sha256,
+                )
+            ]
+            if matching_observations:
+                relevant.append((record, matching_observations))
+            elif capability in verification.verified_capabilities and not capability_observations:
+                # A newer claim with no source observation is an invalid result
+                # for this capability and must not uncover an older success.
+                relevant.append((record, []))
+
+        if not relevant:
+            return False
+        newest_at = max(record.verification.checked_at for record, _ in relevant)
+        newest = [
+            (record, observations)
+            for record, observations in relevant
+            if record.verification.checked_at == newest_at
+        ]
+        newest_by_digest = {
+            _stored_verification_digest(record): (record, observations)
+            for record, observations in newest
+        }
+        if len(newest_by_digest) != 1:
+            return False
+        digest, (record, observations) = next(iter(newest_by_digest.items()))
+        verification = record.verification
+        if (
+            capability in record.failed_capabilities
+            or not observations
+            or capability not in verification.verified_capabilities
+            or not verification.model_available_verified
+            or verification.diagnostic_only
+        ):
+            return False
+        if not any(
+            observation.physical_attempt_id
+            and observation.producer_event_id
+            and (input_bytes is None or observation.input_bytes >= input_bytes)
+            and (
+                context_tokens is None
+                or (
+                    observation.context_tokens is not None
+                    and observation.context_tokens >= context_tokens
+                )
+            )
+            for observation in observations
+        ):
+            return False
+        selected[digest] = record
+        selected_digests.add(digest)
+
+    if reconcile is None:
+        return True
+    return all(reconcile(selected[digest].verification) for digest in sorted(selected_digests))
 
 
 def resolve_gonka_api_key() -> tuple[str | None, str | None]:
@@ -1947,6 +2222,18 @@ async def run_provider_preflight(
                 )
             producer_completion_observation = "complete"
             failure_details["producer_event"] = producer_event_reference
+            if producer_event_reference.get("settlement_status") == "unknown":
+                # A sent request whose durable event still has an unresolved
+                # amount cannot be retried safely, even when its transport
+                # exception looks transient. Pre-send refusals take the
+                # separate not_started/unavailable path above.
+                retryable = False
+                failure = _preflight_failure_payload(
+                    message=f"tiny completion failed: {exc}",
+                    provider=resolved_provider,
+                    model=requested_models[0] if requested_models else None,
+                    retryable=False,
+                )
         checks.append(
             ProviderPreflightCheck(
                 name="tiny_completion",
@@ -2224,7 +2511,19 @@ async def run_gonka_provider_smoke(
                     else None
                 ),
             )
-            save_provider_verification(verification, base_dir=verification_dir)
+            save_provider_verification(
+                verification,
+                base_dir=verification_dir,
+                failed_capabilities=(
+                    [
+                        _SMOKE_CHECK_CAPABILITY[check.name]
+                        for check in checks
+                        if profile_id is not None
+                        and check.name in _SMOKE_CHECK_CAPABILITY
+                        and not check.passed
+                    ]
+                ),
+            )
             return ProviderSmokeReport(
                 provider="gonka",
                 model_id=model_id,

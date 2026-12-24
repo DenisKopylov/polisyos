@@ -2,11 +2,23 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from decimal import Decimal
+from hashlib import sha256
 
 import pytest
 
 import polisyos.core.llm.traced_client as traced_client_module
+from polisyos.core.artifacts import ArtifactID
+from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.llm import (
+    LLMProducerEvent,
+    LLMProducerOperationBinding,
+    LLMProducerSettlement,
+    LLMSettledResponse,
+    LLMSettlementAck,
+    producer_structured_response_digest,
+)
 from polisyos.core.llm.traced_client import TracedLLMClient
 from polisyos.scientist.agent.critic import LLMCriticAgent
 from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent
@@ -17,8 +29,19 @@ from polisyos.scientist.orchestration.llm.factory import (
     create_traced_gateway_client,
     gateway_cache_reuse_scope,
 )
-from polisyos.scientist.orchestration.llm.fallback_router import FallbackRouter
-from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
+from polisyos.scientist.orchestration.llm.fallback_router import FallbackRouter, GatewayDispatch
+from polisyos.scientist.orchestration.llm.gateway_client import (
+    GatewayLLMClient,
+    GatewayLLMResponse,
+    GatewayToolCall,
+    GatewayUsage,
+)
+from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
+from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+from polisyos.scientist.orchestration.llm.provider_verification import (
+    _load_provider_verification_history,
+    is_model_profile_capability_verified,
+)
 from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
 
 
@@ -396,3 +419,280 @@ def test_simulation_flag_is_not_frozen_by_lazy_facade_import(monkeypatch) -> Non
     assert scientist.is_llm_simulation_mode_enabled() is True
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
     assert scientist.is_llm_simulation_mode_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permission_denial(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import polisyos.scientist.orchestration.llm.factory as factory_module
+    from polisyos.core.llm import LLMSettlementOwnershipError
+    from polisyos.scientist.orchestration.llm.factory import verify_selected_tool
+    from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
+
+    provider = "local_fixture"
+    model_id = "probe-model"
+    base_url = "http://127.0.0.1:19333/v1"
+    profile = ModelProfile(
+        profile_id="probe_profile",
+        display_name="Local probe fixture",
+        provider=provider,
+        model_id=model_id,
+        base_url=base_url,
+    )
+    registry = ModelProfileRegistry()
+    registry.register(profile)
+    config = GatewayLLMConfig(
+        base_url=base_url,
+        api_key="local-fixture-key",
+        timeout_s=5,
+        max_retries=0,
+        default_provider=provider,
+        enable_prompt_sanitizer=False,
+        profile_registry=registry,
+    )
+    profile_fingerprint, endpoint_fingerprint = config.profile_fingerprints(profile.profile_id)
+
+    def selected_ref(kind: str, value: str) -> SelectedArtifactRef:
+        digest = sha256(f"{kind}:{value}".encode()).hexdigest()
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(digest),
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{digest}",
+        )
+
+    request = config.synthetic_tool_probe()
+    binding = LLMProducerOperationBinding(
+        operation_ref=selected_ref("scientist.gateway.tool_probe", "tool-v1"),
+        input_refs=(selected_ref("test.input", "tool-probe"),),
+        input_sha256=config.completion_input_sha256(model_name=model_id, request=request),
+        result_schema_ref=selected_ref("test.schema", "tool-result"),
+        consumer_ref=selected_ref("test.consumer", "tool-reader"),
+        permission_ref=selected_ref("test.permission", "tool-probe"),
+        profile_id=profile.profile_id,
+        profile_fingerprint=profile_fingerprint,
+        endpoint_fingerprint=endpoint_fingerprint,
+        operation_id="tool-probe-local-test",
+        spend_identity="run:tool-probe-local-test",
+    )
+
+    state: dict[str, object] = {"mode": "success", "bind_failure": False}
+    observed: list[tuple[GatewayDispatch, LLMProducerEvent]] = []
+
+    class _ProbeBudget:
+        operation_binding = binding
+
+        def read_admitted(self, attempt_id: str, payload_sha256: str) -> object:
+            assert any(
+                dispatch.attempt_id == attempt_id and dispatch.payload_sha256 == payload_sha256
+                for dispatch, _event in observed
+            )
+            return object()
+
+        def bind_capability_observation(self, verification, *, reply) -> None:
+            assert reply.settlement.event == observed[-1][1]
+            if state["bind_failure"]:
+                raise ValueError("fixture_readback_failed")
+
+    budget = _ProbeBudget()
+
+    class _ProbeClient:
+        def __init__(self, selected_dispatch_admission) -> None:
+            self._dispatch_admission = selected_dispatch_admission
+
+        async def generate(self, **probe_request: object) -> LLMSettledResponse:
+            attempt_id = f"{len(observed) + 1:032x}"
+            payload = config._completion_bytes(model_id, probe_request)
+            payload_sha256 = sha256(payload).hexdigest()
+            calls = [
+                GatewayToolCall(
+                    id=f"call-{attempt_id[-2:]}", name="record_probe", arguments={"value": 7}
+                )
+            ]
+            finish_reason = "tool_calls"
+            if state["mode"] == "bad_tool":
+                calls[0].name = "unapproved_tool"
+            response_digest = producer_structured_response_digest("", calls, finish_reason)
+            assert response_digest is not None
+            dispatch = GatewayDispatch(
+                url=base_url,
+                provider=provider,
+                model=model_id,
+                primary=True,
+                timeout_s=config.timeout_s,
+                requires_tools=True,
+                requires_response_format=False,
+                attempt_id=attempt_id,
+                payload_sha256=payload_sha256,
+                request_size_bytes=len(payload),
+                max_completion_tokens=request["max_tokens"],
+                operation_binding=binding,
+                estimated_prompt_tokens=128,
+                tools_sha256=sha256(
+                    freeze_wire_object(
+                        {
+                            "tools": probe_request["tools"],
+                            "tool_choice": probe_request["tool_choice"],
+                        }
+                    )
+                ).hexdigest(),
+            )
+            tool_call = calls[0]
+            event = LLMProducerEvent(
+                event_id=f"llm-provider:{attempt_id}",
+                request_digest=sha256(f"request:{attempt_id}".encode()).hexdigest(),
+                response_digest=sha256(b"").hexdigest(),
+                model=model_id,
+                provider=provider,
+                amount=Decimal("0.001"),
+                cost_origin="reported",
+                operation_binding=binding,
+                physical_attempt_id=attempt_id,
+                physical_payload_sha256=payload_sha256,
+                structured_response_digest=response_digest,
+            )
+            observed.append((dispatch, event))
+            fence = self._dispatch_admission(dispatch)
+            if fence is not None:
+                with fence:
+                    pass
+            ack = LLMSettlementAck(
+                event_id=event.event_id,
+                payload_digest=event.payload_digest,
+                status="committed",
+                receipts=(event.event_id,),
+                durability="ledger",
+            )
+            response = GatewayLLMResponse(
+                content="",
+                usage=GatewayUsage(
+                    prompt_tokens=11,
+                    completion_tokens=4,
+                    total_tokens=15,
+                    cost_usd=0.001,
+                    cost_status="known",
+                    usage_status="known",
+                ),
+                model=model_id,
+                provider=provider,
+                raw={"model": model_id, "choices": [{"finish_reason": finish_reason}]},
+                tool_calls=[tool_call],
+            )
+            return LLMSettledResponse(
+                response=response,
+                settlement=LLMProducerSettlement(event=event, ack=ack),
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    def fake_create_client(**kwargs: object) -> _ProbeClient:
+        assert kwargs["config"] is config
+        assert kwargs["producer_operation_binding"] == binding
+        return _ProbeClient(kwargs["dispatch_admission"])
+
+    monkeypatch.setattr(factory_module, "create_traced_gateway_client", fake_create_client)
+    monkeypatch.setattr(factory_module, "_require_operation_dispatch", lambda *_args: None)
+    monkeypatch.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path))
+
+    def capability_is_verified() -> bool:
+        return is_model_profile_capability_verified(
+            profile_id=profile.profile_id,
+            provider=provider,
+            model_id=model_id,
+            base_url=base_url,
+            requested_capabilities=("tool_calling",),
+            input_bytes=observed[-1][0].request_size_bytes,
+            context_tokens=15,
+            tools_sha256=observed[-1][0].tools_sha256,
+            reconcile=lambda _verification: True,
+            base_dir=tmp_path,
+        )
+
+    async def run_probe(*, denied: bool = False) -> LLMSettledResponse:
+        def admit(_dispatch: GatewayDispatch):
+            if denied:
+                raise LLMSettlementOwnershipError("fixture_permission_denied")
+            return nullcontext()
+
+        return await verify_selected_tool(
+            config=config,
+            budget=budget,  # type: ignore[arg-type]
+            dispatch_admission=admit,
+        )
+
+    await run_probe()
+    assert capability_is_verified()
+
+    state["mode"] = "bad_tool"
+    with pytest.raises(LLMSettlementOwnershipError, match="response_unverified_call"):
+        await run_probe()
+    assert not capability_is_verified()
+    records = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    assert records is not None
+    failed = [
+        observation for record in records for observation in record.failed_probe_observations or []
+    ]
+    malformed_attempt = next(
+        item for item in failed if item.physical_attempt_id == observed[-1][0].attempt_id
+    )
+    assert malformed_attempt.producer_event_id == observed[-1][1].event_id
+    assert (
+        malformed_attempt.structured_response_sha256 == observed[-1][1].structured_response_digest
+    )
+    assert malformed_attempt.failure_code == "response_unverified_call"
+
+    state["mode"] = "success"
+    await run_probe()
+    assert capability_is_verified()
+
+    state["bind_failure"] = True
+    with pytest.raises(ValueError, match="fixture_readback_failed"):
+        await run_probe()
+    assert not capability_is_verified()
+    records = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    assert records is not None
+    failed = [
+        observation for record in records for observation in record.failed_probe_observations or []
+    ]
+    bind_failure = next(
+        item for item in failed if item.physical_attempt_id == observed[-1][0].attempt_id
+    )
+    assert bind_failure.failure_code == "capability_observation_bind_failed"
+    assert bind_failure.structured_response_sha256 == observed[-1][1].structured_response_digest
+
+    state["bind_failure"] = False
+    await run_probe()
+    assert capability_is_verified()
+
+    records = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    assert records is not None
+    history_count = len(records)
+    with pytest.raises(LLMSettlementOwnershipError, match="fixture_permission_denied"):
+        await run_probe(denied=True)
+    after_permission_refusal = _load_provider_verification_history(
+        provider=provider,
+        model_id=model_id,
+        profile_id=profile.profile_id,
+        base_dir=tmp_path,
+    )
+    assert after_permission_refusal is not None
+    assert len(after_permission_refusal) == history_count
+    assert capability_is_verified()

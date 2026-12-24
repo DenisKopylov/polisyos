@@ -18,7 +18,9 @@ from polisyos.scientist.orchestration.llm.provider_verification import (
     _probe_json_completion,
     _probe_json_schema_completion,
     _probe_response_healing,
+    _ProviderSyntheticProbeFailureObservation,
     _run_named_check,
+    _save_provider_verification_record,
     is_model_profile_capability_verified,
     is_provider_capability_verified,
     load_provider_verification,
@@ -53,6 +55,8 @@ def _scoped_verification(
     checked_at: datetime | None = None,
     input_bytes: int | None = 4096,
     context_tokens: int | None = 32,
+    format_sha256: str | None = None,
+    tools_sha256: str | None = None,
 ) -> ProviderCapabilityVerification:
     capability_names = (
         capabilities
@@ -83,6 +87,8 @@ def _scoped_verification(
                     probe_payload_sha256="0" * 64,
                     physical_attempt_id=f"attempt-{capability}",
                     producer_event_id=f"event-{capability}",
+                    format_sha256=format_sha256,
+                    tools_sha256=tools_sha256,
                 )
                 for capability in capability_names
             ]
@@ -329,6 +335,247 @@ def test_json_object_evidence_does_not_authorize_json_schema(tmp_path) -> None:
         **common,
         requested_capabilities=("json_schema",),
     )
+
+
+def test_scoped_verification_retains_exact_purposes_and_reconciles_each_source(tmp_path) -> None:
+    format_sha256 = "a" * 64
+    tools_sha256 = "b" * 64
+    schema_at = datetime.now(UTC)
+    tools_at = datetime.now(UTC)
+    schema = _scoped_verification(
+        capabilities=["json_schema"],
+        checked_at=schema_at,
+        format_sha256=format_sha256,
+    )
+    tools = _scoped_verification(
+        capabilities=["tool_calling"],
+        checked_at=tools_at,
+        tools_sha256=tools_sha256,
+    )
+    save_provider_verification(schema, base_dir=tmp_path)
+    save_provider_verification(tools, base_dir=tmp_path)
+
+    reconciled: list[ProviderCapabilityVerification] = []
+    common = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1",
+        "input_bytes": 4096,
+        "context_tokens": 32,
+        "reconcile": lambda record: reconciled.append(record) or True,
+        "base_dir": tmp_path,
+    }
+    assert is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("json_schema",),
+        format_sha256=format_sha256,
+    )
+    assert is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("tool_calling",),
+        tools_sha256=tools_sha256,
+    )
+    assert len(reconciled) == 2
+    assert {record.verified_capabilities[0] for record in reconciled} == {
+        "json_schema",
+        "tool_calling",
+    }
+
+
+def test_newer_negative_and_invalid_same_purpose_results_block_old_proof(tmp_path) -> None:
+    format_sha256 = "a" * 64
+    tools_sha256 = "b" * 64
+    schema = _scoped_verification(
+        capabilities=["json_schema"],
+        format_sha256=format_sha256,
+        checked_at=datetime.now(UTC),
+    )
+    tools = _scoped_verification(
+        capabilities=["tool_calling"],
+        tools_sha256=tools_sha256,
+        checked_at=datetime.now(UTC),
+    )
+    save_provider_verification(schema, base_dir=tmp_path)
+    save_provider_verification(tools, base_dir=tmp_path)
+
+    failed_at = datetime.now(UTC)
+    failure = _scoped_verification(
+        capabilities=["chat"],
+        checked_at=failed_at,
+    )
+    save_provider_verification(
+        failure,
+        base_dir=tmp_path,
+        failed_capabilities=["json_schema"],
+    )
+
+    common = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1",
+        "input_bytes": 4096,
+        "context_tokens": 32,
+        "base_dir": tmp_path,
+    }
+    assert not is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("json_schema",),
+        format_sha256=format_sha256,
+    )
+    assert is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("tool_calling",),
+        tools_sha256=tools_sha256,
+    )
+
+    invalid_later = ProviderCapabilityVerification(
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        checked_at=datetime.now(UTC),
+        profile_id="test_profile",
+        diagnostic_only=True,
+        model_available_verified=True,
+        verified_capabilities=["tool_calling"],
+        successful_probe_observations=[
+            ProviderSyntheticProbeObservation(
+                capability="tool_calling",
+                input_bytes=4096,
+                context_tokens=32,
+                probe_payload_sha256="4" * 64,
+                tools_sha256=tools_sha256,
+            )
+        ],
+    )
+    save_provider_verification(invalid_later, base_dir=tmp_path)
+    assert not is_model_profile_capability_verified(
+        **common,
+        requested_capabilities=("tool_calling",),
+        tools_sha256=tools_sha256,
+    )
+
+
+def test_conflicting_same_time_exact_purpose_records_fail_closed(tmp_path) -> None:
+    checked_at = datetime.now(UTC)
+    first = _scoped_verification(
+        capabilities=["tool_calling"],
+        checked_at=checked_at,
+        tools_sha256="b" * 64,
+    )
+    second = first.model_copy(deep=True)
+    second.successful_probe_observations[0].probe_payload_sha256 = "5" * 64
+    second.successful_probe_observations[0].physical_attempt_id = "attempt-other"
+    second.successful_probe_observations[0].producer_event_id = "event-other"
+    save_provider_verification(first, base_dir=tmp_path)
+    save_provider_verification(second, base_dir=tmp_path)
+
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("tool_calling",),
+        tools_sha256="b" * 64,
+        base_dir=tmp_path,
+    )
+
+
+def test_corrupted_retained_snapshot_fails_closed(tmp_path) -> None:
+    save_provider_verification(_scoped_verification(capabilities=["chat"]), base_dir=tmp_path)
+    path = provider_verification_path(
+        provider="local",
+        model_id="model-a",
+        profile_id="test_profile",
+        base_dir=tmp_path,
+    )
+    history_file = next(path.with_name(f"{path.name}.proofs").glob("*.json"))
+    payload = json.loads(history_file.read_text(encoding="utf-8"))
+    payload["verification"]["model_available_verified"] = False
+    history_file.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert not is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+
+
+def test_failed_probe_observation_is_scoped_and_later_positive_recovers(tmp_path) -> None:
+    plain_chat = _scoped_verification(
+        capabilities=["chat"],
+        checked_at=datetime.now(UTC),
+    )
+    older_purpose = _scoped_verification(
+        capabilities=["tool_calling"],
+        checked_at=datetime.now(UTC),
+        tools_sha256="a" * 64,
+    )
+    save_provider_verification(plain_chat, base_dir=tmp_path)
+    save_provider_verification(older_purpose, base_dir=tmp_path)
+
+    failed_verification = ProviderCapabilityVerification(
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        checked_at=datetime.now(UTC),
+        profile_id="test_profile",
+        diagnostic_only=True,
+        model_available_verified=True,
+    )
+    failed_observation = _ProviderSyntheticProbeFailureObservation(
+        capability="tool_calling",
+        input_bytes=4096,
+        context_tokens=32,
+        max_completion_tokens=96,
+        probe_payload_sha256="4" * 64,
+        physical_attempt_id="a" * 32,
+        producer_event_id="llm-provider:failed-probe",
+        producer_event_payload_sha256="5" * 64,
+        producer_response_sha256="6" * 64,
+        structured_response_sha256="7" * 64,
+        operation_binding_sha256="8" * 64,
+        tools_sha256="b" * 64,
+        failure_code="capability_observation_bind_failed",
+    )
+    _save_provider_verification_record(
+        failed_verification,
+        base_dir=tmp_path,
+        failed_probe_observations=[failed_observation],
+    )
+
+    common = {
+        "profile_id": "test_profile",
+        "provider": "local",
+        "model_id": "model-a",
+        "base_url": "http://127.0.0.1:19191/v1",
+        "requested_capabilities": ("tool_calling",),
+        "input_bytes": 4096,
+        "context_tokens": 32,
+        "base_dir": tmp_path,
+    }
+    assert is_model_profile_capability_verified(
+        profile_id="test_profile",
+        provider="local",
+        model_id="model-a",
+        base_url="http://127.0.0.1:19191/v1",
+        requested_capabilities=("chat",),
+        base_dir=tmp_path,
+    )
+    assert is_model_profile_capability_verified(**(common | {"tools_sha256": "a" * 64}))
+    assert not is_model_profile_capability_verified(**(common | {"tools_sha256": "b" * 64}))
+
+    recovery = _scoped_verification(
+        capabilities=["tool_calling"],
+        checked_at=datetime.now(UTC),
+        tools_sha256="b" * 64,
+    )
+    save_provider_verification(recovery, base_dir=tmp_path)
+    assert is_model_profile_capability_verified(**(common | {"tools_sha256": "b" * 64}))
 
 
 def test_context_and_size_bounds_must_come_from_same_probe(tmp_path) -> None:
@@ -2220,6 +2467,8 @@ async def test_provider_preflight_gateway_exception_preserves_unknown_settlement
     else:
         assert tiny.status == "failed"
         assert report.producer_completion_observation == "complete"
+        assert report.retryable is False
+        assert report.failure is not None and report.failure["retryable"] is False
         event_reference = tiny.details["producer_event"]
         assert event_reference["event_kind"] == "provider"
         assert event_reference["cost_origin"] == "unknown"

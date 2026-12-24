@@ -822,6 +822,8 @@ async def _verify_selected_probe(
     from .provider_verification import (
         ProviderCapabilityVerification,
         ProviderSyntheticProbeObservation,
+        _ProviderSyntheticProbeFailureObservation,
+        _save_provider_verification_record,
         save_provider_verification,
     )
 
@@ -858,37 +860,135 @@ async def _verify_selected_probe(
         raise LLMSettlementOwnershipError("gateway_probe_event_missing")
     dispatch = seen[0]
     event = reply.settlement.event
-    verify_producer_operation_binding(event, binding)
+    event_binding_digest = verify_producer_operation_binding(event, binding)
     budget.read_admitted(dispatch.attempt_id, dispatch.payload_sha256)
+    # Owner and exact payload checks are local gates. A refusal here says
+    # nothing about provider capability and must not supersede prior evidence.
+    _require_operation_dispatch(config, binding, dispatch, budget)
     usage = reply.usage
     request_has_tools = bool(request.get("tools"))
     request_has_format = bool(request.get("response_format"))
-    finish_reason = _probe_finish_reason(reply)
-    tool_calls = reply.tool_calls or []
-    # Keep diagnostics finite and payload-free. An inconclusive response must
-    # never grant a capability, even when a physical attempt is already charged.
+    from .prepared_request import freeze_wire_object
+
+    expected_format_sha256 = (
+        sha256(freeze_wire_object(request["response_format"])).hexdigest()
+        if request_has_format
+        else None
+    )
+    expected_tools_sha256 = (
+        sha256(
+            freeze_wire_object(
+                {"tools": request["tools"], "tool_choice": request.get("tool_choice")}
+            )
+        ).hexdigest()
+        if request_has_tools
+        else None
+    )
+    expected_json_schema = (
+        request_has_format
+        and isinstance(request["response_format"], dict)
+        and request["response_format"].get("type") == "json_schema"
+    )
     if (
         event.kind != "provider"
         or event.physical_attempt_id != dispatch.attempt_id
         or event.physical_payload_sha256 != dispatch.payload_sha256
+        or dispatch.max_completion_tokens != request.get("max_tokens")
         or dispatch.requires_tools != request_has_tools
-        or (request_has_tools and not dispatch.tools_sha256)
-        or (not request_has_tools and dispatch.tools_sha256 is not None)
+        or dispatch.tools_sha256 != expected_tools_sha256
         or dispatch.requires_response_format != request_has_format
+        or dispatch.requires_json_schema != expected_json_schema
+        or dispatch.format_sha256 != expected_format_sha256
     ):
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified_dispatch")
+
+    capabilities = ["chat"]
+    if request_has_tools:
+        capabilities.append("tool_calling")
+    elif dispatch.requires_json_schema:
+        capabilities.append("json_schema")
+
+    def record_failed_probe(failure_code: str) -> None:
+        """Persist one exact failed attempt after its event and dispatch are reconciled."""
+        context_tokens = (
+            usage.total_tokens
+            if (
+                usage.usage_status == "known"
+                and type(usage.prompt_tokens) is int
+                and usage.prompt_tokens > 0
+                and type(usage.completion_tokens) is int
+                and usage.completion_tokens > 0
+                and type(usage.total_tokens) is int
+                and usage.total_tokens == usage.prompt_tokens + usage.completion_tokens
+            )
+            else None
+        )
+        failed_verification = ProviderCapabilityVerification(
+            diagnostic_only=True,
+            profile_id=chosen.profile_id,
+            provider=chosen.provider,
+            model_id=chosen.model_id,
+            base_url=config.base_url,
+            profile_fingerprint=binding.profile_fingerprint,
+            endpoint_fingerprint=binding.endpoint_fingerprint,
+            model_available_verified=True,
+            request_ids=[dispatch.attempt_id],
+            verification_notes=[
+                failure_code,
+                event.event_id,
+                event.payload_digest,
+                binding.input_sha256,
+            ],
+        )
+        failures = [
+            _ProviderSyntheticProbeFailureObservation(
+                capability=capability,
+                input_bytes=dispatch.request_size_bytes,
+                context_tokens=context_tokens,
+                max_completion_tokens=request["max_tokens"],
+                probe_payload_sha256=dispatch.payload_sha256,
+                physical_attempt_id=dispatch.attempt_id,
+                producer_event_id=event.event_id,
+                producer_event_payload_sha256=event.payload_digest,
+                producer_response_sha256=event.response_digest,
+                structured_response_sha256=event.structured_response_digest,
+                operation_binding_sha256=event_binding_digest,
+                format_sha256=dispatch.format_sha256,
+                tools_sha256=dispatch.tools_sha256,
+                failure_code=failure_code,
+            )
+            for capability in capabilities
+        ]
+        try:
+            _save_provider_verification_record(
+                failed_verification,
+                failed_probe_observations=failures,
+            )
+        except Exception as exc:
+            raise LLMSettlementOwnershipError("gateway_probe_failure_record_unavailable") from exc
+
+    finish_reason = _probe_finish_reason(reply)
+    tool_calls = reply.tool_calls or []
+    # Keep diagnostics finite and payload-free. An inconclusive provider result
+    # blocks this exact purpose but never grants a capability.
     if request_has_tools:
         if finish_reason == "length":
+            record_failed_probe("response_unverified_truncated")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_truncated")
         if finish_reason != "tool_calls":
+            record_failed_probe("response_unverified_finish")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
         if len(tool_calls) != 1:
+            record_failed_probe("response_unverified_count")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_count")
         if _normalize_probe_tool_calls(tool_calls, finish_reason) is None:
+            record_failed_probe("response_unverified_call")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_call")
     elif finish_reason not in (None, "stop"):
+        record_failed_probe("response_unverified_finish")
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
     elif tool_calls or not _probe_answer_matches(request, reply.content):
+        record_failed_probe("response_unverified_answer")
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified_answer")
     if (
         usage.usage_status != "known"
@@ -896,13 +996,8 @@ async def _verify_selected_probe(
         or not 0 < usage.completion_tokens <= request["max_tokens"]
         or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens
     ):
+        record_failed_probe("response_unverified_usage")
         raise LLMSettlementOwnershipError("gateway_probe_response_unverified_usage")
-    _require_operation_dispatch(config, binding, dispatch, budget)
-    capabilities = ["chat"]
-    if request_has_tools:
-        capabilities.append("tool_calling")
-    elif dispatch.requires_json_schema:
-        capabilities.append("json_schema")
     verification = ProviderCapabilityVerification(
         diagnostic_only=False,
         profile_id=chosen.profile_id,
@@ -932,8 +1027,18 @@ async def _verify_selected_probe(
         request_ids=[dispatch.attempt_id],
         verification_notes=[event.event_id, event.payload_digest, binding.input_sha256],
     )
-    budget.bind_capability_observation(verification, reply=reply)
-    save_provider_verification(verification)
+    try:
+        budget.bind_capability_observation(verification, reply=reply)
+    except Exception:
+        # The provider returned a semantically valid structured result, but it
+        # did not become independently reconciled evidence under this attempt.
+        record_failed_probe("capability_observation_bind_failed")
+        raise
+    try:
+        save_provider_verification(verification)
+    except Exception:
+        record_failed_probe("verification_persistence_failed")
+        raise
     return reply
 
 

@@ -727,6 +727,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a verified institutional intake to decision validity
+         * @description Apply only intake evidence reverified by the configured institutional reader.
+         */
+        post: operations["apply_institutional_event_intake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/control/jobs/{job_id}": {
         parameters: {
             query?: never;
@@ -10692,6 +10712,47 @@ export interface components {
          */
         DecisionTriggerType: "norm_invalidation" | "data_invalidation" | "source_invalidation" | "metric_invalidation" | "model_invalidation" | "conflict_invalidation" | "law_change" | "dataset_superseded" | "historical_semantic_revision" | "contradicting_evidence" | "context_profile_drift" | "post_deployment_refutation" | "human_gate" | "expert_review" | "legacy_packet" | "superseded" | "revoked";
         /**
+         * DecisionValidityEvaluation
+         * @description Store the current validity verdict, trigger evidence, and reissue hints.
+         */
+        DecisionValidityEvaluation: {
+            /** Decision Lineage Key */
+            decision_lineage_key: string;
+            /** Decision Packet Ref */
+            decision_packet_ref?: string | null;
+            /** Dependency Keys */
+            dependency_keys?: string[];
+            /**
+             * Evaluated At
+             * Format: date-time
+             */
+            evaluated_at?: string;
+            /** Reasons */
+            reasons?: string[];
+            /**
+             * Recommended Action
+             * @default none
+             */
+            recommended_action: string;
+            /**
+             * Review Required
+             * @default false
+             */
+            review_required: boolean;
+            /**
+             * Schema Version
+             * @default 1.0
+             */
+            schema_version: string;
+            status: components["schemas"]["DecisionValidityStatus"];
+            /** Superseded By Ref */
+            superseded_by_ref?: string | null;
+            /** Supersedes Decision Ref */
+            supersedes_decision_ref?: string | null;
+            /** Triggers */
+            triggers?: components["schemas"]["DecisionTriggerRecord"][];
+        };
+        /**
          * DecisionValidityEventRequest
          * @description Request an append-only decision-validity event and lifecycle re-evaluation.
          */
@@ -16594,6 +16655,33 @@ export interface components {
             title: "Authority not appointed";
         };
         /**
+         * InstitutionalIntakeApplyRequest
+         * @description Bind a verified intake result to one tenant-owned decision packet.
+         */
+        InstitutionalIntakeApplyRequest: {
+            intake_result_ref: components["schemas"]["InstitutionalIntakeSelection"];
+            packet_ref: components["schemas"]["ArtifactID-Input"];
+        };
+        /**
+         * InstitutionalIntakeSelection
+         * @description Select one exact, profiled institutional intake result.
+         */
+        InstitutionalIntakeSelection: {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "runtime.quality.institutional_event_intake";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "application/json";
+        };
+        /**
          * InstrumentBlocker
          * @description Registry-resolved instrument blockers available at C01.
          * @enum {string}
@@ -19163,7 +19251,7 @@ export interface components {
             llm_models?: string[] | null;
             /**
              * Llm Profile Ids
-             * @description Exact enabled registry profile selected for this run. The current executor accepts one provider profile per run. Model IDs are retained only as a compatibility view and must match this profile exactly.
+             * @description Ordered registry profiles with individual permissions and matching model IDs. The current N4 worker admits one profile. Two or three profiles require multimodel_nl support and are refused before dispatch when unavailable.
              */
             llm_profile_ids?: string[] | null;
             /**
@@ -34410,6 +34498,96 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DecisionValidityEventResponse"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    apply_institutional_event_intake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                packet_ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstitutionalIntakeApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionValidityEvaluation"][];
                 };
             };
             /** @description Malformed request payload or parameters. */

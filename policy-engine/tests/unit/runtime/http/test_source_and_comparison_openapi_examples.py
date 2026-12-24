@@ -198,3 +198,47 @@ def test_documented_positions_and_drafts_cannot_confer_authority(runtime_openapi
         (selected + "/export", "GET"),
     ):
         assert any(f"{method} {path}:" in issue for issue in failures), failures
+
+
+def test_institutional_intake_requires_typed_review_example(runtime_openapi_app) -> None:
+    """Keep the list envelope and review status in the actual contract checker."""
+    schema = export_runtime_openapi_schema(app=runtime_openapi_app)
+    path = "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes"
+    operation = schema["paths"][path]["post"]
+    assert operation["operationId"] == "apply_institutional_event_intake"
+    registered = _success_example_response_models()[operation["operationId"]]
+    (route,) = (
+        route
+        for route in iter_framework_routes(runtime_openapi_app)
+        if getattr(route, "operation_id", None) == operation["operationId"]
+    )
+    assert route.response_model == registered
+    example = _success_example(schema, path, "post")
+    assert "synthetic" in example["description"].lower()
+    (evaluation,) = example["value"]
+    assert evaluation["status"] == "requires_human_review"
+    assert evaluation["review_required"] is True
+    assert evaluation["recommended_action"] == "human_review"
+    assert evaluation["triggers"][0]["reason"] == evaluation["reasons"][0]
+    assert validate_runtime_openapi_contract(schema) == []
+    invalid = deepcopy(schema)
+    _success_example(invalid, path, "post")["value"][0]["status"] = "unknown"
+    assert any(
+        path in item and "does not match registered response model" in item
+        for item in validate_runtime_openapi_contract(invalid)
+    )
+    invalid = deepcopy(schema)
+    _success_example(invalid, path, "post")["value"] = evaluation
+    assert any(
+        path in item and "does not match registered response model" in item
+        for item in validate_runtime_openapi_contract(invalid)
+    )
+
+
+def test_documented_capabilities_match_single_profile_worker(runtime_openapi_app) -> None:
+    """The launch example must not offer fan-out on the single-proposal N4 worker."""
+    schema = export_runtime_openapi_schema(app=runtime_openapi_app)
+    response = schema["paths"]["/api/v1/control/capabilities"]["get"]["responses"]["200"]
+    example = response["content"]["application/json"]["examples"]["default"]
+    policy = example["value"]["fallback_rules"]["execution_policy"]
+    assert policy["multimodel_nl"] is False

@@ -36,6 +36,7 @@ import {
 } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import DistributionalHistogramPreview from "@/features/artifacts/components/simulation/DistributionalHistogramPreview";
 import { PolicyBundleView } from "@/features/artifacts/components/PolicyBundleView";
+import { ProfileComparisonView } from "@/features/artifacts/components/ProfileComparisonView";
 import { TemporaryArtifactDownload } from "@/features/artifacts/components/TemporaryArtifactDownload";
 import { MigrationHistorySummary } from "@/features/artifacts/components/MigrationHistorySummary";
 import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/BureaucraticArtifactView";
@@ -1019,6 +1020,21 @@ function StandardArtifactInspector() {
                   />
                 ) : null}
 
+                {content.kind === "scientist.llm_model_adjudication" &&
+                content.media_type === "application/json" &&
+                content.mode === "json" &&
+                manifestProfileSha256 &&
+                content.manifest_profile_sha256 === manifestProfileSha256 &&
+                !content.truncated &&
+                !contentQuery.isFetching &&
+                !contentQuery.isPlaceholderData &&
+                !manifestQuery.isFetching &&
+                !manifestQuery.isError &&
+                typeof resolvedPreview === "object" &&
+                resolvedPreview !== null &&
+                "profile_comparison" in resolvedPreview ? (
+                  <ProfileComparisonView preview={resolvedPreview} />
+                ) : null}
                 {renderArtifactViewer({
                   kind: content.kind,
                   preview: resolvedPreview,

@@ -359,6 +359,62 @@ describe("composer form schemas and mappers", () => {
       checkpoint_policy: "lenient",
       data_source: { data_snapshot_ref: "sha256:snapshot" },
     });
+
+    const second = {
+      ...OPENAI_PROFILE,
+      profile_id: "second",
+      model_id: "model-b",
+    };
+    const third = {
+      ...OPENAI_PROFILE,
+      profile_id: "third",
+      model_id: "model-c",
+    };
+    const group = {
+      ...parsed,
+      selectedLlmModels: ["third", "second", "openai_primary"],
+    };
+    const context = {
+      locale: "en",
+      llmProfiles: [OPENAI_PROFILE, second, third, SAME_MODEL_OTHER_RECIPIENT],
+      preflightEnabled: true,
+      autoMaterializationEnabled: true,
+      maxParallelConstraint: 2,
+      maxIterationsConstraint: 5,
+      compareProfiles: true,
+    };
+    expect(buildNaturalLanguageLaunchRequest(group, context)).toMatchObject({
+      llm_model: "model-c",
+      llm_models: ["model-c", "model-b", OPENAI_PROFILE.model_id],
+      llm_profile_ids: group.selectedLlmModels,
+      max_parallel_models: 2,
+      run_budget_usd: 25,
+    });
+    expect(() =>
+      buildNaturalLanguageLaunchRequest(group, {
+        ...context,
+        compareProfiles: false,
+      }),
+    ).toThrow("model_profile_unavailable");
+    for (const ids of [
+      ["second", "second"],
+      ["openai_primary", "gonka_alternative"],
+      ["second", "missing"],
+      [...group.selectedLlmModels, "extra"],
+    ]) {
+      expect(() =>
+        buildNaturalLanguageLaunchRequest(
+          { ...parsed, selectedLlmModels: ids },
+          context,
+        ),
+      ).toThrow("model_profile_unavailable");
+    }
+    expect(() =>
+      buildNaturalLanguageLaunchRequest(group, {
+        ...context,
+        llmProfiles: [OPENAI_PROFILE, second, { ...third, enabled: false }],
+      }),
+    ).toThrow("model_profile_unavailable");
   });
 
   it("requires one current enabled profile before creating a launch request", () => {

@@ -823,6 +823,9 @@ export type DecisionTriggerRecord =
 export type DecisionTriggerType =
   RuntimeApiComponents["schemas"]["DecisionTriggerType"];
 
+export type DecisionValidityEvaluation =
+  RuntimeApiComponents["schemas"]["DecisionValidityEvaluation"];
+
 export type DecisionValidityEventRequest =
   RuntimeApiComponents["schemas"]["DecisionValidityEventRequest"];
 
@@ -1391,6 +1394,12 @@ export type InputRef = RuntimeApiComponents["schemas"]["InputRef"];
 
 export type InstitutionalAuthorityAbsenceView =
   RuntimeApiComponents["schemas"]["InstitutionalAuthorityAbsenceView"];
+
+export type InstitutionalIntakeApplyRequest =
+  RuntimeApiComponents["schemas"]["InstitutionalIntakeApplyRequest"];
+
+export type InstitutionalIntakeSelection =
+  RuntimeApiComponents["schemas"]["InstitutionalIntakeSelection"];
 
 export type InstrumentBlocker =
   RuntimeApiComponents["schemas"]["InstrumentBlocker"];

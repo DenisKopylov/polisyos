@@ -68,6 +68,7 @@ import {
   hasDesignWorkspaceSelection,
   hasInvalidDesignSearchInput,
   modelProfileRecipientEndpoint,
+  resolveLaunchProfiles,
   naturalLanguageLaunchSchema,
   DESIGN_SEARCH_INPUT_ERROR,
   DESIGN_SEARCH_INPUT_PARAMETER,
@@ -1143,6 +1144,9 @@ function HistoricalProviderQualityAdvisory({
 }
 
 function ModelSelectionRail({
+  comparisonAvailable,
+  comparing,
+  onToggleComparison,
   fromRunId,
   selectedProfile,
   selectProfileById,
@@ -1170,6 +1174,9 @@ function ModelSelectionRail({
   selectedProfileIds: string[];
   selectedProfiles: ModelProfileInfo[];
   toggleModel: (modelId: string) => void;
+  comparisonAvailable: boolean;
+  comparing: boolean;
+  onToggleComparison: () => void;
 }) {
   const { t } = useI18n();
 
@@ -1207,6 +1214,34 @@ function ModelSelectionRail({
           {t("pages.composer.selectProfile")}
         </Button>
       </div>
+      {comparisonAvailable ? (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox
+            checked={comparing}
+            onChange={onToggleComparison}
+            data-testid="composer-compare-profiles"
+          />
+          {t("pages.composer.compareRecipients")}
+        </label>
+      ) : null}
+      {comparing || selectedProfileIds.length > 1 ? (
+        <div role="status" className="space-y-2 text-sm">
+          <p>
+            {t(
+              comparing
+                ? "pages.composer.comparisonNotice"
+                : "pages.composer.comparisonNeedsConfirmation",
+            )}
+          </p>
+          <ol className="list-decimal space-y-1 pl-5">
+            {selectedProfiles.map((profile) => (
+              <li key={profile.profile_id} className="break-all">
+                {profile.profile_id} · {modelProfileRecipientEndpoint(profile)}
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : null}
       <FieldError id="nl-selected-models-error" message={formError} />
       {llmProfilesLoading ? (
         <PanelSkeleton rows={3} className="border-0 bg-transparent p-0" />
@@ -1234,10 +1269,12 @@ function ModelSelectionRail({
           ))}
         </div>
       ) : null}
-      <HistoricalProviderQualityAdvisory
-        fromRunId={fromRunId}
-        selectedProfile={selectedProfile}
-      />
+      {selectedProfileIds.length <= 1 ? (
+        <HistoricalProviderQualityAdvisory
+          fromRunId={fromRunId}
+          selectedProfile={selectedProfile}
+        />
+      ) : null}
     </AtlasRailSection>
   );
 }
@@ -2795,22 +2832,19 @@ export function NaturalLanguageComposerSection({
     Boolean(errors[name]),
   );
   const [llmModelInput, setLlmModelInput] = useState("");
+  // A restored draft can retain recipients, never permission to compare them.
+  const [compareProfiles, setCompareProfiles] = useState(false);
+  const comparing = multimodelEnabled && compareProfiles;
   const selectedProfiles = useMemo(
-    () =>
-      llmProfiles.filter((profile) =>
-        selectedProfileIds.includes(profile.profile_id),
-      ),
+    () => resolveLaunchProfiles(selectedProfileIds, llmProfiles, true) ?? [],
     [llmProfiles, selectedProfileIds],
   );
   const selectedProfile = selectedProfiles[0];
   const profileSelectionReady =
     !llmProfilesLoading &&
     !llmProfilesError &&
-    selectedProfileIds.length === 1 &&
-    selectedProfiles.length === 1 &&
-    selectedProfile !== undefined &&
-    selectedProfile.enabled &&
-    modelProfileRecipientEndpoint(selectedProfile) !== null;
+    selectedProfiles.length > 0 &&
+    (comparing || selectedProfiles.length === 1);
 
   function focusInvalidField(name: keyof NaturalLanguageLaunchFormInputValues) {
     if (name === "selectedLlmModels") {
@@ -2854,8 +2888,7 @@ export function NaturalLanguageComposerSection({
     [form, nlConstraints],
   );
 
-  function toggleModel(profileId: string) {
-    const next = selectedProfileIds.includes(profileId) ? [] : [profileId];
+  function setSelection(next: string[]) {
     form.setValue("selectedLlmModels", next, {
       shouldDirty: true,
       shouldValidate: true,
@@ -2863,28 +2896,36 @@ export function NaturalLanguageComposerSection({
     form.clearErrors("selectedLlmModels");
   }
 
-  function selectProfileById() {
-    const normalized = llmModelInput.trim();
-    const profile = llmProfiles.find(
-      (candidate) => candidate.profile_id === normalized && candidate.enabled,
-    );
-    if (!profile || modelProfileRecipientEndpoint(profile) === null) {
+  function selectRecipient(profileId: string): boolean {
+    const next =
+      comparing && !selectedProfileIds.includes(profileId)
+        ? [...selectedProfileIds, profileId]
+        : comparing
+          ? selectedProfileIds
+          : [profileId];
+    if (!resolveLaunchProfiles(next, llmProfiles, comparing)) {
       form.setError("selectedLlmModels", {
         type: "validate",
-        message: "pages.composer.profileSelectionUnavailable",
+        message: comparing
+          ? "pages.composer.comparisonInvalid"
+          : "pages.composer.profileSelectionUnavailable",
       });
-      return;
+      return false;
     }
-    if (selectedProfileIds[0] === profile.profile_id) {
-      setLlmModelInput("");
-      return;
+    setSelection(next);
+    return true;
+  }
+
+  function toggleModel(profileId: string) {
+    if (selectedProfileIds.includes(profileId)) {
+      setSelection(selectedProfileIds.filter((id) => id !== profileId));
+    } else {
+      selectRecipient(profileId);
     }
-    form.setValue("selectedLlmModels", [profile.profile_id], {
-      shouldDirty: true,
-      shouldValidate: true,
-    });
-    form.clearErrors("selectedLlmModels");
-    setLlmModelInput("");
+  }
+
+  function selectProfileById() {
+    if (selectRecipient(llmModelInput.trim())) setLlmModelInput("");
   }
 
   const launchNaturalLanguage = (
@@ -2894,6 +2935,7 @@ export function NaturalLanguageComposerSection({
     let body: ReturnType<typeof buildNaturalLanguageLaunchRequest>;
     try {
       body = buildNaturalLanguageLaunchRequest(values, {
+        compareProfiles: comparing,
         locale,
         llmProfiles,
         preflightEnabled,
@@ -3560,6 +3602,12 @@ export function NaturalLanguageComposerSection({
           preflightEnabled={preflightEnabled}
         />
         <ModelSelectionRail
+          comparisonAvailable={multimodelEnabled}
+          comparing={comparing}
+          onToggleComparison={() => {
+            if (comparing && selectedProfileIds.length > 1) setSelection([]);
+            setCompareProfiles(!comparing);
+          }}
           fromRunId={fromRunId}
           selectedProfile={selectedProfile}
           selectProfileById={selectProfileById}

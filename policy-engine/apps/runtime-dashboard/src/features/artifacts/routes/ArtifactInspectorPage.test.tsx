@@ -2287,6 +2287,150 @@ describe("ArtifactInspectorPage", () => {
     });
   });
 
+  async function renderModelComparison(mode: string) {
+    const kind = "scientist.llm_model_adjudication";
+    const base = DEFAULT_MANIFEST_QUERY_RESULT.data.artifact;
+    const manifest = {
+      ...base,
+      kind,
+      schema_name: "polisyos.scientist.LLMModelAdjudication",
+      schema_version: "1.0",
+    };
+    useArtifactManifestMock.mockReturnValue({
+      ...DEFAULT_MANIFEST_QUERY_RESULT,
+      data: { artifact: manifest },
+    });
+    const profiles = ["primary", "secondary"].map((profile_id, i) => {
+      const failed = mode === "partial" && i === 1;
+      return {
+        profile_id,
+        model_id: "model-" + String(i),
+        model_variant_id: "variant-" + String(i),
+        profile_fingerprint: "sha256:" + String(i + 1).repeat(64),
+        outcome: failed ? "failed" : "completed",
+        verdict: failed
+          ? null
+          : mode === "contested" && i === 1
+            ? "REJECT"
+            : "APPROVE",
+        bundle_readback:
+          failed || (mode === "missing-readback" && i === 1)
+            ? "not_established"
+            : "matched",
+        bundle_ref: failed
+          ? null
+          : {
+              artifact_id: "sha256:" + String(i + 3).repeat(64),
+              kind: "ir.trinity_bundle",
+              media_type: "application/json",
+              manifest_profile_sha256: DEFAULT_PROFILE,
+            },
+      };
+    });
+    const preview = {
+      schema_version: "policyos.scientist.llm_model_adjudication.v1",
+      status: "pass",
+      disagreements: ["different-actions", "invented-disagreement"].includes(
+        mode,
+      )
+        ? [{ code: "multi_model_policy_disagreement" }]
+        : [],
+      variant_claims: profiles.map((row, i) => ({
+        model_variant_id: row.model_variant_id,
+        variant_ref: {
+          model_variant_id: row.model_variant_id,
+          trinity_bundle_ref:
+            mode === "wrong-bundle" && i === 1
+              ? "sha256:" + "c".repeat(64)
+              : row.bundle_ref?.artifact_id,
+        },
+        major_recommendations: [
+          {
+            signature:
+              mode === "different-actions" && i === 1 ? "withdraw" : "maintain",
+          },
+        ],
+        model: mode === "forged" && i === 1 ? "wrong-model" : row.model_id,
+        status: row.outcome,
+        verdict: row.verdict,
+      })),
+      profile_comparison: {
+        schema_version: "polisyos.scientist.llm_profile_comparison.v1",
+        status: [
+          "false-dispute",
+          "different-actions",
+          "invented-disagreement",
+        ].includes(mode)
+          ? "contested"
+          : mode === "partial" || mode === "contested"
+            ? mode
+            : "complete",
+        selection_basis: "explicit_user_selected_profiles",
+        authority_effect: "none",
+        profiles,
+      },
+    };
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: base.artifact_id,
+          kind,
+          media_type: "application/json",
+          manifest_profile_sha256:
+            mode === "other-profile"
+              ? "sha256:" + "6".repeat(64)
+              : DEFAULT_PROFILE,
+          max_bytes: 65536,
+          mode: "json",
+          canon_read_status: "not_evaluated",
+          preview,
+          size_bytes: 1024,
+          truncated: mode === "truncated",
+        },
+      },
+      error: null,
+      isLoading: false,
+      isError: false,
+      isFetching: mode === "reading",
+    });
+    await renderArtifactPage(
+      `/artifacts/artifact-1?tab=content&manifest_profile_sha256=${encodeURIComponent(DEFAULT_PROFILE)}`,
+    );
+    return screen.queryByTestId("artifact-profile-comparison");
+  }
+
+  it.each([
+    "forged",
+    "truncated",
+    "other-profile",
+    "reading",
+    "wrong-bundle",
+    "missing-readback",
+    "false-dispute",
+    "invented-disagreement",
+  ])("withholds an unverifiable comparison (%s)", async (mode) => {
+    expect(await renderModelComparison(mode)).not.toBeInTheDocument();
+  });
+  it.each(["complete", "partial", "contested", "different-actions"])(
+    "renders a scoped non-authorizing profile comparison (%s)",
+    async (mode) => {
+      const comparison = await renderModelComparison(mode);
+      expect(comparison).toHaveAttribute(
+        "data-comparison-status",
+        mode === "different-actions" ? "contested" : mode,
+      );
+      expect(comparison).toHaveTextContent("primary");
+      expect(comparison).toHaveTextContent("secondary");
+      expect(comparison).toHaveTextContent(
+        mode === "partial"
+          ? "failed"
+          : mode === "contested"
+            ? "REJECT"
+            : "APPROVE",
+      );
+    },
+  );
+
   it("uses the exact selected profile for manifest and content reads", async () => {
     const profile = `sha256:${"a".repeat(64)}`;
     useArtifactManifestMock.mockReturnValue({

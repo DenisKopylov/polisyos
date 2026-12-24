@@ -19565,6 +19565,100 @@
         "title": "DecisionTriggerType",
         "type": "string"
       },
+      "DecisionValidityEvaluation": {
+        "additionalProperties": false,
+        "description": "Store the current validity verdict, trigger evidence, and reissue hints.",
+        "properties": {
+          "decision_lineage_key": {
+            "title": "Decision Lineage Key",
+            "type": "string"
+          },
+          "decision_packet_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Packet Ref"
+          },
+          "dependency_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dependency Keys",
+            "type": "array"
+          },
+          "evaluated_at": {
+            "format": "date-time",
+            "title": "Evaluated At",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "recommended_action": {
+            "default": "none",
+            "title": "Recommended Action",
+            "type": "string"
+          },
+          "review_required": {
+            "default": false,
+            "title": "Review Required",
+            "type": "boolean"
+          },
+          "schema_version": {
+            "default": "1.0",
+            "pattern": "^\\d+\\.\\d+$",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DecisionValidityStatus"
+          },
+          "superseded_by_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By Ref"
+          },
+          "supersedes_decision_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supersedes Decision Ref"
+          },
+          "triggers": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionTriggerRecord"
+            },
+            "title": "Triggers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decision_lineage_key",
+          "status"
+        ],
+        "title": "DecisionValidityEvaluation",
+        "type": "object"
+      },
       "DecisionValidityEventRequest": {
         "additionalProperties": false,
         "description": "Request an append-only decision-validity event and lifecycle re-evaluation.",
@@ -34623,6 +34717,56 @@
         "title": "InstitutionalAuthorityAbsenceView",
         "type": "object"
       },
+      "InstitutionalIntakeApplyRequest": {
+        "additionalProperties": false,
+        "description": "Bind a verified intake result to one tenant-owned decision packet.",
+        "properties": {
+          "intake_result_ref": {
+            "$ref": "#/components/schemas/InstitutionalIntakeSelection"
+          },
+          "packet_ref": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          }
+        },
+        "required": [
+          "packet_ref",
+          "intake_result_ref"
+        ],
+        "title": "InstitutionalIntakeApplyRequest",
+        "type": "object"
+      },
+      "InstitutionalIntakeSelection": {
+        "additionalProperties": false,
+        "description": "Select one exact, profiled institutional intake result.",
+        "properties": {
+          "artifact_id": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          },
+          "kind": {
+            "const": "runtime.quality.institutional_event_intake",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "kind",
+          "media_type",
+          "manifest_profile_sha256"
+        ],
+        "title": "InstitutionalIntakeSelection",
+        "type": "object"
+      },
       "InstrumentBlocker": {
         "description": "Registry-resolved instrument blockers available at C01.",
         "enum": [
@@ -40833,7 +40977,7 @@
                   "pattern": "^[a-z][a-z0-9_]*$",
                   "type": "string"
                 },
-                "maxItems": 1,
+                "maxItems": 3,
                 "minItems": 1,
                 "type": "array"
               },
@@ -40841,7 +40985,7 @@
                 "type": "null"
               }
             ],
-            "description": "Exact enabled registry profile selected for this run. The current executor accepts one provider profile per run. Model IDs are retained only as a compatibility view and must match this profile exactly.",
+            "description": "Ordered registry profiles with individual permissions and matching model IDs. The current N4 worker admits one profile. Two or three profiles require multimodel_nl support and are refused before dispatch when unavailable.",
             "title": "Llm Profile Ids"
           },
           "max_iterations": {
@@ -77889,7 +78033,7 @@
                       "fallback_rules": {
                         "execution_policy": {
                           "auto_materialization": true,
-                          "multimodel_nl": true,
+                          "multimodel_nl": false,
                           "producer_ref": "runtime/http/services/_control_contracts.py",
                           "required_preflight": true
                         },
@@ -83559,6 +83703,287 @@
             "source_ref",
             "dependency_keys",
             "dedupe_key"
+          ],
+          "source": "request_composite"
+        },
+        "x-polisyos-step-up-class": "publication"
+      }
+    },
+    "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes": {
+      "post": {
+        "description": "Apply only intake evidence reverified by the configured institutional reader.",
+        "operationId": "apply_institutional_event_intake",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "packet_ref",
+            "required": true,
+            "schema": {
+              "maxLength": 80,
+              "minLength": 7,
+              "title": "Packet Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstitutionalIntakeApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "synthetic_documentation": {
+                    "description": "Synthetic documentation fixture only. Identifiers and hashes do not establish a real issuer, authorization, source, artifact, database currentness, candidate authority, or physical worker stop.",
+                    "summary": "Synthetic response requiring human review after a verified harm signal",
+                    "value": [
+                      {
+                        "decision_lineage_key": "decision:fixture:institutional-intake",
+                        "decision_packet_ref": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "dependency_keys": [
+                          "policy:fixture:institutional-harm"
+                        ],
+                        "evaluated_at": "2026-01-15T12:00:00Z",
+                        "reasons": [
+                          "verified_institutional_harm_signal_requires_owner_review"
+                        ],
+                        "recommended_action": "human_review",
+                        "review_required": true,
+                        "schema_version": "1.0",
+                        "status": "requires_human_review",
+                        "superseded_by_ref": null,
+                        "supersedes_decision_ref": null,
+                        "triggers": [
+                          {
+                            "dependency_key": "policy:fixture:institutional-harm",
+                            "details": {},
+                            "reason": "verified_institutional_harm_signal_requires_owner_review",
+                            "source_ref": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                            "status": "requires_human_review",
+                            "trigger_type": "expert_review"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DecisionValidityEvaluation"
+                  },
+                  "title": "Response Apply Institutional Event Intake",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/control/decision-validity/packets/{packet_ref}/institutional-intakes",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Apply a verified institutional intake to decision validity",
+        "tags": [
+          "runtime-decision-validity"
+        ],
+        "x-polisyos-action-permission": "decisions.validity.publish",
+        "x-polisyos-resource-binding": {
+          "resource_kind": "runtime.decision_validity.event",
+          "selector_fields": [
+            "packet_ref",
+            "intake_result_ref"
           ],
           "source": "request_composite"
         },

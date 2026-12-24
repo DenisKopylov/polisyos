@@ -8,6 +8,7 @@ import type { RealtimeSubscription } from "@/app/realtime/types";
 import {
   buildNaturalLanguageLaunchRequest,
   modelProfileRecipientEndpoint,
+  resolveLaunchProfiles,
   type NaturalLanguageLaunchFormValues,
 } from "@/features/composer";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -41,20 +42,43 @@ export function useClerkNlRun() {
   const launchMutation = useLaunchNlRun(recoveryScope);
   const profilesQuery = useLlmProfiles();
   const profiles = profilesQuery.data?.profiles ?? [];
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(
-    null,
-  );
-  const selectedProfile =
-    profiles.find(
-      (profile) =>
-        profile.profile_id === selectedProfileId &&
-        profile.enabled &&
-        modelProfileRecipientEndpoint(profile) !== null,
-    ) ?? null;
   const isStreaming = useChatStore((state) => state.isStreaming);
   const conversationGeneration = useChatStore(
     (state) => state.conversationGeneration,
   );
+  const [recipient, setRecipient] = useState<{
+    id: string;
+    binding: string;
+  } | null>(null);
+  function resolveRecipient(id: string | null) {
+    if (!id || !recoveryScope || profilesQuery.isError) return null;
+    const profile = resolveLaunchProfiles([id], profiles, false)?.[0];
+    if (!profile) return null;
+    const binding = JSON.stringify([
+      recoveryScope,
+      conversationGeneration,
+      id,
+      profile.provider,
+      profile.model_id,
+      modelProfileRecipientEndpoint(profile),
+      profile.input_cost_per_mtoken_usd,
+      profile.output_cost_per_mtoken_usd,
+    ]);
+    return { profile, binding };
+  }
+  const current = resolveRecipient(recipient?.id ?? null);
+  const selectedProfile =
+    current && current.binding === recipient?.binding ? current.profile : null;
+  const setSelectedProfileId = (id: string | null) => {
+    const next = resolveRecipient(id);
+    setRecipient(
+      next ? { id: next.profile.profile_id, binding: next.binding } : null,
+    );
+  };
+  // Returning to the original price, route or principal cannot revive a stale choice.
+  useLayoutEffect(() => {
+    if (recipient && !selectedProfile) setRecipient(null);
+  }, [recipient, selectedProfile]);
   const activityRef = useRef<RunActivity | null>(null);
   const mountedRef = useRef(false);
 

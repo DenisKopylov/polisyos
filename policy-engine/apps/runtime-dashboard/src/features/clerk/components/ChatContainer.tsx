@@ -22,9 +22,6 @@ export function ChatContainer() {
   const { t } = useI18n();
   const { flags } = useFeatureFlags();
   const { messages, isStreaming } = useChatStore();
-  const conversationGeneration = useChatStore(
-    (state) => state.conversationGeneration,
-  );
   const {
     profiles,
     profilesLoading,
@@ -38,7 +35,7 @@ export function ChatContainer() {
   const [draftQuestion, setDraftQuestion] = useState("");
   const [domainHint, setDomainHint] = useState("");
   const [reviewFraming, setReviewFraming] = useState(false);
-  const restoredGenerationRef = useRef<number | null>(null);
+  const restoredScopeRef = useRef<string | null>(null);
   const ctx = useConversationContext();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -49,8 +46,12 @@ export function ChatContainer() {
   }, [framing.status, messages.length, isStreaming]);
 
   useEffect(() => {
-    if (restoredGenerationRef.current === conversationGeneration) return;
-    restoredGenerationRef.current = conversationGeneration;
+    if (!framing.restoreScope) {
+      restoredScopeRef.current = null;
+      return;
+    }
+    if (restoredScopeRef.current === framing.restoreScope) return;
+    restoredScopeRef.current = framing.restoreScope;
     const lastUserIndex = messages.reduce(
       (lastIndex, message, index) =>
         message.role === "user" ? index : lastIndex,
@@ -63,7 +64,7 @@ export function ChatContainer() {
         savedPointer ? index >= lastUserIndex : false,
       )?.pointer;
     void framing.restore(pointer);
-  }, [conversationGeneration, framing.restore, messages]);
+  }, [framing.restoreScope, framing.restore, messages]);
 
   const handleSuggestionSelect = (question: string) => {
     framing.clear();

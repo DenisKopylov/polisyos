@@ -590,7 +590,11 @@ describe("pipeline surfaces", () => {
       ),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /Draft plan/ }));
+    const stepButton = screen.getByRole("button", { name: /Draft plan/ });
+    expect(stepButton).toHaveAttribute("aria-pressed", "false");
+    stepButton.focus();
+    await user.keyboard("{Enter}");
+    expect(stepButton).toHaveAttribute("aria-pressed", "true");
 
     expect(screen.getByText("Drafted a grounded plan")).toBeInTheDocument();
     expect(screen.getByText("Plan prompt")).toBeInTheDocument();
@@ -1102,6 +1106,31 @@ describe("pipeline surfaces", () => {
                   action: "completed",
                   timestamp: "2026-10-23T00:00:03Z",
                   model: "model-c",
+                  model_variant_id: "zero-v1",
+                  cost_events: [
+                    {
+                      event_id: "reported:zero",
+                      cost_origin: "reported",
+                      amount: "0",
+                      cost_usd: 0,
+                      settlement_status: "committed",
+                      durability: "ledger",
+                      control_job_attempt: 1,
+                    },
+                  ],
+                },
+                {
+                  agent: "model_variant",
+                  action: "completed",
+                  timestamp: "2026-10-23T00:00:04Z",
+                  model: "model-d",
+                  model_variant_id: "unobserved-v1",
+                },
+                {
+                  agent: "model_variant",
+                  action: "completed",
+                  timestamp: "2026-10-23T00:00:05Z",
+                  model: "model-e",
                   model_variant_id: "reuse-v1",
                   cost_events: [
                     {
@@ -1125,6 +1154,8 @@ describe("pipeline surfaces", () => {
 
     const estimateRow = variantRow("estimate-v1");
     const mixedRow = variantRow("mixed-v1");
+    const zeroRow = variantRow("zero-v1");
+    const unobservedRow = variantRow("unobserved-v1");
     const reuseRow = variantRow("reuse-v1");
     expect(costBreakdownIn(estimateRow)).toHaveAttribute(
       "data-cost-completeness",
@@ -1144,6 +1175,19 @@ describe("pipeline surfaces", () => {
       "panels.agentPipeline.estimatedCost: $0.03",
     );
     expect(mixedRow).toHaveTextContent("panels.agentPipeline.costUnknown");
+    expect(costBreakdownIn(zeroRow)).toHaveAttribute(
+      "data-cost-completeness",
+      "complete",
+    );
+    expect(zeroRow).toHaveTextContent(
+      "panels.agentPipeline.reportedCost: $0.00",
+    );
+    expect(costBreakdownIn(unobservedRow)).toHaveAttribute(
+      "data-cost-completeness",
+      "not_observed",
+    );
+    expect(costBreakdownIn(unobservedRow)).toHaveTextContent("-");
+    expect(costBreakdownIn(unobservedRow)).not.toHaveTextContent("$0.00");
     expect(costBreakdownIn(reuseRow)).toHaveAttribute(
       "data-cost-completeness",
       "unknown",

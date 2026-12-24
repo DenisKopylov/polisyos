@@ -19444,6 +19444,12 @@
                 "result": false
               },
               {
+                "path": "src/polisyos/scientist/policy_design/_period_capacity.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/scientist/policy_design/adversary.py",
                 "operation": "is_file",
                 "status": "present",
@@ -23129,6 +23135,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/policy_design_case_assembly.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/policy_design_case_integration_skeleton.py",
                 "operation": "is_file",
                 "status": "present",
@@ -23772,8 +23784,8 @@
         {
           "module": "polisyos.lex.knowledge",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 18,
-          "known_export_count": 18,
+          "export_count": 19,
+          "known_export_count": 19,
           "exports": [
             "LegalEntity",
             "LegalFact",
@@ -23792,6 +23804,7 @@
             "LegalSearchResult",
             "LegalTemporalCompetence",
             "LegalThresholdEvaluation",
+            "LegalThresholdReviewError",
             "search_legal_knowledge"
           ],
           "has___getattr__": true,
@@ -23818,8 +23831,8 @@
                 "path": "src/polisyos/lex/knowledge/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2753,
-                "sha256": "72504d8afd0d40e552b1a0ae4be5437fb5e9a16d2e16bde0e704ada4e9e9a04d"
+                "bytes": 2882,
+                "sha256": "c8974b9e69d99d6938ceb2304b298f03b6dd686b523a1230802f5ec9b6ec628c"
               },
               {
                 "path": "src/polisyos/lex/knowledge",
@@ -23871,6 +23884,12 @@
               },
               {
                 "path": "src/polisyos/lex/knowledge/store.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/lex/knowledge/threshold_review.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true
@@ -24242,6 +24261,12 @@
               },
               {
                 "path": "src/polisyos/scholar/search/source_binding.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scholar/search/source_lineage.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

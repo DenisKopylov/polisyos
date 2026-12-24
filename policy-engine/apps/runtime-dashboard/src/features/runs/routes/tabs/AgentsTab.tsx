@@ -5,7 +5,8 @@ import { useRunInspector } from "@/features/runs/context/RunInspectorContext";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
 import { FeatureAsyncBoundary } from "@/shared/components/FeatureAsyncBoundary";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { PanelSkeleton } from "@polisyos/atlas-ui";
+import { ApiErrorAlert } from "@/shared/ui";
+import { Button, PanelSkeleton } from "@polisyos/atlas-ui";
 
 const AgentPipelinePanel = lazy(
   () => import("@/features/runs/components/AgentPipelinePanel"),
@@ -16,11 +17,27 @@ function AgentsTabContent() {
   const summary = useRunInspector();
   const coreRunId = summary.coreRunId ?? coreRunIdFromDetails(summary.run);
 
-  if (summary.runDetailsQuery.isError) {
-    throw summary.runDetailsQuery.error;
-  }
-  if (summary.agentsQuery.isError) {
-    throw summary.agentsQuery.error;
+  const failedQuery = summary.runDetailsQuery.isError
+    ? summary.runDetailsQuery
+    : summary.agentsQuery.isError
+      ? summary.agentsQuery
+      : null;
+  if (failedQuery) {
+    return (
+      <section role="alert" className="space-y-3">
+        <ApiErrorAlert
+          title={t("pages.runs.agentsLoadError")}
+          error={failedQuery.error}
+        />
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => void failedQuery.refetch()}
+        >
+          {t("common.retry")}
+        </Button>
+      </section>
+    );
   }
   if (summary.runBootstrapPending || summary.agentsQuery.isLoading) {
     return <PanelSkeleton rows={6} />;

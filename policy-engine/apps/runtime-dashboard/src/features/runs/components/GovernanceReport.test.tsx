@@ -1,5 +1,8 @@
 import { act, screen, within } from "@testing-library/react";
 
+import { useArtifactContent } from "@/api/hooks/useArtifactContent";
+import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
+
 import type { GovernanceDebugPayload } from "@/api/validators";
 import { renderWithProviders } from "@/test/render";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -9,7 +12,32 @@ import ukCatalog from "@/shared/i18n/locales/uk.json" with { type: "json" };
 
 import GovernanceReport from "./GovernanceReport";
 
+vi.mock("@/api/hooks/useArtifactContent", () => ({
+  useArtifactContent: vi.fn(),
+}));
+vi.mock("@/api/hooks/useArtifactManifest", () => ({
+  useArtifactManifest: vi.fn(),
+}));
+
+const useArtifactContentMock = vi.mocked(useArtifactContent);
+const useArtifactManifestMock = vi.mocked(useArtifactManifest);
+
 describe("GovernanceReport", () => {
+  beforeEach(() => {
+    useArtifactContentMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isPending: false,
+      isFetching: false,
+      isSuccess: false,
+    } as unknown as ReturnType<typeof useArtifactContent>);
+    useArtifactManifestMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isSuccess: false,
+    } as unknown as ReturnType<typeof useArtifactManifest>);
+  });
+
   it.each([
     {
       name: "a linked report does not imply execution",
@@ -63,7 +91,7 @@ describe("GovernanceReport", () => {
       legal_executed,
       links,
       verdict: "candidate",
-    } as GovernanceDebugPayload["debug"];
+    } as unknown as GovernanceDebugPayload["debug"];
 
     renderWithProviders(<GovernanceReport data={data} />);
 
@@ -85,6 +113,257 @@ describe("GovernanceReport", () => {
     expect(screen.queryAllByText("sha256:legal-report")).toHaveLength(
       reference === "sha256:legal-report" ? 1 : 0,
     );
+  });
+
+  const artifactProfile = `sha256:${"a".repeat(64)}`;
+  const reportRef = {
+    artifact_id: "sha256:normative-report",
+    kind: "lex.normative_applicability_report",
+    media_type: "application/json",
+    manifest_profile_sha256: artifactProfile,
+  };
+
+  function normativePreview(
+    coverageStatus: string,
+    overrides: Record<string, unknown> = {},
+    conflicts: unknown[] = [],
+  ) {
+    return {
+      schema_version: "policyos.lex.normative_applicability_report.v1",
+      retrieval_status: "retrieved",
+      target_context: { jurisdiction: "US-CA", as_of: "2026-01-01" },
+      legal_corpus_snapshot: {},
+      legal_source_coverage: {
+        schema_version: "policyos.lex.selected_legal_source_coverage.v1",
+        status: coverageStatus,
+        authoritative_for: "selected_legal_source_coverage",
+        may_not_use_for: [
+          "legal_effect",
+          "institutional_authority",
+          "publication",
+        ],
+        review_ref: {
+          artifact_id: "sha256:review",
+          kind: "lex.corpus_review",
+          media_type: "application/json",
+          manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+        },
+        scope: {},
+        request: {
+          profile_ref: {
+            artifact_id: "sha256:profile",
+            kind: "lex.corpus_review_profile",
+            media_type: "application/json",
+            manifest_profile_sha256: `sha256:${"c".repeat(64)}`,
+          },
+          relation_refs: [],
+          action_ids: ["action-1"],
+          start: "2026-01-01",
+          end: "2026-12-31",
+          knowledge_cutoff: "2026-01-01T00:00:00Z",
+        },
+        inventory: { requirement_count: 0, requirements: [] },
+        segments: [
+          {
+            action_coverage: { "action-1": "verified_source_basis" },
+            required_by_action: { "action-1": ["requirement-1"] },
+          },
+        ],
+        unexpected_relation_refs: [],
+        refused_relations: {},
+      },
+      conflicts,
+      summary: { candidate_norm_count: 2 },
+      issues: [],
+      ...overrides,
+    };
+  }
+
+  function mockNormativeContent(
+    preview: unknown,
+    {
+      artifactId = reportRef.artifact_id,
+      error = false,
+      reviewInput = true,
+    }: { artifactId?: string; error?: boolean; reviewInput?: boolean } = {},
+  ) {
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: artifactId,
+          manifest_profile_sha256: artifactProfile,
+          kind: reportRef.kind,
+          media_type: reportRef.media_type,
+          mode: "json",
+          truncated: false,
+          preview,
+        },
+      },
+      isError: error,
+      isPending: false,
+      isFetching: false,
+      isSuccess: !error,
+    } as unknown as ReturnType<typeof useArtifactContent>);
+    useArtifactManifestMock.mockReturnValue({
+      data: {
+        artifact: {
+          artifact_id: reportRef.artifact_id,
+          manifest_profile_sha256: artifactProfile,
+          kind: reportRef.kind,
+          media_type: reportRef.media_type,
+          inputs: reviewInput
+            ? [
+                {
+                  artifact_id: "sha256:review",
+                  manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+                  role: "legal_corpus_review",
+                },
+              ]
+            : [],
+        },
+      },
+      isError: false,
+      isSuccess: true,
+    } as unknown as ReturnType<typeof useArtifactManifest>);
+  }
+
+  it.each([
+    [
+      "verified within declared scope",
+      "verified_within_declared_scope",
+      "Reviewed within declared scope",
+    ],
+    ["limited source coverage", "limited", "Limited"],
+    [
+      "contested source evidence",
+      "verified_within_declared_scope",
+      "Contested",
+    ],
+  ])(
+    "shows bounded applicability state for %s",
+    (_name, coverageStatus, expected) => {
+      mockNormativeContent(
+        normativePreview(
+          coverageStatus,
+          {},
+          expected === "Contested" ? [{ code: "source_conflict" }] : [],
+        ),
+      );
+
+      renderWithProviders(
+        <GovernanceReport
+          data={
+            {
+              links: { normative_applicability_report_ref: reportRef },
+            } as unknown as GovernanceDebugPayload["debug"]
+          }
+        />,
+      );
+
+      const group = screen.getByRole("group", {
+        name: "Normative applicability report",
+      });
+      expect(within(group).getByText(expected)).toBeInTheDocument();
+      expect(
+        within(group).getByText("Report ref: sha256:normative-report"),
+      ).toBeInTheDocument();
+      expect(within(group).getByText("US-CA")).toBeInTheDocument();
+      expect(within(group).getByText("2026-01-01")).toBeInTheDocument();
+      expect(
+        within(group).getByText(
+          "This report is evidence for review. It does not grant legal authority or publication permission.",
+        ),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    [
+      "missing review receipt",
+      normativePreview("verified_within_declared_scope", {
+        legal_source_coverage: {
+          schema_version: "policyos.lex.selected_legal_source_coverage.v1",
+          status: "verified_within_declared_scope",
+        },
+      }),
+      "Not established",
+    ],
+    [
+      "missing retrieval source",
+      normativePreview("verified_within_declared_scope", {
+        retrieval_status: "missing_store",
+      }),
+      "Missing source",
+    ],
+  ])(
+    "does not promote malformed positive coverage: %s",
+    (_name, preview, expected) => {
+      mockNormativeContent(preview);
+      renderWithProviders(
+        <GovernanceReport
+          data={
+            {
+              links: { normative_applicability_report_ref: reportRef },
+            } as unknown as GovernanceDebugPayload["debug"]
+          }
+        />,
+      );
+      const group = screen.getByRole("group", {
+        name: "Normative applicability report",
+      });
+      expect(within(group).getByText(expected)).toBeInTheDocument();
+      expect(
+        within(group).queryByText("Reviewed within declared scope"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("requires the exact review ref to be a selected report manifest input", () => {
+    mockNormativeContent(normativePreview("verified_within_declared_scope"), {
+      reviewInput: false,
+    });
+    renderWithProviders(
+      <GovernanceReport
+        data={
+          {
+            links: { normative_applicability_report_ref: reportRef },
+          } as unknown as GovernanceDebugPayload["debug"]
+        }
+      />,
+    );
+    const group = screen.getByRole("group", {
+      name: "Normative applicability report",
+    });
+    expect(within(group).getByText("Not established")).toBeInTheDocument();
+    expect(
+      within(group).queryByText("Reviewed within declared scope"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("rejects a content view bound to another artifact and hides stale content on read failure", () => {
+    mockNormativeContent(normativePreview("verified_within_declared_scope"), {
+      artifactId: "sha256:other-report",
+      error: true,
+    });
+    renderWithProviders(
+      <GovernanceReport
+        data={
+          {
+            links: { normative_applicability_report_ref: reportRef },
+          } as unknown as GovernanceDebugPayload["debug"]
+        }
+      />,
+    );
+    const group = screen.getByRole("group", {
+      name: "Normative applicability report",
+    });
+    expect(
+      within(group).getByText("Unavailable or refused"),
+    ).toBeInTheDocument();
+    expect(within(group).queryByText("US-CA")).not.toBeInTheDocument();
+    expect(
+      within(group).queryByText("Reviewed within declared scope"),
+    ).not.toBeInTheDocument();
   });
 
   it.each<{
@@ -372,7 +651,7 @@ describe("GovernanceReport", () => {
         },
       ],
       verdict: "candidate",
-    } as GovernanceDebugPayload["debug"];
+    } as unknown as GovernanceDebugPayload["debug"];
 
     renderWithProviders(<GovernanceReport data={data} />);
 

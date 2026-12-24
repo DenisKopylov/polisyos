@@ -189,7 +189,7 @@ describe("ChatContainer", () => {
         ? (selector as (state: typeof chatState) => unknown)(chatState)
         : chatState,
     );
-    useClerkProblemFramingMock.mockReturnValue({
+    const framing = {
       acceptedSelection: null,
       answer: vi.fn(),
       beginRevision: vi.fn(() => null),
@@ -209,16 +209,28 @@ describe("ChatContainer", () => {
       selectFrame: vi.fn(),
       selectedFrameId: null,
       status: "idle",
+    };
+    useClerkProblemFramingMock.mockReturnValue({
+      ...framing,
+      restoreScope: null,
     });
-
-    render(
+    const view = () => (
       <QueryClientProvider client={createTestQueryClient()}>
         <MemoryRouter>
           <ChatContainer />
         </MemoryRouter>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
 
+    const { rerender } = render(view());
+    expect(restore).not.toHaveBeenCalled();
+    useClerkProblemFramingMock.mockReturnValue({
+      ...framing,
+      restoreScope: "ready-user-one",
+    });
+    rerender(view());
+    rerender(view());
+    expect(restore).toHaveBeenCalledTimes(1);
     expect(restore).toHaveBeenCalledWith(pointer);
   });
 

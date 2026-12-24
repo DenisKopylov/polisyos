@@ -2133,6 +2133,130 @@ describe("LaunchRunPage", () => {
     );
   });
 
+  async function restoreMultipleRecipients(
+    enabled: boolean,
+    caps: ReturnType<typeof useCapabilitiesMock>,
+    profiles: ReturnType<typeof useLlmProfilesMock>,
+  ) {
+    caps.data.fallback_rules.execution_policy.multimodel_nl = enabled;
+    const [primary, second] = profiles.data.profiles;
+    useLlmProfilesMock.mockReturnValue({
+      ...profiles,
+      data: { profiles: [primary, { ...second, model_id: "model-b" }] },
+    });
+    const saved = savedNaturalLanguageDraft();
+    loadComposerDraftMock.mockResolvedValue({
+      ...saved,
+      values: {
+        ...saved.values,
+        selectedLlmModels: ["gonka_alternative", "openai_primary"],
+        nlDataSourceRef: "sha256:data-snapshot",
+      },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    expect(
+      await screen.findByText("pages.composer.comparisonNeedsConfirmation"),
+    ).toBeInTheDocument();
+    const launch = screen.getByTestId("composer-launch-nl");
+    expect(launch).toBeDisabled();
+    return { user, launch };
+  }
+  it("requires fresh confirmation for a restored comparison", async () => {
+    const { user, launch } = await restoreMultipleRecipients(
+      true,
+      useCapabilitiesMock(),
+      useLlmProfilesMock(),
+    );
+    const compare = screen.getByTestId("composer-compare-profiles");
+    expect(compare).not.toBeChecked();
+    await user.click(compare);
+    await waitFor(() => expect(launch).toBeEnabled());
+    expect(useLaunchNlRunMock().mutate).not.toHaveBeenCalled();
+  });
+  it("requires a single recipient when comparison is disabled", async () => {
+    const { user, launch } = await restoreMultipleRecipients(
+      false,
+      useCapabilitiesMock(),
+      useLlmProfilesMock(),
+    );
+    expect(
+      screen.queryByTestId("composer-compare-profiles"),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
+    await waitFor(() => expect(launch).toBeEnabled());
+    expect(useLaunchNlRunMock().mutate).not.toHaveBeenCalled();
+  });
+
+  it("keeps all explicit recipients in order and requires separate comparison opt-in", async () => {
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const current = useLlmProfilesMock();
+    const [primary, alternate] = current.data.profiles;
+    const second = {
+      ...alternate,
+      profile_id: "local_b",
+      model_id: "distinct-b",
+      display_name: "Model B",
+    };
+    useLlmProfilesMock.mockReturnValue({
+      ...current,
+      data: { profiles: [primary, alternate, second] },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    await user.type(
+      screen.getByTestId("composer-nl-brief"),
+      "Compare two candidate analyses.",
+    );
+    await user.type(
+      screen.getByTestId("composer-nl-data-snapshot"),
+      "sha256:data-snapshot",
+    );
+    const optIn = screen.getByTestId("composer-compare-profiles");
+    const launch = screen.getByTestId("composer-launch-nl");
+    expect(optIn).not.toBeChecked();
+    await user.click(optIn);
+    await user.click(screen.getByTestId("llm-profile-local_b"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
+    await user.click(screen.getByTestId("llm-profile-gonka_alternative"));
+    expect(
+      screen.getByText("pages.composer.comparisonInvalid"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("llm-profile-gonka_alternative")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(mutate).not.toHaveBeenCalled();
+    await user.click(optIn);
+    expect(launch).toBeDisabled();
+    expect(screen.getByTestId("llm-profile-local_b")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    await user.click(optIn);
+    await user.click(screen.getByTestId("llm-profile-local_b"));
+    await user.click(screen.getByTestId("llm-profile-openai_primary"));
+    await waitFor(() => expect(launch).toBeEnabled());
+    await user.click(launch);
+    await waitFor(() =>
+      expect(mutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          llm_model: "distinct-b",
+          llm_models: ["distinct-b", "openai/gpt-5.4"],
+          llm_profile_ids: ["local_b", "openai_primary"],
+        }),
+        expect.any(Object),
+      ),
+    );
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
   it("persists NL drafts, builds a launch request, and navigates to the created run", async () => {
     const mutateMock = vi.fn(
       (

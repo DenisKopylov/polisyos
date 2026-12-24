@@ -772,6 +772,10 @@
       "modelPlaceholder": "openai/gpt-5.4",
       "profileIdPlaceholder": "Точний ID вибраного профілю",
       "selectProfile": "Вибрати профіль",
+      "compareRecipients": "Порівняти до трьох різних моделей",
+      "comparisonNotice": "Запит отримають усі вибрані адресати у вказаному порядку. Для кожної моделі потрібен окремий дозвіл. Вимкнення порівняння скине груповий вибір.",
+      "comparisonNeedsConfirmation": "У чернетці кілька адресатів. Увімкніть порівняння або виберіть одного адресата перед запуском.",
+      "comparisonInvalid": "Виберіть до трьох активних профілів з різними ідентифікаторами моделей.",
       "profileSelectionUnavailable": "Профіль недоступний. Виберіть один увімкнений профіль зі списку.",
       "profileRecipient": "Одержувач: {endpoint}",
       "profileRecipientUnavailable": "Адреса одержувача недоступна для вибору.",
@@ -2348,6 +2352,15 @@
       }
     },
     "artifacts": {
+      "profileComparison": {
+        "complete": "Усі моделі повернули результати",
+        "partial": "Частина результатів відсутня",
+        "contested": "Моделі не погоджуються",
+        "scope": "Лише порівняння. Кожна відповідь залишається кандидатом.",
+        "blocked": "Вибрана відповідь не має достатніх підстав і заблокована.",
+        "unavailable": "За цими даними не вдалося перевірити повне порівняння.",
+        "retry": "Перед повторною спробою перевірте причину відмови та витрати."
+      },
       "monograph": {
         "reviewRequired": "Пакет вимагає експертної перевірки. Пройдіть її, перш ніж покладатися на цю рекомендацію.",
         "reviewNotRecorded": "Доступні поля пакета не вказують, що потрібна експертна перевірка.",
@@ -3383,7 +3396,23 @@
       "durationMs": "{duration} ms",
       "emptyIssues": "Для цього запуску governance issues відсутні.",
       "validationTrace": "Validation trace",
-      "reportRef": "Report ref: {ref}"
+      "reportRef": "Report ref: {ref}",
+      "normativeApplicability": "Звіт про застосовність норм",
+      "normativeMissing": "Відсутній",
+      "normativeUnavailable": "Недоступний або відхилений",
+      "normativeLoading": "Завантаження",
+      "normativeJurisdiction": "Юрисдикція",
+      "normativeAsOf": "Дата застосування",
+      "normativeCandidates": "Кандидатні норми",
+      "normativeIssues": "Зафіксовані проблеми",
+      "normativeAuthorityBoundary": "Цей звіт є доказом для перевірки. Він не надає юридичних повноважень чи дозволу на публікацію.",
+      "normativeStatus": {
+        "reviewed": "Перевірено в межах заявленої сфери",
+        "limited": "Обмежено",
+        "contested": "Оспорюється",
+        "missing": "Джерело відсутнє",
+        "not_established": "Не встановлено"
+      }
     },
     "errors": {
       "title": "Помилки запуску",

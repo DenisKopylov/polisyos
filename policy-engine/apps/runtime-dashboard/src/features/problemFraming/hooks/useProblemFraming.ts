@@ -276,9 +276,9 @@ export function useProblemFraming({
   const authz = useAuthz();
   const actorKey =
     authz.status === "ready" && authz.user
-      ? [authz.user.tenant_id, authz.user.cell_id, authz.user.user_id].join(":")
-      : "actor-unavailable";
-  const environmentKey = [actorKey, locale, String(resetKey)].join("|");
+      ? [authz.user.tenant_id, authz.user.cell_id, authz.user.user_id]
+      : null;
+  const environmentKey = JSON.stringify([actorKey, locale, resetKey]);
   const environmentKeyRef = useRef(environmentKey);
   environmentKeyRef.current = environmentKey;
   const [state, setState] = useState<FramingState>(emptyState);
@@ -953,6 +953,7 @@ export function useProblemFraming({
     replayExact,
     readback,
     restore,
+    restoreScope: actorKey ? environmentKey : null,
     selectFrame,
     selectedFrameId: state.selectedFrameId,
     status: state.status,

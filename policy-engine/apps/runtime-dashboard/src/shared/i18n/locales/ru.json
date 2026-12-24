@@ -478,6 +478,10 @@
       "modelPlaceholder": "openai/gpt-5.4",
       "profileIdPlaceholder": "Точный ID выбранного профиля",
       "selectProfile": "Выбрать профиль",
+      "compareRecipients": "Сравнить до трёх разных моделей",
+      "comparisonNotice": "Запрос получат все выбранные адресаты в указанном порядке. Каждой модели нужно отдельное разрешение. При отключении сравнения групповой выбор сбросится.",
+      "comparisonNeedsConfirmation": "В черновике несколько получателей. Включите сравнение или выберите одного получателя перед запуском.",
+      "comparisonInvalid": "Выберите до трёх активных профилей с разными идентификаторами моделей.",
       "profileSelectionUnavailable": "Профиль недоступен. Выберите один включённый профиль из списка.",
       "profileRecipient": "Получатель: {endpoint}",
       "profileRecipientUnavailable": "Адрес получателя недоступен для выбора.",
@@ -1367,6 +1371,15 @@
       }
     },
     "artifacts": {
+      "profileComparison": {
+        "complete": "Все модели вернули результаты",
+        "partial": "Часть результатов отсутствует",
+        "contested": "Модели расходятся во мнениях",
+        "scope": "Это сравнение. Каждый ответ остаётся кандидатом.",
+        "blocked": "Выбранный ответ заблокирован из-за нехватки оснований.",
+        "unavailable": "По этим данным полное сравнение подтвердить не удалось.",
+        "retry": "Проверьте причину отказа и расходы перед разрешением следующей попытки."
+      },
       "title": "Artifact Inspector",
       "subtitle": "Typed viewers for runtime artifacts and provenance surfaces.",
       "requiredArtifactId": "Artifact ID is required.",
@@ -2184,7 +2197,23 @@
       "durationMs": "{duration} ms",
       "emptyIssues": "Governance issues are empty for this run.",
       "validationTrace": "Validation trace",
-      "reportRef": "Report ref: {ref}"
+      "reportRef": "Report ref: {ref}",
+      "normativeApplicability": "Применимость правовых норм",
+      "normativeMissing": "Отчёт отсутствует",
+      "normativeUnavailable": "Нет доступа к отчёту",
+      "normativeLoading": "Загрузка",
+      "normativeJurisdiction": "Юрисдикция",
+      "normativeAsOf": "На дату",
+      "normativeCandidates": "Возможные нормы",
+      "normativeIssues": "Выявленные проблемы",
+      "normativeAuthorityBoundary": "Отчёт предназначен для проверки. Он не даёт правовых полномочий или разрешения на публикацию.",
+      "normativeStatus": {
+        "reviewed": "Проверено в заданных пределах",
+        "limited": "Есть ограничения",
+        "contested": "Есть разногласия",
+        "missing": "Нет источника",
+        "not_established": "Не установлено"
+      }
     },
     "errors": {
       "title": "Run errors",

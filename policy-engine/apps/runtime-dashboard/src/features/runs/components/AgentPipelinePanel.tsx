@@ -957,6 +957,7 @@ export default function AgentPipelinePanel({
                     <button
                       key={key}
                       type="button"
+                      aria-pressed={isSelected}
                       onClick={() => setSelectedKey(key)}
                       className={
                         isSelected

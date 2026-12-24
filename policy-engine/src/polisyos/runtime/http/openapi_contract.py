@@ -2633,7 +2633,10 @@ _SUCCESS_EXAMPLE_SETS_BY_OPERATION: dict[
 @lru_cache(maxsize=1)
 def _success_example_response_models() -> dict[str, Any]:
     """Return response DTOs that govern model-dispatched success examples."""
-    from polisyos.core.contracts import ControlPreAdmissionAttemptResponse
+    from polisyos.core.contracts import (
+        ControlPreAdmissionAttemptResponse,
+        DecisionValidityEvaluation,
+    )
     from polisyos.core.contracts.control import ControlJobResponse
     from polisyos.core.contracts.runtime import (
         BureaucraticDraftExportResponse,
@@ -2697,6 +2700,7 @@ def _success_example_response_models() -> dict[str, Any]:
         "resolve_public_decision_alias": GovernedPublicRecordIssued,
         "get_run_method_metrics": MethodMetricProjectionResponse,
         "get_run_method_metric_comparison": CompletedExAnteCandidateComparisonResponse,
+        "apply_institutional_event_intake": list[DecisionValidityEvaluation],
         "cancel_control_job": ControlJobResponse,
         "request_control_nl_job_pause": ControlJobResponse,
         "request_control_nl_job_resume": ControlJobResponse,
@@ -2873,13 +2877,12 @@ _SUCCESS_EXAMPLE_SETS_BY_OPERATION["get_run_method_metrics"] = (
 
 
 def _synthetic_documentation_example(
-    operation_id: str, payload: dict[str, Any], summary: str
+    operation_id: str, payload: dict[str, Any] | list[dict[str, Any]], summary: str
 ) -> dict[str, Any]:
     """Validate a documentation-only response through its registered DTO."""
     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
-    response = _success_example_response_adapters()[operation_id].validate_json(
-        encoded, strict=True
-    )
+    adapter = _success_example_response_adapters()[operation_id]
+    response = adapter.validate_json(encoded, strict=True)
     return {
         "synthetic_documentation": {
             "summary": summary,
@@ -2888,7 +2891,7 @@ def _synthetic_documentation_example(
                 "establish a real issuer, authorization, source, artifact, database "
                 "currentness, candidate authority, or physical worker stop."
             ),
-            "value": response.model_dump(mode="json"),
+            "value": adapter.dump_python(response, mode="json"),
         }
     }
 
@@ -3277,6 +3280,37 @@ def _registered_sql_withdrawal_success_examples() -> dict[str, Any]:
     )
 
 
+def _institutional_intake_success_examples() -> dict[str, Any]:
+    """Show review of a verified harm signal without conferring publication authority."""
+    reason = "verified_institutional_harm_signal_requires_owner_review"
+    dependency = "policy:fixture:institutional-harm"
+    return _synthetic_documentation_example(
+        "apply_institutional_event_intake",
+        [
+            {
+                "decision_packet_ref": _ARTIFACT_ID_SAMPLE,
+                "decision_lineage_key": "decision:fixture:institutional-intake",
+                "evaluated_at": "2026-01-15T12:00:00Z",
+                "status": "requires_human_review",
+                "review_required": True,
+                "recommended_action": "human_review",
+                "dependency_keys": [dependency],
+                "reasons": [reason],
+                "triggers": [
+                    {
+                        "trigger_type": "expert_review",
+                        "status": "requires_human_review",
+                        "reason": reason,
+                        "dependency_key": dependency,
+                        "source_ref": "sha256:" + "b" * 64,
+                    }
+                ],
+            }
+        ],
+        "Synthetic response requiring human review after a verified harm signal",
+    )
+
+
 def _cancel_control_job_success_examples() -> dict[str, Any]:
     return _synthetic_documentation_example(
         "cancel_control_job",
@@ -3340,6 +3374,7 @@ def _run_method_metric_comparison_success_examples() -> dict[str, Any]:
 
 _SUCCESS_EXAMPLE_SETS_BY_OPERATION.update(
     {
+        "apply_institutional_event_intake": _institutional_intake_success_examples,
         "cancel_control_job": _cancel_control_job_success_examples,
         "request_control_nl_job_pause": _request_control_nl_job_pause_success_examples,
         "request_control_nl_job_resume": _request_control_nl_job_resume_success_examples,
@@ -6041,7 +6076,7 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
             "policy_flag_required_for_mock_fallback": False,
             "execution_policy": {
                 "auto_materialization": True,
-                "multimodel_nl": True,
+                "multimodel_nl": False,
                 "producer_ref": "runtime/http/services/_control_contracts.py",
                 "required_preflight": True,
             },

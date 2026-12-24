@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   createMemoryRouter,
   RouterProvider,
@@ -258,7 +259,7 @@ describe("AgentsTab current-alias consumer", () => {
     expect(runAgentsRequests).toEqual([]);
   });
 
-  it("keeps a failed alias detail read in the tab error boundary", async () => {
+  it("recovers a failed alias detail read through the keyboard retry action", async () => {
     failDetailsRead = true;
     const router = createMemoryRouter(
       [{ path: "/runs/:runId/agents", element: <RunAgentsRoute /> }],
@@ -278,5 +279,16 @@ describe("AgentsTab current-alias consumer", () => {
       await screen.findByText("Unable to load agent pipeline"),
     ).toBeInTheDocument();
     expect(runAgentsRequests).toEqual([]);
+
+    failDetailsRead = false;
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toBeVisible();
+    retry.focus();
+    await userEvent.setup().keyboard("{Enter}");
+
+    expect(await screen.findByTestId("agent-pipeline")).toHaveTextContent(
+      `${attemptOne}:read-1`,
+    );
+    expect(runAgentsRequests).toEqual([attemptOne]);
   });
 });

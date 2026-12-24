@@ -197,7 +197,7 @@ export const naturalLanguageLaunchSchema = z
     domainHint: z.string(),
     // The persisted form key is retained for draft compatibility. Its values
     // are exact profile IDs, never provider model IDs.
-    selectedLlmModels: z.array(z.string().trim().min(1)).length(1),
+    selectedLlmModels: z.array(z.string().trim().min(1)).min(1).max(3),
     maxParallelModels: z.number().int().min(1),
     runBudgetUsd: z.string(),
     runBudgetScope: z
@@ -437,11 +437,46 @@ export function buildWorkflowLaunchRequest(
   return body;
 }
 
+/** Resolve every recipient in selection order. Registry order is not a user choice. */
+export function resolveLaunchProfiles(
+  selectedIds: readonly string[],
+  profiles: readonly ModelProfileInfo[],
+  compare: boolean,
+): ModelProfileInfo[] | null {
+  if (
+    selectedIds.length === 0 ||
+    selectedIds.length > (compare ? 3 : 1) ||
+    new Set(selectedIds).size !== selectedIds.length
+  )
+    return null;
+
+  const selected: ModelProfileInfo[] = [];
+  const models = new Set<string>();
+  for (const id of selectedIds) {
+    const matches = profiles.filter((profile) => profile.profile_id === id);
+    const profile = matches[0];
+    if (
+      !id.trim() ||
+      matches.length !== 1 ||
+      !profile?.enabled ||
+      !profile.provider.trim() ||
+      !profile.model_id.trim() ||
+      models.has(profile.model_id) ||
+      modelProfileRecipientEndpoint(profile) === null
+    )
+      return null;
+    selected.push(profile);
+    models.add(profile.model_id);
+  }
+  return selected;
+}
+
 export function buildNaturalLanguageLaunchRequest(
   values: NaturalLanguageLaunchFormValues,
   context: {
     locale: string;
     llmProfiles: readonly ModelProfileInfo[];
+    compareProfiles?: boolean;
     preflightEnabled: boolean;
     autoMaterializationEnabled: boolean;
     maxParallelConstraint: number;
@@ -458,26 +493,16 @@ export function buildNaturalLanguageLaunchRequest(
   const selectedProfileIds = values.selectedLlmModels.map((value) =>
     value.trim(),
   );
-  if (selectedProfileIds.length !== 1 || !selectedProfileIds[0]) {
-    throw new Error("model_profile_selection_invalid");
-  }
-  const selectedMatches = context.llmProfiles.filter(
-    (profile) => profile.profile_id === selectedProfileIds[0],
+  const selected = resolveLaunchProfiles(
+    selectedProfileIds,
+    context.llmProfiles,
+    context.compareProfiles === true,
   );
-  const selectedProfile = selectedMatches[0];
-  if (
-    selectedMatches.length !== 1 ||
-    !selectedProfile ||
-    !selectedProfile.enabled ||
-    !selectedProfile.profile_id.trim() ||
-    !selectedProfile.provider.trim() ||
-    !selectedProfile.model_id.trim() ||
-    !selectedProfile.base_url.trim() ||
-    modelProfileRecipientEndpoint(selectedProfile) === null
-  ) {
+  const selectedProfile = selected?.[0];
+  if (!selected || !selectedProfile) {
     throw new Error("model_profile_unavailable");
   }
-  const models = [selectedProfile.model_id];
+  const models = selected.map((profile) => profile.model_id);
 
   const parsedRunBudget = values.runBudgetUsd.trim()
     ? Number(values.runBudgetUsd)
@@ -495,8 +520,15 @@ export function buildNaturalLanguageLaunchRequest(
     ),
     llm_model: selectedProfile.model_id,
     llm_models: models,
-    llm_profile_ids: [selectedProfile.profile_id],
-    max_parallel_models: 1,
+    llm_profile_ids: selected.map((profile) => profile.profile_id),
+    max_parallel_models: Math.max(
+      1,
+      Math.min(
+        selected.length,
+        values.maxParallelModels,
+        context.maxParallelConstraint,
+      ),
+    ),
     run_budget_usd:
       parsedRunBudget != null && Number.isFinite(parsedRunBudget)
         ? parsedRunBudget

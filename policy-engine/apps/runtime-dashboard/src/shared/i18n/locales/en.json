@@ -772,6 +772,10 @@
       "modelPlaceholder": "openai/gpt-5.4",
       "profileIdPlaceholder": "Exact selected profile ID",
       "selectProfile": "Select profile",
+      "compareRecipients": "Compare up to three distinct models",
+      "comparisonNotice": "The request will go to each selected recipient in the order shown. Each model needs its own permission. Turning off comparison clears a group selection.",
+      "comparisonNeedsConfirmation": "This draft lists multiple recipients. Enable comparison or select one recipient before launching.",
+      "comparisonInvalid": "Choose up to three enabled profiles with different model IDs.",
       "profileSelectionUnavailable": "That profile is unavailable. Select one enabled profile from the list.",
       "profileRecipient": "Recipient: {endpoint}",
       "profileRecipientUnavailable": "Recipient endpoint is not available for selection.",
@@ -2348,6 +2352,15 @@
       }
     },
     "artifacts": {
+      "profileComparison": {
+        "complete": "All model branches returned results",
+        "partial": "Some model results are missing",
+        "contested": "Models disagree",
+        "scope": "Comparison only. Each answer remains a candidate.",
+        "blocked": "The selected answer lacks support and is blocked.",
+        "unavailable": "A complete comparison could not be verified from this view.",
+        "retry": "Review the failed branch and its costs before authorizing another attempt."
+      },
       "monograph": {
         "reviewRequired": "The packet requires expert review. Complete that review before relying on this recommendation.",
         "reviewNotRecorded": "The available packet fields do not indicate that expert review is required.",
@@ -3380,7 +3393,23 @@
       "durationMs": "{duration} ms",
       "emptyIssues": "Governance issues are empty for this run.",
       "validationTrace": "Validation trace",
-      "reportRef": "Report ref: {ref}"
+      "reportRef": "Report ref: {ref}",
+      "normativeApplicability": "Normative applicability report",
+      "normativeMissing": "Missing",
+      "normativeUnavailable": "Unavailable or refused",
+      "normativeLoading": "Loading",
+      "normativeJurisdiction": "Jurisdiction",
+      "normativeAsOf": "Applicable date",
+      "normativeCandidates": "Candidate norms",
+      "normativeIssues": "Reported issues",
+      "normativeAuthorityBoundary": "This report is evidence for review. It does not grant legal authority or publication permission.",
+      "normativeStatus": {
+        "reviewed": "Reviewed within declared scope",
+        "limited": "Limited",
+        "contested": "Contested",
+        "missing": "Missing source",
+        "not_established": "Not established"
+      }
     },
     "errors": {
       "title": "Run errors",

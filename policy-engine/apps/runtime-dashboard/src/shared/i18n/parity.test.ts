@@ -657,9 +657,34 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "pages.composer.dataSource.retainedScopeGroup",
   "pages.composer.dataSource.retainedScopePeriod",
   "pages.composer.dataSource.retainedScopeUnit",
+  "pages.artifacts.profileComparison.blocked",
+  "pages.artifacts.profileComparison.complete",
+  "pages.artifacts.profileComparison.contested",
+  "pages.artifacts.profileComparison.partial",
+  "pages.artifacts.profileComparison.retry",
+  "pages.artifacts.profileComparison.scope",
+  "pages.artifacts.profileComparison.unavailable",
+  "pages.composer.compareRecipients",
+  "pages.composer.comparisonInvalid",
+  "pages.composer.comparisonNeedsConfirmation",
+  "pages.composer.comparisonNotice",
+  "panels.governance.normativeApplicability",
+  "panels.governance.normativeAsOf",
+  "panels.governance.normativeAuthorityBoundary",
+  "panels.governance.normativeCandidates",
+  "panels.governance.normativeIssues",
+  "panels.governance.normativeJurisdiction",
+  "panels.governance.normativeLoading",
+  "panels.governance.normativeMissing",
+  "panels.governance.normativeStatus.contested",
+  "panels.governance.normativeStatus.limited",
+  "panels.governance.normativeStatus.missing",
+  "panels.governance.normativeStatus.not_established",
+  "panels.governance.normativeStatus.reviewed",
+  "panels.governance.normativeUnavailable",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "988e7f79eb14977c85ac1b8d5a58e5154fbb7c65dc0a53bc1bea020e7f2f749f";
+  "9c0980ef43b33d6267ae9c2d1987fca7db83289cdf0437bfa865f79a15f054f4";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shell.header.myAccess.trigger",

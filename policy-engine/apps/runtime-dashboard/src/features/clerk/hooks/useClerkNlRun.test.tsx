@@ -8,6 +8,7 @@ const {
   buildNaturalLanguageLaunchRequestMock,
   closeMock,
   launchMutationMock,
+  profileOverride,
   subscribeMock,
   useAuthzMock,
   useLaunchNlRunMock,
@@ -17,6 +18,7 @@ const {
   })),
   closeMock: vi.fn(),
   launchMutationMock: vi.fn(),
+  profileOverride: { current: {} as Record<string, unknown> },
   subscribeMock: vi.fn(),
   useAuthzMock: vi.fn(),
   useLaunchNlRunMock: vi.fn(),
@@ -42,6 +44,7 @@ vi.mock("@/api/hooks/useLlmProfiles", () => ({
           model_id: "model-1",
           profile_id: "clerk_primary",
           provider: "openai",
+          ...profileOverride.current,
         },
       ],
     },
@@ -53,11 +56,17 @@ vi.mock("@/app/realtime/sseTransport", () => ({
   getSseRealtimeTransport: () => ({ subscribe: subscribeMock }),
 }));
 
-vi.mock("@/features/composer", () => ({
-  buildNaturalLanguageLaunchRequest: buildNaturalLanguageLaunchRequestMock,
-  modelProfileRecipientEndpoint: (profile: { base_url: string }) =>
-    profile.base_url,
-}));
+vi.mock("@/features/composer", async () => {
+  const { modelProfileRecipientEndpoint, resolveLaunchProfiles } =
+    await vi.importActual<typeof import("@/features/composer/domain/forms")>(
+      "@/features/composer/domain/forms",
+    );
+  return {
+    buildNaturalLanguageLaunchRequest: buildNaturalLanguageLaunchRequestMock,
+    modelProfileRecipientEndpoint,
+    resolveLaunchProfiles,
+  };
+});
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
   useI18n: () => ({ locale: "en", t: (key: string) => key }),
@@ -159,6 +168,42 @@ describe("useClerkNlRun", () => {
     );
   });
 
+  it.each([
+    { base_url: "https://changed.example/v2" },
+    { model_id: "different-model" },
+    { output_cost_per_mtoken_usd: 8 },
+    { enabled: false },
+  ])("discards consent after a profile is rebound (%j)", async (patch) => {
+    const { result, rerender } = renderHook(() => useClerkNlRun());
+    act(() => result.current.setSelectedProfileId("clerk_primary"));
+    expect(result.current.selectedProfileId).toBe("clerk_primary");
+    profileOverride.current = patch;
+    rerender();
+    expect(result.current.selectedProfile).toBeNull();
+    profileOverride.current = {};
+    rerender();
+    await act(async () =>
+      result.current.submit("Previously confirmed question"),
+    );
+    expect(launchMutationMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the selected route when the same conversation is opened by another principal", async () => {
+    const { result, rerender } = renderHook(() => useClerkNlRun());
+    act(() => result.current.setSelectedProfileId("clerk_primary"));
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-b",
+        user_id: "principal-a",
+      },
+    });
+    rerender();
+    await act(async () => result.current.submit("Recovered question"));
+    expect(launchMutationMock).not.toHaveBeenCalled();
+  });
+
   it("binds Clerk's launch request to the exact selected profile ID", async () => {
     launchMutationMock.mockResolvedValue(accepted("profile-bound-run"));
     const { result } = renderHook(() => useClerkNlRun());
@@ -228,6 +273,7 @@ describe("useClerkNlRun", () => {
   });
 
   beforeEach(() => {
+    profileOverride.current = {};
     localStorage.clear();
     hydrateChatStoreForIdentity(identity);
     buildNaturalLanguageLaunchRequestMock.mockClear();
@@ -495,6 +541,7 @@ describe("useClerkNlRun", () => {
 
     act(() => useChatStore.getState().loadSession(saved));
     expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(result.current.selectedProfile).toBeNull();
     act(() =>
       deliver(currentStream, { status: "failed", finished_at: finishedAt }),
     );

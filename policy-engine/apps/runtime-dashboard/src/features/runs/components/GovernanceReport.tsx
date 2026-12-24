@@ -1,4 +1,6 @@
 import type { GovernanceDebugPayload } from "@/api/validators";
+import { useArtifactContent } from "@/api/hooks/useArtifactContent";
+import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
 import {
@@ -18,6 +20,205 @@ type GovernanceReportProps = {
   data: GovernanceDebugPayload["debug"];
 };
 
+type NormativeReportView = {
+  status: "reviewed" | "limited" | "contested" | "missing" | "not_established";
+  jurisdiction: string | null;
+  asOf: string | null;
+  retrievalStatus: string | null;
+  candidateCount: number | null;
+  issueCount: number | null;
+};
+
+function projectNormativeReport(
+  value: unknown,
+  artifact: {
+    artifact_id: string;
+    manifest_profile_sha256?: string | null;
+  },
+  expected: { artifact_id: string; manifest_profile_sha256?: string | null },
+  manifestInputs: Array<{
+    artifact_id: string;
+    manifest_profile_sha256?: string | null;
+    role: string;
+  }>,
+): NormativeReportView | null {
+  if (
+    artifact.artifact_id !== expected.artifact_id ||
+    !expected.manifest_profile_sha256 ||
+    artifact.manifest_profile_sha256 !== expected.manifest_profile_sha256 ||
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    return null;
+  }
+  const report = value as Record<string, unknown>;
+  if (
+    report.schema_version !== "policyos.lex.normative_applicability_report.v1"
+  ) {
+    return null;
+  }
+  const coverage =
+    report.legal_source_coverage &&
+    typeof report.legal_source_coverage === "object" &&
+    !Array.isArray(report.legal_source_coverage)
+      ? (report.legal_source_coverage as Record<string, unknown>)
+      : null;
+  const target =
+    report.target_context &&
+    typeof report.target_context === "object" &&
+    !Array.isArray(report.target_context)
+      ? (report.target_context as Record<string, unknown>)
+      : {};
+  const summary =
+    report.summary &&
+    typeof report.summary === "object" &&
+    !Array.isArray(report.summary)
+      ? (report.summary as Record<string, unknown>)
+      : {};
+  const conflicts = Array.isArray(report.conflicts) ? report.conflicts : null;
+  const issues = Array.isArray(report.issues) ? report.issues : null;
+  const asExactRef = (candidate: unknown, kind: string) => {
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate))
+      return false;
+    const ref = candidate as Record<string, unknown>;
+    return (
+      ref.kind === kind &&
+      ref.media_type === "application/json" &&
+      typeof ref.artifact_id === "string" &&
+      typeof ref.manifest_profile_sha256 === "string" &&
+      /^sha256:[0-9a-f]{64}$/u.test(ref.manifest_profile_sha256)
+    );
+  };
+  const coverageRequest =
+    coverage?.request &&
+    typeof coverage.request === "object" &&
+    !Array.isArray(coverage.request)
+      ? (coverage.request as Record<string, unknown>)
+      : null;
+  const segments = Array.isArray(coverage?.segments) ? coverage.segments : null;
+  const inventory =
+    coverage?.inventory &&
+    typeof coverage.inventory === "object" &&
+    !Array.isArray(coverage.inventory)
+      ? (coverage.inventory as Record<string, unknown>)
+      : null;
+  const segmentsReviewed = Boolean(
+    segments?.length &&
+    segments.every((segment) => {
+      if (!segment || typeof segment !== "object" || Array.isArray(segment))
+        return false;
+      const row = segment as Record<string, unknown>;
+      const actionCoverage = row.action_coverage;
+      const required = row.required_by_action;
+      return Boolean(
+        actionCoverage &&
+        typeof actionCoverage === "object" &&
+        !Array.isArray(actionCoverage) &&
+        required &&
+        typeof required === "object" &&
+        !Array.isArray(required) &&
+        Object.keys(actionCoverage).length > 0 &&
+        Object.keys(actionCoverage).sort().join("|") ===
+          Object.keys(required).sort().join("|") &&
+        Object.values(actionCoverage).every(
+          (status) => status === "verified_source_basis",
+        ),
+      );
+    }),
+  );
+  const allowedUses = [
+    "legal_effect",
+    "institutional_authority",
+    "publication",
+  ];
+  const mayNotUseFor = coverage?.may_not_use_for;
+  const reviewRef =
+    coverage && asExactRef(coverage.review_ref, "lex.corpus_review")
+      ? (coverage.review_ref as Record<string, unknown>)
+      : null;
+  const reviewBoundAsInput = Boolean(
+    reviewRef &&
+    manifestInputs.some(
+      (input) =>
+        input.role === "legal_corpus_review" &&
+        input.artifact_id === reviewRef.artifact_id &&
+        input.manifest_profile_sha256 === reviewRef.manifest_profile_sha256,
+    ),
+  );
+  const completeReviewedCoverage = Boolean(
+    coverage?.schema_version ===
+      "policyos.lex.selected_legal_source_coverage.v1" &&
+    coverage.status === "verified_within_declared_scope" &&
+    coverage.authoritative_for === "selected_legal_source_coverage" &&
+    reviewRef &&
+    reviewBoundAsInput &&
+    coverageRequest &&
+    asExactRef(coverageRequest.profile_ref, "lex.corpus_review_profile") &&
+    typeof coverageRequest.start === "string" &&
+    typeof coverageRequest.end === "string" &&
+    typeof coverageRequest.knowledge_cutoff === "string" &&
+    Array.isArray(coverageRequest.relation_refs) &&
+    Array.isArray(coverageRequest.action_ids) &&
+    coverageRequest.action_ids.length > 0 &&
+    coverage.scope &&
+    typeof coverage.scope === "object" &&
+    !Array.isArray(coverage.scope) &&
+    inventory &&
+    Array.isArray(inventory.requirements) &&
+    inventory.requirement_count === inventory.requirements.length &&
+    segmentsReviewed &&
+    Array.isArray(coverage.unexpected_relation_refs) &&
+    coverage.unexpected_relation_refs.length === 0 &&
+    coverage.refused_relations &&
+    typeof coverage.refused_relations === "object" &&
+    !Array.isArray(coverage.refused_relations) &&
+    Object.keys(coverage.refused_relations).length === 0 &&
+    Array.isArray(mayNotUseFor) &&
+    allowedUses.every((use) => mayNotUseFor.includes(use)) &&
+    typeof target.jurisdiction === "string" &&
+    target.jurisdiction.length > 0 &&
+    typeof target.as_of === "string" &&
+    target.as_of.length > 0 &&
+    typeof report.retrieval_status === "string" &&
+    report.retrieval_status !== "missing_store" &&
+    report.legal_corpus_snapshot &&
+    typeof report.legal_corpus_snapshot === "object" &&
+    !Array.isArray(report.legal_corpus_snapshot) &&
+    conflicts !== null &&
+    issues !== null,
+  );
+  const coverageStatus = coverage?.status;
+  const status =
+    report.retrieval_status === "missing_store"
+      ? "missing"
+      : conflicts && conflicts.length > 0
+        ? "contested"
+        : coverage?.schema_version ===
+              "policyos.lex.selected_legal_source_coverage.v1" &&
+            coverageStatus === "limited"
+          ? "limited"
+          : completeReviewedCoverage
+            ? "reviewed"
+            : "not_established";
+  const count = (field: string) =>
+    typeof summary[field] === "number" && Number.isFinite(summary[field])
+      ? summary[field]
+      : null;
+  return {
+    status,
+    jurisdiction:
+      typeof target.jurisdiction === "string" ? target.jurisdiction : null,
+    asOf: typeof target.as_of === "string" ? target.as_of : null,
+    retrievalStatus:
+      typeof report.retrieval_status === "string"
+        ? report.retrieval_status
+        : null,
+    candidateCount: count("candidate_norm_count"),
+    issueCount: issues?.length ?? null,
+  };
+}
+
 export default function GovernanceReport({ data }: GovernanceReportProps) {
   const { t } = useI18n();
   const notes = data.notes ?? [];
@@ -35,6 +236,46 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
   > | null;
   const contractWarnings = data.contract_warnings ?? [];
   const legalReportRef = data.links?.legal_report_ref;
+  const normativeReportRef = data.links?.normative_applicability_report_ref;
+  const normativeReportExpectedRef =
+    normativeReportRef?.kind === "lex.normative_applicability_report" &&
+    normativeReportRef.media_type === "application/json" &&
+    normativeReportRef.manifest_profile_sha256
+      ? normativeReportRef
+      : undefined;
+  const normativeReportQuery = useArtifactContent(normativeReportExpectedRef, {
+    maxBytes: 16 * 1024,
+  });
+  const normativeManifestQuery = useArtifactManifest(
+    normativeReportExpectedRef,
+  );
+  const normativeManifest = normativeManifestQuery.data?.artifact;
+  const normativeArtifact = normativeReportQuery.data?.artifact;
+  const normativeReport =
+    !normativeReportQuery.isError &&
+    normativeReportQuery.isSuccess &&
+    normativeArtifact?.kind === "lex.normative_applicability_report" &&
+    normativeArtifact.mode === "json" &&
+    !normativeArtifact.truncated &&
+    normativeReportExpectedRef
+      ? projectNormativeReport(
+          normativeArtifact.preview,
+          normativeArtifact,
+          normativeReportExpectedRef,
+          !normativeManifestQuery.isError && normativeManifestQuery.isSuccess
+            ? (normativeManifest?.inputs ?? [])
+            : [],
+        )
+      : null;
+  const normativeStatusLabel = normativeReportQuery.isError
+    ? t("panels.governance.normativeUnavailable")
+    : !normativeReportRef
+      ? t("panels.governance.normativeMissing")
+      : normativeReportQuery.isPending || normativeReportQuery.isFetching
+        ? t("panels.governance.normativeLoading")
+        : t(
+            `panels.governance.normativeStatus.${normativeReport?.status ?? "not_established"}`,
+          );
   const legalReportArtifactId =
     legalReportRef?.kind === "lex.legal_report" &&
     legalReportRef.media_type === "application/json"
@@ -122,6 +363,63 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
             <p className="font-semibold">{displayCount(ownerUnknownCount)}</p>
           </div>
         </div>
+      </div>
+
+      <div
+        role="group"
+        aria-label={t("panels.governance.normativeApplicability")}
+        className="bg-canvas/30 border-line rounded-xl border p-3 text-sm"
+      >
+        <p className="text-muted text-xs uppercase">
+          {t("panels.governance.normativeApplicability")}
+        </p>
+        <p className="font-semibold">{normativeStatusLabel}</p>
+        {normativeReportRef?.artifact_id ? (
+          <p className="text-muted mt-1 font-mono text-xs">
+            {t("panels.governance.reportRef", {
+              ref: normativeReportRef.artifact_id,
+            })}
+          </p>
+        ) : null}
+        {normativeReport ? (
+          <dl className="text-muted mt-2 grid gap-1 text-xs sm:grid-cols-2">
+            {normativeReport.jurisdiction ? (
+              <div>
+                <dt className="inline">
+                  {t("panels.governance.normativeJurisdiction")}:{" "}
+                </dt>
+                <dd className="inline">{normativeReport.jurisdiction}</dd>
+              </div>
+            ) : null}
+            {normativeReport.asOf ? (
+              <div>
+                <dt className="inline">
+                  {t("panels.governance.normativeAsOf")}:{" "}
+                </dt>
+                <dd className="inline">{normativeReport.asOf}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt className="inline">
+                {t("panels.governance.normativeCandidates")}:{" "}
+              </dt>
+              <dd className="inline">
+                {normativeReport.candidateCount ?? t("common.unknown")}
+              </dd>
+            </div>
+            <div>
+              <dt className="inline">
+                {t("panels.governance.normativeIssues")}:{" "}
+              </dt>
+              <dd className="inline">
+                {normativeReport.issueCount ?? t("common.unknown")}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+        <p className="text-muted mt-2 text-xs">
+          {t("panels.governance.normativeAuthorityBoundary")}
+        </p>
       </div>
 
       <div className="grid gap-2 md:grid-cols-3">

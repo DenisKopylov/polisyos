@@ -62,8 +62,20 @@ uv run python -m tools.ops_runners.runtime.provider_quality_ledger \
 ```
 
 The controlled comparison uses one frozen data ref, norm ref, method ref, and
-claim ref. A default model is not promotable from this comparison until every
-candidate has at least three bounded samples over the same evidence refs.
+claim ref. Every candidate must meet the configured sample minimum (three by
+default) before the comparison can support a default model. The reader checks
+the saved task, request and observed references. Repeated identities and
+contradictory successes remain visible as disputed observations and do not
+increase the sample count. A recorded failed attempt still counts as a failure.
+
+A v1 ledger aggregates across packs for each model. For a single-pack ranking,
+filter the observations by pack before building the ledger. The comparison
+reader rejects mixed aggregates because their per-pack means are unavailable.
+Blinded profile selection checks each round in the supplied schedule, including
+entirely missing branches. A round removed from both the assignment list and
+the observations cannot be detected without an independent copy of the
+schedule. Recorded costs describe completed rounds only. Agreement with the
+supplied task is diagnostic and grants no permission to dispatch a request.
 
 Simulated-lane results and quarantined live-provider results remain distinct.
 A deterministic ledger build does not establish live-provider performance or

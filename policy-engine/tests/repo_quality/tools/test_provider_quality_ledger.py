@@ -397,8 +397,10 @@ def test_provider_quality_ledger_marks_live_samples_system_confounded(
     assert review["action"] != "demote"
 
 
+@pytest.mark.parametrize("disputed", [None, "default", "other"])
 def test_provider_quality_ledger_cli_writes_controlled_qwen_kimi_comparison(
     tmp_path: Path,
+    disputed: str | None,
 ) -> None:
     provider_quality_ledger = _ledger_module()
     input_root = tmp_path / "bundles"
@@ -421,6 +423,12 @@ def test_provider_quality_ledger_cli_writes_controlled_qwen_kimi_comparison(
         request_fingerprint_prefix="kimi",
         first_sample_schema_valid=False,
     )
+    if disputed:
+        lane = "controlled-qwen" if disputed == "default" else "controlled-kimi"
+        source = input_root / lane / "quality_evidence" / "provider_model_quality_observations.json"
+        payload = json.loads(source.read_text(encoding="utf-8"))
+        payload["observations"][2]["raw_evidence"].pop("observed_grounding_refs")
+        source.write_text(json.dumps(payload), encoding="utf-8")
 
     assert (
         provider_quality_ledger.main(
@@ -451,6 +459,18 @@ def test_provider_quality_ledger_cli_writes_controlled_qwen_kimi_comparison(
     rows = {row["model_id"]: row for row in comparison["rows"]}
 
     assert comparison["schema_version"] == ("policyos.provider_controlled_grounding_comparison.v1")
+    if disputed:
+        assert comparison["summary"]["status"] == "fail"
+        assert comparison["default_model_gate"]["action"] == "block_production_approval"
+        assert sorted(row["sample_count"] for row in rows.values()) == [2, 3]
+        assert comparison["summary"]["under_sampled_candidate_count"] == 1
+        ledger = json.loads(output.read_text(encoding="utf-8"))
+        assert sorted(row["metrics"]["decision_sample_count"] for row in ledger["entries"]) == [
+            2,
+            3,
+        ]
+        assert "sk-never-leak" not in rendered
+        return
     assert comparison["summary"]["status"] == "pass"
     assert comparison["default_model_gate"]["action"] == "approve"
     assert rows["Qwen/Qwen3-235B-A22B-Instruct-2507-FP8"]["sample_count"] == 3

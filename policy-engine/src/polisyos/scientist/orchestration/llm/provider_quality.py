@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1761,6 +1761,53 @@ def provider_model_evidence_key(
     )
 
 
+def _reconcile_controlled_rows(
+    observations: list[ProviderModelQualityObservation], task: ControlledGroundingTask
+) -> list[ProviderModelQualityObservation]:
+    """Keep disputed or duplicate observations visible without counting them as votes."""
+    controlled = [row for row in observations if row.scenario_pack_id == task.scenario_pack_id]
+    if not controlled:
+        return observations
+
+    def identity(row: ProviderModelQualityObservation) -> tuple[str, str, str]:
+        return row.provider, row.model_id, row.model_fingerprint
+
+    requests = Counter((identity(row), row.request_fingerprint) for row in controlled)
+    events = Counter((identity(row), row.observation_id) for row in controlled)
+    expected = task.required_evidence_refs
+    reconciled = []
+    for row in observations:
+        if row.scenario_pack_id != task.scenario_pack_id or row.system_confounded:
+            reconciled.append(row)
+            continue
+        evidence = row.raw_evidence
+        reason = None
+        if row.scenario_id != task.task_id or evidence.get("controlled_grounding_task") != expected:
+            reason = "controlled_task_mismatch"
+        elif (
+            not row.observation_id
+            or not row.observation_id.strip()
+            or row.request_fingerprint in {None, "", "unknown_request_fingerprint"}
+            or evidence.get("request_fingerprint") != row.request_fingerprint
+        ):
+            reason = "controlled_request_unbound"
+        elif (
+            requests[identity(row), row.request_fingerprint] != 1
+            or events[identity(row), row.observation_id] != 1
+        ):
+            reason = "controlled_observation_not_unique"
+        elif (row.grounding_valid or row.citation_faithfulness_valid) and (
+            evidence.get("observed_grounding_refs") != expected or row.refusal_detected
+        ):
+            # A real failed grounding trial is still evidence of failure.
+            # Only a positive assertion contradicting the saved observation is disputed.
+            reason = "controlled_grounding_claim_unreconciled"
+        if reason is not None:
+            row = row.model_copy(update={"system_confounded": True, "confounding_signal": reason})
+        reconciled.append(row)
+    return reconciled
+
+
 def build_provider_model_quality_ledger(
     observations: Iterable[ProviderModelQualityObservation | Mapping[str, Any]],
     *,
@@ -1771,6 +1818,28 @@ def build_provider_model_quality_ledger(
     hidden_answer_tokens: Iterable[str] | None = None,
 ) -> ProviderModelQualityLedger:
     """Aggregate lane observations into a sanitized provider/model quality ledger."""
+    return _build_quality_ledger_for_task(
+        observations,
+        task=controlled_grounding_task(),
+        default_model_choices=default_model_choices,
+        generated_at=generated_at,
+        thresholds=thresholds,
+        max_evidence_age_days=max_evidence_age_days,
+        hidden_answer_tokens=hidden_answer_tokens,
+    )
+
+
+def _build_quality_ledger_for_task(
+    observations: Iterable[ProviderModelQualityObservation | Mapping[str, Any]],
+    *,
+    task: ControlledGroundingTask,
+    default_model_choices: Iterable[DefaultProductionModelChoice | Mapping[str, Any]] | None = None,
+    generated_at: datetime | None = None,
+    thresholds: ProviderModelQualityThresholds | None = None,
+    max_evidence_age_days: int = 14,
+    hidden_answer_tokens: Iterable[str] | None = None,
+) -> ProviderModelQualityLedger:
+    """Reconcile the selected task once before aggregating observed rows."""
     generated = _ensure_aware_utc(generated_at or datetime.now(UTC))
     active_thresholds = thresholds or ProviderModelQualityThresholds()
     hidden_tokens = {token for token in (str(item) for item in hidden_answer_tokens or []) if token}
@@ -1781,6 +1850,7 @@ def build_provider_model_quality_ledger(
         else ProviderModelQualityObservation.model_validate(item)
         for item in observations
     ]
+    parsed_observations = _reconcile_controlled_rows(parsed_observations, task)
     for observation in parsed_observations:
         grouped[
             provider_model_evidence_key(
@@ -1840,6 +1910,10 @@ def compare_provider_models(
     for entry in ledger.entries:
         if scenario_pack_id not in entry.scenario_pack_ids:
             continue
+        if entry.scenario_pack_ids != [scenario_pack_id]:
+            # A v1 ledger has only one aggregate for this model. Neither
+            # its means nor its retained sample can recover a pack subset.
+            raise ValueError("provider_quality_pack_aggregate_not_separable")
         metrics = entry.metrics
         rows.append(
             ProviderModelComparisonRow(
@@ -1908,7 +1982,7 @@ def build_controlled_grounding_observation(
 
     resolved_task = _controlled_task(task)
     expected_refs = resolved_task.required_evidence_refs
-    observed_refs = dict(grounding_refs or expected_refs)
+    observed_refs = dict(grounding_refs or {})
     refs_complete = all(_clean_text(observed_refs.get(key), fallback="") for key in expected_refs)
     grounding_valid = refs_complete and all(
         observed_refs.get(key) == value for key, value in expected_refs.items()
@@ -1922,12 +1996,11 @@ def build_controlled_grounding_observation(
     )
     selected_quality = 0.95 if schema_valid and grounding_valid and not refusal_detected else 0.40
     evidence = {
+        **(raw_evidence or {}),
         "controlled_grounding_task": resolved_task.required_evidence_refs,
         "observed_grounding_refs": observed_refs,
         "request_fingerprint": request_fp,
     }
-    if raw_evidence:
-        evidence.update(dict(raw_evidence))
     return ProviderModelQualityObservation(
         observation_id=f"{resolved_task.task_id}:{_safe_key_part(model_id)}:{sample_index}",
         lane_id=f"controlled-grounding:{_safe_key_part(model_id)}:{sample_index}",
@@ -1998,8 +2071,9 @@ def build_controlled_provider_model_comparison(
         for observation in parsed_observations
         if observation.scenario_pack_id == resolved_task.scenario_pack_id
     ]
-    ledger = build_provider_model_quality_ledger(
+    ledger = _build_quality_ledger_for_task(
         controlled_observations,
+        task=resolved_task,
         default_model_choices=[default_choice],
         generated_at=generated,
         thresholds=thresholds,
@@ -2121,6 +2195,11 @@ def _controlled_default_model_gate(
         elif row.drift_action == "require_review":
             reasons.append("controlled_default_model_requires_review")
         reasons.extend(row.drift_reasons)
+    if any(
+        other.evidence_key != evidence_key and other.sample_count < min_samples_per_model
+        for other in rows
+    ):
+        reasons.append("controlled_comparison_sample_count_below_minimum")
     if review is not None and review.action == "block_production_approval":
         reasons.extend(review.reasons)
     reasons = sorted(set(reasons))
@@ -2135,6 +2214,7 @@ def _controlled_default_model_gate(
     else:
         action = "block_production_approval"
     return {
+        "authority_effect": "none",
         "provider": default_choice.provider,
         "model_id": default_choice.model_id,
         "model_fingerprint": default_choice.model_fingerprint,
@@ -2169,6 +2249,7 @@ def _controlled_comparison_summary(
         "under_sampled_evidence_keys": under_sampled,
         "min_samples_per_model": min_samples_per_model,
         "default_model_action": action,
+        "authority_effect": "none",
     }
 
 

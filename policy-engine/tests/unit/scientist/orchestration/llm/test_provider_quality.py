@@ -327,6 +327,91 @@ def test_model_comparisons_use_scenario_pack_ids_without_hidden_answer_leakage()
     assert "hidden_answer" not in rendered
 
 
+def test_mixed_scenario_aggregate_cannot_impersonate_a_single_pack() -> None:
+    held_out = _observation(scenario_pack_id="held-out", selected_variant_quality=0.1)
+    demo = _observation(scenario_pack_id="demo", selected_variant_quality=0.9)
+    ledger = build_provider_model_quality_ledger([held_out, demo], generated_at=NOW)
+    with pytest.raises(ValueError, match="provider_quality_pack_aggregate_not_separable"):
+        compare_provider_models(ledger, scenario_pack_id="held-out")
+    selected = build_provider_model_quality_ledger([held_out], generated_at=NOW)
+    result = compare_provider_models(selected, scenario_pack_id="held-out")
+    assert result.rankings[0].sample_count == 1
+    assert result.rankings[0].selected_variant_quality_avg == 0.1
+
+
+@pytest.mark.parametrize("observed", [None, {}])
+def test_controlled_observation_never_supplies_its_own_answer(observed) -> None:
+    observation = build_controlled_grounding_observation(
+        provider="local",
+        model_id="fixture",
+        model_fingerprint="fp",
+        sample_index=0,
+        grounding_refs=observed,
+        raw_evidence={
+            "observed_grounding_refs": controlled_grounding_task().required_evidence_refs
+        },
+    )
+    assert observation.raw_evidence["observed_grounding_refs"] == {}
+    assert not observation.schema_valid
+    assert not observation.grounding_valid
+    assert not observation.citation_faithfulness_valid
+
+
+@pytest.mark.parametrize("case", ["repeat", "wrong_task", "missing_refs", "wrong_request"])
+def test_controlled_replay_withholds_unreconciled_votes(case) -> None:
+    model = {"provider": "local", "model_id": "candidate", "model_fingerprint": "observed"}
+    rows = [_controlled_observation(**model, sample_index=index) for index in range(3)]
+    last = rows[-1]
+    if case == "repeat":
+        rows[-1] = rows[0]
+    elif case == "wrong_task":
+        rows[-1] = last.model_copy(update={"scenario_id": "different-task"})
+    else:
+        evidence = dict(last.raw_evidence)
+        if case == "missing_refs":
+            evidence.pop("observed_grounding_refs")
+        else:
+            evidence["request_fingerprint"] = rows[0].request_fingerprint
+        rows[-1] = last.model_copy(update={"raw_evidence": evidence})
+    ledger = build_provider_model_quality_ledger(rows, generated_at=NOW)
+    assert ledger.entries[0].metrics.decision_sample_count < 3
+    assert ledger.entries[0].drift_action != "approve"
+    comparison = build_controlled_provider_model_comparison(
+        rows,
+        candidate_models=[model],
+        default_model_choice={**model, "usage": "draft"},
+        generated_at=NOW,
+    )
+    assert comparison.rows[0].sample_count < 3
+    assert comparison.default_model_gate["action"] == "block_production_approval"
+    assert comparison.summary["status"] == "fail"
+
+
+def test_controlled_comparison_uses_the_selected_task_when_pack_name_is_reused() -> None:
+    model = {"provider": "local", "model_id": "fixture", "model_fingerprint": "fp"}
+    task = controlled_grounding_task().model_copy(
+        update={"task_id": "custom-v2", "norm_ref": "sha256:" + "a" * 64}
+    )
+    rows = [
+        build_controlled_grounding_observation(
+            **model,
+            sample_index=index,
+            task=task,
+            grounding_refs=task.required_evidence_refs,
+            observed_at=NOW,
+        )
+        for index in range(3)
+    ]
+    args = {"candidate_models": [model], "default_model_choice": {**model, "usage": "draft"}}
+    selected = build_controlled_provider_model_comparison(rows, task=task, generated_at=NOW, **args)
+    other = build_controlled_provider_model_comparison(rows, generated_at=NOW, **args)
+    assert selected.rows[0].sample_count == 3
+    assert selected.summary["status"] == "pass"
+    assert selected.default_model_gate["authority_effect"] == "none"
+    assert other.rows[0].sample_count == 0
+    assert other.default_model_gate["action"] == "block_production_approval"
+
+
 def test_controlled_grounding_task_carries_one_frozen_ref_per_evidence_axis() -> None:
     task = controlled_grounding_task()
 
@@ -561,7 +646,11 @@ def _controlled_observation(
         model_fingerprint=model_fingerprint,
         sample_index=sample_index,
         observed_at=NOW,
-        grounding_refs=grounding_refs,
+        grounding_refs=(
+            controlled_grounding_task().required_evidence_refs
+            if grounding_refs is None
+            else grounding_refs
+        ),
         schema_valid=schema_valid,
         refusal_detected=refusal_detected,
         degradation_behavior=degradation_behavior,

@@ -37,6 +37,7 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
 )
 
 from .fallback_router import GatewayRouteUnavailable
+from .gateway_client import _is_complete_tool_finish
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS
@@ -325,7 +326,16 @@ class GatewayRouteBudget:
             observed.finish_reason,
         )
         tool_calls_match = (
-            _normalize_probe_tool_calls(observed.tool_calls, observed.finish_reason) is not None
+            _is_complete_tool_finish(
+                observed.finish_reason,
+                provider=event.provider,
+                base_url=self.tariff.provider_route,
+                model=event.model,
+                tool_choice=request.get("tool_choice"),
+                content=observed.synthetic_answer,
+                expected_name="record_probe",
+            )
+            and _normalize_probe_tool_calls(observed.tool_calls) is not None
             and expected_structured_digest is not None
             and event.structured_response_digest == expected_structured_digest
             if tools
@@ -402,7 +412,7 @@ class GatewayRouteBudget:
                 raise ValueError("gateway_capability_reply_invalid")
             finish_reason = None
         normalized_tool_calls = (
-            _normalize_probe_tool_calls(reply.tool_calls, finish_reason) if is_tool_probe else []
+            _normalize_probe_tool_calls(reply.tool_calls) if is_tool_probe else []
         )
         if (is_tool_probe and normalized_tool_calls is None) or (
             not is_tool_probe and reply.tool_calls

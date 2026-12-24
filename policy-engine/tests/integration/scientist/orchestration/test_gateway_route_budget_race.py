@@ -541,6 +541,7 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
     from polisyos.scientist.orchestration.llm.provider_verification import (
         ProviderCapabilityVerification,
         ProviderSyntheticProbeObservation,
+        is_model_profile_capability_verified,
         load_provider_verification,
         save_provider_verification,
     )
@@ -720,12 +721,19 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 primary_probe_budget.bind_capability_observation(wider, reply=checked)
             corrupt = proof.model_copy(deep=True)
             corrupt.successful_probe_observations[0].producer_event_id = "llm-provider:substitution"
-            save_provider_verification(corrupt)
-            with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
-                await client.generate(**request)
-            save_provider_verification(proof)
-            with pytest.raises(LLMSettlementOwnershipError, match="dispatch_mismatch"):
+            # Inject competing observations into an isolated append-only history.
+            # Rewriting the last view cannot erase a same-time conflict.
+            with monkeypatch.context() as isolated:
+                isolated.setenv("POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / "collision"))
+                save_provider_verification(corrupt)
+                with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                    await client.generate(**request)
+                save_provider_verification(proof)
+                with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                    await client.generate(**request)
+            with pytest.raises(LLMSettlementOwnershipError, match="payload_binding_mismatch"):
                 await client.generate(user=_NESTED_PROMPT, max_tokens=12)
+            assert not trace and len(ledger.snapshot().compute_reservations) == 1
             with pytest.raises(LLMSettlementOwnershipError, match="payload_route_mismatch"):
                 await client.generate(**request, model_override="different-model")
             for extra in (
@@ -771,10 +779,13 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 {"largest_successful_input_bytes": 1},
                 {"largest_successful_context_tokens": 1},
             ):
-                save_provider_verification(proof.model_copy(update=change))
-                with pytest.raises(LLMSettlementOwnershipError):
-                    await client.generate(**request)
-            save_provider_verification(proof)
+                with monkeypatch.context() as isolated:
+                    isolated.setenv(
+                        "POLISYOS_PROVIDER_VERIFICATION_DIR", str(tmp_path / next(iter(change)))
+                    )
+                    save_provider_verification(proof.model_copy(update=change))
+                    with pytest.raises(LLMSettlementOwnershipError, match="capability_unverified"):
+                        await client.generate(**request)
             assert not trace and len(list((root / "received").iterdir())) == 1
             assert len(ledger.snapshot().compute_reservations) == 1
             reply = await client.generate(**request)
@@ -915,12 +926,23 @@ async def test_operation_dispatch_matches_selected_profile_body_and_current_gran
                 expected_status = "reserved" if mode == "truncated" else "unknown"
                 assert held.status == expected_status and held.actual_amount is None
                 assert held.reserved_amount == limited.tariff.max_charge_usd
-                assert (
-                    load_provider_verification(
-                        provider="alternate", model_id=_MODEL, profile_id="alternate"
-                    )
-                    == report
+                latest = load_provider_verification(
+                    provider="alternate", model_id=_MODEL, profile_id="alternate"
                 )
+                if mode == "truncated":
+                    assert latest is not None and latest.diagnostic_only
+                    assert latest.request_ids == [only.attempt_id]
+                    assert not is_model_profile_capability_verified(
+                        profile_id="alternate",
+                        model_id=_MODEL,
+                        provider="alternate",
+                        base_url=alternate,
+                        requested_capabilities=("chat",),
+                        reconcile=alt_budget.reconcile_capability_observation,
+                    )
+                else:
+                    assert latest == report
+                assert alt_budget.reconcile_capability_observation(report)
                 late = SignedGatewayProviderReceipt.model_validate_json(
                     (root / "receipts" / f"{only.attempt_id}.json").read_bytes()
                 )
@@ -961,6 +983,8 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
     from polisyos.scientist.orchestration.llm.fallback_router import GatewayDispatch
     from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
     from polisyos.scientist.orchestration.llm.provider_verification import (
+        _load_provider_verification_history,
+        is_model_profile_capability_verified,
         load_provider_verification,
     )
 
@@ -1119,6 +1143,20 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
         with pytest.raises(ValueError, match="capability_measurement_mismatch"):
             budget.bind_capability_observation(wrong_schema, reply=measured)
 
+        def current_tool_capability() -> bool:
+            return is_model_profile_capability_verified(
+                profile_id="primary",
+                provider="primary",
+                model_id=_MODEL,
+                base_url=url,
+                requested_capabilities=("tool_calling",),
+                input_bytes=dispatch.request_size_bytes,
+                context_tokens=proof.largest_successful_context_tokens,
+                tools_sha256=dispatch.tools_sha256,
+                reconcile=budget.reconcile_capability_observation,
+            )
+
+        assert current_tool_capability()
         for mode in ("wrong-tool", "wrong-arguments", "bad-finish"):
             (root / "response-mode").write_text(mode)
             wrong_binding = binding.model_copy(update={"operation_id": f"tool-probe-{mode}"})
@@ -1144,13 +1182,25 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
                     dispatch_admission=reject_malformed_probe,
                 )
             [malformed_dispatch] = malformed
-            assert (
-                load_provider_verification(
-                    provider="primary",
-                    model_id=_MODEL,
-                    profile_id="primary",
-                )
-                == proof
+            # Retain the old event for audit. Its exact capability must lose
+            # admission after a later malformed answer for the same purpose.
+            latest = load_provider_verification(
+                provider="primary", model_id=_MODEL, profile_id="primary"
+            )
+            assert latest is not None and latest.diagnostic_only
+            assert not current_tool_capability()
+            history = _load_provider_verification_history(
+                provider="primary", model_id=_MODEL, profile_id="primary", base_dir=None
+            )
+            assert history is not None
+            assert any(row.verification == proof for row in history)
+            assert budget.reconcile_capability_observation(proof)
+            assert any(
+                item.physical_attempt_id == malformed_dispatch.attempt_id
+                and item.failure_code == f"response_unverified_{reason}"
+                and item.tools_sha256 == dispatch.tools_sha256
+                for row in history
+                for item in row.failed_probe_observations or []
             )
             wrong_budget.settle(
                 SignedGatewayProviderReceipt.model_validate_json(

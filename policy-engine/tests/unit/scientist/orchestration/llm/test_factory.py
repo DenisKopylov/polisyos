@@ -421,8 +421,10 @@ def test_simulation_flag_is_not_frozen_by_lazy_facade_import(monkeypatch) -> Non
     assert scientist.is_llm_simulation_mode_enabled() is False
 
 
+@pytest.mark.parametrize("gonka_named", [False, True])
 @pytest.mark.asyncio
 async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permission_denial(
+    gonka_named: bool,
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -431,9 +433,9 @@ async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permissi
     from polisyos.scientist.orchestration.llm.factory import verify_selected_tool
     from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
 
-    provider = "local_fixture"
-    model_id = "probe-model"
-    base_url = "http://127.0.0.1:19333/v1"
+    provider = "gonka" if gonka_named else "local_fixture"
+    model_id = "deepseek-ai/DeepSeek-V4-Flash-0731" if gonka_named else "probe-model"
+    base_url = "https://proxy.gonka.gg/v1" if gonka_named else "http://127.0.0.1:19333/v1"
     profile = ModelProfile(
         profile_id="probe_profile",
         display_name="Local probe fixture",
@@ -511,7 +513,7 @@ async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permissi
                     id=f"call-{attempt_id[-2:]}", name="record_probe", arguments={"value": 7}
                 )
             ]
-            finish_reason = "tool_calls"
+            finish_reason = "stop" if gonka_named else "tool_calls"
             if state["mode"] == "bad_tool":
                 calls[0].name = "unapproved_tool"
             response_digest = producer_structured_response_digest("", calls, finish_reason)
@@ -696,3 +698,33 @@ async def test_selected_tool_probe_failure_is_exact_recoverable_and_not_permissi
     assert after_permission_refusal is not None
     assert len(after_permission_refusal) == history_count
     assert capability_is_verified()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("provider", "other"),
+        ("model", "other"),
+        ("base_url", "https://fixture.invalid/v1"),
+        ("tool_choice", "auto"),
+        ("tool_choice", {"type": "function", "function": {"name": "other"}}),
+        ("content", "instead of calling"),
+        ("finish_reason", "length"),
+        ("finish_reason", None),
+    ],
+)
+def test_named_gonka_finish_is_bound_to_the_exact_request(field: str, value: object) -> None:
+    from polisyos.scientist.orchestration.llm.gateway_client import _is_complete_tool_finish
+
+    request = dict(
+        provider="gonka",
+        base_url="https://proxy.gonka.gg/v1",
+        model="deepseek-ai/DeepSeek-V4-Flash-0731",
+        tool_choice=GatewayLLMConfig.synthetic_tool_probe()["tool_choice"],
+        content="",
+        expected_name="record_probe",
+        finish_reason="stop",
+    )
+    assert _is_complete_tool_finish(**request)
+    request[field] = value
+    assert not _is_complete_tool_finish(**request)

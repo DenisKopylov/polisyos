@@ -285,6 +285,35 @@ def _plain_json_payload(previous: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in previous.items() if key != "response_format"}
 
 
+def _is_complete_tool_finish(
+    finish_reason: str | None,
+    *,
+    provider: str,
+    base_url: str,
+    model: str,
+    tool_choice: object,
+    content: str,
+    expected_name: str,
+) -> bool:
+    """Check the non-streaming terminator without rewriting the provider's evidence.
+
+    A forced, named function on the observed Gonka route can end with stop.
+    This exception never applies to automatic selection or a mixed text response.
+    The caller must separately verify the complete call, arguments and identity.
+    """
+    if finish_reason == "tool_calls":
+        return True
+    return (
+        finish_reason == "stop"
+        and provider == "gonka"
+        and base_url == "https://proxy.gonka.gg/v1"
+        and model == "deepseek-ai/DeepSeek-V4-Flash-0731"
+        and not content.strip()
+        and bool(expected_name)
+        and tool_choice == {"type": "function", "function": {"name": expected_name}}
+    )
+
+
 def _is_explicit_loopback_stream_route(base_url: str) -> bool:
     """Return whether a streaming rehearsal targets an explicit loopback IP."""
     try:

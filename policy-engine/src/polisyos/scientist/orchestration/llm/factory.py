@@ -24,7 +24,7 @@ from polisyos.core.llm.traced_client import (
 )
 
 from .fallback_router import EndpointConfig, FallbackRouter, GatewayDispatch
-from .gateway_client import GatewayLLMClient
+from .gateway_client import GatewayLLMClient, _is_complete_tool_finish
 from .prompt_cache import (
     CacheReusePrincipal,
     CachingLLMClient,
@@ -365,6 +365,26 @@ class GatewayLLMConfig:
             "temperature": 0.0,
         }
 
+    def is_complete_tool_finish(
+        self,
+        *,
+        model: str,
+        tool_choice: object,
+        content: str,
+        expected_name: str,
+        finish_reason: str | None,
+    ) -> bool:
+        """Check the terminator for a non-streamed call on the selected primary route."""
+        return _is_complete_tool_finish(
+            finish_reason,
+            provider=self.default_provider or "",
+            base_url=self.base_url,
+            model=model,
+            tool_choice=tool_choice,
+            content=content,
+            expected_name=expected_name,
+        )
+
     @staticmethod
     def synthetic_tool_probe() -> dict[str, Any]:
         """Return one fixed, side-effect-free function-call capability probe."""
@@ -585,12 +605,9 @@ def _probe_finish_reason(reply: Any) -> str | None:
     return finish_reason if type(finish_reason) is str else None
 
 
-def _normalize_probe_tool_calls(
-    tool_calls: Any,
-    finish_reason: str | None,
-) -> list[dict[str, Any]] | None:
-    """Validate and normalize the one non-executed synthetic tool response."""
-    if type(tool_calls) is not list or len(tool_calls) != 1 or finish_reason != "tool_calls":
+def _normalize_probe_tool_calls(tool_calls: Any) -> list[dict[str, Any]] | None:
+    """Validate the exact probe call independently of its transport terminator."""
+    if type(tool_calls) is not list or len(tool_calls) != 1:
         return None
     call = tool_calls[0]
     call_id = getattr(call, "id", None)
@@ -975,13 +992,21 @@ async def _verify_selected_probe(
         if finish_reason == "length":
             record_failed_probe("response_unverified_truncated")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_truncated")
-        if finish_reason != "tool_calls":
+        if not _is_complete_tool_finish(
+            finish_reason,
+            provider=chosen.provider,
+            base_url=config.base_url,
+            model=chosen.model_id,
+            tool_choice=request.get("tool_choice"),
+            content=reply.content,
+            expected_name="record_probe",
+        ):
             record_failed_probe("response_unverified_finish")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_finish")
         if len(tool_calls) != 1:
             record_failed_probe("response_unverified_count")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_count")
-        if _normalize_probe_tool_calls(tool_calls, finish_reason) is None:
+        if _normalize_probe_tool_calls(tool_calls) is None:
             record_failed_probe("response_unverified_call")
             raise LLMSettlementOwnershipError("gateway_probe_response_unverified_call")
     elif finish_reason not in (None, "stop"):

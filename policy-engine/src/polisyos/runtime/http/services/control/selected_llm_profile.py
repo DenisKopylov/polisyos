@@ -1,4 +1,4 @@
-"""Resolve one NL model choice to an exact registered provider profile."""
+"""Resolve NL model choices to exact registered provider profiles."""
 
 from __future__ import annotations
 
@@ -25,6 +25,34 @@ if TYPE_CHECKING:
 SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY = "_policyos_selected_llm_profile_registry"
 RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY = "_policyos_retained_user_llm_profile_choice"
 AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY = "_policyos_authorized_nl_request_snapshot"
+SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY = "_policyos_selected_llm_profile_dispatches"
+
+
+def require_single_nl_profile_selection(profile_count: int) -> None:
+    """Refuse profile families until the public NL runner can consume them end to end."""
+    if type(profile_count) is not int or profile_count < 0:
+        raise ValueError("llm_profile_selection_count_invalid")
+    if profile_count > 1:
+        raise ValueError("llm_multi_profile_comparison_not_orchestrated")
+
+
+def require_supported_control_nl_job_profile_family(payload: Mapping[str, object]) -> None:
+    """Reject a stale queued family before any NL attempt setup or dispatch."""
+    selected_profiles = payload.get("selected_llm_profiles")
+    if selected_profiles is not None:
+        raise ValueError("llm_multi_profile_comparison_not_orchestrated")
+    snapshot = payload.get("nl_request_snapshot")
+    snapshot_request = snapshot.get("request") if isinstance(snapshot, Mapping) else None
+    profile_ids: object = None
+    if isinstance(snapshot_request, Mapping):
+        profile_ids = snapshot_request.get("llm_profile_ids")
+    if isinstance(profile_ids, list):
+        require_single_nl_profile_selection(len(profile_ids))
+    normalized_models = (
+        snapshot.get("normalized_llm_models") if isinstance(snapshot, Mapping) else None
+    )
+    if isinstance(normalized_models, list):
+        require_single_nl_profile_selection(len(normalized_models))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,15 +117,18 @@ def retain_user_llm_profile_choice(
     selected: SelectedLLMProfile,
     request_snapshot: Mapping[str, object],
 ) -> RetainedUserLLMProfileChoice:
-    """Bind a resolved selection to the authorized single-profile request snapshot."""
+    """Bind one resolved selection to its exact entry in the authorized request snapshot."""
     request = request_snapshot.get("request")
     profile_ids = request.get("llm_profile_ids") if isinstance(request, Mapping) else None
     normalized_models = request_snapshot.get("normalized_llm_models")
     if (
         type(profile_ids) is not list
-        or profile_ids != [selected.profile_id]
+        or not isinstance(profile_ids, list)
+        or selected.profile_id not in profile_ids
+        or len(profile_ids) != len(set(profile_ids))
         or type(normalized_models) is not list
-        or normalized_models != [selected.model_id]
+        or len(normalized_models) != len(profile_ids)
+        or normalized_models[profile_ids.index(selected.profile_id)] != selected.model_id
     ):
         raise ValueError("llm_profile_selection_request_snapshot_mismatch")
     try:
@@ -158,17 +189,37 @@ def resolve_nl_profile_selection(
     registry: ModelProfileRegistry,
 ) -> tuple[SelectedLLMProfile | None, list[str]]:
     """Resolve and cross-check an explicit profile choice before job admission."""
+    selections, requested = resolve_nl_profile_selections(request, registry)
+    if selections:
+        if len(selections) != 1:
+            raise ValueError("llm_profile_selection_requires_multi_consumer")
+        return selections[0], requested
+    return None, requested
+
+
+def resolve_nl_profile_selections(
+    request: NaturalLanguageRunRequest,
+    registry: ModelProfileRegistry,
+) -> tuple[list[SelectedLLMProfile], list[str]]:
+    """Resolve each explicit profile and preserve exact request order and model binding."""
     if request.llm_profile_ids is not None:
-        profile_id = request.llm_profile_ids[0]
-        profile = registry.get(profile_id)
-        if profile is None or profile.profile_id != profile_id or not profile.enabled:
-            raise ValueError("llm_profile_unavailable")
-        selected = selected_llm_profile_from_model(profile)
-        if request.llm_model is not None and request.llm_model != selected.model_id:
-            raise ValueError("llm_profile_model_mismatch")
-        if request.llm_models is not None and request.llm_models != [selected.model_id]:
+        profile_ids = request.llm_profile_ids
+        if not profile_ids or len(profile_ids) > 3 or len(profile_ids) != len(set(profile_ids)):
+            raise ValueError("llm_profile_selection_invalid")
+        selected_profiles: list[SelectedLLMProfile] = []
+        for profile_id in profile_ids:
+            profile = registry.get(profile_id)
+            if profile is None or profile.profile_id != profile_id or not profile.enabled:
+                raise ValueError("llm_profile_unavailable")
+            selected_profiles.append(selected_llm_profile_from_model(profile))
+        model_ids = [selected.model_id for selected in selected_profiles]
+        if len(model_ids) != len(set(model_ids)):
             raise ValueError("llm_profile_models_mismatch")
-        return selected, [selected.model_id]
+        if request.llm_model is not None and request.llm_model != model_ids[0]:
+            raise ValueError("llm_profile_model_mismatch")
+        if request.llm_models is not None and request.llm_models != model_ids:
+            raise ValueError("llm_profile_models_mismatch")
+        return selected_profiles, model_ids
 
     requested = list(dict.fromkeys([*(request.llm_models or [])]))
     if request.llm_model is not None and request.llm_model not in requested:
@@ -190,7 +241,7 @@ def resolve_nl_profile_selection(
         }
         if len(routes) > 1:
             raise ValueError("llm_profile_selection_required")
-    return None, requested
+    return [], requested
 
 
 def verify_selected_profile_payload(

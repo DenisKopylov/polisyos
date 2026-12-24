@@ -72,7 +72,7 @@ class _EmptyRegistry:
 
 class _FakeMetric:
     def model_dump(self, mode: str = "json") -> dict[str, Any]:
-        return {"metric": "macro.gdp", "value": 1.0}
+        return {"metric": "us.macro.gdp_nominal", "value": 1.0}
 
 
 class _FakeRetrievalService(_CanonicalRetrievalService):
@@ -80,9 +80,7 @@ class _FakeRetrievalService(_CanonicalRetrievalService):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.resolve_profile_calls: list[
-            tuple[CatalogRunProfile | None, CatalogRunProfile | None]
-        ] = []
+        self.resolve_calls: list[tuple[DataResolveRequest, CatalogRunProfile | None]] = []
         self.instances.append(self)
 
     def resolve(
@@ -91,7 +89,7 @@ class _FakeRetrievalService(_CanonicalRetrievalService):
         *,
         run_profile: CatalogRunProfile | None = None,
     ) -> Any:
-        self.resolve_profile_calls.append((request.catalog_run_profile, run_profile))
+        self.resolve_calls.append((request, run_profile))
         return SimpleNamespace(
             fetch_plans=[{"id": "plan-1"}],
             telemetry={
@@ -412,6 +410,8 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
 ) -> None:
     from polisyos.common import async_tools
     from polisyos.fabric import retrieval as retrieval_module
+    from polisyos.fabric.catalog.contract import DataContract, DataContractCollection, DataType
+    from polisyos.fabric.catalog.registry import DataContractRegistry
     from polisyos.scientist.orchestration.engine.budget import BudgetState
     from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
     from polisyos.scientist.orchestration.engine.budget_middleware import (
@@ -424,6 +424,32 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> None:
         captured["payload"] = payload
         captured["kwargs"] = kwargs
+
+    curated_dir = tmp_path / "curated"
+    curated_dir.mkdir()
+    metric = DataContract(
+        metric_id="us.macro.gdp_nominal",
+        display_name="Nominal GDP",
+        description="Local metric contract for the explicitly requested benchmark.",
+        dtype=DataType.FLOAT,
+        source_system="local_nl_cost_fixture",
+    )
+    (curated_dir / DataContractRegistry.DEFAULT_FILENAME).write_text(
+        DataContractCollection(contracts=[metric]).model_dump_json(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("POLISYOS_CURATED_DIR", str(curated_dir))
+    catalog = build_isolated_candidate_catalog(tmp_path)
+    catalog_selection = CatalogServingSourceSelection(
+        snapshot_root=catalog.snapshot_root,
+        source_owner_root=catalog.source_owner_root,
+        database_relative_path=catalog.database_relative_path,
+        catalog_run_profile="prod_full",
+    )
+    raw_request = (
+        "Develop an optimal policy for wartime MSMEs in Ukraine. "
+        "Use annual nominal GDP in the United States from 2022 to 2024 as a benchmark."
+    )
 
     real_retrieval_service = retrieval_module.RetrievalService
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
@@ -543,6 +569,7 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
             source_profiles=empty_registry,
             binding_profiles=empty_registry,
             model_profiles=empty_registry,
+            catalog_source_selection=catalog_selection,
             catalog_run_profile="prod_full",
         ),
     )
@@ -700,7 +727,7 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
         }
         pipeline_kwargs = {
             "run_id": run_id,
-            "nl_request": "Develop an optimal policy for wartime MSMEs in Ukraine.",
+            "nl_request": raw_request,
             "context": execution_context,
             "domain_hint": "Ukraine wartime MSME support policy",
             "data_source": None,
@@ -784,16 +811,24 @@ def test_simulated_nl_producer_costs_settle_and_capture_four_origins(
         completed_job = service._control_store.get_job(job_id)
         assert completed_job is not None and completed_job.state == "completed"
         assert completed_job.progress["execution_owner_binding"]["job_id"] == job_id
-        actual_retrieval_services = [
-            retrieval
+        ((resolve_request, keyword_profile),) = [
+            call
             for retrieval in _FakeRetrievalService.instances
-            if retrieval.resolve_profile_calls
+            for call in retrieval.resolve_calls
         ]
-        assert actual_retrieval_services
-        assert all(
-            request_profile == keyword_profile == "prod_full"
-            for retrieval in actual_retrieval_services
-            for request_profile, keyword_profile in retrieval.resolve_profile_calls
+        assert resolve_request.catalog_run_profile == keyword_profile == "prod_full"
+        (need,) = resolve_request.data_needs
+        assert need.metric == metric.metric_id
+        assert (need.geography, need.time_start, need.time_end, need.granularity) == (
+            "USA",
+            "2022",
+            "2024",
+            "annual",
+        )
+        assert need.source_ref is not None and need.source_ref.source_kind == "problem_statement"
+        assert need.source_ref.binds_to(raw_request)
+        assert (
+            raw_request[need.source_ref.offset_start : need.source_ref.offset_end] == "nominal GDP"
         )
         production_authority_envelope_reads[:] = authority_envelope_reads
         production_authority_envelope_read_digests[:] = authority_envelope_read_digests

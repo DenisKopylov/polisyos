@@ -148,7 +148,8 @@ def install_local_nl_fixture(
     providers = getattr(service, "_registry_providers", None)
     if type(providers) is not ControlRegistryProviders:
         raise TypeError("local_nl_fixture_registry_providers_missing")
-    if getattr(service, "_local_nl_fixture", None) is not None:
+    existing_issuer = getattr(service, "_local_nl_fixture", None)
+    if existing_issuer is not None:
         raise ValueError("local_nl_fixture_already_installed")
 
     registry = ModelProfileRegistry()
@@ -162,7 +163,7 @@ def install_local_nl_fixture(
         capabilities=["chat", "tool_calling"],
     )
     registry.register(profile)
-    local_nl_gateway_config_for_profile(
+    fixture_config = local_nl_gateway_config_for_profile(
         registry=registry,
         profile_id=_PROFILE_ID,
         gateway_environment=gateway.environment(),
@@ -272,9 +273,9 @@ def install_local_nl_fixture(
 
         identity = (job.tenant_id, job.cell_id, job.job_id, job.actor_id, job.role)
         with lock:
-            if (
-                service._registry_providers.model_profiles is not registry
-                or service._local_nl_fixture is not issuer
+            registered_issuer = getattr(service, "_local_nl_fixture", None)
+            if service._registry_providers.model_profiles is not registry or (
+                registered_issuer is not issuer
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_registry_changed")
             current = sequences.get(job.run_id)
@@ -384,6 +385,7 @@ def install_local_nl_fixture(
         profile_id=_PROFILE_ID,
         model_id=model_id,
         endpoint=gateway.base_url,
+        config=fixture_config,
         questions=questions,
         issue=issue,
         simulation_profile_hashes=pair,
@@ -403,9 +405,8 @@ def assert_local_nl_fixture_run(
 ) -> None:
     """Reopen the durable ledger and account for every expected producer operation."""
     run_digest = sha256(run_id.encode("utf-8")).hexdigest()
-    snapshot = FileBudgetLedger(
-        tmp_path / "local-nl-fixture" / "ledgers" / run_digest / "budget.json"
-    ).snapshot()
+    fixture_root = tmp_path / "local-nl-fixture"
+    snapshot = FileBudgetLedger(fixture_root / "ledgers" / run_digest / "budget.json").snapshot()
     key = f"nl-run:{run_id}"
     sequence = _allowed_sequence(include_consolidation=include_consolidation)
     if include_child:

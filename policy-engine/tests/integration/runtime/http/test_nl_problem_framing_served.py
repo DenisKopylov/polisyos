@@ -260,14 +260,23 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                 selection: ProblemFramingSelectionRequest,
                 *,
                 refusal: str | None = None,
+                profile_ids: tuple[str, ...] | None = None,
+                model_ids: tuple[str, ...] | None = None,
             ) -> tuple[ControlJobRecord | None, dict[str, Any]]:
+                selected_profiles = profile_ids or (profile_id,)
+                selected_models = model_ids or (str(recording["model_id"]),)
                 response = client.post(
                     _LAUNCH,
                     headers={"Idempotency-Key": uuid4().hex},
                     json={
                         "request": question,
-                        "llm_profile_ids": [profile_id],
-                        "llm_model": recording["model_id"],
+                        "llm_profile_ids": list(selected_profiles),
+                        "llm_model": selected_models[0],
+                        **(
+                            {"llm_models": list(selected_models)}
+                            if len(selected_models) > 1
+                            else {}
+                        ),
                         "max_iterations": 1,
                         "context": {"policy_problem_framing": selection.model_dump(mode="json")},
                     },
@@ -447,6 +456,18 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             switched, _, _ = run_selected(cohort, _selection(cohort, "coverage"), "switched")
             assert switched.problem.stakeholders[0].stakeholder_id == _N4_CASES[1][2]
             assert len(observed) == 5
+
+            observed_before_multi = len(observed)
+            refused_multi, refusal = launch(
+                _RAW_QUESTION,
+                _selection(original, "speed"),
+                refusal="llm_multi_profile_comparison_not_orchestrated",
+                profile_ids=(profile_id, "unresolved_second_profile"),
+                model_ids=(str(recording["model_id"]), "unresolved-second-model"),
+            )
+            assert refused_multi is None, refusal
+            assert len(observed) == observed_before_multi
+            assert gateway.compiler_request_bodies() == ()
 
             old_problem = ProblemFramingRepository(
                 artifacts.FileSystemCAS(cas_root)

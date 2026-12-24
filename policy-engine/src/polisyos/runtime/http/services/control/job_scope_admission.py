@@ -1104,8 +1104,18 @@ class ControlJobScopeAdmissionMixin:
                 raise ValueError("evaluation_safety_terminal_manifest_mismatch")
             manifest_ref = terminal_source.manifest_ref
         else:
+            tenant_id = execution_scope.tenant_id
+            cell_id = execution_scope.cell_id
+            if (
+                not isinstance(tenant_id, str)
+                or not tenant_id.strip()
+                or not isinstance(cell_id, str)
+                or not cell_id.strip()
+            ):
+                raise ValueError("evaluation_safety_execution_scope_not_established")
+            tenant_artifact_store = self._artifact_store.for_tenant(tenant_id, cell_id)
             registry_bundle = registry.build_default_registry_bundle(
-                self._artifact_store
+                tenant_artifact_store
             ).bundle_ref
             run_context = run.RunContext.start(
                 self._artifact_store,
@@ -1116,8 +1126,8 @@ class ControlJobScopeAdmissionMixin:
                 ),
                 run_dir=run_dir,
                 run_id=run_id,
-                tenant_id=execution_scope.tenant_id,
-                cell_id=execution_scope.cell_id,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
                 access_scope=None,
             )
             run_context.add_output(projection_ref)

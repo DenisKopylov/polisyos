@@ -289,7 +289,11 @@ def _nl_request_snapshot_request_values(
     }:
         values.pop("candidate_acquisition_intent", None)
     if (
-        selected_schema not in {_NL_REQUEST_SNAPSHOT_SCHEMA_V6, _NL_REQUEST_SNAPSHOT_SCHEMA_V7}
+        selected_schema
+        not in {
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+            _NL_REQUEST_SNAPSHOT_SCHEMA_V7,
+        }
         or "memory_use_intent" not in request.model_fields_set
     ):
         values.pop("memory_use_intent", None)
@@ -986,7 +990,10 @@ def _validate_nl_request_snapshot(
         expected_payload["candidate_acquisition_intent"] = request.model_dump(mode="json")[
             "candidate_acquisition_intent"
         ]
-    elif snapshot_schema in {_NL_REQUEST_SNAPSHOT_SCHEMA_V6, _NL_REQUEST_SNAPSHOT_SCHEMA_V7}:
+    elif snapshot_schema in {
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V6,
+        _NL_REQUEST_SNAPSHOT_SCHEMA_V7,
+    }:
         if experiment_in_request != experiment_in_payload:
             raise ValueError("nl_authorized_request_payload_mismatch")
         if experiment_in_request:
@@ -1262,7 +1269,8 @@ class ControlJobAttemptPublicationMixin:
         if run_dir.exists():
             # Never append another RUN_STARTED to a previous attempt's trace.
             raise ValueError("control_job_core_run_attempt_already_exists")
-        registry_bundle = registry.build_default_registry_bundle(self._artifact_store).bundle_ref
+        tenant_artifact_store = self._artifact_store.for_tenant(tenant_id, cell_id)
+        registry_bundle = registry.build_default_registry_bundle(tenant_artifact_store).bundle_ref
         audit_observer = _ControlJobAuditSinkAttemptObserver(
             job_id=job.job_id,
             control_run_id=control_run_id,

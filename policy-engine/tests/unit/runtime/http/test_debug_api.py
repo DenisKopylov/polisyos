@@ -887,6 +887,62 @@ def test_legal_execution_uses_selected_workflow_output_only(
     assert status is expected
 
 
+def test_normative_applicability_ref_requires_unique_current_run_profile(tmp_path: Path) -> None:
+    tenant_id = "tenant-normative-ref"
+    cell_id = "cell-normative-ref"
+    store = FileSystemCAS(tmp_path / "cas")
+
+    def put_report(label: str) -> ArtifactRef:
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            return store.put_json(
+                {
+                    "schema_version": "policyos.lex.normative_applicability_report.v1",
+                    "label": label,
+                },
+                PutOptions(
+                    kind="lex.normative_applicability_report",
+                    media_type="application/json",
+                    schema=SchemaInfo(
+                        name="polisyos.lex.NormativeApplicabilityReport", version="1.0"
+                    ),
+                    tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+                ),
+                return_selected_profile=True,
+            )
+
+    selected = put_report("selected")
+    unrelated = put_report("unrelated")
+    debug = DebugService(store=store, timeline_service=object())
+    run = SimpleNamespace(
+        details=SimpleNamespace(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            root_artifacts=(selected,),
+            root_input_artifacts=(),
+            manifest_ref=None,
+        ),
+        root_manifest_ref=None,
+    )
+    state = {
+        "reports_index": {"normative_applicability_report_ref": selected.model_dump(mode="json")}
+    }
+
+    assert debug._normative_applicability_report_ref_from_state(run, state) == selected
+    stale_state = {
+        "reports_index": {"normative_applicability_report_ref": unrelated.model_dump(mode="json")}
+    }
+    assert debug._normative_applicability_report_ref_from_state(run, stale_state) is None
+    malformed_state = {
+        "reports_index": {
+            "normative_applicability_report_ref": {
+                **selected.model_dump(mode="json"),
+                "kind": "lex.legal_report",
+            }
+        }
+    }
+    assert debug._normative_applicability_report_ref_from_state(run, malformed_state) is None
+
+
 def test_governance_debug_denies_cross_tenant_before_returning_legal_refs(runtime_api_env) -> None:
     response = runtime_api_env["client"].get(
         f"/api/v1/debug/runs/{runtime_api_env['cross_tenant_run_id']}/governance"

@@ -68,6 +68,14 @@ records intent and never grants permission to send documents. A worker that
 cannot recover the current selection and operation admission must refuse the
 live request. The local simulator does not establish external availability.
 
+Read `fallback_rules.execution_policy.multimodel_nl` from
+`GET /api/v1/control/capabilities` before offering a comparison. The current N4
+worker emits one proposal per job and reports `false`. A well-formed selection
+of two or three profiles receives HTTP 422 with
+`llm_multi_profile_comparison_not_orchestrated` before queuing. Never retry
+using only the first recipient. A saved comparison shown by the artifact
+inspector is candidate evidence for its exact recorded inputs.
+
 For a configured loopback case under
 `/api/v1/evidence/context-candidates/{case_id}`, upgrade the caller as follows.
 
@@ -798,3 +806,13 @@ readable and do not participate in these counters. Already running old workers
 must finish before relying on the new limits. A newly started worker refuses a
 selected profile lacking its creation binding. Resubmit only after checking
 prior receipts and obtaining current approval. No history is rewritten.
+
+## Selected snapshot origin
+
+For a data snapshot backed by a source collection, the run evidence context can
+expose the exact `materialization_refs.source_collection_ref` and list it among
+`related_artifacts`. The reader reopens the snapshot and collection under the
+run's tenant and cell and checks a single matching `data_ref` edge. A missing
+or changed owner removes the binding on the next read. Treat the reference as
+stored provenance only. It establishes neither a new retrieval nor a source
+count, usage rights or freshness. A reused snapshot can have no retrieval trace.

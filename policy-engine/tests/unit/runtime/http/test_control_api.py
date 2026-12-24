@@ -436,7 +436,7 @@ class TestCapabilities:
         runtime_api_env,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        monkeypatch.setenv("POLISYOS_LLM_MULTIMODEL_ENABLED", "false")
+        monkeypatch.setenv("POLISYOS_LLM_MULTIMODEL_ENABLED", "true")
         monkeypatch.setenv("POLISYOS_REQUIRED_PREFLIGHT_ENABLED", "true")
         monkeypatch.setenv("POLISYOS_AUTO_MATERIALIZATION_ENABLED", "false")
 

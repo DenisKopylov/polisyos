@@ -26,7 +26,13 @@ from polisyos.common.canonical_profile import (
     require_declared_profile,
 )
 from polisyos.common.logger import get_logger
-from polisyos.core.artifacts import ArtifactRef, read_core_json_artifact
+from polisyos.core.artifacts import (
+    ArtifactManifest,
+    ArtifactRef,
+    ArtifactStore,
+    artifact_manifest_profile_sha256,
+    read_core_json_artifact,
+)
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.control import (
     DataNeed,
@@ -215,6 +221,7 @@ if TYPE_CHECKING:
         ControlJobExecutionScope,
         ControlPlaneStore,
     )
+    from polisyos.runtime.quality.authority import SameInputClosure
     from polisyos.runtime.quality.epoch_certificate_issuance import (
         DecisionPacketEpochIssuanceOwner,
     )
@@ -770,27 +777,144 @@ def _selected_gateway_config(
     )
 
 
-def _selected_source_collection_ref_from_trace(trace: object) -> ArtifactRef | None:
-    """Return only a full selected JSON source-collection reference from the trace."""
+def _selected_source_collection_ref_from_trace(
+    trace: object,
+    *,
+    store: ArtifactStore | None = None,
+    selected_materialization_refs: Mapping[str, list[ArtifactRef]] | None = None,
+    tenant_id: str | None = None,
+    cell_id: str | None = None,
+) -> ArtifactRef | None:
+    """Return the selected SourceCollection explicitly or through its exact snapshot edge.
+
+    A bare artifact id cannot select a manifest profile. It is accepted only when
+    the current run already retained one unambiguous, fully selected profile for
+    that id. Snapshot and collection manifests must stay inside the admitted
+    tenant/cell and the snapshot must name this exact collection as data_ref.
+    """
     if not isinstance(trace, Mapping):
         return None
-    raw = trace.get("source_collection_ref")
-    if type(raw) is ArtifactRef:
-        selected_ref = raw
-    elif isinstance(raw, Mapping):
+
+    def _full_ref(value: object, *, kind: str) -> ArtifactRef | None:
+        if isinstance(value, ArtifactRef):
+            ref = value
+        elif isinstance(value, Mapping):
+            try:
+                ref = ArtifactRef.model_validate(dict(value))
+            except (TypeError, ValueError):
+                return None
+        else:
+            return None
+        if (
+            ref.kind != kind
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            return None
+        return ref
+
+    def _manifest_current(ref: ArtifactRef) -> ArtifactManifest | None:
+        if store is None:
+            return None
         try:
-            selected_ref = ArtifactRef.model_validate(dict(raw))
+            verified = store.verify(ref)
+            if verified.ok is not True:
+                return None
+            manifest = store.get_manifest(ref)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        if (
+            manifest.kind != ref.kind
+            or manifest.media_type != ref.media_type
+            or artifact_manifest_profile_sha256(manifest) != ref.manifest_profile_sha256
+        ):
+            return None
+        if tenant_id is not None or cell_id is not None:
+            context = manifest.tenant_context
+            if (
+                not isinstance(tenant_id, str)
+                or not tenant_id
+                or not isinstance(cell_id, str)
+                or not cell_id
+                or context is None
+                or (context.tenant_id, context.cell_id) != (tenant_id, cell_id)
+            ):
+                return None
+        return manifest
+
+    explicit_present = "source_collection_ref" in trace
+    explicit = (
+        _full_ref(trace.get("source_collection_ref"), kind="fabric.source_collection")
+        if explicit_present
+        else None
+    )
+    if explicit_present and explicit is None:
+        return None
+
+    materialization = trace.get("materialization_refs")
+    raw_snapshot = (
+        materialization.get("data_snapshot_ref") if isinstance(materialization, Mapping) else None
+    )
+    if raw_snapshot is None:
+        if explicit is None:
+            return None
+        if store is None:
+            return explicit
+        return explicit if _manifest_current(explicit) is not None else None
+
+    if store is None or selected_materialization_refs is None:
+        return None
+    if isinstance(raw_snapshot, list):
+        if len(raw_snapshot) != 1:
+            return None
+        raw_snapshot = raw_snapshot[0]
+    supplied_snapshot: ArtifactRef | None = None
+    if isinstance(raw_snapshot, ArtifactRef):
+        supplied_snapshot = raw_snapshot
+        artifact_id = str(raw_snapshot.artifact_id)
+    elif isinstance(raw_snapshot, Mapping):
+        try:
+            supplied_snapshot = ArtifactRef.model_validate(dict(raw_snapshot))
         except (TypeError, ValueError):
             return None
+        artifact_id = str(supplied_snapshot.artifact_id)
+    elif isinstance(raw_snapshot, str) and raw_snapshot.strip():
+        artifact_id = raw_snapshot.strip()
     else:
         return None
-    if (
-        selected_ref.kind != "fabric.source_collection"
-        or selected_ref.media_type != "application/json"
-        or selected_ref.manifest_profile_sha256 is None
-    ):
+    candidates = selected_materialization_refs.get(artifact_id, ())
+    if not candidates:
         return None
-    return selected_ref
+    snapshot_candidates = [
+        candidate
+        for candidate in candidates
+        if candidate.kind == "fabric.data_snapshot"
+        and candidate.media_type == "application/json"
+        and candidate.manifest_profile_sha256 is not None
+        and (
+            supplied_snapshot is None
+            or (
+                candidate.artifact_id == supplied_snapshot.artifact_id
+                and candidate.kind == supplied_snapshot.kind
+                and candidate.media_type == supplied_snapshot.media_type
+                and (
+                    supplied_snapshot.manifest_profile_sha256 is None
+                    or candidate.manifest_profile_sha256
+                    == supplied_snapshot.manifest_profile_sha256
+                )
+            )
+        )
+    ]
+    if len(snapshot_candidates) != 1:
+        return None
+    from polisyos.runtime.http.services.lineage import read_snapshot_collection_origin
+
+    collection_ref = read_snapshot_collection_origin(
+        store, snapshot_candidates[0], tenant_id=tenant_id, cell_id=cell_id
+    )
+    if explicit is not None and explicit != collection_ref:
+        return None
+    return collection_ref
 
 
 def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, Any]:
@@ -799,6 +923,7 @@ def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, An
     from .selected_llm_profile import (
         AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
         RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
+        SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY,
         SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
     )
 
@@ -810,6 +935,7 @@ def _selected_profile_prompt_context(context: Mapping[str, Any]) -> dict[str, An
             AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
             LOCAL_FIXTURE_CONTEXT,
             RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
+            SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY,
             SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY,
             "_policyos_selected_llm_profile",
             "_policyos_selected_llm_dispatch",
@@ -823,12 +949,25 @@ def _nl_gateway_client(
     """Bind a single selected profile at the actual point of client creation."""
     from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT, LocalNLFixtureClient, LocalNLFixtureJob
 
+    # Resolve the retained selection against the current registry and runtime config
+    # before either the fixture or ordinary gateway path can create a client.
     config = _selected_gateway_config(context=context, model_name=model_name)
     fixture = context.get(LOCAL_FIXTURE_CONTEXT)
     if fixture is not None:
+        selected = context.get("_policyos_selected_llm_profile")
         if (
             type(fixture) is not LocalNLFixtureJob
             or config is None
+            or config.base_url != fixture.issuer.endpoint
+            or config.api_key != fixture.issuer.config.api_key
+            or config.default_provider != fixture.issuer.config.default_provider
+            or config.fallback_urls
+            or config.default_preset is not None
+            or config._plugins()
+            or not isinstance(selected, Mapping)
+            or selected.get("profile_id") != fixture.issuer.profile_id
+            or selected.get("model_id") != fixture.issuer.model_id
+            or selected.get("base_url") != fixture.issuer.endpoint
             or model_name != fixture.issuer.model_id
             or str(options.get("run_id")) != fixture.authenticated.run_id
         ):
@@ -2279,6 +2418,130 @@ def _model_variants_failure_envelope(
         "message": _variant_failure_summary(variants),
         "retryable": retryable,
         "variants": failures,
+    }
+
+
+def _profile_comparison_payload(
+    *,
+    store: ArtifactStore,
+    producer_selected_refs: Mapping[str, ArtifactRef],
+    dispatches: Mapping[str, Any],
+    variants: Sequence[Mapping[str, Any]],
+    material_disagreement: bool,
+) -> dict[str, Any]:
+    """Project each selected profile to one verified, candidate-only variant outcome."""
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+
+    if not 2 <= len(dispatches) <= 3:
+        raise RuntimeError("llm_profile_comparison_selection_invalid")
+    by_model: dict[str, list[Mapping[str, Any]]] = {}
+    for row in variants:
+        model_value = row.get("model")
+        if isinstance(model_value, str):
+            by_model.setdefault(model_value, []).append(row)
+
+    profile_rows: list[dict[str, Any]] = []
+    verdicts: set[str] = set()
+    all_complete = len(variants) == len(dispatches) and by_model.keys() == dispatches.keys()
+    selected_profiles: set[str] = set()
+    seen_variants: set[str] = set()
+    for model_id, dispatch in dispatches.items():
+        selected = dispatch.get("selected") if isinstance(dispatch, Mapping) else None
+        if not isinstance(selected, Mapping):
+            raise RuntimeError("llm_profile_dispatch_admission_not_established")
+        if selected.get("model_id") != model_id:
+            raise RuntimeError("llm_profile_dispatch_model_binding_mismatch")
+        profile_id = selected.get("profile_id")
+        if (
+            not isinstance(profile_id, str)
+            or not profile_id.strip()
+            or profile_id in selected_profiles
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}", str(selected.get("profile_fingerprint")))
+        ):
+            raise RuntimeError("llm_profile_comparison_selection_invalid")
+        selected_profiles.add(profile_id)
+        matching = by_model.get(str(model_id), [])
+        variant = matching[0] if len(matching) == 1 else None
+        outcome = (
+            str(variant.get("status"))
+            if isinstance(variant, Mapping) and isinstance(variant.get("status"), str)
+            else "missing"
+        )
+        verdict = (
+            str(variant.get("verdict", "")).upper()
+            if isinstance(variant, Mapping) and isinstance(variant.get("verdict"), str)
+            else ""
+        )
+        bundle_ref = (
+            variant.get("trinity_bundle_selected_ref") if isinstance(variant, Mapping) else None
+        )
+        variant_id = variant.get("model_variant_id") if variant is not None else None
+        producer_ref = (
+            producer_selected_refs.get(variant_id)
+            if isinstance(variant_id, str) and variant_id not in seen_variants
+            else None
+        )
+        if isinstance(variant_id, str):
+            seen_variants.add(variant_id)
+        reopened = False
+        if (
+            producer_ref is not None
+            and producer_ref.kind == "ir.trinity_bundle"
+            and producer_ref.media_type == "application/json"
+            and producer_ref.manifest_profile_sha256 is not None
+            and bundle_ref == producer_ref.model_dump(mode="json")
+            and variant is not None
+        ):
+            try:
+                persisted = load_trinity_bundle_artifact(
+                    ensure_ir_artifact_store(store), producer_ref
+                )
+                reopened = persisted == variant.get("_bundle")
+            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+                # The recorded selection remains visible when its bytes disappear.
+                reopened = False
+        completed = bool(
+            reopened
+            and len(matching) == 1
+            and outcome == "completed"
+            and variant is not None
+            and variant.get("_bundle") is not None
+            and isinstance(bundle_ref, Mapping)
+            and verdict in {"APPROVE", "NEEDS_REVISION", "REJECT"}
+            and isinstance(variant.get("model_variant_id"), str)
+            and bool(str(variant.get("model_variant_id")).strip())
+        )
+        all_complete = all_complete and completed
+        if verdict:
+            verdicts.add(verdict)
+        profile_rows.append(
+            {
+                "profile_id": selected.get("profile_id"),
+                "profile_fingerprint": selected.get("profile_fingerprint"),
+                "model_id": selected.get("model_id"),
+                "model_variant_id": (
+                    variant.get("model_variant_id") if isinstance(variant, Mapping) else None
+                ),
+                "outcome": "duplicate_variant_rows" if len(matching) > 1 else outcome,
+                "verdict": verdict or None,
+                "bundle_ref": bundle_ref,
+                "bundle_readback": "matched" if reopened else "not_established",
+            }
+        )
+
+    return {
+        "schema_version": "polisyos.scientist.llm_profile_comparison.v1",
+        "status": (
+            "partial"
+            if not all_complete
+            else "contested"
+            if len(verdicts) > 1 or material_disagreement
+            else "complete"
+        ),
+        "authority_effect": "none",
+        "selection_basis": "explicit_user_selected_profiles",
+        "profiles": profile_rows,
     }
 
 
@@ -4669,7 +4932,6 @@ class NaturalLanguageRunMixin:
                 build_capability_duty_record,
                 build_capability_selection_ledger,
                 build_policy_design_case_concept_spine,
-                build_policy_design_case_profile,
                 build_policy_design_jurisdiction_spine,
                 build_policy_intent_envelope,
                 policy_design_intent_terms,
@@ -4687,8 +4949,16 @@ class NaturalLanguageRunMixin:
             from polisyos.runtime.quality.diagnostic_events import (
                 RuntimeQualitySelectedReadObservation,
             )
-            from polisyos.runtime.quality.policy_design_case import (
-                compile_policy_design_case_runtime_record_families,
+            from polisyos.runtime.quality.policy_design_case_assembly import (
+                FINAL_POLICY_CLAIMS_PRODUCER,
+                POLICY_DESIGN_CASE_DOSSIER_KIND,
+                POLICY_DESIGN_CASE_DOSSIER_REF_KEY,
+                POLICY_DESIGN_CASE_DOSSIER_SCHEMA,
+                PolicyDesignCaseAssemblyScope,
+                prepare_policy_design_case_assembly,
+                prepare_policy_design_case_dossier,
+                verify_policy_design_case_assembly,
+                verify_policy_design_case_dossier,
             )
             from polisyos.runtime.quality.prompt_tool_ledger import (
                 PROMPT_TOOL_LEDGER_KIND,
@@ -4751,6 +5021,10 @@ class NaturalLanguageRunMixin:
             registry_bundle_ref_cache: ArtifactRef | None = None
             catalog_lock = asyncio.Lock()
             progress_variants: dict[str, dict[str, Any]] = {}
+            llm_model_adjudication_ref: str | None = None
+            llm_model_adjudication_selected_ref: dict[str, Any] | None = None
+            llm_profile_comparison_status: str | None = None
+            llm_model_adjudication_core_run_id: str | None = None
             scientist_workflow_progress: dict[str, Any] = {"events": []}
             runtime_quality_refs: dict[str, str] = {}
             runtime_quality_artifact_refs: dict[str, ArtifactRef] = {}
@@ -4860,6 +5134,30 @@ class NaturalLanguageRunMixin:
                     "models_total": len(models_to_run) or 1,
                     "variants": _progress_json(progress_variants),
                 }
+                if runtime_quality_owner_binding is not None:
+                    owner_job_id = runtime_quality_owner_binding.get("job_id")
+                    owner_attempt = runtime_quality_owner_binding.get("attempt")
+                    if (
+                        owner_job_id == control_job_id
+                        and runtime_quality_owner_binding.get("run_id") == run_id
+                        and type(owner_attempt) is int
+                    ):
+                        snapshot["job_id"] = owner_job_id
+                        snapshot["attempt"] = owner_attempt
+                if (
+                    llm_model_adjudication_ref is not None
+                    and llm_model_adjudication_selected_ref is not None
+                    and llm_model_adjudication_core_run_id is not None
+                ):
+                    snapshot["llm_model_adjudication_ref"] = llm_model_adjudication_ref
+                    snapshot["llm_model_adjudication_selected_ref"] = (
+                        llm_model_adjudication_selected_ref
+                    )
+                    snapshot["llm_model_adjudication_core_run_id"] = (
+                        llm_model_adjudication_core_run_id
+                    )
+                    if llm_profile_comparison_status is not None:
+                        snapshot["llm_profile_comparison_status"] = llm_profile_comparison_status
                 if variant_id:
                     snapshot["active_model_variant_id"] = variant_id
                 if selected_variant_id:
@@ -7476,9 +7774,15 @@ class NaturalLanguageRunMixin:
                 semantic_binding_ref: str | None = None,
                 media_type: str = "application/json",
                 materialization_basis_key: str | None = None,
+                case_assembly: tuple[PolicyDesignCaseAssemblyScope, SameInputClosure] | None = None,
             ) -> dict[str, Any]:
                 nonlocal diagnostic_event_log_ref
 
+                if case_assembly is not None and report_key not in {
+                    "policy_design_case",
+                    "policy_design_case_dossier",
+                }:
+                    raise ValueError("policy_design_case_assembly_report_mismatch")
                 try:
                     source_report_payload, _supplied_publication_basis = (
                         _runtime_quality_report_source_payload(
@@ -7582,9 +7886,13 @@ class NaturalLanguageRunMixin:
                     artifact_store=store,
                     current_report_verifier=(_runtime_quality_current_reference_is_owner_published),
                 )
-                same_input_closure = _runtime_quality_same_input_closure(
-                    input_refs=input_ref_values,
-                    closure_refs=closure_refs,
+                same_input_closure = (
+                    case_assembly[1].model_dump(mode="json")
+                    if case_assembly is not None
+                    else _runtime_quality_same_input_closure(
+                        input_refs=input_ref_values,
+                        closure_refs=closure_refs,
+                    )
                 )
                 semantic_binding_identity_ref = _runtime_quality_semantic_binding_ref(
                     report_payload=report_payload,
@@ -7596,7 +7904,8 @@ class NaturalLanguageRunMixin:
                     current_report_verifier=(_runtime_quality_current_reference_is_owner_published),
                 )
                 closure_is_closed = (
-                    same_input_closure.get("status") == "closed"
+                    case_assembly is None
+                    and same_input_closure.get("status") == "closed"
                     and bool(same_input_closure.get("closure_sha256"))
                     and bool(same_input_closure.get("policy_intent_ref"))
                     and bool(same_input_closure.get("time_context_ref"))
@@ -7704,6 +8013,15 @@ class NaturalLanguageRunMixin:
                     write_options,
                     **authority_fields,
                 )
+                if case_assembly is not None:
+                    await run_blocking_async(
+                        verify_policy_design_case_dossier
+                        if report_key == "policy_design_case_dossier"
+                        else verify_policy_design_case_assembly,
+                        store,
+                        result.cas_ref,
+                        scope=case_assembly[0],
+                    )
                 frozen_runtime_quality_publication_times[publication_identity_key] = (
                     result.identity_context.generated_at,
                     result.identity_context.as_of_time,
@@ -8094,60 +8412,6 @@ class NaturalLanguageRunMixin:
                 )
                 return design_problem_ref, design_problem
 
-            def _runtime_authority_from_evidence(
-                evidence_payload: Mapping[str, Any],
-                *,
-                ref_key: str,
-            ) -> dict[str, str]:
-                envelope = evidence_payload.get("authority_envelope")
-                envelope_payload = envelope if isinstance(envelope, Mapping) else {}
-                closure = envelope_payload.get("same_input_closure")
-                closure_payload = closure if isinstance(closure, Mapping) else {}
-                ref_value = _clean_runtime_text(evidence_payload.get(ref_key))
-                runtime_event_ref = _clean_runtime_text(
-                    evidence_payload.get("runtime_event_ref")
-                    or envelope_payload.get("runtime_event_ref")
-                )
-                runtime_event_profile = _clean_runtime_text(
-                    evidence_payload.get("runtime_event_manifest_profile_sha256")
-                    or envelope_payload.get("runtime_event_manifest_profile_sha256")
-                )
-                closure_ref = _clean_runtime_text(envelope_payload.get("same_input_closure_ref"))
-                closure_is_closed = (
-                    closure_payload.get("status") == "closed"
-                    and bool(closure_payload.get("closure_sha256"))
-                    and bool(closure_payload.get("policy_intent_ref"))
-                    and bool(closure_payload.get("time_context_ref"))
-                    and bool(closure_ref)
-                )
-                authority: dict[str, str] = {
-                    "authority_role": (
-                        "producer_authority" if closure_is_closed else "runtime_blocker"
-                    ),
-                    "provenance_kind": "runtime_emitted"
-                    if closure_is_closed
-                    else "runtime_blocker",
-                }
-                for key, value in (
-                    ("cas_ref", ref_value),
-                    ("runtime_event_ref", runtime_event_ref),
-                    (
-                        "effective_mode_ref",
-                        _clean_runtime_text(envelope_payload.get("effective_mode_ref")),
-                    ),
-                    (
-                        "schema_compatibility_ref",
-                        _clean_runtime_text(envelope_payload.get("schema_compatibility_ref")),
-                    ),
-                ):
-                    if value is not None:
-                        authority[key] = value
-                if closure_is_closed and closure_ref is not None:
-                    authority["same_input_closure_ref"] = closure_ref
-                if runtime_event_profile is not None:
-                    authority["runtime_event_manifest_profile_sha256"] = runtime_event_profile
-                return authority
-
             async def _materialize_policy_design_capability_ledger(
                 *,
                 intent_ref: str,
@@ -8242,7 +8506,6 @@ class NaturalLanguageRunMixin:
                 *,
                 intent_payload: Mapping[str, Any],
                 intent_ref: str,
-                capability_ledger_evidence: Mapping[str, Any],
             ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
                 nonlocal context
 
@@ -8363,64 +8626,70 @@ class NaturalLanguageRunMixin:
                 )
                 return concept_evidence, jurisdiction_evidence, spine_context
 
-            async def _persist_policy_design_runtime_payload(
-                *,
-                intent_payload: Mapping[str, Any],
-                intent_ref: str,
-                capability_ledger: Mapping[str, Any],
-                capability_ledger_ref: str,
-                capability_ledger_evidence: Mapping[str, Any],
-                concept_spine: Mapping[str, Any] | None = None,
-                jurisdiction_spine: Mapping[str, Any] | None = None,
-            ) -> tuple[str, dict[str, Any]]:
-                nonlocal context
-
-                profile_payload = build_policy_design_case_profile(
-                    case_id=f"pdc-{run_id}",
+            def _policy_design_case_assembly_scope() -> PolicyDesignCaseAssemblyScope:
+                owner_attempt = (
+                    runtime_quality_owner_binding.get("attempt")
+                    if runtime_quality_owner_binding is not None
+                    else None
+                )
+                if type(owner_attempt) is not int:
+                    raise NaturalLanguagePipelineRefusalError(
+                        "policy_design_case_assembly_attempt_not_established"
+                    )
+                return PolicyDesignCaseAssemblyScope(
                     run_id=run_id,
                     job_id=_runtime_quality_job_id(),
                     tenant_id=_runtime_quality_identity_value("tenant_id"),
-                    effective_execution_profile=_policy_intent_authority_level(
-                        _runtime_quality_profile()
-                    ),
-                    runtime_authority=_runtime_authority_from_evidence(
-                        capability_ledger_evidence,
-                        ref_key="policy_design_capability_ledger_ref",
-                    ),
-                    capability_ledger=capability_ledger,
-                    intent_envelope=intent_payload,
-                    jurisdiction_spine=jurisdiction_spine,
-                    nodes=[concept_spine] if concept_spine is not None else None,
+                    cell_id=_runtime_quality_identity_value("cell_id"),
+                    execution_profile=_runtime_quality_profile(),
+                    attempt=owner_attempt,
                 )
-                profile_payload = compile_policy_design_case_runtime_record_families(
-                    profile_payload
+
+            async def _persist_policy_design_runtime_payload(
+                *,
+                intent_ref: str,
+                capability_ledger_ref: str,
+                concept_spine_ref: str,
+                jurisdiction_spine_ref: str,
+            ) -> tuple[str, dict[str, Any]]:
+                nonlocal context
+
+                source_ids = (
+                    ("policy_intent_envelope_ref", "policy_intent_envelope", intent_ref),
+                    (
+                        "policy_design_capability_ledger_ref",
+                        "policy_design_capability_ledger",
+                        capability_ledger_ref,
+                    ),
+                    ("concept_spine_ref", "policy_design_concept_spine", concept_spine_ref),
+                    (
+                        "jurisdiction_spine_ref",
+                        "policy_design_jurisdiction_spine",
+                        jurisdiction_spine_ref,
+                    ),
                 )
-                (
-                    profile_ref,
-                    evidence_payload,
-                ) = await _persist_and_publish_runtime_quality_payload(
+                inputs = [
+                    _runtime_quality_selected_report_input_ref(
+                        ref_key=ref_key, role=role, ref_value=ref, kind=f"runtime.{role}"
+                    )
+                    for ref_key, role, ref in source_ids
+                ]
+                scope = _policy_design_case_assembly_scope()
+                profile_payload, assembly_closure = await run_blocking_async(
+                    prepare_policy_design_case_assembly, store, inputs=inputs, scope=scope
+                )
+                evidence_payload = await _publish_runtime_quality_report(
                     report_key="policy_design_case",
                     ref_key="policy_design_case_ref",
+                    ref_value="",
                     report_payload=profile_payload,
                     artifact_kind="runtime.policy_design_case",
                     schema_name="polisyos.runtime.PolicyDesignCase",
                     phase="policy_design_case_profile",
-                    input_refs=[
-                        _runtime_quality_selected_report_input_ref(
-                            ref_key="policy_intent_envelope_ref",
-                            role="policy_intent_envelope",
-                            ref_value=intent_ref,
-                            kind="runtime.policy_intent_envelope",
-                        ),
-                        InputRef(
-                            artifact_id=_make_artifact_ref(
-                                capability_ledger_ref,
-                                kind="runtime.policy_design_capability_ledger",
-                            ).artifact_id,
-                            role="policy_design_capability_ledger",
-                        ),
-                    ],
+                    input_refs=inputs,
+                    case_assembly=(scope, assembly_closure),
                 )
+                profile_ref = str(evidence_payload["policy_design_case_ref"])
                 runtime_quality_refs["policy_design_case_ref"] = profile_ref
                 context = {
                     **dict(context),
@@ -8456,9 +8725,18 @@ class NaturalLanguageRunMixin:
             async def _ensure_registry_bundle_ref() -> ArtifactRef:
                 nonlocal registry_bundle_ref_cache
                 if registry_bundle_ref_cache is None:
+                    if (
+                        not trinity_bundle_tenant_context.tenant_id.strip()
+                        or not trinity_bundle_tenant_context.cell_id.strip()
+                    ):
+                        raise RuntimeError("nl_child_artifact_tenant_context_not_established")
+                    tenant_store = store.for_tenant(
+                        trinity_bundle_tenant_context.tenant_id,
+                        trinity_bundle_tenant_context.cell_id,
+                    )
                     bundle = await run_blocking_async(
                         build_default_registry_bundle,
-                        store,
+                        tenant_store,
                         return_selected_profile=True,
                         metric_registry=operation_metric_registry,
                     )
@@ -9132,6 +9410,7 @@ class NaturalLanguageRunMixin:
                 report: dict[str, Any],
                 *,
                 trinity_bundle_ref: ArtifactRef | None,
+                deterministic_rehearsal: bool = False,
             ) -> ArtifactRef:
                 inputs = []
                 if trinity_bundle_ref is not None:
@@ -9149,6 +9428,14 @@ class NaturalLanguageRunMixin:
                         media_type="application/json",
                         schema=SchemaInfo(
                             name="polisyos.scientist.FinalPolicyClaims", version="1.0"
+                        ),
+                        producer=ProducerInfo(
+                            component=(
+                                "polisyos.runtime.quality.controlled_final_policy_claims"
+                                if deterministic_rehearsal
+                                else FINAL_POLICY_CLAIMS_PRODUCER
+                            ),
+                            version=RUNTIME_QUALITY_OWNER_PRODUCER_VERSION,
                         ),
                         inputs=inputs,
                     ),
@@ -9170,6 +9457,38 @@ class NaturalLanguageRunMixin:
 
                 variant_label = model_name or "mock"
                 variant_id = _normalize_model_variant_id(variant_label, variant_index)
+                variant_context = context
+                from .selected_llm_profile import (
+                    AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
+                    SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY,
+                )
+
+                dispatch_rows = context.get(SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY)
+                if dispatch_rows is not None:
+                    from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
+
+                    dispatch = (
+                        dispatch_rows.get(model_name)
+                        if isinstance(dispatch_rows, Mapping) and isinstance(model_name, str)
+                        else None
+                    )
+                    if not isinstance(dispatch, Mapping):
+                        raise NaturalLanguagePipelineRefusalError(
+                            "llm_profile_dispatch_admission_not_established",
+                            "Every selected model must retain its own profile dispatch binding.",
+                        )
+                    selected = dispatch.get("selected")
+                    retained = dispatch.get("retained")
+                    fixture = dispatch.get("fixture")
+                    variant_context = {
+                        **context,
+                        "_policyos_selected_llm_profile": selected,
+                        "_policyos_retained_user_llm_profile_choice": retained,
+                        AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: getattr(
+                            retained, "request_snapshot_payload", None
+                        ),
+                        LOCAL_FIXTURE_CONTEXT: fixture,
+                    }
                 notes: list[str] = []
                 llm_client = None
                 provider = "mock"
@@ -9182,7 +9501,7 @@ class NaturalLanguageRunMixin:
 
                 if model_name:
                     llm_client = _nl_gateway_client(
-                        context=context,
+                        context=variant_context,
                         model_name=model_name,
                         compiler=False,
                         run_id=run_id,
@@ -10705,28 +11024,17 @@ class NaturalLanguageRunMixin:
                 intent_ref=intent_ref,
                 intent_payload=intent_payload,
             )
-            (
-                capability_ledger_ref,
-                capability_ledger_payload,
-                capability_ledger_evidence,
-            ) = await _materialize_policy_design_capability_ledger(intent_ref=intent_ref)
-            (
-                concept_spine_payload,
-                jurisdiction_spine_payload,
-                _producer_spine_context,
-            ) = await _materialize_policy_design_spines(
-                intent_payload=intent_payload,
-                intent_ref=intent_ref,
-                capability_ledger_evidence=capability_ledger_evidence,
+            capability_ledger_ref, _, _ = await _materialize_policy_design_capability_ledger(
+                intent_ref=intent_ref
+            )
+            concept_spine, jurisdiction_spine, _ = await _materialize_policy_design_spines(
+                intent_payload=intent_payload, intent_ref=intent_ref
             )
             await _persist_policy_design_runtime_payload(
-                intent_payload=intent_payload,
                 intent_ref=intent_ref,
-                capability_ledger=capability_ledger_payload,
                 capability_ledger_ref=capability_ledger_ref,
-                capability_ledger_evidence=capability_ledger_evidence,
-                concept_spine=concept_spine_payload,
-                jurisdiction_spine=jurisdiction_spine_payload,
+                concept_spine_ref=str(concept_spine["concept_spine_ref"]),
+                jurisdiction_spine_ref=str(jurisdiction_spine["jurisdiction_spine_ref"]),
             )
 
             variants: list[dict[str, Any]] = []
@@ -10943,6 +11251,21 @@ class NaturalLanguageRunMixin:
                 variants=_mapping_rows(variants),
                 selected_variant=selected_variant,
             )
+            from .selected_llm_profile import SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY
+
+            raw_profile_dispatches = context.get(SELECTED_LLM_PROFILE_DISPATCH_CONTEXT_KEY)
+            if isinstance(raw_profile_dispatches, Mapping) and len(raw_profile_dispatches) > 1:
+                adjudication_payload = {
+                    **adjudication_payload,
+                    "profile_comparison": await run_blocking_async(
+                        _profile_comparison_payload,
+                        store=store,
+                        producer_selected_refs=selected_trinity_refs_by_variant,
+                        dispatches=raw_profile_dispatches,
+                        variants=_mapping_rows(variants),
+                        material_disagreement=bool(adjudication_payload.get("disagreements")),
+                    ),
+                }
             adjudication_inputs: list[InputRef] = []
             for variant_index, variant in enumerate(variants):
                 for ref_key, _kind in (
@@ -10976,6 +11299,28 @@ class NaturalLanguageRunMixin:
                 canon_spec=CanonSpec(forbid_floats=False),
             )
             llm_model_adjudication_ref = str(adjudication_ref.artifact_id)
+            llm_model_adjudication_selected_ref = adjudication_ref.model_dump(mode="json")
+            profile_comparison = adjudication_payload.get("profile_comparison")
+            if isinstance(profile_comparison, Mapping):
+                status_value = profile_comparison.get("status")
+                if isinstance(status_value, str):
+                    llm_profile_comparison_status = status_value
+            owner_binding = runtime_quality_owner_binding
+            if (
+                isinstance(owner_binding, Mapping)
+                and owner_binding.get("job_id") == control_job_id
+                and owner_binding.get("run_id") == run_id
+                and type(owner_binding.get("attempt")) is int
+            ):
+                from polisyos.runtime.http.services.adapters.core_run import (
+                    derive_control_job_core_run_id,
+                )
+
+                llm_model_adjudication_core_run_id = derive_control_job_core_run_id(
+                    job_id=control_job_id,
+                    control_run_id=run_id,
+                    attempt=owner_binding["attempt"],
+                )
             adjudication_payload = {
                 **adjudication_payload,
                 "artifact_ref": llm_model_adjudication_ref,
@@ -12074,16 +12419,18 @@ class NaturalLanguageRunMixin:
                         if isinstance(selected_variant.get("auto_data_source_refs"), Mapping)
                         else None
                     )
-                    if (
+                    deterministic_claims = (
                         _deterministic_scenario_enabled()
                         and not selected_final_claims_refusal_codes
                         and "final_policy_claims" in deterministic_evidence
-                    ):
+                    )
+                    if deterministic_claims:
                         final_claims_report = dict(deterministic_evidence["final_policy_claims"])
                         selected_trinity_ref = _trinity_bundle_ref_for_variant(selected_variant)
                         final_claims_ref = await _store_final_policy_claims_report(
                             final_claims_report,
                             trinity_bundle_ref=selected_trinity_ref,
+                            deterministic_rehearsal=True,
                         )
                         selected_variant["final_policy_claims_ref"] = str(
                             final_claims_ref.artifact_id
@@ -12224,7 +12571,11 @@ class NaturalLanguageRunMixin:
                     selected_variant["citation_faithfulness_report"] = citation_faithfulness_report
 
                     source_collection_ref = _selected_source_collection_ref_from_trace(
-                        fabric_retrieval_trace
+                        fabric_retrieval_trace,
+                        store=self._artifact_store,
+                        selected_materialization_refs=selected_materialization_refs,
+                        tenant_id=trinity_bundle_tenant_context.tenant_id,
+                        cell_id=trinity_bundle_tenant_context.cell_id,
                     )
                     source_quality_report = build_source_quality_report(
                         sources=_source_quality_sources_from_runtime_context(
@@ -12309,13 +12660,20 @@ class NaturalLanguageRunMixin:
                         run_id=run_id,
                         spine_context=_producer_spine_context_payload(),
                     )
+                    native_claim_input = _final_policy_claims_report_input_ref(
+                        role="final_policy_claims", variant=selected_variant
+                    )
+                    initial_case_input = _runtime_quality_selected_report_input_ref(
+                        ref_key="policy_design_case_ref",
+                        role="policy_design_case",
+                        ref_value=runtime_quality_refs["policy_design_case_ref"],
+                        kind="runtime.policy_design_case",
+                    )
                     claim_registry_inputs = [
                         ref
                         for ref in (
-                            _final_policy_claims_report_input_ref(
-                                role="final_policy_claims",
-                                variant=selected_variant,
-                            ),
+                            native_claim_input,
+                            initial_case_input,
                             _quality_report_input_ref(
                                 role="normative_applicability_report",
                                 ref_value=runtime_quality_refs.get(
@@ -12354,6 +12712,43 @@ class NaturalLanguageRunMixin:
                     )
                     selected_variant["runtime_claim_registry_ref"] = runtime_claim_registry_ref
                     selected_variant["runtime_claim_registry"] = runtime_claim_registry
+                    if (
+                        not selected_final_claims_refusal_codes
+                        and not deterministic_claims
+                        and native_claim_input is not None
+                        and native_claim_input.manifest_profile_sha256 is not None
+                    ):
+                        dossier_inputs = [
+                            initial_case_input,
+                            _runtime_quality_selected_report_input_ref(
+                                ref_key="runtime_claim_registry_ref",
+                                role="runtime_claim_registry",
+                                ref_value=runtime_claim_registry_ref,
+                                kind="runtime.claim_registry",
+                            ),
+                            native_claim_input,
+                        ]
+                        dossier_scope = _policy_design_case_assembly_scope()
+                        dossier, dossier_closure = await run_blocking_async(
+                            prepare_policy_design_case_dossier,
+                            store,
+                            inputs=dossier_inputs,
+                            scope=dossier_scope,
+                        )
+                        dossier_evidence = await _publish_runtime_quality_report(
+                            report_key="policy_design_case_dossier",
+                            ref_key=POLICY_DESIGN_CASE_DOSSIER_REF_KEY,
+                            ref_value="",
+                            report_payload=dossier,
+                            artifact_kind=POLICY_DESIGN_CASE_DOSSIER_KIND,
+                            schema_name=POLICY_DESIGN_CASE_DOSSIER_SCHEMA,
+                            phase="policy_design_case_dossier",
+                            input_refs=dossier_inputs,
+                            case_assembly=(dossier_scope, dossier_closure),
+                        )
+                        selected_variant[POLICY_DESIGN_CASE_DOSSIER_REF_KEY] = dossier_evidence[
+                            POLICY_DESIGN_CASE_DOSSIER_REF_KEY
+                        ]
 
                     policy_grounding_matrix = (
                         dict(deterministic_evidence["policy_grounding_matrix"])

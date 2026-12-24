@@ -457,24 +457,15 @@ class ControlNLJobAdmissionMixin:
             if not is_llm_simulation_mode_enabled():
                 raise RuntimeError("llm_profile_selection_required")
         if selected_profile_payload is not None:
-            from polisyos.scientist import GatewayLLMConfig, is_llm_simulation_mode_enabled
+            from polisyos.scientist import is_llm_simulation_mode_enabled
 
             from .._control_llm_queue import PROFILE_KEY
             from .selected_llm_profile import (
-                gateway_config_for_selected_profile,
                 retain_user_llm_profile_choice,
                 verify_selected_profile_payload,
             )
 
             try:
-                selected_profile, profile = verify_selected_profile_payload(
-                    selected_profile_payload,
-                    self._registry_providers.model_profiles,
-                    model_id=model_name,
-                )
-                creation = self._control_store.get_job_created_event_payload(job.job_id)
-                if creation.get(PROFILE_KEY) != selected_profile.profile_fingerprint:
-                    raise ValueError("nl_queue_profile_binding_mismatch")
                 request_snapshot = payload.get("nl_request_snapshot")
                 snapshot_request = (
                     request_snapshot.get("request")
@@ -491,39 +482,36 @@ class ControlNLJobAdmissionMixin:
                     if isinstance(request_snapshot, Mapping)
                     else None
                 )
-                if snapshot_profile_ids != [selected_profile.profile_id] or snapshot_models != [
-                    selected_profile.model_id
-                ]:
+                if (
+                    not isinstance(request_snapshot, Mapping)
+                    or not isinstance(selected_profile_payload, Mapping)
+                    or snapshot_profile_ids != [selected_profile_payload.get("profile_id")]
+                    or snapshot_models != [model_name]
+                ):
                     raise ValueError("llm_profile_selection_request_snapshot_mismatch")
-                if not isinstance(request_snapshot, Mapping):
+                selected_profile, _profile = verify_selected_profile_payload(
+                    selected_profile_payload,
+                    self._registry_providers.model_profiles,
+                    model_id=model_name,
+                )
+                creation = self._control_store.get_job_created_event_payload(job.job_id)
+                if creation.get(PROFILE_KEY) != selected_profile.profile_fingerprint:
+                    raise ValueError("nl_queue_profile_binding_mismatch")
+                question = payload.get("request")
+                if type(question) is not str or snapshot_request.get("request") != question:
                     raise ValueError("llm_profile_selection_request_snapshot_mismatch")
                 retained_profile_choice = retain_user_llm_profile_choice(
                     selected_profile,
                     request_snapshot,
                 )
-                config = GatewayLLMConfig.from_env()
                 if not is_llm_simulation_mode_enabled():
-                    resolved_config = gateway_config_for_selected_profile(
-                        selected_profile,
-                        profile,
-                        config,
-                        profile_registry=self._registry_providers.model_profiles,
-                    )
-                    question = payload.get("request")
                     issuer = local_fixture_issuer(
                         self,
                         selected_profile,
-                        resolved_config,
                         profile=job.effective_execution_profile,
                         question=question,
                     )
-                    if (
-                        issuer is None
-                        or type(question) is not str
-                        or not isinstance(snapshot_request, Mapping)
-                        or snapshot_request.get("request") != question
-                        or not execution_scope.actor_roles
-                    ):
+                    if issuer is None or not execution_scope.actor_roles:
                         raise ValueError("llm_profile_dispatch_admission_not_established")
                     fixture_job = LocalNLFixtureJob(
                         issuer,
@@ -537,10 +525,10 @@ class ControlNLJobAdmissionMixin:
                         ),
                         question,
                     )
+                selected_profile_registry = self._registry_providers.model_profiles
+                selected_profile_context = selected_profile.as_payload()
             except (TypeError, ValueError) as exc:
                 raise RuntimeError(str(exc) or "llm_profile_selection_not_current") from exc
-            selected_profile_context = selected_profile.as_payload()
-            selected_profile_registry = self._registry_providers.model_profiles
         raw_candidate_context = payload.get("context")
         candidate_context = (
             dict(raw_candidate_context) if isinstance(raw_candidate_context, Mapping) else {}

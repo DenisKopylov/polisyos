@@ -33,7 +33,7 @@ def _submit(
     event.update(job_id=job_id, run_id=run or job_id, job_kind="natural_language_run")
     bind_profile(
         event,
-        {"selected_llm_profile": {"profile_fingerprint": profile}, "tenant_id": "not-the-scope"},
+        {"selected_llm_profile": {"profile_fingerprint": profile}},
     )
     return store.create_job(
         job_id=job_id,
@@ -94,6 +94,14 @@ def test_per_run_and_per_tenant_slots_do_not_starve_other_tenants(tmp_path: Path
     assert store.lease_next_job(worker_id="d") is None
     store.complete_job(job_id="second", run_id="second")
     assert _make_store(tmp_path).lease_next_job(worker_id="d").job_id == "waiting"
+
+
+def test_queue_refuses_unorchestrated_profile_families() -> None:
+    with pytest.raises(ValueError, match="llm_multi_profile_comparison_not_orchestrated"):
+        bind_profile(
+            {},
+            {"selected_llm_profiles": [{"profile_fingerprint": "alpha"}]},
+        )
 
 
 def test_expired_job_remains_refused_after_reopen(

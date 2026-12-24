@@ -19429,6 +19429,10 @@ class ControlPlaneService(
             except ControlJobExecutionAdmissionError as exc:
                 self._fail_control_job_admission(exc)
                 return
+            if job.kind == "natural_language_run":
+                from .selected_llm_profile import require_supported_control_nl_job_profile_family
+
+                require_supported_control_nl_job_profile_family(payload)
             if self._has_observational_method_job_selection(job=job, payload=payload):
                 self._read_validated_observational_method_job_intent(
                     job=job,
@@ -21547,13 +21551,14 @@ class ControlPlaneService(
             cell_id=cell_id,
         )
 
-    def _selected_profile_gateway_config(self, selected: object) -> GatewayLLMConfig | None:
-        """Resolve the selected model profile without sending its configured key elsewhere."""
-        from polisyos.scientist import GatewayLLMConfig, is_llm_simulation_mode_enabled
+    def _selected_profile_gateway_config(
+        self, selected: object, *, execution_profile: str, question: str
+    ) -> GatewayLLMConfig | None:
+        """Resolve only the server-owned local fixture config for the exact profile."""
+        from polisyos.scientist import is_llm_simulation_mode_enabled
 
         from .selected_llm_profile import (
             SelectedLLMProfile,
-            gateway_config_for_selected_profile,
             selected_llm_profile_from_model,
         )
 
@@ -21564,13 +21569,15 @@ class ControlPlaneService(
             raise ValueError("llm_profile_selection_stale")
         if is_llm_simulation_mode_enabled():
             return None
-        config = GatewayLLMConfig.from_env()
-        return gateway_config_for_selected_profile(
+        from .nl_fixture_bridge import local_fixture_issuer
+
+        issuer = local_fixture_issuer(
+            self,
             selected,
-            profile,
-            config,
-            profile_registry=self._registry_providers.model_profiles,
+            profile=execution_profile,
+            question=question,
         )
+        return issuer.config if issuer is not None else None
 
     async def launch_nl_run(
         self,
@@ -21590,6 +21597,17 @@ class ControlPlaneService(
         if authorization_proof is None:
             raise ValueError("nl_route_authorization_proof_not_established")
         _validate_nl_request_json_values(request)
+        from .selected_llm_profile import require_single_nl_profile_selection
+
+        try:
+            require_single_nl_profile_selection(
+                max(len(request.llm_profile_ids or ()), len(request.llm_models or ()))
+            )
+        except ValueError as exc:
+            raise unprocessable_entity(
+                "The current public NL runner cannot orchestrate a profile comparison.",
+                code=str(exc),
+            ) from exc
         from polisyos.runtime.quality.problem_framing import (
             FRAMING_CONTEXT_KEY,
             ProblemFramingRepository,
@@ -21718,50 +21736,61 @@ class ControlPlaneService(
                 "O2 question selections open candidate-only cases in the local dev profile.",
                 code="nl_o2_case_opening_requires_dev_candidate_profile",
             )
-        from .selected_llm_profile import resolve_nl_profile_selection
+        from .selected_llm_profile import resolve_nl_profile_selections
 
         try:
-            selected_llm_profile, profile_models = resolve_nl_profile_selection(
+            selected_llm_profiles, profile_models = resolve_nl_profile_selections(
                 request,
                 self._registry_providers.model_profiles,
             )
+            selected_llm_profile = selected_llm_profiles[0] if selected_llm_profiles else None
+            selected_llm_gateway_configs = [
+                self._selected_profile_gateway_config(
+                    selected,
+                    execution_profile=policy.effective_profile,
+                    question=request.request,
+                )
+                for selected in selected_llm_profiles
+            ]
             selected_llm_gateway_config = (
-                self._selected_profile_gateway_config(selected_llm_profile)
-                if selected_llm_profile is not None
-                else None
+                selected_llm_gateway_configs[0] if selected_llm_gateway_configs else None
             )
         except (TypeError, ValueError) as exc:
             raise unprocessable_entity(
                 "The selected language model profile is unavailable or does not match the request.",
                 code=str(exc) or "llm_profile_selection_refused",
             ) from exc
+        from polisyos.scientist import is_llm_simulation_mode_enabled
+
         from .nl_fixture_bridge import local_fixture_issuer
 
         if (
-            selected_llm_profile is not None
-            and selected_llm_gateway_config is not None
-            and local_fixture_issuer(
-                self,
-                selected_llm_profile,
-                selected_llm_gateway_config,
-                profile=policy.effective_profile,
-                question=request.request,
+            selected_llm_profiles
+            and not is_llm_simulation_mode_enabled()
+            and any(
+                config is None
+                or local_fixture_issuer(
+                    self,
+                    selected,
+                    profile=policy.effective_profile,
+                    question=request.request,
+                )
+                is None
+                for selected, config in zip(
+                    selected_llm_profiles, selected_llm_gateway_configs, strict=True
+                )
             )
-            is None
         ):
             raise unprocessable_entity(
                 "A selected provider cannot run until its operation permission and hard spend "
                 "reservation are bound at each external attempt.",
                 code="llm_profile_dispatch_admission_not_established",
             )
-        if selected_llm_profile is None:
-            from polisyos.scientist import is_llm_simulation_mode_enabled
-
-            if not is_llm_simulation_mode_enabled():
-                raise unprocessable_entity(
-                    "A live NL run must select one exact enabled provider profile.",
-                    code="llm_profile_selection_required",
-                )
+        if selected_llm_profile is None and not is_llm_simulation_mode_enabled():
+            raise unprocessable_entity(
+                "A live NL run must select one exact enabled provider profile.",
+                code="llm_profile_selection_required",
+            )
         requested_models = (
             profile_models
             if selected_llm_profile is not None
@@ -21773,6 +21802,11 @@ class ControlPlaneService(
             and request.llm_model not in requested_models
         ):
             requested_models.insert(0, request.llm_model)
+        if selected_llm_profiles and len(selected_llm_profiles) > 1:
+            raise unprocessable_entity(
+                "The current public NL runner cannot orchestrate a profile comparison.",
+                code="llm_multi_profile_comparison_not_orchestrated",
+            )
         if not _is_multimodel_enabled() and len(requested_models) > 1:
             requested_models = requested_models[:1]
         if not requested_models:

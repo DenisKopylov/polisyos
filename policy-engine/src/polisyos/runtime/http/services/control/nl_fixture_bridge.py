@@ -39,6 +39,7 @@ class LocalNLFixtureIssuer:
     profile_id: str
     model_id: str
     endpoint: str
+    config: GatewayLLMConfig
     questions: tuple[str, ...]
     issue: Callable[[LocalNLAuthenticatedJob, LocalNLPreparedOperation], LocalNLDispatchAdmission]
     # Optional server-issued digests of exactly one root and one child.
@@ -67,15 +68,16 @@ def _with_current_simulation(
 def local_fixture_issuer(
     service: object,
     selected: SelectedLLMProfile,
-    config: GatewayLLMConfig,
     *,
     profile: str,
     question: object,
 ) -> LocalNLFixtureIssuer | None:
     """Require explicit on-server registration at both launch and worker admission."""
     issuer = getattr(service, "_local_nl_fixture", None)
+    config = getattr(issuer, "config", None)
     if (
         type(issuer) is not LocalNLFixtureIssuer
+        or config is None
         or profile != "dev"
         or selected.provider != "controlled_local_gateway"
         or selected.profile_id != issuer.profile_id

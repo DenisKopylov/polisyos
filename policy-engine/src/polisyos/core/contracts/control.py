@@ -1066,11 +1066,11 @@ class NaturalLanguageRunRequest(BaseModel):
     ) = Field(
         default=None,
         min_length=1,
-        max_length=1,
+        max_length=3,
         description=(
-            "Exact enabled registry profile selected for this run. The current executor accepts "
-            "one provider profile per run. Model IDs are retained only as a compatibility view "
-            "and must match this profile exactly."
+            "Ordered registry profiles with individual permissions and matching model IDs. "
+            "The current N4 worker admits one profile. Two or three profiles require "
+            "multimodel_nl support and are refused before dispatch when unavailable."
         ),
     )
     max_parallel_models: int = Field(default=1, ge=1, le=16)
@@ -1202,10 +1202,14 @@ class NaturalLanguageRunRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_selected_llm_profile_shape(self) -> Self:
-        """Keep the currently supported NL provider selection to one exact profile."""
+        """Keep each selected profile bound to one distinct ordered model variant."""
         if self.llm_profile_ids is None:
             return self
-        if self.llm_models is not None and len(self.llm_models) != 1:
+        if len(self.llm_profile_ids) != len(set(self.llm_profile_ids)):
+            raise ValueError("natural_language_llm_profile_selection_shape_mismatch")
+        if self.llm_models is not None and len(self.llm_models) != len(self.llm_profile_ids):
+            raise ValueError("natural_language_llm_profile_selection_shape_mismatch")
+        if self.llm_models is not None and len(self.llm_models) != len(set(self.llm_models)):
             raise ValueError("natural_language_llm_profile_selection_shape_mismatch")
         if (
             self.llm_model is not None

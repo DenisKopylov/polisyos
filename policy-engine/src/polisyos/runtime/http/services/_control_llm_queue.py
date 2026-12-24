@@ -22,8 +22,11 @@ PROFILE_KEY = "nl_queue_profile_fingerprint"
 def bind_profile(event: dict[str, Any], payload: Mapping[str, Any]) -> None:
     """Pin the selected profile before sealing the job creation event."""
     selected = payload.get("selected_llm_profile")
-    if selected is None:
+    selected_rows = payload.get("selected_llm_profiles")
+    if selected is None and selected_rows is None:
         return
+    if selected_rows is not None:
+        raise ValueError("llm_multi_profile_comparison_not_orchestrated")
     profile = selected.get("profile_fingerprint") if isinstance(selected, Mapping) else None
     if not isinstance(profile, str) or not profile.strip():
         raise ValueError("nl_queue_profile_invalid")
@@ -53,7 +56,7 @@ class QueueEntry:
             or scope.get("status") != "established"
         ):
             tenant = None
-        profile = event[PROFILE_KEY]
+        profile = event.get(PROFILE_KEY)
         if (
             not isinstance(profile, str)
             or not profile.strip()

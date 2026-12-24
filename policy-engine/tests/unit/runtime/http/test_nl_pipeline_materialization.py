@@ -5656,7 +5656,248 @@ def test_serious_nl_pipeline_materializes_policy_intent_before_scientist_workflo
             continue
         envelope = evidence.get("authority_envelope")
         if isinstance(envelope, dict):
-            assert envelope["same_input_closure"]["policy_intent_ref"] == intent_ref
+            closure = envelope["same_input_closure"]
+            if report_key == "policy_design_case_dossier":
+                assert closure["policy_intent_ref"] is None
+                assert (
+                    closure["members"][0]["artifact_ref"]["artifact_id"] == policy_design_case_ref
+                )
+                continue
+            assert closure["policy_intent_ref"] == intent_ref
+
+    from polisyos.runtime.http.services.control.artifacts import write_authority_artifact
+    from polisyos.runtime.quality.authority import (
+        AuthorityEnvelopeError,
+        SameInputClosure,
+        assert_same_input_closure,
+    )
+    from polisyos.runtime.quality.policy_design_case_assembly import (
+        PolicyDesignCaseAssemblyScope,
+        prepare_policy_design_case_assembly,
+        verify_policy_design_case_assembly,
+    )
+
+    evidence = runtime_evidence["policy_design_case"]
+    envelope = evidence["authority_envelope"]
+    selector = ArtifactRef.model_validate(
+        evidence["runtime_quality_artifact_refs"]["policy_design_case_ref"]
+    )
+    scope = PolicyDesignCaseAssemblyScope(
+        run_id="R_policy_intent_materialized",
+        job_id=envelope["job_id"],
+        tenant_id=context["tenant_id"],
+        cell_id=context["cell_id"],
+        execution_profile="research",
+        attempt=1,
+    )
+    for invalid_attempt in (0, -1, True, "1"):
+        with pytest.raises(AuthorityEnvelopeError, match="assembly_scope_invalid"):
+            replace(scope, attempt=invalid_attempt)
+    reopened = FileSystemCAS(tmp_path / "cas")
+    with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+        result = verify_policy_design_case_assembly(reopened, selector, scope=scope)
+        assert result.closure.schema_version == "2.0"
+        assert result.closure.status == "closed"
+        attempt_member = result.closure.members[-1]
+        assert attempt_member.identity_domain == "owner_value"
+        assert attempt_member.role == "control_job_scope"
+        assert attempt_member.value == {"attempt": 1}
+        assert envelope["authority_role"] == "runtime_blocker"
+        assert envelope["blocking_status"] == "blocking"
+        with pytest.raises(AuthorityEnvelopeError, match="same_input_closure_purpose_mismatch"):
+            assert_same_input_closure((envelope,), verified=(result,))
+
+        manifest = reopened.get_manifest(selector)
+        assert manifest.artifact_schema is not None
+        assert manifest.producer is not None
+        assert [str(edge.artifact_id) for edge in manifest.inputs] == [
+            intent_ref,
+            capability_ledger_ref,
+            concept_spine_ref,
+            jurisdiction_spine_ref,
+        ]
+        with pytest.raises(AuthorityEnvelopeError, match="assembly_input_roles_mismatch"):
+            prepare_policy_design_case_assembly(reopened, inputs=manifest.inputs[:-1], scope=scope)
+        with pytest.raises(AuthorityEnvelopeError, match="assembly_envelope_mismatch"):
+            verify_policy_design_case_assembly(
+                reopened, selector, scope=replace(scope, job_id="another-job")
+            )
+
+        def write_case_variant(
+            changes: Mapping[str, Any], closure: SameInputClosure
+        ) -> ArtifactRef:
+            fields = {
+                key: envelope[key]
+                for key in (
+                    "evidence_id",
+                    "evidence_class",
+                    "authority_role",
+                    "provenance_kind",
+                    "owner",
+                    "reader_contract",
+                    "reader_contract_version",
+                    "tenant_id",
+                    "cell_id",
+                    "run_id",
+                    "job_id",
+                    "trace_id",
+                    "span_id",
+                    "parent_span_id",
+                    "requested_execution_profile",
+                    "effective_execution_profile",
+                    "phase",
+                    "generated_at",
+                    "as_of_time",
+                    "input_refs",
+                    "effective_mode_ref",
+                    "validation_status",
+                    "blocking_status",
+                    "governance",
+                )
+            }
+            return write_authority_artifact(
+                reopened,
+                {**policy_design_case_payload, **changes},
+                ArtifactWriteOptions(
+                    kind=manifest.kind,
+                    media_type=manifest.media_type,
+                    schema=manifest.artifact_schema,
+                    producer=manifest.producer,
+                    governance=manifest.governance,
+                    inputs=manifest.inputs,
+                ),
+                same_input_closure=closure,
+                canon_spec=CanonSpec(forbid_floats=False),
+                **fields,
+            ).cas_ref
+
+        changed_case = write_case_variant(
+            {"case_id": "different-case-with-same-closure"}, result.closure
+        )
+        with pytest.raises(AuthorityEnvelopeError, match="assembly_output_mismatch"):
+            verify_policy_design_case_assembly(reopened, changed_case, scope=scope)
+
+        legacy_case = write_case_variant(
+            {"case_id": "legacy-unverified-case"},
+            SameInputClosure(
+                closure_id="legacy-case",
+                status="closed",
+                closure_sha256=result.closure.closure_sha256,
+                run_id=scope.run_id,
+                job_id=scope.job_id,
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+            ),
+        )
+        with pytest.raises(
+            AuthorityEnvelopeError, match="same_input_closure_legacy_not_authoritative"
+        ):
+            verify_policy_design_case_assembly(reopened, legacy_case, scope=scope)
+
+    with (
+        tenant_scope(None, tenant_id=scope.tenant_id, cell_id="another-cell"),
+        pytest.raises(AuthorityEnvelopeError, match="assembly_access_scope_mismatch"),
+    ):
+        verify_policy_design_case_assembly(reopened, selector, scope=scope)
+
+    from polisyos.core.contracts.control import ControlJobResponse
+    from polisyos.core.contracts.runtime import RunDetailsResponse
+    from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
+    from tools.ops_runners.runtime.canary_evidence import (
+        _verified_policy_design_case_owner_scope,
+        _with_wave4_i4_policy_design_case_outputs,
+    )
+
+    # Exercise the reader's HTTP-contract inputs using the actual producer result.
+    core_id = derive_control_job_core_run_id(
+        job_id=scope.job_id, control_run_id=scope.run_id, attempt=1
+    )
+    job = ControlJobResponse.model_validate(
+        {
+            "meta": {"request_id": "pdc-assembly-job-read"},
+            "job_id": scope.job_id,
+            "kind": "natural_language_run",
+            "state": "completed",
+            "run_id": scope.run_id,
+            "effective_execution_profile": "research",
+            "progress": {
+                "core_run_attempt": 1,
+                "core_run_id": core_id,
+                "details": {
+                    "runtime_quality_refs": {"policy_design_case_ref": policy_design_case_ref},
+                    "runtime_quality_artifact_refs": {
+                        "policy_design_case_ref": selector.model_dump(mode="json")
+                    },
+                },
+            },
+        },
+    )
+    run = RunDetailsResponse.model_validate_json(
+        json.dumps(
+            {
+                "meta": {"request_id": "pdc-assembly-core-read"},
+                "run": {
+                    "run_id": core_id,
+                    "source_kind": "core_run",
+                    "status": "completed",
+                    "tenant_id": scope.tenant_id,
+                    "cell_id": scope.cell_id,
+                    "execution_profile": "research",
+                    "control_job_id": scope.job_id,
+                },
+            }
+        )
+    )
+    with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+        job_payload, run_payload = (value.model_dump(mode="json") for value in (job, run))
+        owner_scope = _verified_policy_design_case_owner_scope(
+            job_payload=job_payload, run_payload=run_payload, artifact_store=reopened
+        )
+        assert owner_scope is not None
+        assert owner_scope["case"] == policy_design_case_payload
+        assert owner_scope["run_id"] == scope.run_id != core_id
+        for invalid_attempt in (0, -1, True, "1", 2):
+            stale_job = {
+                **job_payload,
+                "progress": {**job_payload["progress"], "core_run_attempt": invalid_attempt},
+            }
+            assert (
+                _verified_policy_design_case_owner_scope(
+                    job_payload=stale_job, run_payload=run_payload, artifact_store=reopened
+                )
+                is None
+            )
+        retry_core = derive_control_job_core_run_id(
+            job_id=scope.job_id, control_run_id=scope.run_id, attempt=2
+        )
+        retry_job = {
+            **job_payload,
+            "progress": {
+                **job_payload["progress"],
+                "core_run_attempt": 2,
+                "core_run_id": retry_core,
+            },
+        }
+        retry_run = {**run_payload, "run": {**run_payload["run"], "run_id": retry_core}}
+        assert (
+            _verified_policy_design_case_owner_scope(
+                job_payload=retry_job, run_payload=retry_run, artifact_store=reopened
+            )
+            is None
+        )
+        result = _with_wave4_i4_policy_design_case_outputs(
+            quality_evidence_payload={"policy_design_case": policy_design_case_payload},
+            owner_scope=owner_scope,
+            run_id=core_id,
+            job_id=scope.job_id,
+            canary_kind="research",
+        )
+        graph = result["policy_design_case_i4_graph"]
+        assert graph["status"] == "incomplete"
+        assert graph["verified_source_purpose"] == "policy_design_case_assembly_only"
+        assert graph["source_artifact_ref"] == policy_design_case_ref
+        assert {issue["code"] for issue in graph["issues"]} == {"policy_design_case_assembly_only"}
+        assert not {"authority_role", "runtime_event_ref", "cas_ref"} & graph.keys()
 
 
 def test_serious_nl_pipeline_blocks_missing_jurisdiction_before_scientist_workflow(
@@ -6817,6 +7058,93 @@ def test_policy_grounding_fails_unadjudicated_material_model_disagreement() -> N
     assert issue["next_action"]
 
 
+def test_profile_comparison_requires_one_completed_variant_per_selected_profile(
+    tmp_path: Path,
+) -> None:
+    from _helpers.candidate_mechanism_registry import (
+        build_candidate_mechanism_case,
+        district_funding_action,
+        district_funding_policy,
+    )
+
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+    from polisyos.runtime.http.services.control.nl_pipeline import _profile_comparison_payload
+
+    case = build_candidate_mechanism_case(tmp_path / "case")
+    dispatches = {}
+    refs = {}
+    variants = []
+    for label, verdict, rate in (("a", "APPROVE", ".25"), ("b", "NEEDS_REVISION", ".40")):
+        dispatches[f"model-{label}"] = {
+            "selected": {
+                "profile_id": f"profile-{label}",
+                "model_id": f"model-{label}",
+                "profile_fingerprint": "sha256:" + label * 64,
+            }
+        }
+        ref = case.persist_grammar(
+            district_funding_policy(f"policy_{label}", district_funding_action(label, rate=rate))
+        )
+        refs[f"variant-{label}"] = ref
+        variants.append(
+            {
+                "model": f"model-{label}",
+                "model_variant_id": f"variant-{label}",
+                "status": "completed",
+                "verdict": verdict,
+                "_bundle": load_trinity_bundle_artifact(ensure_ir_artifact_store(case.store), ref),
+                "trinity_bundle_selected_ref": ref.model_dump(mode="json"),
+            }
+        )
+
+    def compare(rows: list[dict[str, Any]], store: Any = case.store) -> dict[str, Any]:
+        return _profile_comparison_payload(
+            store=store,
+            producer_selected_refs=refs,
+            dispatches=dispatches,
+            variants=rows,
+            material_disagreement=False,
+        )
+
+    contested = compare(variants)
+    assert compare(variants[::-1]) == contested
+    assert all(row["bundle_readback"] == "matched" for row in contested["profiles"])
+    missing = compare(variants, FileSystemCAS(tmp_path / "empty"))
+    assert missing["status"] == "partial"
+    assert all(row["bundle_readback"] == "not_established" for row in missing["profiles"])
+    swapped = {**variants[1], "_bundle": variants[0]["_bundle"]}
+    assert compare([variants[0], swapped])["status"] == "partial"
+    unrequested = {**variants[0], "model": "other"}
+    assert compare([*variants, unrequested])["status"] == "partial"
+    assert contested["status"] == "contested"
+    assert contested["authority_effect"] == "none"
+    assert [row["profile_id"] for row in contested["profiles"]] == [
+        "profile-a",
+        "profile-b",
+    ]
+    assert [row["model_variant_id"] for row in contested["profiles"]] == [
+        "variant-a",
+        "variant-b",
+    ]
+
+    partial_variants = [
+        variants[0],
+        {
+            **variants[1],
+            "status": "fallback_mock",
+            "verdict": "APPROVE",
+        },
+    ]
+    partial = compare(partial_variants)
+    assert partial["status"] == "partial"
+    assert partial["profiles"][1]["outcome"] == "fallback_mock"
+
+    duplicate = compare([*variants, {**variants[1], "model_variant_id": "duplicate"}])
+    assert duplicate["status"] == "partial"
+    assert duplicate["profiles"][1]["outcome"] == "duplicate_variant_rows"
+
+
 def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_claim_blocking(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -6826,6 +7154,7 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     captured: dict[str, Any] = {}
     source_collection_ref: ArtifactRef | None = None
     captured_source_quality: dict[str, object] = {}
+    from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
     from polisyos.scientist.evidence import source_quality as source_quality_module
 
     original_build_source_quality_report = source_quality_module.build_source_quality_report
@@ -6855,9 +7184,35 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
         "polisyos.fabric.ingestion.load_source_collection",
         _refuse_prebound_collection_readback,
     )
+    from polisyos.runtime.http.services.control import nl_pipeline
+
+    resolve_collection = nl_pipeline._selected_source_collection_ref_from_trace
+
+    def select_prebound_collection(
+        _trace: object,
+        *,
+        store: object,
+        selected_materialization_refs: Mapping[str, list[ArtifactRef]],
+        tenant_id: str,
+        cell_id: str,
+    ) -> ArtifactRef | None:
+        # Supply the prebound fixture as trace input. Retain the actual profile,
+        # tenant and cell checks before exercising the failing collection reader.
+        assert store is service._artifact_store
+        assert (tenant_id, cell_id) == (owner["tenant_id"], owner["cell_id"])
+        assert source_collection_ref is not None
+        selected = resolve_collection(
+            {"source_collection_ref": source_collection_ref.model_dump(mode="json")},
+            store=service._artifact_store,
+            selected_materialization_refs=selected_materialization_refs,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        assert selected == source_collection_ref
+        return selected
+
     monkeypatch.setattr(
-        "polisyos.runtime.http.services.control.nl_pipeline._selected_source_collection_ref_from_trace",
-        lambda _trace: source_collection_ref,
+        nl_pipeline, "_selected_source_collection_ref_from_trace", select_prebound_collection
     )
     _forbid_real_gateway_network(monkeypatch)
     monkeypatch.setattr("polisyos.fabric.retrieval.RetrievalService", _FakeRetrievalService)
@@ -6984,9 +7339,14 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
         },
     )
     with tenant_scope(None, tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]):
-        source_collection_ref = service._artifact_store.put_json(
+        source_collection_ref = service._artifact_store.for_tenant(
+            owner["tenant_id"], owner["cell_id"]
+        ).put_json(
             source_collection,
             ArtifactWriteOptions(
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=owner["tenant_id"], cell_id=owner["cell_id"]
+                ),
                 kind="fabric.source_collection",
                 media_type="application/json",
                 schema=SchemaInfo(name="fabric.SourceCollection", version="1.0"),
@@ -9277,6 +9637,136 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
             )
             == selected_ref
         )
+        from polisyos.runtime.quality.authority import AuthorityEnvelopeError
+        from polisyos.runtime.quality.policy_design_case_assembly import (
+            POLICY_DESIGN_CASE_DOSSIER_REF_KEY,
+            PolicyDesignCaseAssemblyScope,
+            prepare_policy_design_case_dossier,
+            verify_policy_design_case_dossier,
+        )
+
+        dossier_ref = ArtifactRef.model_validate(
+            result["runtime_quality_artifact_refs"][POLICY_DESIGN_CASE_DOSSIER_REF_KEY]
+        )
+        assert result[POLICY_DESIGN_CASE_DOSSIER_REF_KEY] == str(dossier_ref.artifact_id)
+        manifest = _owner_manifest(dossier_ref)
+        edges = {edge.role: edge for edge in manifest.inputs}
+        assert edges["final_policy_claims"].artifact_id == selected_ref.artifact_id
+        assert (
+            edges["final_policy_claims"].manifest_profile_sha256
+            == selected_ref.manifest_profile_sha256
+        )
+        dossier = from_canonical_bytes(_owner_bytes(dossier_ref))
+        graph = dossier["claim_evidence_graph"]
+        assert graph["status"] == "incomplete"
+        assert "policy_design_case_publication_source_not_established" in graph["issues"]
+        assert [node["claim_id"] for node in graph["nodes"]] == ["r4_shared_claim"]
+        assert {node["status"] for node in graph["nodes"]} == {"candidate"}
+        assert all(edge["verification_status"] == "not_established" for edge in graph["edges"])
+        assert "evidence_portfolios" not in dossier
+        assert "lifecycle_reissue_report" not in dossier
+        scoped_store = FileSystemCAS(service._artifact_store.root).for_tenant(
+            "tenant-intent", "cell-intent"
+        )
+        scope = PolicyDesignCaseAssemblyScope(
+            run_id=result["run_id"],
+            job_id=f"job_test_{result['run_id']}",
+            tenant_id="tenant-intent",
+            cell_id="cell-intent",
+            execution_profile="research",
+            attempt=1,
+        )
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            verified = verify_policy_design_case_dossier(scoped_store, dossier_ref, scope=scope)
+            assert verified.closure.members[-1].value == {"attempt": 1}
+            bad_edges = [
+                edge.model_copy(
+                    update={"manifest_profile_sha256": sibling_ref.manifest_profile_sha256}
+                )
+                if edge.role == "final_policy_claims"
+                else edge
+                for edge in manifest.inputs
+            ]
+            with pytest.raises(AuthorityEnvelopeError, match="dossier_registry_lineage_mismatch"):
+                prepare_policy_design_case_dossier(scoped_store, inputs=bad_edges, scope=scope)
+            with pytest.raises(AuthorityEnvelopeError, match="owned_replay_mismatch"):
+                verify_policy_design_case_dossier(
+                    scoped_store, dossier_ref, scope=replace(scope, attempt=2)
+                )
+
+            from polisyos.runtime.http.services.adapters.core_run import (
+                derive_control_job_core_run_id,
+            )
+            from tools.ops_runners.runtime.canary_evidence import (
+                _verified_policy_design_case_owner_scope,
+                _with_wave4_i4_policy_design_case_outputs,
+            )
+
+            selections = {
+                "policy_design_case_ref": dossier["initial_policy_design_case_selected_ref"],
+                POLICY_DESIGN_CASE_DOSSIER_REF_KEY: dossier_ref.model_dump(mode="json"),
+            }
+            core_id = derive_control_job_core_run_id(
+                job_id=scope.job_id, control_run_id=scope.run_id, attempt=scope.attempt
+            )
+            owner_scope = _verified_policy_design_case_owner_scope(
+                job_payload={
+                    "meta": {"request_id": "pdc-dossier-job"},
+                    "job_id": scope.job_id,
+                    "kind": "natural_language_run",
+                    "state": "completed",
+                    "run_id": scope.run_id,
+                    "effective_execution_profile": scope.execution_profile,
+                    "progress": {
+                        "core_run_attempt": scope.attempt,
+                        "core_run_id": core_id,
+                        "details": {
+                            "runtime_quality_refs": {
+                                key: ref["artifact_id"] for key, ref in selections.items()
+                            },
+                            "runtime_quality_artifact_refs": selections,
+                        },
+                    },
+                },
+                run_payload={
+                    "meta": {"request_id": "pdc-dossier-core"},
+                    "run": {
+                        "run_id": core_id,
+                        "source_kind": "core_run",
+                        "status": "completed",
+                        "tenant_id": scope.tenant_id,
+                        "cell_id": scope.cell_id,
+                        "execution_profile": scope.execution_profile,
+                        "control_job_id": scope.job_id,
+                    },
+                },
+                artifact_store=scoped_store,
+            )
+            assert owner_scope is not None
+            assert owner_scope["dossier"] is not None
+            assert owner_scope["dossier"]["selector"] == dossier_ref
+            outputs = _with_wave4_i4_policy_design_case_outputs(
+                quality_evidence_payload={"policy_design_case": owner_scope["case"]},
+                owner_scope=owner_scope,
+                run_id=core_id,
+                job_id=scope.job_id,
+                canary_kind="research",
+            )
+            projected_graph = outputs["policy_design_case_i4_graph"]
+            assert projected_graph["dossier_closure_sha256"] == verified.closure.closure_sha256
+            assert projected_graph["dossier_artifact_ref"] == str(dossier_ref.artifact_id)
+            assert projected_graph["claim_evidence_graph"] == graph
+            assert projected_graph["status"] == "incomplete"
+            assert projected_graph["diagnostic_sibling_statuses"] == {
+                "portfolio_effective_support": "not_established",
+                "lifecycle_reissue": "not_established",
+                "projection_consumer_contract": "incomplete",
+                "projection_publication_state": "incomplete",
+            }
+            projection = outputs["policy_design_case_projection"]
+            assert projection["source_ref"] == str(dossier_ref.artifact_id)
+            assert projection["closeout_truth"]["can_closeout"] is False
+            assert "publishable" not in projection["states"]
     finally:
         service.close()
 

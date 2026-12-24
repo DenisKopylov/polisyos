@@ -12,6 +12,8 @@ from polisyos.runtime.http.services.control.selected_llm_profile import (
     AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY,
     RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY,
     gateway_config_for_selected_profile,
+    require_single_nl_profile_selection,
+    require_supported_control_nl_job_profile_family,
     resolve_nl_profile_selection,
     retain_user_llm_profile_choice,
     selected_llm_profile_from_model,
@@ -28,13 +30,14 @@ def _profile(
     *,
     enabled: bool = True,
     description: str = "",
+    model_id: str = "shared-model",
 ) -> ModelProfile:
     return ModelProfile(
         profile_id=profile_id,
         display_name=profile_id,
         description=description,
         provider="openai",
-        model_id="shared-model",
+        model_id=model_id,
         base_url=base_url,
         enabled=enabled,
     )
@@ -45,6 +48,32 @@ def _registry() -> ModelProfileRegistry:
     registry.register(_profile("primary", "https://gateway-a.example/v1"))
     registry.register(_profile("secondary", "https://gateway-b.example/v1"))
     return registry
+
+
+def test_public_nl_profile_selection_refuses_unorchestrated_profile_families() -> None:
+    require_single_nl_profile_selection(0)
+    require_single_nl_profile_selection(1)
+    with pytest.raises(ValueError, match="llm_multi_profile_comparison_not_orchestrated"):
+        require_single_nl_profile_selection(2)
+
+
+def test_persisted_nl_profile_family_is_refused_before_worker_setup() -> None:
+    require_supported_control_nl_job_profile_family(
+        {
+            "selected_llm_profile": {"profile_id": "one"},
+            "nl_request_snapshot": {"request": {"llm_profile_ids": ["one"]}},
+        }
+    )
+    with pytest.raises(ValueError, match="llm_multi_profile_comparison_not_orchestrated"):
+        require_supported_control_nl_job_profile_family(
+            {
+                "selected_llm_profiles": [
+                    {"profile_id": "one"},
+                    {"profile_id": "two"},
+                ],
+                "nl_request_snapshot": {"request": {"llm_profile_ids": ["one", "two"]}},
+            }
+        )
 
 
 def test_explicit_profile_selects_only_its_model_and_endpoint() -> None:
@@ -64,6 +93,15 @@ def test_explicit_profile_selects_only_its_model_and_endpoint() -> None:
     assert models == ["shared-model"]
     assert selected.endpoint_fingerprint.startswith("sha256:")
     assert selected.selection_fingerprint.startswith("sha256:")
+
+
+def test_multi_profile_selection_refuses_duplicate_model_bindings() -> None:
+    with pytest.raises(ValueError, match="natural_language_llm_profile_selection_shape_mismatch"):
+        NaturalLanguageRunRequest(
+            request="Do not collapse two recipients into one model variant.",
+            llm_profile_ids=["primary", "secondary"],
+            llm_models=["shared-model", "shared-model"],
+        )
 
 
 def test_same_model_requires_an_explicit_profile_id() -> None:
@@ -326,6 +364,27 @@ def test_nl_gateway_client_consumes_retained_choice_before_simulated_creation(
     assert captured["model_name"] == "shared-model"
     assert captured["config"] is None
     assert captured["allow_simulation"] is True
+
+    other = _profile("tertiary", "https://gateway-c.example/v1", model_id="other-model")
+    registry.register(other)
+    selected_other = selected_llm_profile_from_model(other)
+    multi_snapshot = {
+        "request": {"llm_profile_ids": ["primary", "tertiary"]},
+        "normalized_llm_models": ["shared-model", "other-model"],
+    }
+    retained_other = retain_user_llm_profile_choice(selected_other, multi_snapshot)
+    client = _nl_gateway_client(
+        context={
+            "_policyos_selected_llm_profile": selected_other.as_payload(),
+            AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY: retained_other.request_snapshot_payload,
+            RETAINED_USER_LLM_PROFILE_CHOICE_CONTEXT_KEY: retained_other,
+            SELECTED_LLM_PROFILE_REGISTRY_CONTEXT_KEY: registry,
+        },
+        model_name="other-model",
+        compiler=False,
+    )
+    assert client is result
+    assert captured["model_name"] == "other-model"
 
 
 def test_nl_gateway_client_refuses_forged_mixed_profile_before_client_creation(
@@ -781,6 +840,19 @@ async def test_served_profile_launch_uses_custom_registry_and_refuses_live_route
         assert observed[AUTHORIZED_NL_REQUEST_SNAPSHOT_CONTEXT_KEY] == (
             retained_choice.request_snapshot_payload
         )
+
+        multi_request = NaturalLanguageRunRequest(
+            request="Compare two explicitly selected local profile variants.",
+            llm_profile_ids=["primary", "secondary"],
+            llm_models=["shared-model", "other-model"],
+        )
+        with pytest.raises(RuntimeHTTPError) as multi_error:
+            await service.launch_nl_run(
+                multi_request,
+                principal=principal,
+                authorization_proof=object(),
+            )
+        assert multi_error.value.code == "llm_multi_profile_comparison_not_orchestrated"
 
         monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
         monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "https://gateway-a.example/v1")

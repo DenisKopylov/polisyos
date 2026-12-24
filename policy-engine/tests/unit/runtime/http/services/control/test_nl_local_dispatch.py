@@ -503,6 +503,7 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
             profile_id=profile.profile_id,
             model_id=profile.model_id,
             endpoint=profile.base_url,
+            config=config,
             questions=(raw.decode(),),
             issue=observe_admission,
             simulation_profile_hashes=(

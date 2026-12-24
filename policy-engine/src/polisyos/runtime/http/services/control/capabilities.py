@@ -15,7 +15,6 @@ from polisyos.runtime.http.services.control.production_data import (
 from .._control_contracts import (
     _build_api_meta,
     _is_auto_materialization_enabled,
-    _is_multimodel_enabled,
     _is_required_preflight_enabled,
 )
 
@@ -40,7 +39,7 @@ class CapabilityManifestMixin:
 
         execution_policy = {
             "auto_materialization": _is_auto_materialization_enabled(),
-            "multimodel_nl": _is_multimodel_enabled(),
+            "multimodel_nl": False,
             "producer_ref": "runtime/http/services/_control_contracts.py",
             "required_preflight": _is_required_preflight_enabled(),
         }

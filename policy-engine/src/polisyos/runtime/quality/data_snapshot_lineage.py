@@ -20,8 +20,10 @@ from polisyos.core.artifacts import (
     ArtifactStore,
     CanonInfo,
     CoreJsonReadLimits,
+    FileSystemCAS,
     InputRef,
     ProducerInfo,
+    ReadOnlyFileSystemCAS,
     SchemaInfo,
     artifact_manifest_profile_sha256,
     artifact_ref_for_manifest,
@@ -674,6 +676,52 @@ def _verified_manifest(
     if not store.verify(ref).ok:
         raise DataSnapshotLineageError("data_snapshot_lineage_ref_unverified")
     return manifest
+
+
+def selected_snapshot_source_collection(
+    store: ArtifactStore,
+    snapshot_ref: ArtifactRef,
+    *,
+    tenant_id: str | None,
+    cell_id: str | None,
+) -> ArtifactRef | None:
+    """Reopen one exact, scoped snapshot-to-collection edge for provenance only.
+
+    A stored origin is neither a new retrieval nor evidence of independent
+    sources, currentness or permission to use their contents.
+    """
+    if not tenant_id or not cell_id or snapshot_ref.kind != "fabric.data_snapshot":
+        return None
+
+    def scoped_manifest(ref: ArtifactRef) -> ArtifactManifest:
+        manifest = _verified_manifest(store, ref, require_selected_profile=True)
+        scope = manifest.tenant_context
+        # Batch writers may record ownership in the CAS index only. The
+        # selected read owner is mandatory even when metadata agrees.
+        scoped = (
+            type(store) in (FileSystemCAS, ReadOnlyFileSystemCAS)
+            and store.has_scoped_read_owner(tenant_id=tenant_id, cell_id=cell_id)
+            and (scope is None or (scope.tenant_id, scope.cell_id) == (tenant_id, cell_id))
+        )
+        if manifest.media_type != "application/json" or not scoped:
+            raise DataSnapshotLineageError("data_snapshot_collection_scope_not_established")
+        return manifest
+
+    try:
+        parent = scoped_manifest(snapshot_ref)
+        snapshot = DataSnapshot.model_validate(load_core_json_artifact(store, snapshot_ref))
+        source = snapshot.data_ref
+        if source.kind != "fabric.source_collection":
+            return None
+        edges = [edge for edge in parent.inputs if edge.role == "data_ref"]
+        if len(edges) != 1 or not _edge_matches_owner_ref(
+            store, edge=edges[0], ref=source, role="data_ref"
+        ):
+            return None
+        scoped_manifest(source)
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return source
 
 
 def _require_selected_owner_closure(
@@ -1542,5 +1590,6 @@ __all__ = [
     "DataSnapshotLineageError",
     "DataSnapshotLineageResult",
     "DataSnapshotSourceRowNotEstablishedError",
+    "selected_snapshot_source_collection",
     "validate_data_snapshot_owner_lineage",
 ]

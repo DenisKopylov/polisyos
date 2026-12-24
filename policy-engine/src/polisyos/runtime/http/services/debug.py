@@ -815,6 +815,55 @@ class DebugService:
                 return None
         return True
 
+    def _normative_applicability_report_ref_from_state(
+        self, run: IndexedRunRecord, state_payload: dict[str, Any]
+    ) -> ArtifactRef | None:
+        """Return the unique selected current-run normative report reference.
+
+        A state-index entry is only a pointer. It is exposed when it resolves to
+        the unique report artifact recorded by this run and the selected CAS
+        profile still verifies in the current tenant and cell.
+        """
+        reports_index = state_payload.get("reports_index")
+        raw_ref = (
+            reports_index.get("normative_applicability_report_ref")
+            if isinstance(reports_index, dict)
+            else None
+        )
+        ref = _artifact_ref_from_payload(raw_ref)
+        if (
+            ref is None
+            or ref.kind != "lex.normative_applicability_report"
+            or ref.media_type != "application/json"
+        ):
+            return None
+        selected, note = self._resolve_selected_run_artifact_ref(run, ref)
+        recorded = self._find_run_artifact_ref_by_kind(run, "lex.normative_applicability_report")
+        if (
+            selected is None
+            or note is not None
+            or selected.manifest_profile_sha256 is None
+            or recorded is None
+            or artifact_ref_identity_key(selected) != artifact_ref_identity_key(recorded)
+        ):
+            return None
+        try:
+            verification = self._store.verify(selected)
+            manifest = read_core_manifest_profile(self._store, selected)[0]
+        except (OSError, PermissionError, TypeError, ValueError):
+            return None
+        tenant_context = manifest.tenant_context
+        if (
+            not verification.ok
+            or manifest.kind != selected.kind
+            or manifest.media_type != selected.media_type
+            or tenant_context is None
+            or tenant_context.tenant_id != run.details.tenant_id
+            or tenant_context.cell_id != run.details.cell_id
+        ):
+            return None
+        return selected
+
     def get_governance_debug(self, run: IndexedRunRecord) -> GovernanceDebugView:
         """Return governance verdict, issue summaries, and decision-validity state.
 
@@ -911,6 +960,14 @@ class DebugService:
                 notes = _as_list_of_strings(report_payload.get("notes"))
                 links = _governance_links_from_payload(report_payload)
                 legal_report_payload = report_payload
+            if links is not None:
+                links.pop("normative_applicability_report_ref", None)
+            normative_report_ref = self._normative_applicability_report_ref_from_state(
+                run, state_payload
+            )
+            if normative_report_ref is not None:
+                links = dict(links or {})
+                links["normative_applicability_report_ref"] = normative_report_ref
             legal_executed = self._legal_execution_status_from_selected_workflow(
                 run,
                 state_payload,
@@ -966,6 +1023,14 @@ class DebugService:
             verdict = None
             issues = []
             links = None
+        if links is not None:
+            links.pop("normative_applicability_report_ref", None)
+        normative_report_ref = self._normative_applicability_report_ref_from_state(
+            run, state_payload
+        )
+        if normative_report_ref is not None:
+            links = dict(links or {})
+            links["normative_applicability_report_ref"] = normative_report_ref
 
         return GovernanceDebugView(
             run_id=run.run_id,
@@ -2314,6 +2379,19 @@ class DebugService:
             warnings.append("data_view_request_profile_origin_or_lineage_not_established")
         if data_snapshot_ref is not None:
             materialization_refs["data_snapshot_ref"] = data_snapshot_ref
+            if selected_snapshot.data_ref.kind == "fabric.source_collection":
+                from polisyos.runtime.http.services.lineage import read_snapshot_collection_origin
+
+                origin = read_snapshot_collection_origin(
+                    self._store,
+                    data_snapshot_ref,
+                    tenant_id=run.details.tenant_id,
+                    cell_id=run.details.cell_id,
+                )
+                if origin is not None:
+                    materialization_refs["source_collection_ref"] = origin
+                else:
+                    warnings.append("data_snapshot_collection_origin_not_established")
         if input_bindings_ref is not None:
             materialization_refs["input_bindings_ref"] = input_bindings_ref
 
@@ -2325,6 +2403,7 @@ class DebugService:
                 data_view_request_ref,
                 input_bindings_ref,
                 evidence_bundle_ref,
+                materialization_refs.get("source_collection_ref"),
                 materialization_refs.get("registry_bundle_ref"),
                 materialization_refs.get("quality_report_ref"),
                 materialization_refs.get("input_binding_report_ref"),

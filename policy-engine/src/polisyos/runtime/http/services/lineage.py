@@ -73,6 +73,37 @@ _SOURCE_CONTRACT_SNAPSHOT = (
 _SOURCE_CONTRACT_CACHE: dict[str, SourceContract] | None = None
 
 
+def read_snapshot_collection_origin(
+    store: ArtifactStore,
+    snapshot_ref: ArtifactRef,
+    *,
+    tenant_id: str | None,
+    cell_id: str | None,
+) -> ArtifactRef | None:
+    """Resolve a selected origin within the same runtime read guard as the request."""
+    from polisyos.runtime.http.resilience import (
+        GuardedDependencyProxy,
+        _require_runtime_filesystem_guard,
+        run_guarded_dependency_operation,
+    )
+    from polisyos.runtime.quality.data_snapshot_lineage import selected_snapshot_source_collection
+
+    def read_origin() -> ArtifactRef | None:
+        reader = (
+            _require_runtime_filesystem_guard(store).backend
+            if isinstance(store, GuardedDependencyProxy)
+            else store
+        )
+        return selected_snapshot_source_collection(
+            reader, snapshot_ref, tenant_id=tenant_id, cell_id=cell_id
+        )
+
+    try:
+        return run_guarded_dependency_operation(store, read_origin)
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 class LineageSurfaceAdmissionError(RuntimeError):
     """Raised when the composed authority gate blocks a lineage read."""
 

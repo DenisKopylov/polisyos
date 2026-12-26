@@ -412,6 +412,12 @@ class BureaucraticRenderingService:
             if request.manifest_profile_sha256 is not None
             else self._store.get_manifest(packet_id)
         )
+        profile = artifact_manifest_profile_sha256(manifest)
+        if manifest.artifact_id != packet_id or (
+            request.manifest_profile_sha256 is not None
+            and request.manifest_profile_sha256 != profile
+        ):
+            raise ValueError("bureaucratic_render_source_mismatch")
         payload, canon_read_status = _load_json_payload(self._store, manifest)
         template = _template_for(
             genre=request.genre,
@@ -466,7 +472,7 @@ class BureaucraticRenderingService:
             metadata={
                 "source_artifact_kind": manifest.kind,
                 "source_media_type": manifest.media_type,
-                "source_manifest_profile_sha256": artifact_manifest_profile_sha256(manifest),
+                "source_manifest_profile_sha256": profile,
                 "canon_read_status": canon_read_status,
                 "template_id": template.id,
                 "draft_disclaimer": DRAFT_WATERMARK,

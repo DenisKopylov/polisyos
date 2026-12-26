@@ -20,7 +20,7 @@ from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
-from polisyos.core.contracts.runtime import BureaucraticRenderRequest
+from polisyos.core.contracts.runtime import ApiMeta, BureaucraticRenderRequest
 from polisyos.runtime.http.services import bureaucratic_rendering
 
 
@@ -121,6 +121,46 @@ def test_editable_draft_refuses_unresolved_selection(
     )
     assert response.status_code == expected_status, response.text
     assert "editable_docx" not in response.json()
+
+
+def test_preselected_manifest_cannot_relabel_the_rendered_decision(tmp_path) -> None:
+    """Use the selected bytes and profile across a draft and its exported HTML."""
+    store = FileSystemCAS(tmp_path)
+    service = bureaucratic_rendering.BureaucraticRenderingService(store=store)
+    payload = {"run_id": "selected-run", "title": "Retain the current measure"}
+    options = PutOptions(kind="scientist.decision_packet", media_type="application/json")
+    selected = store.put_json(payload, options, return_selected_profile=True)
+    other_packet = store.put_json(
+        {**payload, "title": "Withdraw the current measure"}, options, return_selected_profile=True
+    )
+    other_profile = store.put_json(
+        payload,
+        PutOptions(kind="decision_packet", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    assert selected.artifact_id == other_profile.artifact_id
+    assert selected.manifest_profile_sha256 != other_profile.manifest_profile_sha256
+    request = BureaucraticRenderRequest(
+        genre="expert_vysnovok", manifest_profile_sha256=selected.manifest_profile_sha256
+    )
+    meta = ApiMeta(request_id="test-local-draft")
+    manifest = store.get_manifest(selected)
+    document = service.render_document(selected.artifact_id, request, manifest=manifest)
+    exported = service.export_document(
+        selected.artifact_id, request, export_format="html", meta=meta, manifest=manifest
+    )
+    assert document.packet_id == exported.packet_id == str(selected.artifact_id)
+    assert document.metadata["source_manifest_profile_sha256"] == selected.manifest_profile_sha256
+    assert selected.manifest_profile_sha256 in exported.content
+
+    for stale in (other_packet, other_profile):
+        wrong = store.get_manifest(stale)
+        with pytest.raises(ValueError, match="bureaucratic_render_source_mismatch"):
+            service.render_document(selected.artifact_id, request, manifest=wrong)
+        with pytest.raises(ValueError, match="bureaucratic_render_source_mismatch"):
+            service.export_document(
+                selected.artifact_id, request, export_format="html", meta=meta, manifest=wrong
+            )
 
 
 def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(

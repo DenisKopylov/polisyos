@@ -9,11 +9,16 @@ import numpy as np
 import pytest
 
 from polisyos.foundry.agent_sim.actor_critic import ActorCritic
+from polisyos.foundry.agent_sim.distributions import GiniPopulationProfile
+from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.jit_training import (
     JITTrainingConfig,
+    _ActiveWealthTrajectoryValidationError,
+    create_jit_trainer,
     create_jit_trainer_with_metrics,
 )
 from polisyos.foundry.agent_sim.metrics import MetricsCollector, standard_training_metrics
+from polisyos.foundry.agent_sim.state import compute_aggregates
 from polisyos.foundry.agent_sim.temporal_mechanisms import TemporalConsumptionMechanism
 from polisyos.foundry.agent_sim.training import TrainingConfig, collect_trajectory
 from polisyos.foundry.contracts.fidelity import FidelityLevel
@@ -26,6 +31,7 @@ from polisyos.foundry.plugins.core import DomainConfig, PluginRegistry
 from polisyos.foundry.plugins.economics import EconomicsPlugin
 from polisyos.foundry.plugins.training_adapter import (
     EconomicsTrainingAdapter,
+    TrainingBridgeError,
     _native_to_composite,
 )
 
@@ -112,37 +118,105 @@ def test_real_policy_then_registered_tax_produces_signed_wealth_without_law_chan
             jax.block_until_ready(domain.update_aggregates())
 
 
-@pytest.mark.parametrize("route", ["bridge", "metric_enabled_ppo"])
-def test_actual_bridge_and_ppo_refuse_signed_metric_before_publication(monkeypatch, route):
+@pytest.mark.parametrize("route", ["bridge", "adapter_evaluation", "metric_enabled_ppo"])
+def test_actual_bridge_and_downstream_refuse_signed_metric_before_publication(monkeypatch, route):
     with jax.enable_x64(False):
         adapter, config, actor, native, executor = _profile(monkeypatch)
         if route == "bridge":
-            invoke = lambda: executor.step(native, fidelity=FidelityLevel.HARD_DISCRETE)
-        else:
+            refused_state, step_metrics = jax.block_until_ready(
+                executor.step(native, fidelity=config.fidelity)
+            )
+            # The bridge refuses all economic changes. PureExecutor.step still ticks once.
+            expected_leaves, expected_tree = jax.tree_util.tree_flatten(
+                native.replace(time_step=native.time_step + 1)
+            )
+            actual_leaves, actual_tree = jax.tree_util.tree_flatten(refused_state)
+            assert actual_tree == expected_tree
+            for actual, expected in zip(actual_leaves, expected_leaves, strict=True):
+                np.testing.assert_array_equal(actual, expected)
+
+            status = step_metrics["temporal_consumption/active_gini_population_status"]
+            assert status.profile is GiniPopulationProfile.ECONOMICS_ACTIVE_WEALTH_INCOME_V1
+            assert not bool(status.supported)
+            return
+
+        if route == "adapter_evaluation":
+            with pytest.raises(TrainingBridgeError) as exc_info:
+                adapter.run(actor, config, seed=19, n_steps=1)
+            assert exc_info.value.code == "training_active_gini_trajectory_unsupported"
+            return
+
+        if route == "metric_enabled_ppo":
             trainer = create_jit_trainer_with_metrics(
                 actor,
                 lambda current: adapter.make_executor(current, config),
                 native,
-                JITTrainingConfig(**config.common_kwargs()),
+                JITTrainingConfig(
+                    **config.common_kwargs(),
+                    track_active_wealth=True,
+                    gini_population_profile=(
+                        GiniPopulationProfile.ECONOMICS_ACTIVE_WEALTH_INCOME_V1
+                    ),
+                ),
             )
-            invoke = lambda: trainer(jax.random.PRNGKey(19))
-        with pytest.raises(
-            Exception, match="classical Gini requires finite nonnegative active values"
-        ):
-            jax.block_until_ready(invoke())
+            with pytest.raises(_ActiveWealthTrajectoryValidationError) as exc_info:
+                jax.block_until_ready(trainer(jax.random.PRNGKey(19)))
+            assert exc_info.value.code == "training_active_gini_trajectory_unsupported"
+            return
+
+        raise AssertionError(f"unsupported route: {route}")
+
+
+def test_native_ppo_without_gini_metric_preserves_signed_simulation(monkeypatch):
+    with jax.enable_x64(False):
+        _, config, actor, native, _ = _profile(monkeypatch)
+        signed_agents = native.agents.replace(wealth=jnp.full_like(native.agents.wealth, -10.0))
+        native = native.replace(
+            agents=signed_agents,
+            aggregates=compute_aggregates(signed_agents),
+        )
+
+        def make_executor(current_actor):
+            mechanism = TemporalConsumptionMechanism(
+                actor_critic=current_actor,
+                horizon=config.horizon,
+                include_expectations=config.include_expectations,
+            )
+            return PureExecutor([mechanism])
+
+        executor = make_executor(actor)
+        trajectory = jax.block_until_ready(collect_trajectory(executor, native, actor, config))
+        assert np.isfinite(np.asarray(trajectory.rewards)).all()
+
+        trainer = create_jit_trainer(
+            actor,
+            make_executor,
+            native,
+            JITTrainingConfig(**config.common_kwargs()),
+        )
+        _, training_metrics = jax.block_until_ready(trainer(jax.random.PRNGKey(29)))
+        assert np.isfinite(np.asarray(training_metrics["loss_history"])).all()
 
 
 @pytest.mark.parametrize("compiled", [False, True], ids=["eager", "jit"])
-def test_signed_ppo_without_metric_is_preserved_but_real_current_metric_refuses(
-    monkeypatch, compiled
-):
+def test_current_gini_metric_refuses_signed_native_state_in_eager_and_jit(monkeypatch, compiled):
     with jax.enable_x64(False):
-        _, config, actor, native, executor = _profile(monkeypatch)
-        # A genuine scan can eliminate an unrequested cached distribution.
-        # Signed simulation remains supported without a requested Gini metric.
-        trajectory = jax.block_until_ready(collect_trajectory(executor, native, actor, config))
-        assert np.isfinite(np.asarray(trajectory.rewards)).all()
-        result, _ = jax.jit(lambda state: executor.step(state, fidelity=config.fidelity))(native)
+        _, config, actor, native, _ = _profile(monkeypatch)
+        signed_agents = native.agents.replace(wealth=jnp.full_like(native.agents.wealth, -10.0))
+        native = native.replace(
+            agents=signed_agents,
+            aggregates=compute_aggregates(signed_agents),
+        )
+        mechanism = TemporalConsumptionMechanism(
+            actor_critic=actor,
+            horizon=config.horizon,
+            include_expectations=config.include_expectations,
+        )
+        executor = PureExecutor([mechanism])
+        step = lambda state: executor.step(state, fidelity=config.fidelity)
+        if compiled:
+            step = jax.jit(step)
+        result, _ = jax.block_until_ready(step(native))
         assert np.all(np.asarray(result.agents.wealth) < 0)
         collector = MetricsCollector(standard_training_metrics(), max_history=2)
         collect = lambda state: collector.collect(state)

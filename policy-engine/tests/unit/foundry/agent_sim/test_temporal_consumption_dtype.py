@@ -9,6 +9,8 @@ import pytest
 
 from polisyos.foundry.agent_sim.actor_critic import ActorCritic, sample_actions
 from polisyos.foundry.agent_sim.executor import PureExecutor
+from polisyos.foundry.agent_sim.mechanisms import ConsumptionMechanism
+from polisyos.foundry.agent_sim.policy import SharedPolicy, build_observations
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
 from polisyos.foundry.agent_sim.temporal_mechanisms import TemporalConsumptionMechanism
@@ -100,3 +102,51 @@ def test_native_executor_scan_and_gradient_keep_state_profile_with_actor64(dtype
         )(before.agents.wealth)
         assert gradient.dtype == dtype and np.isfinite(np.asarray(gradient)).all()
         assert np.any(np.asarray(gradient) != 0)
+
+
+@pytest.mark.parametrize("temporal", [False, True], ids=["shared", "temporal"])
+def test_consumption_floor_preserves_signed_balance_across_a_cancelled_payment(temporal):
+    """A consumption floor cannot invent resources or forgive a carried deficit."""
+    with jax.enable_x64(True):
+        state, actor = _profile(jnp.float64)
+        initial = state.replace(
+            agents=state.agents.replace(
+                wealth=jnp.array([0.25, 0.0, -0.75, 9.0]),
+                income=jnp.array([0.25, 0.0, 0.25, 2.0]),
+                active=jnp.array([True, True, True, False]),
+            )
+        )
+        if temporal:
+            mechanism = TemporalConsumptionMechanism(actor, horizon=12, min_consumption=1.0)
+        else:
+            obs = build_observations(initial.agents, initial.policy, initial.time_step)
+            policy = SharedPolicy(obs.shape[1], 1, (4,), key=jax.random.PRNGKey(71))
+            mechanism = ConsumptionMechanism(policy, min_consumption=1.0)
+        executor = PureExecutor([mechanism])
+        first, metrics = executor.step(initial, FidelityLevel.HARD_DISCRETE)
+        np.testing.assert_array_equal(first.agents.consumption, [0.5, 0.0, 0.0, 0.0])
+        np.testing.assert_array_equal(first.agents.wealth, [0.0, 0.0, -0.5, 9.0])
+        assert float(metrics[f"{mechanism.spec.name}/mean_consumption"]) == pytest.approx(0.5 / 3)
+        if temporal:
+            assert float(
+                metrics["temporal_consumption/mean_consumption_fraction"]
+            ) == pytest.approx(1 / 3)
+        else:
+            assert float(metrics["consumption/mean_saving_rate"]) == 0.0
+        for payment in (0.25, 0.0):
+            second_input = first.replace(
+                agents=first.agents.replace(income=jnp.array([payment, 0.0, 0.75, 2.0]))
+            )
+            second, _ = executor.step(second_input, FidelityLevel.HARD_DISCRETE)
+            assert int(second.time_step) == 2
+            np.testing.assert_array_equal(second.agents.consumption, [payment, 0.0, 0.25, 0.0])
+            np.testing.assert_array_equal(second.agents.wealth, [0.0, 0.0, 0.0, 9.0])
+            np.testing.assert_array_equal(
+                second.agents.wealth[:3]
+                + first.agents.consumption[:3]
+                + second.agents.consumption[:3],
+                initial.agents.wealth[:3]
+                + initial.agents.income[:3]
+                + second_input.agents.income[:3],
+            )
+        np.testing.assert_array_equal(first.agents.wealth, [0.0, 0.0, -0.5, 9.0])

@@ -56,6 +56,17 @@ class TaxationMechanism(Mechanism):
         return state.replace(agents=new_agents), metrics
 
 
+def _settle_consumption(
+    budget: jax.Array, fraction: jax.Array, minimum: float
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Apply the desired floor only to available funds and carry any deficit."""
+    available = jnp.maximum(budget, 0.0)
+    spent = jnp.minimum(available, jnp.maximum(fraction * available, minimum))
+    # Do not evaluate a zero denominator inside a differentiated JAX branch.
+    realized = spent / jnp.where(available > 0, available, 1.0)
+    return spent, budget - spent, realized
+
+
 @dataclass(frozen=True)
 class ConsumptionMechanism(Mechanism):
     """Consumption mechanism public type."""
@@ -99,11 +110,10 @@ class ConsumptionMechanism(Mechanism):
             else:
                 consumption_fraction = consumption_fraction[:, 0]
 
-        max_consumption = agents.wealth + agents.income
-        consumption = consumption_fraction * max_consumption
-        consumption = jnp.maximum(consumption, self.min_consumption)
-        new_wealth = agents.wealth + agents.income - consumption
-        new_wealth = jnp.maximum(new_wealth, 0.0)
+        budget = agents.wealth + agents.income
+        consumption, new_wealth, realized = _settle_consumption(
+            budget, consumption_fraction, self.min_consumption
+        )
 
         consumption = jnp.where(agents.active, consumption, 0.0)
         new_wealth = jnp.where(agents.active, new_wealth, agents.wealth)
@@ -111,10 +121,10 @@ class ConsumptionMechanism(Mechanism):
         new_agents = agents.replace(consumption=consumption, wealth=new_wealth)
         active_count = jnp.sum(agents.active)
         safe_count = jnp.maximum(active_count, 1.0)
-        mean_fraction = jnp.sum(consumption_fraction * agents.active) / safe_count
+        savings = jnp.where(agents.active & (budget > 0), 1.0 - realized, 0.0)
         metrics = {
             "mean_consumption": jnp.sum(consumption) / safe_count,
-            "mean_saving_rate": 1.0 - mean_fraction,
+            "mean_saving_rate": jnp.sum(savings) / safe_count,
         }
 
         return state.replace(agents=new_agents), metrics

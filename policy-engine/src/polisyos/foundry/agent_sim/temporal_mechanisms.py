@@ -13,6 +13,7 @@ import jax.numpy as jnp
 
 from polisyos.foundry.agent_sim.actor_critic import ActorCritic, compute_log_prob, sample_actions
 from polisyos.foundry.agent_sim.mechanism import Mechanism, MechanismSpec
+from polisyos.foundry.agent_sim.mechanisms import _settle_consumption
 from polisyos.foundry.agent_sim.state import GlobalState
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
 from polisyos.foundry.contracts.fidelity import FidelityLevel
@@ -243,9 +244,9 @@ class TemporalConsumptionMechanism(Mechanism):
             )
         else:
             budget = agents.wealth + agents.income
-        consumption = consumption_fraction * budget
-        consumption = jnp.maximum(consumption, self.min_consumption)
-        new_wealth = jnp.maximum(budget - consumption, 0.0)
+        consumption, new_wealth, realized = _settle_consumption(
+            budget, consumption_fraction, self.min_consumption
+        )
 
         active = agents.active
         consumption = jnp.where(active, consumption, 0.0)
@@ -263,7 +264,7 @@ class TemporalConsumptionMechanism(Mechanism):
         metrics = _temporal_consumption_metrics(
             consumption=consumption,
             values=values,
-            consumption_fraction=consumption_fraction,
+            consumption_fraction=realized,
             active=active,
         )
         if self._capture_policy_decision:

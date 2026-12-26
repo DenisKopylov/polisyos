@@ -17,6 +17,14 @@ than only patch-first mechanism execution over the compile/execute state
 contract. This package owns the standalone ABM/RL state, executor variants,
 training helpers, and contract-aware wiring adapters.
 
+The shared and temporal consumption mechanisms treat the requested minimum
+as a spending target bounded by available funds. Each active row carries
+opening wealth plus income minus actual spending into the next step. A
+negative balance carries forward with zero spending until income covers it.
+Reported consumption and saving fractions use realized flows. Each active
+row without spendable funds contributes zero to both means. Inactive rows
+retain wealth and stay outside both denominators.
+
 Classical Gini uses the finite, nonnegative values on active rows; inactive
 padding is excluded. The opt-in Economics training profile checks both active
 wealth and income at each projection boundary and carries a terminal refusal

@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class PreparedReissue:
-    """Carry a new run id, reissued experiment-state payload, and feedback refs."""
+    """Carry a candidate run id, prepared experiment-state payload, and feedback refs."""
 
     reissued_run_id: str
     state_payload: dict[str, Any]
@@ -130,6 +130,9 @@ class FeedbackService:
             monitoring_report_ref_view is None
         )
         if monitoring_report_ref_view is not None:
+            source_read_ref, source_read_bound = self._monitoring_source_read_ref(
+                monitoring_report_ref_view
+            )
             bound_monitoring_report = (
                 self._feedback._load_reusable_monitoring_report(
                     str(monitoring_report_ref_view.artifact_id),
@@ -140,8 +143,13 @@ class FeedbackService:
                         if monitoring_contract_ref_view is not None
                         else ""
                     ),
+                    source_read_ref=source_read_ref,
                 )
-                if monitoring_contract_ref_view is not None and monitoring_contract is not None
+                if (
+                    monitoring_contract_ref_view is not None
+                    and monitoring_contract is not None
+                    and (not source_read_bound or source_read_ref is not None)
+                )
                 else None
             )
             if bound_monitoring_report is None:
@@ -313,7 +321,7 @@ class FeedbackService:
         self,
         run: IndexedRunRecord,
     ) -> tuple[RunFeedbackView, str | None, str | None, str | None]:
-        """Execute feedback evaluation and return the refreshed view plus artifact refs.
+        """Return selected feedback, evaluating packet data when no source report exists.
 
         Raises:
             ValueError: If the run has no decision packet.
@@ -322,6 +330,37 @@ class FeedbackService:
             raise ValueError("decision_packet_missing")
         packet_ref = str(run.decision_packet_ref.artifact_id)
         packet_payload = self._load_json(run.decision_packet_ref)
+        refs = self._feedback.load_feedback_refs(packet_ref)
+        selected_report_ref = refs.monitoring_report_ref or self._feedback_ref_from_packet(
+            packet_payload,
+            "latest_monitoring_report_ref",
+        )
+        if selected_report_ref is not None:
+            selected_source_read_ref, source_read_bound = self._monitoring_source_read_ref(
+                selected_report_ref
+            )
+            if source_read_bound:
+                view = self.get_run_feedback(run)
+                if selected_source_read_ref is None or view.monitoring_report is None:
+                    raise ValueError("feedback_monitoring_source_report_not_established")
+                return (
+                    view,
+                    (
+                        str(view.monitoring_report_ref.artifact_id)
+                        if view.monitoring_report_ref is not None
+                        else None
+                    ),
+                    (
+                        str(view.compare_report_ref.artifact_id)
+                        if view.compare_report_ref is not None
+                        else None
+                    ),
+                    (
+                        str(view.reissue_plan_ref.artifact_id)
+                        if view.reissue_plan_ref is not None
+                        else None
+                    ),
+                )
         _, refs = self._feedback.evaluate_packet(
             run_id=run.run_id,
             packet_ref=packet_ref,
@@ -334,6 +373,38 @@ class FeedbackService:
             refs.compare_report_ref,
             refs.reissue_plan_ref,
         )
+
+    def _monitoring_source_read_ref(
+        self,
+        report_ref: ArtifactRef | str,
+    ) -> tuple[ArtifactRef | None, bool]:
+        """Read the exact selected source-read edge from one persisted report.
+
+        The boolean reports whether a source-read edge is present or could not be
+        inspected. A source-backed report must never silently fall back to packet
+        payload actuals when its selected event is unavailable or malformed.
+        """
+        try:
+            manifest = self._store.get_manifest(report_ref)
+            edges = [item for item in manifest.inputs if item.role == "monitoring_source_read"]
+            if not edges:
+                return None, False
+            if len(edges) != 1 or edges[0].manifest_profile_sha256 is None:
+                return None, True
+            selected_manifest = self._store.get_manifest(edges[0].artifact_id)
+            selected_ref = artifact_ref_for_manifest(selected_manifest)
+            if (
+                selected_ref.kind != "runtime.decision_monitoring_source_read"
+                or selected_ref.media_type != "application/json"
+                or selected_ref.manifest_profile_sha256 is None
+                or selected_ref.artifact_id != edges[0].artifact_id
+                or selected_ref.manifest_profile_sha256 != edges[0].manifest_profile_sha256
+                or not self._store.verify(selected_ref).ok
+            ):
+                return None, True
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None, True
+        return selected_ref, True
 
     def compare_runs(
         self,

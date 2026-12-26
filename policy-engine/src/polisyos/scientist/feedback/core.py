@@ -290,16 +290,8 @@ class DecisionFeedbackService:
             run_id=run_id,
             packet_ref=packet_ref,
             contract_ref=contract_ref,
+            source_read_ref=source_read_ref,
         )
-        if cached_report is not None and source_read_ref is not None:
-            cached_manifest = self._store.get_manifest(ArtifactID.model_validate(cached_report_ref))
-            if not any(
-                edge.role == "monitoring_source_read"
-                and edge.artifact_id == source_read_ref.artifact_id
-                and edge.manifest_profile_sha256 == source_read_ref.manifest_profile_sha256
-                for edge in cached_manifest.inputs
-            ):
-                cached_report = None
         if cached_report is not None:
             assert cached_report_ref is not None
             compare_report_ref = refs.compare_report_ref
@@ -544,8 +536,9 @@ class DecisionFeedbackService:
         run_id: str,
         packet_ref: str,
         contract_ref: str,
+        source_read_ref: ArtifactRef | None = None,
     ) -> DecisionMonitoringReport | None:
-        """Reuse only a fresh persisted report bound to this packet and contract."""
+        """Reuse only a verified report bound to the exact selected monitoring inputs."""
         if ref is None:
             return None
         try:
@@ -560,6 +553,51 @@ class DecisionFeedbackService:
             report = DecisionMonitoringReport.model_validate(
                 read_core_json_artifact(self._store, selected_ref).value
             )
+            expected_inputs: tuple[tuple[str, str, str | None], ...] = (
+                ("decision_packet", packet_ref, None),
+                ("monitoring_contract", contract_ref, None),
+            )
+            if source_read_ref is not None:
+                if (
+                    source_read_ref.kind != "runtime.decision_monitoring_source_read"
+                    or source_read_ref.media_type != "application/json"
+                    or source_read_ref.manifest_profile_sha256 is None
+                    or not self._store.verify(source_read_ref).ok
+                ):
+                    return None
+                packet_manifest = self._store.get_manifest(ArtifactID.model_validate(packet_ref))
+                contract_manifest = self._store.get_manifest(
+                    ArtifactID.model_validate(contract_ref)
+                )
+                selected_packet_ref = artifact_ref_for_manifest(packet_manifest)
+                selected_contract_ref = artifact_ref_for_manifest(contract_manifest)
+                selected_source_manifest = self._store.get_manifest(source_read_ref)
+                selected_source_ref = artifact_ref_for_manifest(selected_source_manifest)
+                if (
+                    selected_packet_ref.manifest_profile_sha256 is None
+                    or selected_contract_ref.manifest_profile_sha256 is None
+                    or selected_source_ref != source_read_ref
+                    or not self._store.verify(selected_packet_ref).ok
+                    or not self._store.verify(selected_contract_ref).ok
+                ):
+                    return None
+                expected_inputs = (
+                    (
+                        "decision_packet",
+                        str(selected_packet_ref.artifact_id),
+                        selected_packet_ref.manifest_profile_sha256,
+                    ),
+                    (
+                        "monitoring_contract",
+                        str(selected_contract_ref.artifact_id),
+                        selected_contract_ref.manifest_profile_sha256,
+                    ),
+                    (
+                        "monitoring_source_read",
+                        str(source_read_ref.artifact_id),
+                        source_read_ref.manifest_profile_sha256,
+                    ),
+                )
         except (OSError, RuntimeError, TypeError, ValueError):
             return None
         if (
@@ -567,13 +605,11 @@ class DecisionFeedbackService:
             or report.run_id != run_id
             or report.decision_packet_ref != packet_ref
             or report.monitoring_contract_ref != contract_ref
-            or not self._manifest_inputs_equal(
-                manifest,
-                (
-                    ("decision_packet", packet_ref, None),
-                    ("monitoring_contract", contract_ref, None),
-                ),
+            or (
+                source_read_ref is not None
+                and f"monitoring_source_read_ref:{source_read_ref.artifact_id}" not in report.notes
             )
+            or not self._manifest_inputs_equal(manifest, expected_inputs)
         ):
             return None
         return report

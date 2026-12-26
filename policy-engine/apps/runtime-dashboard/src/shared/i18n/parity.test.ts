@@ -795,6 +795,7 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.artifacts.bureaucratic.documentLanguageOptions.uk",
   "pages.artifacts.bureaucratic.draftAccessRevoked",
   "pages.artifacts.bureaucratic.draftConflict",
+  "pages.artifacts.bureaucratic.draftDecisionNotCurrent",
   "pages.artifacts.bureaucratic.draftExportAuthorityBlocked",
   "pages.artifacts.bureaucratic.draftFieldUnavailable",
   "pages.artifacts.bureaucratic.draftForbidden",

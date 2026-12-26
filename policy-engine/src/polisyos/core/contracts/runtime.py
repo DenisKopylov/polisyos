@@ -2154,8 +2154,28 @@ class BureaucraticDraftVersionResponse(BaseModel):
     authored_at: AwareDatetime
     created_at: AwareDatetime
     currentness: Literal["current", "stale"]
-    currentness_reason: Literal["source_profile_matches", "source_profile_changed"]
-    recheck_status: Literal["selected_source_rechecked", "source_profile_changed"]
+    currentness_reason: Literal[
+        "source_profile_matches", "source_profile_changed", "decision_validity_not_current"
+    ]
+    recheck_status: Literal[
+        "selected_source_rechecked", "source_profile_changed", "decision_validity_not_current"
+    ]
+
+    @model_validator(mode="after")
+    def _bind_draft_currentness(self) -> Self:
+        if self.currentness == "stale":
+            if (
+                self.currentness_reason == "source_profile_matches"
+                or self.recheck_status != self.currentness_reason
+                or self.editable_paths
+            ):
+                raise ValueError("bureaucratic_draft_stale_binding_invalid")
+        elif (
+            self.currentness_reason != "source_profile_matches"
+            or self.recheck_status != "selected_source_rechecked"
+        ):
+            raise ValueError("bureaucratic_draft_current_binding_invalid")
+        return self
 
 
 class BureaucraticDraftExportResponse(BaseModel):

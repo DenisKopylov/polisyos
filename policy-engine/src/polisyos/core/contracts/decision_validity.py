@@ -215,6 +215,15 @@ class DecisionValidityEvaluation(BaseModel):
     supersedes_decision_ref: str | None = None
     superseded_by_ref: str | None = None
 
+    def is_current_for_use(self) -> bool:
+        """Check this evaluation's status only. Callers must verify the selected packet."""
+        return (
+            self.status is DecisionValidityStatus.ACTIVE
+            and self.evaluated_at.utcoffset() is not None
+            and self.review_required is False
+            and self.superseded_by_ref is None
+        )
+
 
 DecisionLifecycleJobState = Literal["pending", "completed", "cancelled"]
 DecisionLifecycleJobKind = Literal["evaluation", "scheduled_monitoring"]

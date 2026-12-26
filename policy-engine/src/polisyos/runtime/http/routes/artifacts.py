@@ -23,8 +23,10 @@ from polisyos.core.artifacts import (
     CoreJsonManifestBoundedRead,
     CoreJsonReadBoundsRefusalError,
     artifact_manifest_profile_sha256,
+    artifact_ref_identity_key,
     read_core_manifest_profile_bounded,
 )
+from polisyos.core.contracts import DecisionValidityEvaluation
 from polisyos.core.contracts.runtime import (
     ArtifactBatchRequest,
     ArtifactBatchResponse,
@@ -1658,6 +1660,9 @@ if router is not None:
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
             if body.include_editable_docx:
                 _prepare_editable_draft_delivery(request, selected_ref)
+                _require_draft_source(
+                    _draft_source_issue(ctx, selected_ref, require_access_scope(request))
+                )
             else:
                 _prepare_artifact_inspector_delivery(request, selected_ref)
                 scope = get_access_scope(request)
@@ -1691,7 +1696,7 @@ if router is not None:
                 except RuntimeHTTPError:
                     pass
                 else:
-                    if _draft_source_is_current(ctx, selected_ref, source_scope):
+                    if _draft_source_issue(ctx, selected_ref, source_scope) is None:
                         document = ctx.bureaucratic_rendering.with_operator_note_edit_surface(
                             document, actor_role=actor_role
                         )
@@ -1799,12 +1804,7 @@ if router is not None:
             _require_json_artifact_profile(source_manifest, source_read.declaration)
             source_ref = _artifact_ref_for_manifest(source_manifest)
             _prepare_editable_draft_delivery(request, source_ref)
-            if not _draft_source_is_current(ctx, source_ref, scope):
-                raise conflict(
-                    "The selected source profile changed. "
-                    "Render the current profile before editing.",
-                    code="bureaucratic_draft_source_profile_stale",
-                )
+            _require_draft_source(_draft_source_issue(ctx, source_ref, scope))
             draft_ref, draft = ctx.bureaucratic_rendering.save_draft(
                 parsed_id,
                 body,
@@ -1981,11 +1981,7 @@ if router is not None:
             if draft.source_ref.artifact_id != parsed_packet_id:
                 raise not_found("The selected draft was not found", code="artifact_not_found")
             prepare_source_delivery(request, draft.source_ref, recheck_recipient=True)
-            if not _draft_source_is_current(ctx, draft.source_ref, scope):
-                raise conflict(
-                    "The draft source profile changed. Reopen it against the current source.",
-                    code="bureaucratic_draft_source_profile_stale",
-                )
+            _require_draft_source(_draft_source_issue(ctx, draft.source_ref, scope))
             with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
                 source_payload = ctx.store.get_bytes(draft.source_ref)
             _ensure_surface_admission_allowed(
@@ -2148,6 +2144,10 @@ if router is not None:
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
             _prepare_artifact_inspector_delivery(request, selected_ref)
+            if selected_ref.kind in {"scientist.decision_packet", "decision_packet"}:
+                _require_draft_source(
+                    _decision_source_issue(ctx, selected_ref, require_access_scope(request))
+                )
             payload = ctx.store.get_bytes(selected_ref)
             _ensure_surface_admission_allowed(
                 payload,
@@ -2802,16 +2802,65 @@ def _bureaucratic_editable_paths(
     )
 
 
-def _draft_source_is_current(
+_DraftSourceIssue = Literal["source_profile_changed", "decision_validity_not_current"]
+
+
+def _decision_source_issue(
     ctx: RuntimeApiContext, source_ref: ArtifactRef, scope: AccessScope
-) -> bool:
-    """Compare the draft's exact source profile with the tenant's default source view."""
+) -> Literal["decision_validity_not_current"] | None:
+    """Honor a registered decision's current verdict without registering draft material."""
+    if source_ref.kind not in {"scientist.decision_packet", "decision_packet"}:
+        return None
+    validity = ctx.debug.bound_decision_validity_owner
+    if validity is None:
+        return "decision_validity_not_current"
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            registered = validity.read_registered_packet_ref(str(source_ref.artifact_id))
+            # An unregistered draft can still be edited on its own exact
+            # profile. This never confers authority for publication.
+            if registered is None:
+                return None
+            if artifact_ref_identity_key(registered) != artifact_ref_identity_key(source_ref):
+                return "decision_validity_not_current"
+            evaluation = validity.read_run_index_projection(source_ref)
+            if (
+                not isinstance(evaluation, DecisionValidityEvaluation)
+                or evaluation.decision_packet_ref != str(source_ref.artifact_id)
+                or not evaluation.is_current_for_use()
+            ):
+                return "decision_validity_not_current"
+    except (ArtifactOwnershipError, OSError, RuntimeError, ValueError, TypeError):
+        return "decision_validity_not_current"
+    return None
+
+
+def _draft_source_issue(
+    ctx: RuntimeApiContext, source_ref: ArtifactRef, scope: AccessScope
+) -> _DraftSourceIssue | None:
+    """Keep changed source profiles separate from invalidated decisions."""
     try:
         with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
             current = ctx.store.get_manifest(source_ref.artifact_id)
     except (ArtifactOwnershipError, FileNotFoundError):
-        return False
-    return artifact_manifest_profile_sha256(current) == source_ref.manifest_profile_sha256
+        return "source_profile_changed"
+    if artifact_manifest_profile_sha256(current) != source_ref.manifest_profile_sha256:
+        return "source_profile_changed"
+    return _decision_source_issue(ctx, source_ref, scope)
+
+
+def _require_draft_source(issue: _DraftSourceIssue | None) -> None:
+    """Block new drafts and renditions, preserving the historical read."""
+    if issue == "decision_validity_not_current":
+        raise conflict(
+            "The decision is no longer current or its validity could not be confirmed.",
+            code="bureaucratic_draft_decision_not_current",
+        )
+    if issue == "source_profile_changed":
+        raise conflict(
+            "The draft source profile changed. Reopen it against the current source.",
+            code="bureaucratic_draft_source_profile_stale",
+        )
 
 
 def _draft_version_response(
@@ -2825,7 +2874,8 @@ def _draft_version_response(
     """Build a readback DTO after current source access has been rechecked."""
     scope, _role = _bureaucratic_draft_actor(request)
     prepare_source_delivery(request, draft.source_ref, recheck_recipient=True)
-    current = _draft_source_is_current(ctx, draft.source_ref, scope)
+    issue = _draft_source_issue(ctx, draft.source_ref, scope)
+    current = issue is None
     editable_paths = _bureaucratic_editable_paths(request, draft.document, source_current=current)
     return BureaucraticDraftVersionResponse(
         meta=build_meta(request),
@@ -2846,8 +2896,8 @@ def _draft_version_response(
         authored_at=draft.authored_at,
         created_at=draft_manifest.created_at,
         currentness="current" if current else "stale",
-        currentness_reason="source_profile_matches" if current else "source_profile_changed",
-        recheck_status="selected_source_rechecked" if current else "source_profile_changed",
+        currentness_reason=issue or "source_profile_matches",
+        recheck_status=issue or "selected_source_rechecked",
     )
 
 

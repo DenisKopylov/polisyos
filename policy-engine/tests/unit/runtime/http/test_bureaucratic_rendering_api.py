@@ -965,6 +965,94 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
     assert conflict.status_code == 409
     assert conflict.json()["code"] == "bureaucratic_draft_edit_base_conflict"
 
+    # A registered decision may be withdrawn without changing the CAS
+    # bytes or the selected manifest. Historical text must remain readable.
+    from polisyos.core.contracts.decision_validity import (
+        DecisionTriggerRecord,
+        DecisionTriggerType,
+        DecisionValidityEnvelope,
+        DecisionValidityEvaluation,
+        DecisionValidityStatus,
+    )
+
+    validity = client.app.state.runtime_container.decision_validity_service
+    selected = ArtifactRef.model_validate(saved["source_ref"])
+    envelope = DecisionValidityEnvelope(
+        decision_lineage_key="draft-withdrawal", policy_fingerprint="edited-draft"
+    )
+    _runtime_api_request(
+        runtime_api_env,
+        validity.register_decision_packet,
+        packet_ref=packet_id,
+        selected_packet_ref=selected,
+        envelope=envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+        ),
+    )
+    selector = {"manifest_profile_sha256": draft_ref["manifest_profile_sha256"]}
+    active = client.get(read_path, params=selector)
+    assert active.status_code == 200 and active.json()["currentness"] == "current"
+    # Corrupt only the private test owner's state. Restore the exact active
+    # bytes before exercising the distinct withdrawal trigger below.
+    state = _runtime_api_request(runtime_api_env, validity._state._packet_path, packet_id)
+    active_bytes = state.read_bytes()
+    try:
+        state.write_bytes(b"{}")
+        limited = client.get(read_path, params=selector)
+        assert limited.status_code == 200, limited.text[:450]
+        assert limited.json()["document"] == reopened["document"]
+        assert limited.json()["currentness_reason"] == "decision_validity_not_current"
+        assert limited.json()["currentness"] == "stale"
+        assert limited.json()["editable_paths"] == []
+        blocked = client.get(export_path, params={**selector, "format": "html"})
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "bureaucratic_draft_decision_not_current"
+        assert client.post(save_path, json=child_request).status_code == 409
+    finally:
+        state.write_bytes(active_bytes)
+    assert client.get(read_path, params=selector).json()["currentness"] == "current"
+    _runtime_api_request(
+        runtime_api_env,
+        validity.mark_packet_trigger,
+        packet_ref=packet_id,
+        trigger=DecisionTriggerRecord(
+            trigger_type=DecisionTriggerType.REVOKED,
+            status=DecisionValidityStatus.WITHDRAWN,
+            reason="selected_draft_decision_withdrawn",
+        ),
+    )
+    withdrawn = client.get(read_path, params=selector)
+    assert withdrawn.status_code == 200, withdrawn.text[:450]
+    assert withdrawn.json()["document"] == reopened["document"]
+    assert withdrawn.json()["currentness"] == "stale"
+    assert withdrawn.json()["currentness_reason"] == "decision_validity_not_current"
+    assert withdrawn.json()["editable_paths"] == []
+    assert withdrawn.json()["recheck_status"] == "decision_validity_not_current"
+    refused_edit = client.post(save_path, json=child_request)
+    assert refused_edit.status_code == 409
+    assert refused_edit.json()["code"] == "bureaucratic_draft_decision_not_current"
+    render_args = {"genre": "expert_vysnovok", "manifest_profile_sha256": source_profile}
+    preview = client.post(f"/api/v1/artifacts/{packet_id}/render", json=render_args)
+    assert preview.status_code == 200 and preview.json()["editable_paths"] == []
+    editable = client.post(
+        f"/api/v1/artifacts/{packet_id}/render",
+        json={**render_args, "include_editable_docx": True},
+    )
+    assert editable.status_code == 409, editable.text[:450]
+    assert editable.json()["code"] == "bureaucratic_draft_decision_not_current"
+    direct = client.get(
+        f"/api/v1/artifacts/{packet_id}/export", params={**render_args, "format": "html"}
+    )
+    assert direct.status_code == 409
+    assert direct.json()["code"] == "bureaucratic_draft_decision_not_current"
+    for kind in ("docx", "html"):
+        blocked = client.get(export_path, params={**selector, "format": kind})
+        assert blocked.status_code == 409
+        assert blocked.json()["code"] == "bureaucratic_draft_decision_not_current"
+        assert {"content", "content_base64", "filename"}.isdisjoint(blocked.json())
+
     source_bytes = _runtime_api_request(runtime_api_env, store.get_bytes, artifact_id)
     changed_profile_ref = _runtime_api_request(
         runtime_api_env,

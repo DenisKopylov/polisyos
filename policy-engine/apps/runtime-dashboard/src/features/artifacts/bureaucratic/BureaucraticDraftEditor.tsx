@@ -23,6 +23,7 @@ import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 type FailureKey =
   | "pages.artifacts.bureaucratic.draftAccessRevoked"
   | "pages.artifacts.bureaucratic.draftConflict"
+  | "pages.artifacts.bureaucratic.draftDecisionNotCurrent"
   | "pages.artifacts.bureaucratic.draftExportAuthorityBlocked"
   | "pages.artifacts.bureaucratic.draftForbidden"
   | "pages.artifacts.bureaucratic.draftInvalid"
@@ -398,7 +399,11 @@ export function BureaucraticDraftEditor({
       ) : null}
       {currentnessIsStale ? (
         <p role="status" className="text-danger text-sm">
-          {t("pages.artifacts.bureaucratic.draftSourceStale")}
+          {t(
+            selectedDraft.currentness_reason === "decision_validity_not_current"
+              ? "pages.artifacts.bureaucratic.draftDecisionNotCurrent"
+              : "pages.artifacts.bureaucratic.draftSourceStale",
+          )}
         </p>
       ) : null}
 
@@ -551,6 +556,9 @@ function failureFor(
   operation: "read" | "save" | "export",
 ): FailureKey {
   if (isRuntimeApiRequestError(error)) {
+    if (error.code === "bureaucratic_draft_decision_not_current") {
+      return "pages.artifacts.bureaucratic.draftDecisionNotCurrent";
+    }
     if (
       operation === "export" &&
       error.code === "authority_surface_admission_blocked"

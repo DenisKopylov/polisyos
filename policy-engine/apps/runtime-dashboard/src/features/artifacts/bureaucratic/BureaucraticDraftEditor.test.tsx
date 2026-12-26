@@ -201,6 +201,143 @@ describe("BureaucraticDraftEditor", () => {
     );
   });
 
+  it("preserves local text and identifies a decision that needs review on save", async () => {
+    saveBureaucraticDraftVersionMock.mockRejectedValue({
+      status: 409,
+      code: "bureaucratic_draft_decision_not_current",
+    });
+    const user = userEvent.setup();
+    render(
+      <BureaucraticDraftEditor
+        sourceRef={sourceRef}
+        rendered={renderedResponse()}
+        request={request}
+        onLanguageChange={vi.fn()}
+        onDraftDocumentChange={vi.fn()}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Editable text" });
+    await user.clear(field);
+    await user.type(field, "Keep this text for review");
+    await user.click(
+      screen.getByRole("button", { name: "Save as a new draft version" }),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This decision needs review or its current status could not be confirmed.",
+    );
+    expect(field).toHaveValue("Keep this text for review");
+    expect(saveBureaucraticDraftVersionMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "source_profile_changed",
+      "This draft uses a stale source profile and cannot be exported as current.",
+    ],
+    [
+      "decision_validity_not_current",
+      "This decision needs review or its current status could not be confirmed. The saved version remains in history; editing and export are unavailable.",
+    ],
+  ] as const)(
+    "keeps a stale draft (%s) in history and disables its actions",
+    async (reason, expectedMessage) => {
+      const version = draftVersionResponse();
+      const stale: BureaucraticDraftVersion = {
+        ...version,
+        editable_paths: [],
+        currentness: "stale",
+        currentness_reason: reason,
+        recheck_status: reason,
+      };
+      saveBureaucraticDraftVersionMock.mockResolvedValue(version);
+      useBureaucraticDraftVersionMock.mockImplementation(
+        (_source: unknown, ref: unknown) => ({
+          data: ref ? stale : undefined,
+          isError: false,
+          isLoading: false,
+        }),
+      );
+      const onDraftDocumentChange = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <BureaucraticDraftEditor
+          sourceRef={sourceRef}
+          rendered={renderedResponse()}
+          request={request}
+          onLanguageChange={vi.fn()}
+          onDraftDocumentChange={onDraftDocumentChange}
+        />,
+      );
+
+      await user.clear(screen.getByRole("textbox", { name: "Editable text" }));
+      await user.type(
+        screen.getByRole("textbox", { name: "Editable text" }),
+        "A note saved before review",
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Save as a new draft version" }),
+      );
+
+      expect(await screen.findByText(expectedMessage)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Draft version 1" }),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Download HTML" }),
+      ).toBeDisabled();
+      expect(
+        screen.getByRole("button", { name: "Download editable DOCX" }),
+      ).toBeDisabled();
+      expect(fetchBureaucraticDraftExportMock).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(onDraftDocumentChange).toHaveBeenLastCalledWith(null),
+      );
+    },
+  );
+
+  it("maps a decision-status export denial without creating a file", async () => {
+    const version = draftVersionResponse();
+    saveBureaucraticDraftVersionMock.mockResolvedValue(version);
+    useBureaucraticDraftVersionMock.mockImplementation(
+      (_source: unknown, ref: unknown) => ({
+        data: ref ? version : undefined,
+        isError: false,
+        isLoading: false,
+      }),
+    );
+    fetchBureaucraticDraftExportMock.mockRejectedValue({
+      status: 409,
+      code: "bureaucratic_draft_decision_not_current",
+    });
+    const user = userEvent.setup();
+    render(
+      <BureaucraticDraftEditor
+        sourceRef={sourceRef}
+        rendered={renderedResponse()}
+        request={request}
+        onLanguageChange={vi.fn()}
+        onDraftDocumentChange={vi.fn()}
+      />,
+    );
+    await user.clear(screen.getByRole("textbox", { name: "Editable text" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Editable text" }),
+      "A saved note",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Save as a new draft version" }),
+    );
+    await screen.findByText("Saved draft version 1.");
+    await user.click(screen.getByRole("button", { name: "Download HTML" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This decision needs review or its current status could not be confirmed.",
+    );
+    expect(exportCapturedResponseBytesMock).not.toHaveBeenCalled();
+  });
+
   it("distinguishes a source authority denial from a stale draft and exports no bytes", async () => {
     const version = draftVersionResponse();
     saveBureaucraticDraftVersionMock.mockResolvedValue(version);

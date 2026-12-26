@@ -7625,7 +7625,8 @@
           "currentness_reason": {
             "enum": [
               "source_profile_matches",
-              "source_profile_changed"
+              "source_profile_changed",
+              "decision_validity_not_current"
             ],
             "title": "Currentness Reason",
             "type": "string"
@@ -7665,7 +7666,8 @@
           "recheck_status": {
             "enum": [
               "selected_source_rechecked",
-              "source_profile_changed"
+              "source_profile_changed",
+              "decision_validity_not_current"
             ],
             "title": "Recheck Status",
             "type": "string"

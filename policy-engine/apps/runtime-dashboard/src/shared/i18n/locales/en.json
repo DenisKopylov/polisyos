@@ -2626,6 +2626,7 @@
         "draftNetworkError": "The save could not reach the service. Your edits remain here; check the connection before trying again.",
         "draftInvalid": "The edit does not match the current permitted field. Your text remains here.",
         "draftConflict": "The source or draft changed. Your edits remain here; reload before saving again.",
+        "draftDecisionNotCurrent": "This decision needs review or its current status could not be confirmed. The saved version remains in history; editing and export are unavailable.",
         "draftForbidden": "Your role or current scope does not permit this edit.",
         "draftExportAuthorityBlocked": "This source does not authorize exporting this saved draft. No file was created.",
         "draftFieldUnavailable": "This field or language is not available for the selected version.",

@@ -6159,7 +6159,7 @@ export interface components {
              * Currentness Reason
              * @enum {string}
              */
-            currentness_reason: "source_profile_matches" | "source_profile_changed";
+            currentness_reason: "source_profile_matches" | "source_profile_changed" | "decision_validity_not_current";
             document: components["schemas"]["BureaucraticDocument"];
             draft_ref: components["schemas"]["ArtifactRef-Output"];
             /** Draft Version */
@@ -6175,7 +6175,7 @@ export interface components {
              * Recheck Status
              * @enum {string}
              */
-            recheck_status: "selected_source_rechecked" | "source_profile_changed";
+            recheck_status: "selected_source_rechecked" | "source_profile_changed" | "decision_validity_not_current";
             /** Rule Version Ref */
             rule_version_ref?: null;
             /**

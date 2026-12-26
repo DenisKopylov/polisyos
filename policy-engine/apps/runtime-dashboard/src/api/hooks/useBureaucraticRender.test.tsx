@@ -382,6 +382,52 @@ describe("useBureaucraticRender selected scope binding", () => {
     });
   });
 
+  it("reopens a stale decision draft as read-only exact history", async () => {
+    const current = draftVersionResponse();
+    const stale = {
+      ...current,
+      editable_paths: [],
+      currentness: "stale" as const,
+      currentness_reason: "decision_validity_not_current" as const,
+      recheck_status: "decision_validity_not_current" as const,
+    };
+    mockRuntimeGetSuccess(stale);
+
+    await expect(
+      fetchBureaucraticDraftVersion(selectedRef, stale.draft_ref),
+    ).resolves.toMatchObject({
+      draft_ref: stale.draft_ref,
+      currentness: "stale",
+      currentness_reason: "decision_validity_not_current",
+      recheck_status: "decision_validity_not_current",
+      editable_paths: [],
+    });
+
+    mockRuntimeGetSuccess({
+      ...stale,
+      editable_paths: [
+        {
+          block_id: "operator_note",
+          field: "text",
+          base_sha256: `sha256:${"e".repeat(64)}`,
+          language: "uk",
+        },
+      ],
+    });
+    await expect(
+      fetchBureaucraticDraftVersion(selectedRef, stale.draft_ref),
+    ).rejects.toThrow("bureaucratic_stale_draft_has_editable_paths");
+
+    mockRuntimeGetSuccess({
+      ...stale,
+      currentness_reason: "decision_validity_not_current",
+      recheck_status: "source_profile_changed",
+    });
+    await expect(
+      fetchBureaucraticDraftVersion(selectedRef, stale.draft_ref),
+    ).rejects.toThrow("bureaucratic_draft_currentness_binding_invalid");
+  });
+
   it("rejects draft history that does not bind the saved note text", async () => {
     const response = draftVersionResponse();
     response.changed_fields[0]!.after_sha256 = `sha256:${"f".repeat(64)}`;

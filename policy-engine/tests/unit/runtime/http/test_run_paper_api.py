@@ -936,6 +936,20 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert bound_event["metadata"]["basis_binding_status"] == "current"
     assert bound_event["metadata"]["basis_binding"] == packet.basis_binding.model_dump(mode="json")
 
+    # A current claim index is insufficient for document admission. This
+    # fixture is an index root only, not a publication-ready decision.
+    source = packet.basis_binding.decision_packet_ref
+    assert source is not None and source.manifest_profile_sha256 is not None
+    resource = f"/api/v1/artifacts/{source.artifact_id}"
+    render_input = {
+        "genre": "expert_vysnovok",
+        "manifest_profile_sha256": source.manifest_profile_sha256,
+    }
+    preview = runtime_api_env["client"].post(f"{resource}/render", json=render_input)
+    assert preview.status_code == 409, preview.text[:450]
+    assert preview.json()["code"] == "authority_surface_admission_blocked"
+    assert {"document", "editable_paths"}.isdisjoint(preview.json())
+
     dependency_ref = snapshot.ledger.current_claims[0].evidence_refs[0]
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         verified_batch = _verified_batch_for_packet(
@@ -1032,6 +1046,11 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert withdrawn_event["metadata"]["paper_projection_hash"] == withdrawn_packet.projection_hash
     assert withdrawn_event["metadata"]["basis_binding_status"] == "limited"
     assert withdrawn_event["metadata"]["basis_binding"] == withdrawn_basis.model_dump(mode="json")
+
+    withdrawn_preview = runtime_api_env["client"].post(f"{resource}/render", json=render_input)
+    assert withdrawn_preview.status_code == 409
+    assert withdrawn_preview.json()["code"] == "authority_surface_admission_blocked"
+    assert {"document", "editable_paths"}.isdisjoint(withdrawn_preview.json())
 
 
 @pytest.mark.parametrize(

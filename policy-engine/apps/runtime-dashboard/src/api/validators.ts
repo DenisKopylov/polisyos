@@ -8825,10 +8825,12 @@ export const bureaucraticDraftVersionSchema = z
     currentness_reason: z.enum([
       "source_profile_matches",
       "source_profile_changed",
+      "decision_validity_not_current",
     ]),
     recheck_status: z.enum([
       "selected_source_rechecked",
       "source_profile_changed",
+      "decision_validity_not_current",
     ]),
   })
   .strict()
@@ -8871,13 +8873,24 @@ export const bureaucraticDraftVersionSchema = z
         (draft.currentness_reason !== "source_profile_matches" ||
           draft.recheck_status !== "selected_source_rechecked")) ||
       (draft.currentness === "stale" &&
-        (draft.currentness_reason !== "source_profile_changed" ||
-          draft.recheck_status !== "source_profile_changed"))
+        !(
+          (draft.currentness_reason === "source_profile_changed" &&
+            draft.recheck_status === "source_profile_changed") ||
+          (draft.currentness_reason === "decision_validity_not_current" &&
+            draft.recheck_status === "decision_validity_not_current")
+        ))
     ) {
       context.addIssue({
         code: "custom",
         path: ["currentness"],
         message: "bureaucratic_draft_currentness_binding_invalid",
+      });
+    }
+    if (draft.currentness === "stale" && draft.editable_paths.length > 0) {
+      context.addIssue({
+        code: "custom",
+        path: ["editable_paths"],
+        message: "bureaucratic_stale_draft_has_editable_paths",
       });
     }
     const seen = new Set<string>();

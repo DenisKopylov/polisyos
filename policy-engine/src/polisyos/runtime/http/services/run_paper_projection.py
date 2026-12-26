@@ -312,11 +312,7 @@ class RunPaperProjectionService:
                             decision_validity_evaluated_at = evaluation.evaluated_at
                             decision_validity_review_required = evaluation.review_required
                             decision_validity_superseded_by_ref = evaluation.superseded_by_ref
-                            if (
-                                decision_validity_status != "active"
-                                or evaluation.review_required
-                                or evaluation.superseded_by_ref is not None
-                            ):
+                            if not evaluation.is_current_for_use():
                                 issues.append("decision_validity_not_current")
                             else:
                                 validity_current = True

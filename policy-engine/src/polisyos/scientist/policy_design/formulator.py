@@ -490,6 +490,7 @@ class LLMFormulator:
                 obligation = mapping_from_any(item)
                 obligation_id = _first_text(
                     obligation,
+                    "candidate_id",
                     "obligation_id",
                     "frontier_id",
                     "id",
@@ -504,13 +505,53 @@ class LLMFormulator:
                     "obligation_text",
                     default="Verify compiled obligation before downstream use.",
                 )
+                obligation_source_refs = tuple(
+                    dict.fromkeys(
+                        (
+                            *_as_text_tuple(obligation.get("source_ref")),
+                            *_as_text_tuple(obligation.get("lineage_refs")),
+                        )
+                    )
+                )
+                obligation_provenance = provenance.model_copy(
+                    update={
+                        "input_refs": tuple(
+                            dict.fromkeys((*provenance.input_refs, *obligation_source_refs))
+                        )
+                    }
+                )
+                binding_fields = (
+                    "candidate_id",
+                    "family",
+                    "source_class",
+                    "source_ref",
+                    "lineage_refs",
+                    "owner",
+                    "scope",
+                    "authority_profile",
+                    "temporal_window",
+                    "deadline_at",
+                    "remedy_path",
+                )
+                obligation_binding = {
+                    key: (
+                        obligation[key].isoformat()
+                        if isinstance(obligation[key], datetime)
+                        else normalise_for_fingerprint(obligation[key])
+                    )
+                    for key in binding_fields
+                    if key in obligation
+                }
                 candidates.append(
                     _candidate(
                         kind="obligation",
                         text=f"Candidate obligation follow-up: {_clip(description, 260)}",
-                        provenance=provenance,
+                        provenance=obligation_provenance,
                         obligation_refs=(obligation_id,),
-                        metadata={"basis": "compiled_obligation_follow_up"},
+                        metadata={
+                            "basis": "compiled_obligation_follow_up",
+                            "obligation_binding": obligation_binding,
+                        },
                     )
                 )
         else:

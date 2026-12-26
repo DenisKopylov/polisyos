@@ -6,6 +6,7 @@ import itertools
 import math
 import random
 from collections.abc import Callable, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
@@ -74,6 +75,26 @@ class PortfolioEvaluationResult:
         object.__setattr__(self, "objective_value", value)
 
 
+def _evaluate_combination(
+    selected: PortfolioCombination,
+    evaluator: Callable[[PortfolioCombination], PortfolioEvaluationResult],
+) -> PortfolioEvaluationResult:
+    """Keep an evaluator's mutable grid view separate from the selected candidate."""
+    result = evaluator(deepcopy(selected))
+    if (
+        not isinstance(result, PortfolioEvaluationResult)
+        or not isinstance(result.combination, PortfolioCombination)
+        or result.combination.active_policy_ids != selected.active_policy_ids
+        or result.combination.combination_key != selected.combination_key
+    ):
+        raise ValueError("portfolio evaluator combination mismatch")
+    return PortfolioEvaluationResult(
+        combination=selected,
+        objective_value=result.objective_value,
+        metrics=result.metrics,
+    )
+
+
 @dataclass(frozen=True)
 class PortfolioSweepConfig:
     """Portfolio sweep config data model."""
@@ -112,7 +133,10 @@ class PortfolioSweepReport:
         ...,
     ] = ("coverage_not_recorded",)
     searched_combinations: int = 0
-    parameter_variants_per_combination: int = 0
+    # An optional policy can introduce extra axes only when it is active.
+    # A single factor is undefined if selected combinations differ in size.
+    parameter_variants_per_combination: int | None = 0
+    parameter_variant_counts: tuple[tuple[str, int], ...] = ()
 
 
 class PortfolioSearchSpace:
@@ -279,25 +303,36 @@ class PortfolioSweep:
             combinations = combinations[: self.config.max_combinations]
 
         results: list[PortfolioEvaluationResult] = []
-        if self.config.parameter_grid is not None:
-            expanded, grid_complete = self._expand_grid(
-                self.config.parameter_grid, limit=self.config.enumeration_limit
-            )
-            if not grid_complete:
+        grid = deepcopy(dict(self.config.parameter_grid or {}))
+        for key in grid:
+            policy_id, _, param_id = key.partition(".")
+            if policy_id not in self.config.portfolio.policy_ids or not param_id.strip():
+                raise ValueError("portfolio parameter grid requires a known policy and parameter")
+        counts = []
+        for combination in combinations:
+            active = {
+                key: domain
+                for key, domain in grid.items()
+                if key.partition(".")[0] in combination.active_policy_ids
+            }
+            expanded, complete = self._expand_grid(active, limit=self.config.enumeration_limit)
+            if not complete and "parameter_grid_limit_exceeded" not in reasons:
                 reasons.append("parameter_grid_limit_exceeded")
-            if not expanded:
+            if not expanded and "parameter_grid_empty" not in reasons:
                 reasons.append("parameter_grid_empty")
-            for combination in combinations:
-                for overrides in expanded:
-                    combo = PortfolioCombination(
-                        active_policy_ids=combination.active_policy_ids,
-                        parameter_overrides=overrides,
-                    )
-                    results.append(evaluator(combo))
-        else:
-            for combination in combinations:
-                results.append(evaluator(combination))
+            counts.append((combination.combination_key, len(expanded)))
+            cells = set()
+            for overrides in expanded:
+                combo = PortfolioCombination(
+                    active_policy_ids=combination.active_policy_ids,
+                    parameter_overrides=overrides,
+                )
+                if combo.combination_key in cells:
+                    raise ValueError("portfolio parameter grid repeats a selected cell")
+                cells.add(combo.combination_key)
+                results.append(_evaluate_combination(combo, evaluator))
 
+        factors = {count for _, count in counts}
         results.sort(key=lambda item: item.objective_value, reverse=True)
         best = results[0] if results else None
         return PortfolioSweepReport(
@@ -307,9 +342,8 @@ class PortfolioSweep:
             coverage="open_selected_space" if reasons else "complete_selected_space",
             coverage_reasons=tuple(reasons),
             searched_combinations=len(combinations),
-            parameter_variants_per_combination=(
-                len(expanded) if self.config.parameter_grid is not None else 1
-            ),
+            parameter_variants_per_combination=(next(iter(factors)) if len(factors) == 1 else None),
+            parameter_variant_counts=tuple(counts),
         )
 
     def _expand_grid(
@@ -333,9 +367,7 @@ class PortfolioSweep:
             payload: dict[str, dict[str, Any]] = {}
             for key, value in zip(keys, tuple_values, strict=True):
                 policy_id, _, param_id = key.partition(".")
-                if not policy_id or not param_id:
-                    continue
-                payload.setdefault(policy_id, {})[param_id] = value
+                payload.setdefault(policy_id, {})[param_id] = deepcopy(value)
             variants.append(payload)
             for position in range(len(indices) - 1, -1, -1):
                 indices[position] += 1

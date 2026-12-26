@@ -274,12 +274,94 @@ def test_portfolio_search_does_not_infer_missing_or_malformed_score_as_zero() ->
                 mode=PortfolioSearchMode.ENUMERATE.value,
             )
 
+    for malformed in (True, None, float("nan")):
+        with pytest.raises(ValueError, match="finite number"):
+            controller.run_portfolio_search(
+                portfolio=_portfolio(),
+                evaluator=lambda combination, context, value=malformed: value,
+            )
+
+    with pytest.raises(ValueError, match="combination mismatch"):
+        controller.run_portfolio_search(
+            portfolio=_portfolio(),
+            evaluator=lambda combination, context: PortfolioEvaluationResult(
+                combination=PortfolioCombination(frozenset({"outside"})), objective_value=99.0
+            ),
+        )
+
+    with pytest.raises(ValueError, match="positive integer"):
+        controller.run_portfolio_search(
+            portfolio=_portfolio(), evaluator=lambda combination, context: 1.0, max_evaluations=0
+        )
+
+
+def test_sweep_cannot_rank_another_policy_or_relabel_a_grid_cell() -> None:
+    grid = {"a.rate": [1, 2]}
+    sweep = PortfolioSweep(PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid=grid))
+
+    def mutate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+        params = combination.parameter_overrides["a"]
+        assert isinstance(params, dict)
+        params["rate"] = True  # Compares equal to 1 under ordinary mapping equality.
+        return _sweep_evaluator(combination)
+
+    with pytest.raises(ValueError, match="combination mismatch"):
+        sweep.run(mutate)
+    with pytest.raises(ValueError, match="combination mismatch"):
+        sweep.run(lambda _: _sweep_evaluator(PortfolioCombination(frozenset({"foreign"}))))
+    assert grid == {"a.rate": [1, 2]}
+    report = sweep.run(_sweep_evaluator)
+    assert report.coverage == "complete_selected_space"
+    assert len({row.combination.combination_key for row in report.all_results}) == 6
+
+
+@pytest.mark.parametrize("name", ["a", "a.", ".rate", "z.rate"])
+def test_sweep_does_not_count_dropped_parameter_axes_as_complete(name: str) -> None:
+    config = PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid={name: [0, 1]})
+    with pytest.raises(ValueError, match="parameter grid"):
+        PortfolioSweep(config).run(_sweep_evaluator)
+
 
 def _sweep_evaluator(combination: PortfolioCombination) -> PortfolioEvaluationResult:
     return PortfolioEvaluationResult(
         combination=combination,
         objective_value=float(len(combination.active_policy_ids)),
     )
+
+
+def test_sweep_retains_independent_grid_cells_after_caller_mutation() -> None:
+    parameter = {"level": [1]}
+    config = PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid={"a.rate": [parameter]})
+    report = PortfolioSweep(config).run(_sweep_evaluator)
+    first, second, _ = report.all_results
+    original_key = first.combination.combination_key
+    parameter["level"][0] = 3
+    assert first.combination.combination_key == original_key
+    assert first.combination.parameter_overrides["a"]["rate"] == {"level": [1]}
+    second.combination.parameter_overrides["a"]["rate"]["level"][0] = 7
+    assert first.combination.combination_key == original_key
+
+
+def test_sweep_rejects_repeated_cells_and_scopes_optional_parameters() -> None:
+    with pytest.raises(ValueError, match="repeats a selected cell"):
+        PortfolioSweep(
+            PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid={"a.rate": [1, 1]})
+        ).run(_sweep_evaluator)
+
+    observed = []
+
+    def observe(cell: PortfolioCombination) -> PortfolioEvaluationResult:
+        assert set(cell.parameter_overrides) <= cell.active_policy_ids
+        observed.append(cell)
+        return _sweep_evaluator(cell)
+
+    report = PortfolioSweep(
+        PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid={"b.rate": [1, 2]})
+    ).run(observe)
+    assert report.coverage == "complete_selected_space"
+    assert report.parameter_variants_per_combination is None
+    assert dict(report.parameter_variant_counts) == {"a": 1, "a|b": 2, "a|c": 1}
+    assert report.total_evaluations == len(observed) == 4
 
 
 def test_portfolio_sweep_reports_complete_selected_space() -> None:
@@ -348,8 +430,20 @@ def test_portfolio_sweep_caps_parameter_grid_and_marks_coverage_open() -> None:
     assert report.coverage == "open_selected_space"
     assert report.coverage_reasons == ("parameter_grid_limit_exceeded",)
     assert report.searched_combinations == 3
-    assert report.parameter_variants_per_combination == 4
-    assert report.total_evaluations == 12
+    # The capped b axis only belongs to a|b. Repeating a and a|c with
+    # inactive b settings would hide the third value of a.rate.
+    assert report.parameter_variants_per_combination is None
+    assert dict(report.parameter_variant_counts) == {"a": 3, "a|b": 4, "a|c": 3}
+    assert report.total_evaluations == 10
+    assert len({row.combination.combination_key for row in report.all_results}) == 10
+    for row in report.all_results:
+        cell = row.combination
+        assert set(cell.parameter_overrides) <= cell.active_policy_ids
+    assert {
+        row.combination.parameter_overrides["a"]["rate"]
+        for row in report.all_results
+        if row.combination.active_policy_ids == {"a"}
+    } == {"0.1", "0.2", "0.3"}
 
 
 @pytest.mark.parametrize(

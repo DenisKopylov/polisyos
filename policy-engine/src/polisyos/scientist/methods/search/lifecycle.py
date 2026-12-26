@@ -2365,27 +2365,31 @@ class _SearchLifecycleOwner:
         base_benefits: dict[str, float] | None = None,
         initial_context: dict[str, Any] | None = None,
     ) -> list[Any]:
-        """Run discrete portfolio optimization over policy combinations.
+        """Rank exploratory combinations only, without a policy recommendation.
 
         Returns a list of `PortfolioEvaluationResult`, sorted by objective descending.
         """
 
         from polisyos.scientist.methods.search.portfolio import (
+            PortfolioCombination,
             PortfolioEvaluationResult,
             PortfolioSearchMode,
             PortfolioSearchSpace,
+            _evaluate_combination,
+            _PortfolioEnumerationLimitExceeded,
         )
 
         context = dict(initial_context or {})
         base = dict(base_benefits or {})
-        max_evaluations = max(1, int(max_evaluations))
+        if type(max_evaluations) is not int or max_evaluations < 1:
+            raise ValueError("portfolio max_evaluations must be a positive integer")
 
         search_space = PortfolioSearchSpace(portfolio)
         search_mode = PortfolioSearchMode(mode)
         if search_mode is PortfolioSearchMode.ENUMERATE:
             try:
                 combinations = search_space.enumerate_combinations()
-            except ValueError as exc:
+            except _PortfolioEnumerationLimitExceeded as exc:
                 controller_logger.warning(
                     "Portfolio enumeration capped ({}). Falling back to sampling mode.",
                     exc,
@@ -2399,27 +2403,22 @@ class _SearchLifecycleOwner:
                 max_combinations=max_evaluations,
             )
 
-        results: list[PortfolioEvaluationResult] = []
-        for combination in combinations[:max_evaluations]:
+        def evaluate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
             raw = evaluator(combination, context)
             if isinstance(raw, PortfolioEvaluationResult):
-                result = raw
-            elif isinstance(raw, dict):
+                return raw
+            if isinstance(raw, dict):
                 if "objective_value" not in raw:
                     raise ValueError("portfolio evaluator omitted objective_value")
-                result = PortfolioEvaluationResult(
-                    combination=combination,
-                    objective_value=raw["objective_value"],
-                    metrics=raw,
+                return PortfolioEvaluationResult(
+                    combination=combination, objective_value=raw["objective_value"], metrics=raw
                 )
-            else:
-                result = PortfolioEvaluationResult(
-                    combination=combination,
-                    objective_value=float(raw),
-                    metrics={},
-                )
-            results.append(result)
+            return PortfolioEvaluationResult(combination=combination, objective_value=raw)
 
+        results = [
+            _evaluate_combination(combination, evaluate)
+            for combination in combinations[:max_evaluations]
+        ]
         results.sort(key=lambda item: item.objective_value, reverse=True)
 
         portfolio_id = str(getattr(portfolio, "portfolio_id", "portfolio"))

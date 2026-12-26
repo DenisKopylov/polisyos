@@ -17,7 +17,7 @@ function ref(kind: string, digit: string) {
     manifest_profile_sha256: "sha256:" + "e".repeat(64),
   };
 }
-function record(status = "scheduled") {
+function record(status = "scheduled", consentDigit = "2") {
   const packet = ref("scientist.decision_packet", "1");
   return {
     meta: {
@@ -37,7 +37,7 @@ function record(status = "scheduled") {
         lifecycle: {
           monitoring_consent: {
             status,
-            consent_record_ref: ref(human, "2"),
+            consent_record_ref: ref(human, consentDigit),
             terms: {
               decision_packet_ref: { ...packet },
               expires_at: "2026-12-12T15:30:00Z",
@@ -95,11 +95,13 @@ afterEach(() => {
 });
 
 describe("selected decision monitoring record", () => {
-  it("reads on demand, separates reported facts, and removes a prior result on revocation or read failure", async () => {
+  it("separates consent, subscription, result, check time, and next review and withholds cached reactivation", async () => {
     const request = vi
       .spyOn(runtimeApiClient, "GET")
       .mockResolvedValueOnce(reply(record()) as never)
       .mockResolvedValueOnce(reply(record("revoked")) as never)
+      .mockResolvedValueOnce(reply(record()) as never)
+      .mockResolvedValueOnce(reply(record("scheduled", "5")) as never)
       .mockRejectedValueOnce(new Error("unavailable"));
     const view = mount();
     expect(request).not.toHaveBeenCalled();
@@ -115,6 +117,8 @@ describe("selected decision monitoring record", () => {
       }),
     );
     expect(screen.getByText("Review required")).toBeInTheDocument();
+    expect(screen.getByText("Not established")).toBeInTheDocument();
+    expect(screen.getByText("No confirmed date")).toBeInTheDocument();
     expect(screen.getByText(/could not be linked/)).toBeInTheDocument();
     expect(screen.getByText(/This older decision/)).toHaveTextContent(
       "A newer decision replaced this one.",
@@ -135,9 +139,24 @@ describe("selected decision monitoring record", () => {
     await view.check();
     expect(await screen.findByText("Consent revoked")).toBeInTheDocument();
     expect(screen.queryByText(/Cost assessed/)).not.toBeInTheDocument();
+    expect(screen.getByText("Review required")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-01T10:00:00Z")).toBeInTheDocument();
+    expect(screen.getByText("Not established")).toBeInTheDocument();
+    expect(screen.getByText("No confirmed date")).toBeInTheDocument();
     await view.check();
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(screen.queryByText("Consent revoked")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Cost assessed/)).not.toBeInTheDocument();
+    await view.check();
+    expect(
+      await screen.findByText("Cost assessed. Execution unconfirmed."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Consent revoked")).not.toBeInTheDocument();
+    expect(screen.getByText("Not established")).toBeInTheDocument();
+    expect(screen.getByText("No confirmed date")).toBeInTheDocument();
+    await view.check();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText(/Cost assessed/)).not.toBeInTheDocument();
     expect(screen.queryByText("2026-12-01T10:00:00Z")).not.toBeInTheDocument();
   });
 

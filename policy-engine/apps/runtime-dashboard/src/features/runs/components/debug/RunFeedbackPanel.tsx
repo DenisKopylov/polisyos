@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@polisyos/atlas-ui";
 
 import { readRunFeedback } from "@/features/runs/api/runFeedbackSnapshot";
@@ -34,11 +34,25 @@ function FeedbackRead({ runId }: { runId: string }) {
   const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<Read | null>(null);
+  const revokedConsentIdentities = useRef(new Set<string>());
   useEffect(() => {
     if (!attempt) return;
     const controller = new AbortController();
     const finish = (snapshot: Snapshot | null) => {
-      if (!controller.signal.aborted) setRead({ attempt, snapshot });
+      if (controller.signal.aborted) return;
+      if (
+        snapshot?.consentRecordIdentity &&
+        snapshot.consent !== "revoked" &&
+        revokedConsentIdentities.current.has(snapshot.consentRecordIdentity)
+      ) {
+        setRead({ attempt, snapshot: null });
+        return;
+      }
+      if (snapshot?.consent === "revoked" && snapshot.consentRecordIdentity) {
+        // The same immutable consent record cannot become active again.
+        revokedConsentIdentities.current.add(snapshot.consentRecordIdentity);
+      }
+      setRead({ attempt, snapshot });
     };
     void readRunFeedback(runId, controller.signal).then(finish, () =>
       finish(null),
@@ -98,6 +112,30 @@ function FeedbackRead({ runId }: { runId: string }) {
             <div>
               <dt className="text-muted">{t("pages.runs.feedback.consent")}</dt>
               <dd>{t(`pages.runs.feedback.states.${snapshot.consent}`)}</dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.runs.feedback.subscription")}
+              </dt>
+              <dd>
+                {t(
+                  `pages.runs.feedback.subscriptionStates.${snapshot.subscriptionStatus}`,
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">
+                {t("pages.runs.feedback.nextReview")}
+              </dt>
+              <dd>
+                {snapshot.nextReviewAt ? (
+                  <time dateTime={snapshot.nextReviewAt}>
+                    {snapshot.nextReviewAt}
+                  </time>
+                ) : (
+                  t("pages.runs.feedback.noReviewScheduled")
+                )}
+              </dd>
             </div>
             <div>
               <dt className="text-muted">{t("pages.runs.feedback.basis")}</dt>

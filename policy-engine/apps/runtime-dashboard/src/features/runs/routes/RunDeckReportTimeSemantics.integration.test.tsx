@@ -28,6 +28,7 @@ afterAll(() => vi.unstubAllEnvs());
 
 const routeSelector = "control-run-alias";
 const coreRunId = "run-1";
+const readerRevision = `sha256:${"d".repeat(64)}`;
 const detailsPath = `/api/v1/runs/${routeSelector}`;
 const epochPath = `/api/v1/temporal/runs/${coreRunId}/epoch-staleness`;
 const paperPath = `/api/v1/runs/${coreRunId}/paper`;
@@ -182,7 +183,10 @@ async function verifyMountedEpoch(route: "deck" | "report") {
 
   server.use(
     http.get("*/api/v1/auth/me", () =>
-      HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+      HttpResponse.json({
+        ...TEST_AUTH_ME_RESPONSE,
+        auth_session_revision: readerRevision,
+      }),
     ),
     http.get("*/api/v1/runs/:runId", async ({ request }) => {
       requests.push(new URL(request.url).pathname);
@@ -265,10 +269,18 @@ async function verifyMountedEpoch(route: "deck" | "report") {
     }),
     http.get("*/api/v1/debug/runs/:runId/governance", ({ request }) => {
       requests.push(new URL(request.url).pathname);
-      return HttpResponse.json({
-        ...governanceFixture,
-        debug: { ...governanceFixture.debug, run_id: coreRunId },
-      });
+      return HttpResponse.json(
+        {
+          ...governanceFixture,
+          debug: { ...governanceFixture.debug, run_id: coreRunId },
+        },
+        {
+          headers: {
+            "X-PolicyOS-Reader-Cell": "cell-a",
+            "X-PolicyOS-Reader-Revision": readerRevision,
+          },
+        },
+      );
     }),
   );
 

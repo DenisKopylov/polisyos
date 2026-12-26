@@ -1657,6 +1657,12 @@
         "unavailable": "Could not verify this run’s monitoring record. Check again to retry.",
         "asOf": "Record read at",
         "checked": "Last monitoring check",
+        "subscription": "Monitoring subscription",
+        "subscriptionStates": {
+          "not_established": "Not established"
+        },
+        "nextReview": "Next review",
+        "noReviewScheduled": "No confirmed date",
         "noCheck": "No verified check time",
         "result": "Reported review status",
         "consent": "Recorded consent",

@@ -15,6 +15,14 @@ export async function readRunFeedback(runId: string, signal: AbortSignal) {
   if (feedback.run_id !== runId) throw new Error("Feedback run mismatch");
   const packet = feedback.decision_packet_ref;
   const consent = feedback.decision_validity?.lifecycle.monitoring_consent;
+  const consentRecordIdentity = consent
+    ? JSON.stringify([
+        consent.consent_record_ref.artifact_id,
+        consent.consent_record_ref.kind,
+        consent.consent_record_ref.media_type,
+        consent.consent_record_ref.manifest_profile_sha256,
+      ])
+    : null;
   if (consent) {
     const bound = consent.terms.decision_packet_ref;
     if (
@@ -64,7 +72,10 @@ export async function readRunFeedback(runId: string, signal: AbortSignal) {
     actions,
     asOf: meta.generated_at,
     status: feedback.readout.status,
+    subscriptionStatus: feedback.readout.monitoring_subscription_status,
     lastChecked: feedback.readout.last_checked_at,
+    nextReviewAt: feedback.readout.next_review_at ?? null,
+    consentRecordIdentity,
     consent: expiryReached
       ? "recheck"
       : (consent?.status ?? (consent === null && packet ? "none" : "unknown")),

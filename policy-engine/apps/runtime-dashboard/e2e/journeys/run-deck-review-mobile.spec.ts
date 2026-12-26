@@ -1,7 +1,20 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
+
+import { runDetailsSchema } from "../../src/api/validators";
+import {
+  classifyVisualRunDiagnostic,
+  createVisualRunDiagnosticFacts,
+  type VisualRunDiagnosticFacts,
+} from "../../src/test/visualRunDiagnostic";
 
 import {
   installDashboardTestState,
@@ -21,6 +34,33 @@ function asString(value: unknown, label: string): string {
     throw new TypeError(`${label} must be a non-empty string`);
   }
   return value;
+}
+
+const RUN_DECK_TEST_TITLE =
+  "keeps the run deck keyboard and print route accessible on a narrow screen";
+const runDeckDiagnosticByPage = new WeakMap<Page, VisualRunDiagnosticFacts>();
+
+async function attachRunDeckDiagnostic(page: Page, testInfo: TestInfo) {
+  const facts = runDeckDiagnosticByPage.get(page);
+  if (!facts) {
+    return;
+  }
+  await testInfo.attach("visual-check-diagnostic.json", {
+    body: JSON.stringify(
+      {
+        schema_version: "policyos.visual-check-diagnostic.v1",
+        route: "run-deck",
+        endpoint: "GET /api/v1/runs/{run_id}",
+        surface_selector: '[data-testid="run-deck-root"]',
+        test_status: testInfo.status,
+        facts,
+        result: classifyVisualRunDiagnostic(facts),
+      },
+      null,
+      2,
+    ),
+    contentType: "application/json",
+  });
 }
 
 async function tabUntilFocused(page: Page, target: Locator, maxTabs: number) {
@@ -47,11 +87,44 @@ async function expectNoHorizontalPageOverflow(page: Page) {
 }
 
 test.describe("bound run-paper review and mobile run deck", () => {
-  test.beforeEach(async ({ page }) => {
-    await installDashboardTestState(page);
-    await page.addInitScript(() => {
-      window.localStorage.setItem("polisyos.runtime.locale", "en");
-    });
+  test.beforeEach(async ({ page }, testInfo) => {
+    const diagnostic =
+      testInfo.title === RUN_DECK_TEST_TITLE
+        ? createVisualRunDiagnosticFacts()
+        : undefined;
+    if (diagnostic) {
+      runDeckDiagnosticByPage.set(page, diagnostic);
+      diagnostic.browser = "ready";
+      page.on("pageerror", () => {
+        diagnostic.client_error_count += 1;
+      });
+    }
+    try {
+      if (diagnostic) {
+        const metadata = readFixtureMetadata();
+        if (!metadata.run_paper_bound_run_id) {
+          throw new Error("the bound run-deck fixture is unavailable");
+        }
+        diagnostic.fixture = "ready";
+      }
+      await installDashboardTestState(page);
+      await page.addInitScript(() => {
+        window.localStorage.setItem("polisyos.runtime.locale", "en");
+      });
+    } catch (error) {
+      if (diagnostic) {
+        if (diagnostic.fixture !== "ready") {
+          diagnostic.fixture = "unavailable";
+        } else {
+          diagnostic.browser = "unavailable";
+        }
+      }
+      throw error;
+    }
+  });
+
+  test.afterEach(async ({ page }, testInfo) => {
+    await attachRunDeckDiagnostic(page, testInfo);
   });
 
   test("renders the observed packet authority abstention and exports exact bytes", async ({
@@ -173,17 +246,73 @@ test.describe("bound run-paper review and mobile run deck", () => {
     }
   });
 
-  test("keeps the run deck keyboard and print route accessible on a narrow screen", async ({
-    page,
-  }) => {
+  test(RUN_DECK_TEST_TITLE, async ({ page }) => {
+    const diagnostic = runDeckDiagnosticByPage.get(page);
+    if (!diagnostic) {
+      throw new Error("run-deck diagnostic setup was not initialized");
+    }
     const runId = readFixtureMetadata().run_paper_bound_run_id;
     if (!runId) {
       throw new Error("the bound S2 run-paper fixture is unavailable");
     }
 
     await page.setViewportSize({ width: 320, height: 780 });
-    await page.goto(`/runs/${encodeURIComponent(runId)}/deck`);
-    await waitForDashboardSurface(page, "run-deck");
+    const runDetailsPath = `/api/v1/runs/${encodeURIComponent(runId)}`;
+    const runDetailsResponse = page
+      .waitForResponse(
+        (response) => {
+          const request = response.request();
+          return (
+            request.method() === "GET" &&
+            decodeURIComponent(new URL(response.url()).pathname) ===
+              runDetailsPath
+          );
+        },
+        { timeout: 15_000 },
+      )
+      .catch(() => null);
+    try {
+      const navigationResponse = await page.goto(
+        `/runs/${encodeURIComponent(runId)}/deck`,
+      );
+      diagnostic.dashboard =
+        navigationResponse?.ok() === true ? "ready" : "unavailable";
+      if (diagnostic.dashboard !== "ready") {
+        throw new Error("dashboard route did not return a successful response");
+      }
+    } catch (error) {
+      diagnostic.dashboard = "unavailable";
+      throw error;
+    }
+
+    const response = await runDetailsResponse;
+    if (response) {
+      let contractValid = false;
+      try {
+        contractValid = runDetailsSchema.safeParse(
+          await response.json(),
+        ).success;
+      } catch {
+        contractValid = false;
+      }
+      diagnostic.data = {
+        state: "response",
+        http_status: response.status(),
+        contract_valid: contractValid,
+      };
+    } else {
+      diagnostic.data = { state: "no_response" };
+    }
+
+    try {
+      await waitForDashboardSurface(page, "run-deck");
+      diagnostic.render = (await page.getByTestId("run-deck-root").isVisible())
+        ? "visible"
+        : "missing";
+    } catch (error) {
+      diagnostic.render = "missing";
+      throw error;
+    }
     await page.evaluate(() => {
       document.documentElement.dataset.runDeckPrints = "0";
       window.print = function captureRunDeckPrint() {

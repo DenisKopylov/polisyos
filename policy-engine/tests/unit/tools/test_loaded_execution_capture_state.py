@@ -94,6 +94,7 @@ for name, replacement in (("tolerance", 0.051), ("phase", complex(0.0, 1.25))):
         capture.assert_completed_state(required)
     except CaptureError as exc:
         assert str(exc) == "completed_state_changed"
+        assert exc.name == "capture_state_case.provider"
     else:
         raise AssertionError("changed numeric default was accepted")
     defaults[name] = original
@@ -105,6 +106,7 @@ try:
     capture.assert_completed_state(required)
 except CaptureError as exc:
     assert str(exc) == "completed_state_changed"
+    assert exc.name == "capture_state_case.consumer"
 else:
     raise AssertionError("sibling function substitution was accepted")
 assert not capture.failed

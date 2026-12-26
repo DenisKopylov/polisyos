@@ -10607,7 +10607,15 @@ def _observed_code_manifest(
         TypeError,
         ValueError,
     ) as exc:
-        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", str(exc)) from exc
+        detail = str(exc)
+        if (
+            isinstance(exc, ImportError)
+            and detail == "completed_state_changed"
+            and type(exc.name) is str
+            and exc.name in dict(closure)
+        ):
+            detail = f"{detail}: {exc.name}"
+        raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail) from exc
     return _canonical_json(rows), True
 
 

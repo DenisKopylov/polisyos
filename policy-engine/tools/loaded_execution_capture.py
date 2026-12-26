@@ -2727,7 +2727,7 @@ class SourceExecutionCapture:
                         state, capture=self, dependencies=dependencies
                     )
                 ):
-                    raise CaptureError("completed_state_changed")
+                    raise CaptureError("completed_state_changed", name=module_name)
             checked.update(batch)
             batch = frozenset(dependencies - checked)
 

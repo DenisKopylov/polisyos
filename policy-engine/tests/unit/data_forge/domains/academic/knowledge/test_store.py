@@ -34,6 +34,17 @@ class _WorkEncoder:
         return np.asarray([self.vector for _ in texts], dtype=np.float32)
 
 
+class _DirectionalWorkEncoder:
+    def __init__(self, model: str, device: str | None = None) -> None:
+        del model, device
+
+    def encode(self, texts: list[str], **_kwargs: object) -> np.ndarray:
+        return np.asarray(
+            [[1.0, 0.0] if "First title" in text else [0.0, 1.0] for text in texts],
+            dtype=np.float32,
+        )
+
+
 def _build_work_generation(
     monkeypatch: pytest.MonkeyPatch, db_path: Path, index_dir: Path, *, model: str = "first-model"
 ) -> None:
@@ -104,6 +115,59 @@ def test_scholar_selected_source_members_must_match_actual_database(
     fresh = ScholarKnowledgeStore(db_path, index_dir)
     try:
         assert fresh.search_works_by_vector(query) == []
+        assert fresh.vector_index_refusal_reason == "selected_generation_membership_mismatch"
+    finally:
+        fresh.close()
+
+
+def test_scholar_hnsw_query_vector_selects_real_ids_and_refuses_changed_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.data_forge.domains.academic.batch.embedder import build_hnsw_index
+
+    db_path, index_dir = tmp_path / "directional.duckdb", tmp_path / "directional-index"
+    with duckdb.connect(str(db_path)) as con:
+        _init_schema(con)
+        con.executemany(
+            "INSERT INTO ac_works (id, title, abstract) VALUES (?, ?, ?)",
+            [
+                ("w1", "First title", "first abstract"),
+                ("w2", "Second title", "second abstract"),
+            ],
+        )
+    monkeypatch.setitem(
+        sys.modules,
+        "sentence_transformers",
+        types.SimpleNamespace(SentenceTransformer=_DirectionalWorkEncoder),
+    )
+    assert build_hnsw_index(
+        db_path=db_path,
+        index_dir=index_dir,
+        embedding_model="directional-fixture",
+        embedding_dimension=2,
+        embedding_device="cpu",
+    ) == (2, 2)
+
+    store = ScholarKnowledgeStore(db_path, index_dir)
+    try:
+        for vector, expected_id in (([1.0, 0.0], "w1"), ([0.0, 1.0], "w2")):
+            results = store.search_works_by_vector(
+                np.asarray(vector, dtype=np.float32), top_k=1, min_similarity=0.9
+            )
+            assert [result.id for result in results] == [expected_id]
+    finally:
+        store.close()
+
+    with duckdb.connect(str(db_path)) as con:
+        con.execute("UPDATE ac_works SET abstract = 'revised source text' WHERE id = 'w1'")
+    fresh = ScholarKnowledgeStore(db_path, index_dir)
+    try:
+        assert (
+            fresh.search_works_by_vector(
+                np.asarray([1.0, 0.0], dtype=np.float32), top_k=1, min_similarity=0.9
+            )
+            == []
+        )
         assert fresh.vector_index_refusal_reason == "selected_generation_membership_mismatch"
     finally:
         fresh.close()

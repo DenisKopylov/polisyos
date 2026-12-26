@@ -364,16 +364,22 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
                     "source_ref": "sha256:" + "b" * 64,
                 },
                 {
-                    "event_id": "w1-concern",
-                    "event_type": "expression_of_concern",
+                    "event_id": "w1-corrected",
+                    "event_type": "correction",
                     "effective_at": "2025-02-01T00:00:00Z",
                     "source_ref": "sha256:" + "c" * 64,
+                },
+                {
+                    "event_id": "w1-concern",
+                    "event_type": "expression_of_concern",
+                    "effective_at": "2025-02-15T00:00:00Z",
+                    "source_ref": "sha256:" + "d" * 64,
                 },
                 {
                     "event_id": "w1-reinstated",
                     "event_type": "reinstatement",
                     "effective_at": "2025-03-01T00:00:00Z",
-                    "source_ref": "sha256:" + "d" * 64,
+                    "source_ref": "sha256:" + "e" * 64,
                 },
             ],
         },
@@ -393,11 +399,13 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
 
     active_ref, active = replay(datetime(2024, 6, 1, tzinfo=UTC))
     retracted_ref, retracted = replay(datetime(2025, 1, 15, tzinfo=UTC))
-    uncertain_ref, uncertain = replay(datetime(2025, 2, 15, tzinfo=UTC))
+    corrected_ref, corrected = replay(datetime(2025, 2, 5, tzinfo=UTC))
+    uncertain_ref, uncertain = replay(datetime(2025, 2, 20, tzinfo=UTC))
     reinstated_ref, reinstated = replay(datetime(2025, 4, 1, tzinfo=UTC))
     assert {item.openalex_id for item in active.items} == {"W1", "W2"}
     assert retracted.schema_version == "1.0"
     assert {item.openalex_id for item in retracted.items} == {"W2"}
+    assert {item.openalex_id for item in corrected.items} == {"W2"}
     assert {item.openalex_id for item in uncertain.items} == {"W2"}
     assert {item.openalex_id for item in reinstated.items} == {"W1", "W2"}
 
@@ -530,6 +538,14 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
     assert retracted_prior.prior_mean == pytest.approx(10.0)
 
     with duckdb.connect(str(skg_path)) as skg_conn:
+        correction_report = apply_claim_adjudication_status_replay_to_skg(
+            skg_conn, store, corrected_ref
+        )
+        corrected_status = skg_conn.execute(
+            "SELECT retracted FROM ac_skg_articles WHERE openalex_id = 'W1'"
+        ).fetchone()
+        with pytest.raises(ValueError, match="publication status replay stale for work: W1"):
+            apply_claim_adjudication_status_replay_to_skg(skg_conn, store, active_ref)
         concern_report = apply_claim_adjudication_status_replay_to_skg(
             skg_conn, store, uncertain_ref
         )
@@ -537,6 +553,8 @@ def test_claim_adjudication_replays_retained_status_events_at_a_scoped_time(tmp_
             "SELECT quality_signals_json FROM ac_skg_edges WHERE edge_id = 'e-shared'"
         ).fetchone()
 
+    assert correction_report["unknown_work_ids"] == ["W1"]
+    assert corrected_status == (None,)
     assert concern_report["unknown_work_ids"] == ["W1"]
     assert unknown_edge_quality is not None
     assert json.loads(str(unknown_edge_quality[0]))["publication_status_unknown_work_ids"] == ["W1"]

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.control import (
@@ -205,29 +205,65 @@ def test_live_monitor_ref_reloads_bytes_and_persists_lifecycle_and_epoch_binding
             decision_lineage_key=envelope.decision_lineage_key,
             status=DecisionValidityStatus.ACTIVE,
         )
-        packet_ref = _put_json(
-            store,
-            {
-                "schema_version": "3.4",
-                "run_id": "run-live-monitor",
-                "claim_ledger_v2_ref": ledger_ref.model_dump(mode="json"),
-                "decision_validity_envelope": envelope.model_dump(mode="json"),
-                "decision_validity_baseline": baseline.model_dump(mode="json"),
-            },
-            kind="scientist.decision_packet",
-        )
-        store.record_artifact_owner(
-            packet_ref.artifact_id,
-            tenant_id=runtime_api_env["tenant_a"],
-            cell_id=cell.cell_id,
-            writer="tests.runtime_http.ds18",
-        )
-        control._decision_validity_service.register_decision_packet(
-            packet_ref=str(packet_ref.artifact_id),
-            envelope=envelope,
-            baseline=baseline,
-        )
-        evidence_ref = _artifact_ref(store, runtime_api_env["legal_artifact_id"])
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            packet_ref = store.put_json(
+                {
+                    "schema_version": "3.4",
+                    "run_id": "run-live-monitor",
+                    "claim_ledger_v2_ref": ledger_ref.model_dump(mode="json"),
+                    "decision_validity_envelope": envelope.model_dump(mode="json"),
+                    "decision_validity_baseline": baseline.model_dump(mode="json"),
+                },
+                PutOptions(
+                    kind="scientist.decision_packet",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="scientist.decision_packet", version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id
+                    ),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            store.record_artifact_owner(
+                packet_ref.artifact_id,
+                tenant_id=runtime_api_env["tenant_a"],
+                cell_id=cell.cell_id,
+                writer="tests.runtime_http.ds18",
+            )
+            control._decision_validity_service.register_decision_packet(
+                packet_ref=str(packet_ref.artifact_id),
+                envelope=envelope,
+                baseline=baseline,
+                selected_packet_ref=packet_ref,
+            )
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            evidence_ref = store.put_json(
+                {
+                    "status": "blocked",
+                    "verdict": "reject",
+                    "jurisdiction": "US",
+                    "issues": [{"code": "LEGAL001", "message": "Statutory conflict"}],
+                    "issue_summary": {"blocker_count": 1},
+                    "recommendations": ["Escalate to legal review"],
+                },
+                PutOptions(
+                    kind="lex.legal_report",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="lex.legal_report", version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id
+                    ),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            store.record_artifact_owner(
+                evidence_ref.artifact_id,
+                tenant_id=runtime_api_env["tenant_a"],
+                cell_id=cell.cell_id,
+                writer="tests.runtime_http.ds18",
+            )
         monitor = GovernanceMonitorEvent(
             event_id="monitor-live-legal-change",
             decision_packet_ref=packet_ref,
@@ -241,14 +277,15 @@ def test_live_monitor_ref_reloads_bytes_and_persists_lifecycle_and_epoch_binding
                 legal_change_evidence_ref=evidence_ref,
             ),
         )
-        persisted = persist_governance_monitor_event(store, monitor)
-        store.record_artifact_owner(
-            persisted.event_ref.artifact_id,
-            tenant_id=runtime_api_env["tenant_a"],
-            cell_id=cell.cell_id,
-            writer="tests.runtime_http.ds18",
-        )
-        assert resolve_governance_monitor_event(store, persisted.event_ref) == persisted
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            persisted = persist_governance_monitor_event(store, monitor)
+            store.record_artifact_owner(
+                persisted.event_ref.artifact_id,
+                tenant_id=runtime_api_env["tenant_a"],
+                cell_id=cell.cell_id,
+                writer="tests.runtime_http.ds18",
+            )
+            assert resolve_governance_monitor_event(store, persisted.event_ref) == persisted
 
         response = client.post(
             "/api/v1/control/decision-validity/events",
@@ -267,16 +304,18 @@ def test_live_monitor_ref_reloads_bytes_and_persists_lifecycle_and_epoch_binding
         assert body["affected_packets"] == [str(packet_ref.artifact_id)]
         assert body["affected_statuses"] == {"review_required": 1}
         bridge_ref = ArtifactRef.model_validate(body["lifecycle_bridge_result_ref"])
-        bridge = load_lifecycle_bridge_result(store, bridge_ref)
-        assert bridge.monitor_event_refs == [persisted.event_ref]
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            bridge = load_lifecycle_bridge_result(store, bridge_ref)
+            assert bridge.monitor_event_refs == [persisted.event_ref]
         assert [row.transition for row in bridge.transition_records] == ["review_required"]
         advisory_ref = ArtifactRef.model_validate(body["advisory_event_ref"])
         from polisyos.core.canon import from_canonical_bytes
 
-        advisory_payload = from_canonical_bytes(store.get_bytes(advisory_ref.artifact_id))
-        assert advisory_payload["source_class"] == "legal_change"
-        assert advisory_payload["observed_epoch_ref"] == monitor.observed_epoch_ref
-        assert advisory_payload["target_ref"] == packet_ref.model_dump(mode="json")
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            advisory_payload = from_canonical_bytes(store.get_bytes(advisory_ref.artifact_id))
+            assert advisory_payload["source_class"] == "legal_change"
+            assert advisory_payload["observed_epoch_ref"] == monitor.observed_epoch_ref
+            assert advisory_payload["target_ref"] == packet_ref.model_dump(mode="json")
 
 
 def test_monitor_ref_without_epoch_binding_is_rejected_before_bridge_persistence(
@@ -419,6 +458,7 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
     from polisyos.scientist.evidence.claims.head_index import (
         ArtifactStoreDecisionPacketRootRepository,
         ClaimLedgerHeadAdvanced,
+        ClaimLedgerHeadResolutionNonReceipt,
         ClaimLifecycleBridgeResultStatement,
         FilesystemArtifactStoreClaimRootWalk,
         PersistedClaimLedgerHead,
@@ -436,6 +476,13 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
         _FixtureRootIssuer,
     )
 
+    # The independent root walk must see a complete CAS whose packet paths all
+    # belong to this test's tenant/cell scope; shared HTTP fixture packets stay
+    # in their originating cell and are not imported into this root census.
+    runtime_api_env = {
+        **runtime_api_env,
+        "cas_root": tmp_path / "canonical-epoch-http-cas",
+    }
     bearer = _fixture_bearer("canonical-epoch-origin")
     client, cell, provider = _build_secure_client(
         runtime_api_env,
@@ -468,19 +515,6 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
             ).target_refs[0]
             owner = control._decision_validity_service
             store = control._artifact_store
-            # The shared HTTP fixture seeds packets under cell-a. Include those
-            # exact fixture artifacts in this client's cell so the independent
-            # Claim root walk can inspect every packet without dropping members.
-            for seed_key in (
-                "decision_packet_artifact_id",
-                "decision_packet_artifact_id_secondary",
-            ):
-                store.record_artifact_owner(
-                    runtime_api_env[seed_key],
-                    tenant_id=runtime_api_env["tenant_a"],
-                    cell_id=cell.cell_id,
-                    writer="tests.runtime_http.canonical_epoch_claim_head",
-                )
             # The real Claim owner mechanism consumes exact persisted fixture
             # issuance evidence. This configures no production institution.
             policy = _fixture_policy(store)
@@ -534,22 +568,52 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
                 status=DecisionValidityStatus.ACTIVE,
                 dependency_keys=envelope.dependency_keys(),
             )
-            packet_ref = _put_json(
-                store,
+            packet_ref = store.put_json(
                 {
                     "schema_version": "3.4",
                     "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
                     "decision_validity_envelope": envelope.model_dump(mode="json"),
                     "decision_validity_baseline": baseline.model_dump(mode="json"),
                 },
-                kind="scientist.decision_packet",
+                PutOptions(
+                    kind="scientist.decision_packet",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="scientist.decision_packet", version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id
+                    ),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            store.record_artifact_owner(
+                packet_ref.artifact_id,
+                tenant_id=runtime_api_env["tenant_a"],
+                cell_id=cell.cell_id,
+                writer="tests.runtime_http.canonical_epoch_claim_head",
             )
             initial = claim_owner.finalize_initial_root(
                 preparation_ref=prepared.preparation_ref, decision_packet_ref=packet_ref
             )
             assert isinstance(initial, ClaimLedgerHeadAdvanced)
             packet = str(packet_ref.artifact_id)
-            owner.register_decision_packet(packet_ref=packet, envelope=envelope, baseline=baseline)
+            owner.register_decision_packet(
+                packet_ref=packet,
+                envelope=envelope,
+                baseline=baseline,
+                selected_packet_ref=packet_ref,
+            )
+            assert owner.read_registered_packet_ref(packet) == packet_ref
+            unprofiled_packet_ref = ArtifactRef(
+                artifact_id=packet_ref.artifact_id,
+                kind=packet_ref.kind,
+                media_type=packet_ref.media_type,
+            )
+            unprofiled_head = claim_owner.resolve_current_for_packet(
+                decision_packet_ref=unprofiled_packet_ref
+            )
+            assert isinstance(unprofiled_head, ClaimLedgerHeadResolutionNonReceipt)
+            assert unprofiled_head.code == "claim_head_absent"
             control._epoch_claim_lifecycle_bridge = replace(
                 control._epoch_claim_lifecycle_bridge, claim_owner=claim_owner
             )
@@ -598,12 +662,14 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
         body = response.json()
         assert body["affected_packet_refs"] == [packet]
         assert body["completion_receipt"]["targets"][0]["status"] == "stale"
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            retained = owner.resolve_completed_epoch_batch_evidence_by_id(batch_id=body["batch_id"])
         assert body["claim_bridge_result_refs"], (
             "completed batch must advance the persisted Claim head"
         )
-        assert owner.read_current_projection(packet).status == DecisionValidityStatus.STALE
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            assert owner.read_current_projection(packet).status == DecisionValidityStatus.STALE
         assert control._epoch_claim_lifecycle_bridge.completed_batches is owner
-        retained = owner.resolve_completed_epoch_batch_evidence_by_id(batch_id=body["batch_id"])
         assert retained.receipt.transition_artifact_ref == produced.transition_artifact_ref
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
             current = claim_owner.resolve_current(owner_key=prepared.owner_key)
@@ -663,6 +729,9 @@ def test_generic_http_event_cannot_write_through_pending_epoch_batch(
     _, owner, verifier, transition, query_ref, packet_rows = _epoch_batch_fixture(
         runtime_api_env["cas_root"],
         packet_count=1,
+        store=FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
+            runtime_api_env["tenant_a"], cell.cell_id
+        ),
     )
 
     def crash_before_first_packet(**_kwargs):
@@ -738,6 +807,9 @@ def test_control_epoch_batch_resolves_ledger_from_packet_not_request(
     _, decision_validity, _, transition, query_ref, packet_rows = _epoch_batch_fixture(
         runtime_api_env["cas_root"],
         packet_count=2,
+        store=FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
+            runtime_api_env["tenant_a"], cell.cell_id
+        ),
     )
     calls: list[tuple[str, str, str]] = []
 
@@ -771,12 +843,13 @@ def test_control_epoch_batch_resolves_ledger_from_packet_not_request(
             claim_owner=build_default_claim_ledger_owner(store=control._artifact_store),
             artifacts=control._artifact_store,
         )
-        response = control.admit_epoch_validity_batch(
-            EpochValidityBatchRequest(
-                transition_artifact_ref=transition,
-                requested_query_context_ref=query_ref,
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            response = control.admit_epoch_validity_batch(
+                EpochValidityBatchRequest(
+                    transition_artifact_ref=transition,
+                    requested_query_context_ref=query_ref,
+                )
             )
-        )
 
     assert response.completion_receipt.claim_bridge_result_refs == ()
     assert response.claim_bridge_result_refs == ()
@@ -868,8 +941,6 @@ def test_publish_decision_validity_event_updates_registered_packets(runtime_api_
             roles=frozenset({PolicyOSRole.ADMIN}),
         ),
     )
-    store = FileSystemCAS(runtime_api_env["cas_root"])
-    service = DecisionValidityService(store)
     envelope = DecisionValidityEnvelope(
         decision_lineage_key="lineage_api_fixture",
         policy_fingerprint="policy_api_fixture_v1",
@@ -882,33 +953,58 @@ def test_publish_decision_validity_event_updates_registered_packets(runtime_api_
             ]
         ),
     )
-    baseline = DecisionValidityEvaluation(
-        decision_lineage_key=envelope.decision_lineage_key,
-        status=DecisionValidityStatus.ACTIVE,
-        dependency_keys=envelope.dependency_keys(),
-    )
-    packet_ref = _put_json(
-        store,
-        {
-            "schema_version": "3.4",
-            "decision_validity_envelope": envelope.model_dump(mode="json"),
-            "decision_validity_baseline": baseline.model_dump(mode="json"),
-        },
-        kind="scientist.decision_packet",
-    )
-    store.record_artifact_owner(
-        packet_ref.artifact_id,
-        tenant_id=runtime_api_env["tenant_a"],
-        cell_id=cell.cell_id,
-        writer="tests.runtime_http.decision_validity",
-    )
-    service.register_decision_packet(
-        packet_ref=str(packet_ref.artifact_id),
-        envelope=envelope,
-        baseline=baseline,
-    )
-
     with client:
+        control = client.app.state._control_service
+        store = control._artifact_store
+        service = control._decision_validity_service
+
+        def register_packet(tenant_id: str, suffix: str) -> ArtifactRef:
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+                current_envelope = envelope.model_copy(
+                    update={
+                        "decision_lineage_key": f"{envelope.decision_lineage_key}_{suffix}",
+                        "policy_fingerprint": f"{envelope.policy_fingerprint}_{suffix}",
+                    }
+                )
+                current_baseline = DecisionValidityEvaluation(
+                    decision_lineage_key=current_envelope.decision_lineage_key,
+                    status=DecisionValidityStatus.ACTIVE,
+                    dependency_keys=current_envelope.dependency_keys(),
+                )
+                packet = store.put_json(
+                    {
+                        "schema_version": "3.4",
+                        "run_id": f"run_{suffix}",
+                        "decision_validity_envelope": current_envelope.model_dump(mode="json"),
+                        "decision_validity_baseline": current_baseline.model_dump(mode="json"),
+                    },
+                    PutOptions(
+                        kind="scientist.decision_packet",
+                        media_type="application/json",
+                        schema=SchemaInfo(name="scientist.decision_packet", version="1.0"),
+                        tenant_context=ArtifactTenantContextInfo(
+                            tenant_id=tenant_id, cell_id=cell.cell_id
+                        ),
+                    ),
+                    canon_spec=CanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
+                store.record_artifact_owner(
+                    packet.artifact_id,
+                    tenant_id=tenant_id,
+                    cell_id=cell.cell_id,
+                    writer="tests.runtime_http.decision_validity",
+                )
+                service.register_decision_packet(
+                    packet_ref=str(packet.artifact_id),
+                    envelope=current_envelope,
+                    baseline=current_baseline,
+                    selected_packet_ref=packet,
+                )
+            return packet
+
+        packet_ref = register_packet(runtime_api_env["tenant_a"], "tenant_a")
+        sibling_packet_ref = register_packet(runtime_api_env["tenant_b"], "tenant_b")
         response = client.post(
             "/api/v1/control/decision-validity/events",
             headers={
@@ -925,12 +1021,16 @@ def test_publish_decision_validity_event_updates_registered_packets(runtime_api_
                 "occurred_at": datetime(2026, 3, 12, 14, 0, tzinfo=UTC).isoformat(),
             },
         )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["affected_packets"] == [str(packet_ref.artifact_id)]
+        assert body["affected_statuses"] == {"requires_human_review": 1}
 
-    assert response.status_code == 200
-    body = response.json()
-    assert body["affected_packets"] == [str(packet_ref.artifact_id)]
-    assert body["affected_statuses"] == {"requires_human_review": 1}
-
-    summary = service.get_summary(str(packet_ref.artifact_id), force=True)
-    assert summary["status"] == "requires_human_review"
-    assert summary["lifecycle"]["events"][0]["reason"] == "fixture_api_law_changed"
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell.cell_id):
+            summary = service.get_summary(str(packet_ref.artifact_id), force=True)
+        assert summary["status"] == "requires_human_review"
+        assert summary["lifecycle"]["events"][0]["reason"] == "fixture_api_law_changed"
+        with tenant_scope(None, tenant_id=runtime_api_env["tenant_b"], cell_id=cell.cell_id):
+            sibling_summary = service.get_summary(str(sibling_packet_ref.artifact_id), force=True)
+        assert sibling_summary["status"] == "active"
+        assert sibling_summary["lifecycle"]["events"] == []

@@ -953,8 +953,14 @@ class _AppointedEpochVerifier:
         return self.receipt
 
 
-def _epoch_batch_fixture(tmp_path, *, packet_count: int = 2):
-    store = FileSystemCAS(tmp_path)
+def _epoch_batch_fixture(
+    tmp_path,
+    *,
+    packet_count: int = 2,
+    store: FileSystemCAS | None = None,
+):
+    owner_scoped_fixture = store is not None
+    store = store or FileSystemCAS(tmp_path)
     provenance = _put_json(
         store,
         {"verifier": "appointed"},
@@ -982,21 +988,39 @@ def _epoch_batch_fixture(tmp_path, *, packet_count: int = 2):
             status=DecisionValidityStatus.ACTIVE,
             dependency_keys=envelope.dependency_keys(),
         )
-        packet = _put_json(
-            store,
-            {
-                "schema_version": "3.4",
-                "decision_validity_envelope": envelope.model_dump(mode="json"),
-                "decision_validity_baseline": baseline.model_dump(mode="json"),
-            },
-            kind="scientist.decision_packet",
+        packet_payload = {
+            "schema_version": "3.4",
+            "decision_validity_envelope": envelope.model_dump(mode="json"),
+            "decision_validity_baseline": baseline.model_dump(mode="json"),
+        }
+        packet = (
+            store.put_json(
+                packet_payload,
+                PutOptions(
+                    kind="scientist.decision_packet",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="scientist.decision_packet", version="1.0"),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            if owner_scoped_fixture
+            else _put_json(store, packet_payload, kind="scientist.decision_packet")
         )
         packet_ref = str(packet.artifact_id)
-        service.register_decision_packet(
-            packet_ref=packet_ref,
-            envelope=envelope,
-            baseline=baseline,
-        )
+        if owner_scoped_fixture:
+            service.register_decision_packet(
+                packet_ref=packet_ref,
+                envelope=envelope,
+                baseline=baseline,
+                selected_packet_ref=packet,
+            )
+        else:
+            service.register_decision_packet(
+                packet_ref=packet_ref,
+                envelope=envelope,
+                baseline=baseline,
+            )
         packet_rows.append((packet_ref, envelope.decision_lineage_key))
     transition = _put_json(
         store,

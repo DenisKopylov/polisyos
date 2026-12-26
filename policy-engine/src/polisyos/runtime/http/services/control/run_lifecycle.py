@@ -15416,12 +15416,214 @@ class ControlPlaneService(
         record = self._current_workflow_stress_job_record(
             record, include_scenario_evidence=include_stress_scenarios
         )
-        response = self._current_producer_cost_job_record(record).to_response(request_id=request_id)
+        record = self._current_producer_cost_job_record(record)
+        response = record.to_response(request_id=request_id)
+        response = self._current_foundry_method_report_readback_response(
+            record, response, evidence=evidence
+        )
         if candidate_continuation is not None:
             response = response.model_copy(
                 update={"candidate_continuation": candidate_continuation}
             )
         return response
+
+    def _current_foundry_method_report_readback_response(
+        self,
+        record: ControlJobRecord,
+        response: ControlJobResponse,
+        *,
+        evidence: tuple[ControlJobExecutionScope, dict[str, Any]] | None,
+    ) -> ControlJobResponse:
+        """Expose a run-bound candidate diagnostic from the job-owned report ref."""
+        progress = dict(response.progress)
+        field = "foundry_method_report_readback"
+        progress.pop(field, None)
+        if record.kind != "natural_language_run" or record.state != "completed":
+            return response.model_copy(update={"progress": progress})
+
+        raw_runtime_refs = progress.get("runtime_quality_artifact_refs")
+        runtime_refs = raw_runtime_refs if isinstance(raw_runtime_refs, Mapping) else {}
+        raw_selected_ref = runtime_refs.get("foundry_method_report_ref")
+        declared_values: list[object] = []
+        for value in (
+            progress.get("foundry_method_report_ref"),
+            (progress.get("runtime_quality_refs") or {}).get("foundry_method_report_ref")
+            if isinstance(progress.get("runtime_quality_refs"), Mapping)
+            else None,
+        ):
+            if value is not None:
+                declared_values.append(value)
+        selected_variant_id = progress.get("selected_variant_id")
+        variants = progress.get("variants")
+        if isinstance(selected_variant_id, str) and isinstance(variants, Mapping):
+            selected_variant = variants.get(selected_variant_id)
+            if isinstance(selected_variant, Mapping):
+                variant_ref = selected_variant.get("foundry_method_report_ref")
+                if variant_ref is not None:
+                    declared_values.append(variant_ref)
+
+        if raw_selected_ref is None and not declared_values:
+            return response.model_copy(update={"progress": progress})
+
+        def declared_artifact_id(value: object) -> str | None:
+            if isinstance(value, str):
+                return value
+            if isinstance(value, Mapping):
+                artifact_id = value.get("artifact_id")
+                return artifact_id if isinstance(artifact_id, str) else None
+            return None
+
+        def refused(reason_code: str) -> ControlJobResponse:
+            progress[field] = {
+                "record_state": "untrusted",
+                "reason_code": reason_code,
+                "authority_role": "candidate_diagnostic",
+                "authoritative_for": [],
+                "may_not_use_for": ["method_validity", "publication_authority"],
+                "method_validity": "not_established",
+                "publication_authority": False,
+            }
+            return response.model_copy(update={"progress": progress})
+
+        try:
+            if record.run_id is None or raw_selected_ref is None:
+                return refused("foundry_method_report_job_binding_missing")
+
+            report_ref = ArtifactRef.model_validate(raw_selected_ref)
+            if (
+                report_ref.kind != "foundry.method_quality_report"
+                or report_ref.media_type != "application/json"
+                or report_ref.manifest_profile_sha256 is None
+            ):
+                return refused("foundry_method_report_selected_view_invalid")
+            report_id = str(report_ref.artifact_id)
+            if any(
+                declared_artifact_id(value) != report_id
+                or (
+                    isinstance(value, Mapping)
+                    and "manifest_profile_sha256" in value
+                    and value["manifest_profile_sha256"] != report_ref.manifest_profile_sha256
+                )
+                for value in declared_values
+            ):
+                return refused("foundry_method_report_progress_ref_mismatch")
+
+            owner_scope = evidence[0] if evidence is not None else None
+            if (
+                owner_scope is None
+                or owner_scope.status != "established"
+                or not isinstance(owner_scope.tenant_id, str)
+                or not owner_scope.tenant_id
+                or not owner_scope.cell_id
+            ):
+                return refused("foundry_method_report_job_scope_not_established")
+
+            from polisyos.core.security.tenant_context import tenant_scope
+            from polisyos.foundry.validation.method_quality import (
+                read_foundry_method_report_with_aipw_reference,
+            )
+
+            def recheck_selected_report() -> ControlJobResponse:
+                if not getattr(self._artifact_store.verify(report_ref), "ok", False):
+                    return refused("foundry_method_report_unavailable")
+                manifest, declaration = read_core_manifest_profile(
+                    self._artifact_store,
+                    report_ref,
+                    manifest_profile_sha256=report_ref.manifest_profile_sha256,
+                )
+                if (
+                    declaration.status != "declared"
+                    or manifest.artifact_id != report_ref.artifact_id
+                    or manifest.kind != report_ref.kind
+                    or manifest.media_type != report_ref.media_type
+                    or manifest.artifact_schema
+                    != SchemaInfo(name="polisyos.foundry.MethodQualityReport", version="1.0")
+                    or manifest.authority is None
+                ):
+                    return refused("foundry_method_report_contract_or_authority_missing")
+
+                if manifest.tenant_context != ArtifactTenantContextInfo(
+                    tenant_id=owner_scope.tenant_id,
+                    cell_id=owner_scope.cell_id,
+                ):
+                    return refused("foundry_method_report_tenant_binding_mismatch")
+
+                authority = manifest.authority
+                envelope_ref = artifacts.resolve_authority_envelope_ref(
+                    self._artifact_store,
+                    authority,
+                )
+                if envelope_ref.manifest_profile_sha256 is None:
+                    return refused("foundry_method_report_authority_profile_missing")
+                envelope = read_core_json_artifact(
+                    self._artifact_store,
+                    envelope_ref,
+                    manifest_profile_sha256=envelope_ref.manifest_profile_sha256,
+                ).value
+                if not isinstance(envelope, Mapping):
+                    return refused("foundry_method_report_authority_unreadable")
+
+                expected_tenant = owner_scope.tenant_id
+                expected_cell = owner_scope.cell_id
+                closure = envelope.get("same_input_closure")
+                if (
+                    envelope.get("job_id") != record.job_id
+                    or envelope.get("run_id") != record.run_id
+                    or envelope.get("evidence_id")
+                    != "runtime_quality_ref#foundry_method_report_ref"
+                    or envelope.get("phase") != "foundry_method_report"
+                    or envelope.get("effective_execution_profile")
+                    != record.effective_execution_profile
+                    or (envelope.get("tenant_id") != expected_tenant)
+                    or (envelope.get("cell_id") != expected_cell)
+                    or not isinstance(closure, Mapping)
+                    or closure.get("closure_id") != f"{record.run_id}:runtime_quality"
+                    or closure.get("job_id") != record.job_id
+                    or closure.get("run_id") != record.run_id
+                    or (closure.get("tenant_id") != expected_tenant)
+                    or (closure.get("cell_id") != expected_cell)
+                ):
+                    return refused("foundry_method_report_job_binding_mismatch")
+
+                report = read_foundry_method_report_with_aipw_reference(
+                    self._artifact_store,
+                    report_ref,
+                )
+                audit = report.get("synthetic_reference_audit")
+                if not isinstance(audit, Mapping):
+                    return refused("foundry_method_report_recheck_result_missing")
+                audit_state = audit.get("record_state")
+                if audit_state not in {"untrusted", "recomputed_synthetic_reference_only"}:
+                    return refused("foundry_method_report_recheck_state_invalid")
+
+                audit_projection: dict[str, Any] = {
+                    key: audit[key]
+                    for key in (
+                        "reason_code",
+                        "comparison_ref_id",
+                        "synthetic_measurement_status",
+                        "outcome_unit",
+                        "absolute_error",
+                        "tolerance",
+                    )
+                    if key in audit
+                }
+                progress[field] = {
+                    "record_state": audit_state,
+                    "report_ref": report_ref.model_dump(mode="json"),
+                    "authority_role": "candidate_diagnostic",
+                    "authoritative_for": [],
+                    "may_not_use_for": ["method_validity", "publication_authority"],
+                    "method_validity": "not_established",
+                    "publication_authority": False,
+                    "synthetic_reference_audit": audit_projection,
+                }
+                return response.model_copy(update={"progress": progress})
+
+            with tenant_scope(None, tenant_id=owner_scope.tenant_id, cell_id=owner_scope.cell_id):
+                return recheck_selected_report()
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return refused("foundry_method_report_unavailable")
 
     @staticmethod
     def _strip_candidate_normative_applicability_private_fields(value: object) -> object:
@@ -20938,15 +21140,16 @@ class ControlPlaneService(
         )
         claim_bridge_result_refs: list[ArtifactRef] = []
         for packet_id in receipt.affected_packet_refs:
-            packet_artifact_id = artifacts.ArtifactID.model_validate(packet_id)
-            packet_manifest = self._artifact_store.get_manifest(packet_artifact_id)
+            # A content ID alone does not select the registered manifest view.
+            # Preserve a completed batch even when this packet cannot advance a claim.
+            registered_packet = self._decision_validity_service.read_registered_packet_ref(
+                packet_id
+            )
+            if registered_packet is None or str(registered_packet.artifact_id) != packet_id:
+                continue
             bridge_result = self._epoch_claim_lifecycle_bridge.bridge_completed_batch(
                 batch_receipt_ref=completed_evidence.batch_receipt_ref,
-                decision_packet_ref=ArtifactRef(
-                    artifact_id=packet_manifest.artifact_id,
-                    kind=packet_manifest.kind,
-                    media_type=packet_manifest.media_type,
-                ),
+                decision_packet_ref=registered_packet,
                 requested_query_context_ref=receipt.requested_query_context_ref,
             )
             if isinstance(bridge_result, ClaimLifecycleBridgeAdvanced):

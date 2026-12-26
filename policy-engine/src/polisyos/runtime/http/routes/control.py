@@ -1073,13 +1073,35 @@ if router is not None:
         from polisyos.runtime.http.services.source_retirement import prepare_job_status_delivery
 
         scope = require_access_scope(request)
-        return _get_control_service(request).get_job_status(
+        response = _get_control_service(request).get_job_status(
             job_id,
             request_id=ensure_request_id(request),
             reader_scope=scope,
             allow_legacy_fixture_scope=allows_legacy_control_job_status_fixture(request),
             enroll_output=lambda digest: prepare_job_status_delivery(request, job_id, digest),
         )
+        diagnostic = response.progress.get("foundry_method_report_readback")
+        if isinstance(diagnostic, dict):
+            from polisyos.core.canon import CanonSpec, fingerprint
+
+            # Bind the exact scoped projection without duplicating measurements
+            # or the contents of a rejected source in the access log.
+            record_data_access_audit(
+                request,
+                resource_id=job_id,
+                resource_kind="control.foundry_method_report",
+                tenant_id=scope.tenant_id,
+                outcome="foundry_method_report_rechecked",
+                metadata={
+                    "record_state": diagnostic["record_state"],
+                    "report_ref": diagnostic.get("report_ref"),
+                    "projection_hash": fingerprint(
+                        diagnostic, prefix=True, canon_spec=CanonSpec(forbid_floats=False)
+                    ),
+                    "publication_authority": False,
+                },
+            )
+        return response
 
     @router.post(
         "/jobs/{job_id}/cancel",

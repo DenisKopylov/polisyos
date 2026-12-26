@@ -1404,7 +1404,7 @@ def _admit_execution_source(
             basis.data_snapshot_ref,
         )
     if bounded_measured_state:
-        from polisyos.core.contracts.fabric import MeasurementRootDataSnapshotLineage
+        from polisyos.core.contracts import MeasurementRootDataSnapshotLineage
 
         if type(data_snapshot.source_lineage) is not MeasurementRootDataSnapshotLineage:
             raise ExecutionSourceAdmissionRefusal(

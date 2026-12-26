@@ -19,6 +19,7 @@ from polisyos.foundry.validation.method_quality import (
     build_foundry_method_report,
     build_foundry_method_report_from_execution_result,
     normalize_foundry_method_report,
+    read_foundry_method_report_with_aipw_reference,
 )
 from polisyos.foundry.validation.phase0_closure import (
     build_foundry_phase0_closure_report,
@@ -46,6 +47,7 @@ __all__ = [
     "maybe_load_foundry_phase2_closure_report",
     "normalize_causal_statistical_validity_report",
     "normalize_foundry_method_report",
+    "read_foundry_method_report_with_aipw_reference",
     "normalize_phase2_artifact_family",
     "persist_causal_statistical_validity_report",
     "persist_legal_correspondence_result",

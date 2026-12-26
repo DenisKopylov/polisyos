@@ -2190,7 +2190,7 @@ def _is_measured_table(ref: ArtifactRef) -> bool:
 
 def _measurement_table_from_parent(manifest: ArtifactManifest, value: Any) -> ArtifactRef | None:
     """Identify the binary payload only on a complete typed measurement snapshot."""
-    from polisyos.core.contracts.fabric import (
+    from polisyos.core.contracts import (
         DataSnapshot,
         DataSnapshotOwnerBound,
         MeasurementRootDataSnapshotLineage,
@@ -2501,7 +2501,7 @@ class _BoundedSemanticInputView:
             for patch in patches:
                 self._selected_blobs[artifact_ref_identity_key(patch)] = patch
         elif ref.kind == "fabric.data_snapshot":
-            from polisyos.core.contracts.fabric import DataSnapshot
+            from polisyos.core.contracts import DataSnapshot
 
             snapshot = validate_core_model_bounded_read(DataSnapshot, bounded)
             measured_child = _measurement_table_from_parent(bounded.manifest, snapshot)

@@ -14,6 +14,11 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.core.contracts import (
+    DiscoveryTaskProfileRef,
+    GraphHypothesisRef,
+    GraphHypothesisSetRef,
+)
 from polisyos.core.contracts.execution_plan import (
     ExecutionPlan,
     ExecutionPlanRef,
@@ -23,13 +28,8 @@ from polisyos.core.contracts.execution_plan import (
     PreflightDiagnostic,
     PreflightReport,
 )
-from polisyos.core.contracts.scientist import (
-    DiscoveryTaskProfileRef,
-    GraphHypothesisRef,
-    GraphHypothesisSetRef,
-)
 from polisyos.core.registry import RegistryBundleContent
-from polisyos.ir.analytics.causal_queries import CausalQuery
+from polisyos.ir import CausalQuery
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXECUTION_PLAN_REF,

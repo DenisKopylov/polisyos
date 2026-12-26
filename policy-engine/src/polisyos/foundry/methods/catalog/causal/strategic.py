@@ -12,6 +12,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.ir import InterventionSpec, InterventionType
 from polisyos.ir.analytics.abstraction import (
     AbstractionCertificate,
     AbstractionPreservationType,
@@ -21,7 +22,6 @@ from polisyos.ir.analytics.abstraction import (
     abstraction_preserves_query,
     abstraction_recommendation_margin_required,
 )
-from polisyos.ir.analytics.causal_queries import InterventionSpec, InterventionType
 from polisyos.ir.analytics.strategic import (
     EquilibriumSelectionSummary,
     EquilibriumSetSummary,

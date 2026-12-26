@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
-from polisyos.core.errors import ErrorCategory, PolicyOSError
+from polisyos.core import ErrorCategory, PolicyOSError
 
 
 class LexError(PolicyOSError):

@@ -10,7 +10,7 @@ from polisyos.runtime.http.services.control.model_context import (
     ContextCandidateReading,
     ContextSelection,
 )
-from polisyos.scientist.evidence.claims.source_semantics import (
+from polisyos.scientist.evidence.claims import (
     SourceClaimCandidate,
     SourceClaimSemantics,
     persist_source_claim_candidate,

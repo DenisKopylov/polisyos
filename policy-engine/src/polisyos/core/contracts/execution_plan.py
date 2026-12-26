@@ -20,6 +20,7 @@ from polisyos.core.contracts.scientist import (
     GraphHypothesisRef,
     GraphHypothesisSetRef,
 )
+from polisyos.ir import CausalQuery
 from polisyos.ir.analytics import (
     TruthfulnessTier,
     parse_truthfulness_scope,
@@ -27,7 +28,6 @@ from polisyos.ir.analytics import (
     parse_truthfulness_tier,
     reconcile_truthfulness_tiers,
 )
-from polisyos.ir.analytics.causal_queries import CausalQuery
 
 DiagnosticSeverity = Literal["info", "warning", "error", "blocker"]
 EvaluatorVerdict = Literal[

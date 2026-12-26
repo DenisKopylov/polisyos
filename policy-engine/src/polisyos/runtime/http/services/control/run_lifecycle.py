@@ -15536,8 +15536,8 @@ class ControlPlaneService(
             ):
                 return refused("foundry_method_report_job_scope_not_established")
 
-            from polisyos.core.security.tenant_context import tenant_scope
-            from polisyos.foundry.validation.method_quality import (
+            from polisyos.core.security import tenant_scope
+            from polisyos.foundry.validation import (
                 read_foundry_method_report_with_aipw_reference,
             )
 

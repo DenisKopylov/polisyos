@@ -33,6 +33,8 @@ _SUBPACKAGES = (
     "security",
 )
 _LAZY_EXPORTS = {
+    "ErrorCategory": ("polisyos.core.errors", "ErrorCategory"),
+    "PolicyOSError": ("polisyos.core.errors", "PolicyOSError"),
     "FileSystemSignedArtifactEvidenceRepository": (
         "polisyos.core.artifacts.signed_evidence",
         "FileSystemSignedArtifactEvidenceRepository",
@@ -187,6 +189,7 @@ _LAZY_EXPORTS.update(
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
+    from polisyos.core.errors import ErrorCategory, PolicyOSError
     from polisyos.core.run.context import (
         AuditSinkCallObservation,
         AuditSinkObservationSnapshot,
@@ -230,6 +233,7 @@ __all__ = [
     "ChronologyProofPersistenceResult",
     "Digest",
     "EncodedChronologyBundle",
+    "ErrorCategory",
     "ExpectedCommitmentPrefix",
     "FileSystemSignedArtifactEvidenceRepository",
     "FullPrefixBuildFailureCode",
@@ -284,6 +288,7 @@ __all__ = [
     "PolicyAdmissionMissingFailure",
     "PolicyBindingMismatchFailure",
     "PolicyBytesMissingFailure",
+    "PolicyOSError",
     "PolicyOwnerDenominatorMismatchFailure",
     "PolicyOwnerRelationNotEstablished",
     "PolicyOwnerRelationRejected",

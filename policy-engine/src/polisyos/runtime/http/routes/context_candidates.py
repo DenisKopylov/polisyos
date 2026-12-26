@@ -43,7 +43,7 @@ from polisyos.runtime.http.services.control.model_context import (
     read_context_candidate,
 )
 from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
-from polisyos.scientist.evidence.claims.source_semantics import SourceClaimSemantics
+from polisyos.scientist.evidence.claims import SourceClaimSemantics
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping

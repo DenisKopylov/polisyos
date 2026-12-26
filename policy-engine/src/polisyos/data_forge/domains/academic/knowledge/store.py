@@ -19,12 +19,12 @@ from polisyos.common.logger import get_logger
 from polisyos.core.artifacts import (
     ArtifactRef,
     ArtifactStore,
+    PutOptions,
+    SchemaInfo,
     input_ref_from_artifact_ref,
     matches_runtime_protocol,
     validate_core_model_json_artifact,
 )
-from polisyos.core.artifacts.manifest import SchemaInfo
-from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.data_forge.domains.academic.embedding_projection import (
     ACADEMIC_WORK_EMBEDDING_BASIS_KIND,

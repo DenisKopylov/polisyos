@@ -1355,7 +1355,7 @@ def _snapshot_manifest_value(
         return memo[identity]
 
     from polisyos.core import RunManifest
-    from polisyos.core.artifacts.environment import EnvironmentManifestRef
+    from polisyos.core.artifacts import EnvironmentManifestRef
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.manifest import EnvInfo, GitInfo, ProducerInfo
     from polisyos.core.components import ComponentId

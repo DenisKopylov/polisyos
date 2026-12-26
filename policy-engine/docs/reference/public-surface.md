@@ -87,7 +87,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | Package | Classification | Facade | Exports | Owner | README |
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
-| `polisyos.core` | `public_stable` | `lazy_facade` | 140 | `team-polisyos` | `src/polisyos/core/README.md` |
+| `polisyos.core` | `public_stable` | `lazy_facade` | 142 | `team-polisyos` | `src/polisyos/core/README.md` |
 | `polisyos.ir` | `public_stable` | `lazy_facade` | 550 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
@@ -390,12 +390,12 @@ timestamps
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 140 |
+| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 142 |
 | `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 148 |
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 13 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1038 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1039 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 24 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -417,7 +417,7 @@ timestamps
 - Facade: `lazy_facade`
 - Summary: Expose the stable Core platform surface with lazy package imports.
 
-<details><summary>Entrypoint exports (140)</summary>
+<details><summary>Entrypoint exports (142)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -450,6 +450,7 @@ ChronologyProofPersistenceFailed
 ChronologyProofPersistenceResult
 Digest
 EncodedChronologyBundle
+ErrorCategory
 ExpectedCommitmentPrefix
 FileSystemSignedArtifactEvidenceRepository
 FullPrefixBuildFailureCode
@@ -504,6 +505,7 @@ PolicyAdmissionAmbiguousFailure
 PolicyAdmissionMissingFailure
 PolicyBindingMismatchFailure
 PolicyBytesMissingFailure
+PolicyOSError
 PolicyOwnerDenominatorMismatchFailure
 PolicyOwnerRelationNotEstablished
 PolicyOwnerRelationRejected
@@ -850,7 +852,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1038)</summary>
+<details><summary>Entrypoint exports (1039)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -1331,6 +1333,7 @@ ExecutionPlan
 ExecutionPlanRef
 ExecutionProfile
 ExpectedOutputSpec
+GraphIdentificationOutcome
 ExperimentStateRef
 ExplanationBundleRef
 FabricResult
@@ -2469,7 +2472,7 @@ WorkerRunView
 
 </details>
 
-<details><summary>Supported exports (140)</summary>
+<details><summary>Supported exports (142)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -2502,6 +2505,7 @@ ChronologyProofPersistenceFailed
 ChronologyProofPersistenceResult
 Digest
 EncodedChronologyBundle
+ErrorCategory
 ExpectedCommitmentPrefix
 FileSystemSignedArtifactEvidenceRepository
 FullPrefixBuildFailureCode
@@ -2556,6 +2560,7 @@ PolicyAdmissionAmbiguousFailure
 PolicyAdmissionMissingFailure
 PolicyBindingMismatchFailure
 PolicyBytesMissingFailure
+PolicyOSError
 PolicyOwnerDenominatorMismatchFailure
 PolicyOwnerRelationNotEstablished
 PolicyOwnerRelationRejected
@@ -6159,7 +6164,7 @@ world
 | `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 233 |
 | `polisyos.foundry.methods.selection` | `src/polisyos/foundry/methods/selection/__init__.py` | `lazy_facade` | 42 |
 | `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 40 |
-| `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 20 |
+| `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 21 |
 
 #### `polisyos.foundry`
 
@@ -7229,7 +7234,7 @@ prepare_empirical_joint
 - Facade: `eager_exports`
 - Summary: Validation helpers for machine-checking Foundry closure surfaces.
 
-<details><summary>Entrypoint exports (20)</summary>
+<details><summary>Entrypoint exports (21)</summary>
 
 ```text
 bind_legal_subject_annotations
@@ -7246,6 +7251,7 @@ LegalSubjectAnnotationSource
 maybe_load_foundry_phase2_closure_report
 normalize_causal_statistical_validity_report
 normalize_foundry_method_report
+read_foundry_method_report_with_aipw_reference
 normalize_phase2_artifact_family
 persist_causal_statistical_validity_report
 persist_legal_correspondence_result
@@ -7317,7 +7323,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 80 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
-| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 94 |
+| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 97 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 94 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 55 |
@@ -7479,7 +7485,7 @@ run_job
 - Facade: `eager_exports`
 - Summary: Claim/evidence/readiness spine for Scientist artifacts.
 
-<details><summary>Entrypoint exports (94)</summary>
+<details><summary>Entrypoint exports (97)</summary>
 
 ```text
 CLAIMS_REF_KEY
@@ -7539,7 +7545,9 @@ FactualMeasure
 LegalApplicability
 MethodNeedPrecondition
 RejectedOptionReasonRecord
+SourceClaimCandidate
 SourceClaimReviewAppointment
+SourceClaimSemantics
 SourceClaimTarget
 UnappointedClaimLedgerOwner
 append_lifecycle_event
@@ -7567,6 +7575,7 @@ project_decision_packet_claims
 project_frontier_runtime_claims
 project_governance_report_claims
 project_policy_artifact_bundle_claims
+persist_source_claim_candidate
 read_source_claim_view
 readiness_at_least
 readiness_rank
@@ -11368,7 +11377,7 @@ validate_web_evidence_source_binding
 | --- | --- | --- | ---: |
 | `polisyos.data_forge` | `src/polisyos/data_forge/__init__.py` | `lazy_facade` | 49 |
 | `polisyos.data_forge.read_api` | `src/polisyos/data_forge/read_api/__init__.py` | `lazy_facade` | 30 |
-| `polisyos.data_forge.read_api.academic` | `src/polisyos/data_forge/read_api/academic.py` | `lazy_facade` | 110 |
+| `polisyos.data_forge.read_api.academic` | `src/polisyos/data_forge/read_api/academic.py` | `lazy_facade` | 113 |
 | `polisyos.data_forge.read_api.catalog` | `src/polisyos/data_forge/read_api/catalog.py` | `lazy_facade` | 180 |
 | `polisyos.data_forge.read_api.legal` | `src/polisyos/data_forge/read_api/legal.py` | `lazy_facade` | 76 |
 | `polisyos.data_forge.read_api.ukraine` | `src/polisyos/data_forge/read_api/ukraine.py` | `lazy_facade` | 75 |
@@ -11484,7 +11493,7 @@ write_publish_manifest
 - Facade: `lazy_facade`
 - Summary: Runtime-safe read API for academic Data Forge artifacts.
 
-<details><summary>Entrypoint exports (110)</summary>
+<details><summary>Entrypoint exports (113)</summary>
 
 ```text
 ACADEMIC_ASSET_GROUP
@@ -11516,6 +11525,7 @@ AcademicShadowArtifact
 AcademicShadowBundle
 AcademicShadowDiff
 AcademicStageManifest
+AcademicVectorSearchSelection
 CANONICAL_VARIABLES
 CORE_ACADEMIC_BATCH_STAGES
 CanonicalVariableResolver
@@ -11555,6 +11565,7 @@ RetainedSKGSourceBinding
 SKGQuery
 STRONG_DESIGN_FAMILIES
 ScholarKnowledgeGraph
+ScholarKnowledgeStore
 SourceIdentityBundle
 SourceIdentitySelection
 SourceReferencePopulation
@@ -11577,6 +11588,7 @@ load_academic_qc_report
 load_academic_readiness_package
 load_academic_shadow_bundle
 load_academic_skg_summary
+load_academic_vector_search_selection
 load_causal_claim_results_v2
 load_retained_skg_snapshot
 materialize_claim_adjudication_result

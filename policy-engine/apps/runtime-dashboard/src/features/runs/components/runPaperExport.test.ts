@@ -1,6 +1,7 @@
 import {
   buildRunPaperStatusProjection,
   renderRunPaperStatusMarkdown,
+  type RunPaperStatusProjection,
 } from "@/features/runs/domain/runPaperStatusProjection";
 import {
   runPaperBasisBindingFixture,
@@ -18,6 +19,7 @@ describe("run paper MACHINE export", () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => undefined);
+    click.mockClear();
     let capturedBlob: Blob | null = null;
     vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
       capturedBlob = blob as Blob;
@@ -83,5 +85,56 @@ describe("run paper MACHINE export", () => {
     expect(markdown).toBe(renderRunPaperStatusMarkdown(projection));
     expect(markdown).toContain("/basis_binding/claim_currentness");
     expect(markdown).toContain("not_established");
+  });
+
+  it("keeps contested and blocked projection values in the Markdown sidecar", async () => {
+    const projection: RunPaperStatusProjection = {
+      packetSchemaVersion: "policyos.runtime.run_paper_packet.v1",
+      projectionHash: "sha256:" + "3".repeat(64),
+      projectionRuleVersion: "policyos.runtime.run_paper.v1",
+      runId: "projection-only-run",
+      intendedAudiences: ["reviewer", "expert"],
+      facts: [
+        { path: "/decision/status", value: "contested" },
+        { path: "/publication/status", value: "blocked" },
+        { path: "/authority/may_authorize", value: false },
+        { path: "/basis/claim_currentness", value: "not_established" },
+      ],
+    };
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    click.mockClear();
+    let capturedBlob: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return "blob:run-paper-restrictions";
+    });
+    const revoke = vi
+      .spyOn(URL, "revokeObjectURL")
+      .mockImplementation(() => undefined);
+
+    downloadRunPaperStatusMarkdown(projection.runId, projection);
+
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith("blob:run-paper-restrictions");
+    expect(capturedBlob).not.toBeNull();
+    const markdown = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(
+          reader.error ?? new Error("Failed to read status Markdown Blob"),
+        );
+      reader.onload = () => resolve(reader.result as string);
+      reader.readAsText(capturedBlob!);
+    });
+    expect(markdown).toBe(renderRunPaperStatusMarkdown(projection));
+    expect(markdown).toContain('| /decision/status | "contested" |');
+    expect(markdown).toContain('| /publication/status | "blocked" |');
+    expect(markdown).toContain("| /authority/may_authorize | false |");
+    expect(markdown).toContain(
+      '| /basis/claim_currentness | "not_established" |',
+    );
+    expect(markdown).toContain("Projection hash: " + projection.projectionHash);
   });
 });

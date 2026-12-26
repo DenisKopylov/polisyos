@@ -1625,7 +1625,7 @@
     min-block-size: auto;
   }
 
-  a[href]::after {
+  a[href]:not([href*="artifactRefKey" i])::after {
     content: " (" attr(href) ")";
     font-size: 0.8em;
     color: #666;

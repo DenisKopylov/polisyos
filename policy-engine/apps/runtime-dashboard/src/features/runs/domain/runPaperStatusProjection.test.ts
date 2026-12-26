@@ -7,6 +7,7 @@ import {
 import {
   buildRunPaperStatusProjection,
   renderRunPaperStatusMarkdown,
+  type RunPaperStatusProjection,
 } from "./runPaperStatusProjection";
 
 describe("run-paper status projection", () => {
@@ -113,5 +114,51 @@ describe("run-paper status projection", () => {
       packet.basis_binding?.decision_packet_ref?.artifact_id,
     );
     expect(markdown).toContain("does not grant authority");
+  });
+
+  it("keeps contested and blocked facts distinct across projection revisions", () => {
+    const firstRevision: RunPaperStatusProjection = {
+      packetSchemaVersion: "policyos.runtime.run_paper_packet.v1",
+      projectionHash: "sha256:" + "1".repeat(64),
+      projectionRuleVersion: "policyos.runtime.run_paper.v1",
+      runId: "projection-only-run",
+      intendedAudiences: ["reviewer", "expert"],
+      facts: [
+        { path: "/decision/status", value: "contested" },
+        { path: "/publication/status", value: "blocked" },
+        { path: "/decision/support", value: "ready" },
+        { path: "/authority/may_authorize", value: false },
+        { path: "/basis/claim_currentness", value: "not_established" },
+      ],
+    };
+    const revisedFacts = firstRevision.facts.map((fact) =>
+      fact.path === "/decision/status" ? { ...fact, value: "blocked" } : fact,
+    );
+    const secondRevision: RunPaperStatusProjection = {
+      ...firstRevision,
+      projectionHash: "sha256:" + "2".repeat(64),
+      facts: revisedFacts,
+    };
+
+    const firstMarkdown = renderRunPaperStatusMarkdown(firstRevision);
+    const secondMarkdown = renderRunPaperStatusMarkdown(secondRevision);
+
+    expect(secondRevision.runId).toBe(firstRevision.runId);
+    expect(secondRevision.projectionHash).not.toBe(
+      firstRevision.projectionHash,
+    );
+    expect(firstMarkdown).toContain('| /decision/status | "contested" |');
+    expect(firstMarkdown).toContain('| /publication/status | "blocked" |');
+    expect(firstMarkdown).toContain('| /decision/support | "ready" |');
+    expect(secondMarkdown).toContain(
+      "Projection hash: " + secondRevision.projectionHash,
+    );
+    expect(secondMarkdown).toContain('| /decision/status | "blocked" |');
+    expect(secondMarkdown).toContain('| /publication/status | "blocked" |');
+    expect(secondMarkdown).toContain("| /authority/may_authorize | false |");
+    expect(secondMarkdown).toContain(
+      '| /basis/claim_currentness | "not_established" |',
+    );
+    expect(secondMarkdown).not.toContain('| /decision/status | "contested" |');
   });
 });

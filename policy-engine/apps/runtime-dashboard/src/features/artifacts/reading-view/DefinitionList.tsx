@@ -29,12 +29,14 @@ export function DefinitionList({
       {items.map((item) => (
         <div
           key={item.term}
-          className="border-line bg-surface/60 rounded-2xl border p-4"
+          className="border-line bg-surface/60 min-w-0 rounded-2xl border p-4"
         >
           <dt className="definition-term text-muted text-[0.72rem] font-semibold uppercase">
             {item.term}
           </dt>
-          <dd className="mt-2 text-sm leading-relaxed">{item.definition}</dd>
+          <dd className="mt-2 min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]">
+            {item.definition}
+          </dd>
         </div>
       ))}
     </dl>

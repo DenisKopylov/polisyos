@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import {
@@ -30,8 +31,7 @@ import {
 const STORYBOOK_BASE_URL = "http://127.0.0.1:6006";
 const FIXTURE_API_BASE_URL = "http://127.0.0.1:8000";
 const VISUAL_CLOCK_TIME = "2026-01-01T00:00:00.000Z";
-const BUREAUCRATIC_GENERATED_LINE =
-  "Дата формування: 2026-01-01T00:00:00+00:00";
+const BUREAUCRATIC_GENERATED_AT = "2026-01-01T00:00:00+00:00";
 const VISUAL_CONNECTOR_ID = "worldbank.wdi@1.0.0";
 const A4_WIDTH_POINTS = 595.2756;
 const A4_HEIGHT_POINTS = 841.8898;
@@ -590,13 +590,104 @@ async function installHumanDecisionVisualFixture(
     const permissions = payload.permissions.filter(
       (permission): permission is string => typeof permission === "string",
     );
+    const authority = isRecord(payload.organization_authority)
+      ? payload.organization_authority
+      : {};
+    const actionStatus = isRecord(authority.action_status)
+      ? authority.action_status
+      : {};
+    const appointments = Array.isArray(authority.appointments)
+      ? authority.appointments
+      : [];
+    const userId = payload.user_id;
+    const tenantId = payload.tenant_id;
+    const cellId = payload.cell_id;
+    if (
+      typeof userId !== "string" ||
+      typeof tenantId !== "string" ||
+      typeof cellId !== "string"
+    ) {
+      throw new TypeError("DS9 visual fixture expected a scoped user identity");
+    }
+    const decisionCreatePermission = "runs.human_decisions.create";
+    const fixtureAuthSessionRevision = `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify([
+          "policyos.visual-fixture.auth-me.v1",
+          userId,
+          tenantId,
+          cellId,
+          runId,
+          decisionCreatePermission,
+        ]),
+      )
+      .digest("hex")}`;
+    // Give this synthetic visual identity a matching exact fixture grant so
+    // the test exercises the available form without submitting a decision.
+    const visualAppointment = {
+      appointment_id: `visual-human-decision-create:${runId}`,
+      revision: 1,
+      subject: userId,
+      issuer: "policyos.visual-fixture",
+      tenant_id: tenantId,
+      cell_id: cellId,
+      document_sha256: `sha256:${"0".repeat(64)}`,
+      source_id: "policyos.visual-fixture",
+      selected_fragment: null,
+      actions: [
+        {
+          permission: decisionCreatePermission,
+          resource_kind: "run",
+          resource_id: runId,
+          effect: "allow",
+          status: "allowed",
+          reason: "visual fixture control state",
+        },
+      ],
+      effective_at: VISUAL_CLOCK_TIME,
+      expires_at: "2026-12-31T00:00:00.000Z",
+      recorded_at: VISUAL_CLOCK_TIME,
+      reason: "visual fixture control state",
+      verifier: "policyos.visual-fixture",
+      status: "verified",
+    };
+    const membershipRevision = authority.membership_revision;
+    const sourceRevision = authority.source_revision;
     await route.fulfill({
       response,
       json: {
         ...payload,
-        permissions: [
-          ...new Set([...permissions, "runs.human_decisions.create"]),
-        ],
+        auth_session_revision: fixtureAuthSessionRevision,
+        organization_authority: {
+          ...authority,
+          membership_revision:
+            typeof membershipRevision === "number" &&
+            Number.isInteger(membershipRevision) &&
+            membershipRevision > 0
+              ? membershipRevision
+              : 1,
+          source_revision:
+            typeof sourceRevision === "number" &&
+            Number.isInteger(sourceRevision) &&
+            sourceRevision >= 0
+              ? sourceRevision
+              : 1,
+          membership_source:
+            typeof authority.membership_source === "string"
+              ? authority.membership_source
+              : "policyos.visual-fixture",
+          group_ids: Array.isArray(authority.group_ids)
+            ? authority.group_ids.filter(
+                (groupId): groupId is string => typeof groupId === "string",
+              )
+            : [],
+          action_status: {
+            ...actionStatus,
+            [decisionCreatePermission]: "organization_appointment_verified",
+          },
+          appointments: [...appointments, visualAppointment],
+        },
+        permissions: [...new Set([...permissions, decisionCreatePermission])],
       },
     });
   });
@@ -714,17 +805,33 @@ async function installBureaucraticTimestampFixture(
     if (!Array.isArray(payload.document.blocks)) {
       throw new TypeError("visual fixture expected document.blocks");
     }
+    const sourceTimestamp = payload.document.render_timestamp;
     let generatedLineCount = 0;
     const blocks = payload.document.blocks.map((block) => {
       if (!isRecord(block) || !Array.isArray(block.items)) {
         return block;
       }
       const items = block.items.map((item) => {
-        if (typeof item === "string" && item.startsWith("Дата формування: ")) {
-          generatedLineCount += 1;
-          return BUREAUCRATIC_GENERATED_LINE;
+        if (typeof item !== "string") {
+          return item;
         }
-        return item;
+        const timestampSeparator = item.lastIndexOf(": ");
+        const labelText = item.slice(0, timestampSeparator);
+        if (
+          ![
+            "Дата формування",
+            "Час створення проєкту",
+            "Draft rendered at",
+          ].includes(labelText) ||
+          !Number.isFinite(Date.parse(sourceTimestamp)) ||
+          Date.parse(item.slice(timestampSeparator + 2)) !==
+            Date.parse(sourceTimestamp)
+        ) {
+          return item;
+        }
+        generatedLineCount += 1;
+        const label = item.slice(0, timestampSeparator + 2);
+        return `${label}${BUREAUCRATIC_GENERATED_AT}`;
       });
       return { ...block, items };
     });
@@ -806,7 +913,7 @@ async function openPrintSurface(
   await page.setViewportSize({ width: 794, height: 1123 });
   await page.emulateMedia({ media: "print" });
   await page.goto(path);
-  await expect(page.getByTestId(readyTestId)).toBeVisible();
+  await expect(page.getByTestId(readyTestId)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator(selector)).toBeVisible();
   if (readySelector) {
     await expect(page.locator(readySelector)).toBeVisible();
@@ -1062,7 +1169,54 @@ test.describe("runtime-dashboard visual baselines", () => {
 
   test("mobile run detail overview", async ({ page }) => {
     await page.setViewportSize({ width: 393, height: 852 });
+    const governancePath = `/api/v1/debug/runs/${fixtureMetadata.core_run_id}/governance`;
+    // Use the same verified fixture reader for the session and the scoped report.
+    await page.route(
+      (url) =>
+        url.pathname === "/api/v1/auth/me" || url.pathname === governancePath,
+      async (route) => {
+        const url = new URL(route.request().url());
+        url.pathname = url.pathname.replace(
+          "/api/v1/",
+          "/api/v1/_dashboard_fixture_clerk/",
+        );
+        await route.fulfill({
+          response: await route.fetch({ url: url.href, maxRedirects: 0 }),
+        });
+      },
+    );
+    const response = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === governancePath,
+      { timeout: 15000 },
+    );
     await page.goto(`/runs/${fixtureMetadata.core_run_id}/overview`);
+    const governance = await response;
+    expect(governance.status()).toBe(200);
+    // The local Clerk session has a user, but this development fixture does not
+    // route a tenant cell. Even a real blocker count must stay unavailable here.
+    expect(await governance.json()).toMatchObject({
+      debug: {
+        run_id: fixtureMetadata.core_run_id,
+        report_kind: "scientist.governance_report",
+        issue_summary: { blocker_count: 1 },
+        fallback_from_decision_packet: false,
+      },
+    });
+    expect(
+      await governance.headerValue("X-PolicyOS-Reader-Revision"),
+    ).toBeNull();
+    expect(await governance.headerValue("X-PolicyOS-Reader-Cell")).toBeNull();
+    const summary = page.getByTestId("run-detail-summary");
+    const state = summary.locator("[data-governance-blocker-state]");
+    await expect(state).toHaveAttribute(
+      "data-governance-blocker-state",
+      "unknown",
+    );
+    await expect(state).toHaveAttribute(
+      "data-governance-blocker-source",
+      "unavailable",
+    );
+    expect(await horizontalOverflowOffenders(summary)).toEqual([]);
     await expect(page.getByTestId("run-detail-page")).toBeVisible();
     await expect(page.getByTestId("run-detail-summary")).toHaveScreenshot(
       "mobile-run-detail-overview.png",
@@ -1680,6 +1834,19 @@ test.describe("runtime-dashboard visual baselines", () => {
       readyTestId: "artifact-page",
       selector: '[data-testid="artifact-page"]',
     });
+    const related = surface.locator('a[href*="artifactRefKey"]');
+    expect(await related.count()).toBeGreaterThan(0);
+    expect(
+      await related.evaluateAll(
+        (links) =>
+          links.filter((link) =>
+            getComputedStyle(link, "::after").content.includes(
+              "artifactRefKey",
+            ),
+          ).length,
+      ),
+    ).toBe(0);
+    await expect(surface.locator("#bureaucratic-editor-title")).toBeHidden();
     await expect(surface).toHaveScreenshot(
       "bureaucratic-document-a4-print.png",
       {

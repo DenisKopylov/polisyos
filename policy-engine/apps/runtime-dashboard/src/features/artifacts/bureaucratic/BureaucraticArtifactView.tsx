@@ -188,20 +188,22 @@ export function BureaucraticArtifactView({
             <RendererForGenre document={document} />
           </div>
           {query.data ? (
-            <BureaucraticDraftEditor
-              sourceRef={artifactRef}
-              rendered={query.data}
-              request={{
-                genre,
-                jurisdiction: "ua",
-                templateVersion: renderedDocument?.template.version,
-                language,
-                temporalScope: temporal?.effectiveScope ?? null,
-                trustView,
-              }}
-              onLanguageChange={setLanguage}
-              onDraftDocumentChange={onDraftDocumentChange}
-            />
+            <div className="print:hidden">
+              <BureaucraticDraftEditor
+                sourceRef={artifactRef}
+                rendered={query.data}
+                request={{
+                  genre,
+                  jurisdiction: "ua",
+                  templateVersion: renderedDocument?.template.version,
+                  language,
+                  temporalScope: temporal?.effectiveScope ?? null,
+                  trustView,
+                }}
+                onLanguageChange={setLanguage}
+                onDraftDocumentChange={onDraftDocumentChange}
+              />
+            </div>
           ) : null}
         </>
       ) : null}

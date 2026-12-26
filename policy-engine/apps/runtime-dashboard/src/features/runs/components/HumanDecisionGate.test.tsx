@@ -275,20 +275,24 @@ describe("HumanDecisionGate", () => {
       it("localizes decision mode labels while retaining wire values", async () => {
         renderGate(available);
         const gate = within(await screen.findByTestId("human-decision-gate"));
-        const [approveMode, rejectMode, evidenceMode] = gate.getAllByRole(
-          "combobox",
-          { name: decisionModeLabel },
-        );
-
-        if (!approveMode) throw new Error("Missing approval mode");
+        const approveMode = gate.getByRole("combobox", {
+          name: decisionModeLabel,
+        });
         expect(approveMode).toHaveValue("ordinary");
         expect(approveMode).toHaveDisplayValue(ordinaryMode);
         expect(
           within(approveMode).getByRole("option", { name: overrideMode }),
         ).toHaveValue("override");
-        expect(rejectMode).toHaveValue("blocking");
-        expect(rejectMode).toHaveDisplayValue(blockingMode);
-        expect(evidenceMode).toHaveValue("ordinary");
+        expect(
+          gate.getByText(blockingMode, {
+            selector: "dd#human-decision-mode-reject",
+          }),
+        ).toBeVisible();
+        expect(
+          gate.getByText(ordinaryMode, {
+            selector: "dd#human-decision-mode-request_evidence",
+          }),
+        ).toBeVisible();
       });
 
       it("shows a localized submission alert and hides its code in technical details", async () => {

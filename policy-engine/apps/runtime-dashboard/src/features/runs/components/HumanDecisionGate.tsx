@@ -504,31 +504,47 @@ export function HumanDecisionGate({
               const mode = modes[decision.action] ?? decision.decision_modes[0];
               if (!mode) return null;
               return (
-                <div className="flex items-end gap-2" key={decision.action}>
-                  <div>
-                    <Label htmlFor={`human-decision-mode-${decision.action}`}>
-                      {t("pages.runs.report.humanDecision.gate.decisionMode")}
-                    </Label>
-                    <Select
-                      id={`human-decision-mode-${decision.action}`}
-                      value={mode}
-                      onChange={(event) =>
-                        setModes((current) => ({
-                          ...current,
-                          [decision.action]: event.target
-                            .value as HumanDecisionMutationRequest["decision_mode"],
-                        }))
-                      }
-                    >
-                      {decision.decision_modes.map((candidate) => (
-                        <option key={candidate} value={candidate}>
-                          {t(
-                            `pages.runs.report.humanDecision.gate.decisionModeOption.${candidate}`,
-                          )}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
+                <div
+                  className="flex max-w-full min-w-0 flex-wrap items-end gap-2"
+                  key={decision.action}
+                >
+                  {decision.decision_modes.length === 1 ? (
+                    <dl className="min-w-0 text-sm">
+                      <dt>
+                        {t("pages.runs.report.humanDecision.gate.decisionMode")}
+                      </dt>
+                      <dd id={`human-decision-mode-${decision.action}`}>
+                        {t(
+                          `pages.runs.report.humanDecision.gate.decisionModeOption.${mode}`,
+                        )}
+                      </dd>
+                    </dl>
+                  ) : (
+                    <div>
+                      <Label htmlFor={`human-decision-mode-${decision.action}`}>
+                        {t("pages.runs.report.humanDecision.gate.decisionMode")}
+                      </Label>
+                      <Select
+                        id={`human-decision-mode-${decision.action}`}
+                        value={mode}
+                        onChange={(event) =>
+                          setModes((current) => ({
+                            ...current,
+                            [decision.action]: event.target
+                              .value as HumanDecisionMutationRequest["decision_mode"],
+                          }))
+                        }
+                      >
+                        {decision.decision_modes.map((candidate) => (
+                          <option key={candidate} value={candidate}>
+                            {t(
+                              `pages.runs.report.humanDecision.gate.decisionModeOption.${candidate}`,
+                            )}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  )}
                   <Button
                     disabled={pending}
                     onClick={() => void submit(decision.action, mode)}

@@ -82,7 +82,7 @@
     break-inside: avoid;
   }
 
-  a[href]::after {
+  a[href]:not([href*="artifactRefKey" i])::after {
     color: var(--print-muted);
     content: " <" attr(href) ">";
     font-size: 8pt;
@@ -94,7 +94,9 @@
   }
 
   [data-run-paper-document="true"]
-    a[data-paper-link-eligible="true"][href]::after {
+    a[data-paper-link-eligible="true"][href]:not(
+      [href*="artifactRefKey" i]
+    )::after {
     color: var(--print-muted);
     content: " <" attr(href) ">";
     font-size: 8pt;

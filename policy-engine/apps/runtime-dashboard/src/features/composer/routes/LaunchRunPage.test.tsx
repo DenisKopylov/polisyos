@@ -620,6 +620,39 @@ describe("LaunchRunPage", () => {
     });
   });
 
+  it("keeps a textarea change when draft hydration resolves in the same event turn", async () => {
+    const load = deferred<ComposerDraftRecord | null>();
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    renderLaunchRunPage();
+
+    const brief = screen.getByTestId("composer-nl-brief");
+    fireEvent.change(brief, {
+      target: { value: "Filled before hydration reply" },
+    });
+    await act(async () => {
+      load.resolve(savedNaturalLanguageDraft());
+      await Promise.resolve();
+    });
+
+    expect(brief).toHaveValue("Filled before hydration reply");
+    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByText("pages.composer.draftSaved")).toBeVisible(),
+    );
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          domainHint: "energy",
+          nlRequest: "Filled before hydration reply",
+        }),
+      }),
+    );
+  });
+
   it("keeps a pre-hydration output edit attached to its kind after stored reorder", async () => {
     const load = deferred<unknown>();
     const loadedDraft: ComposerDraftRecord = {

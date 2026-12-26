@@ -117,6 +117,19 @@ type NaturalLanguageComposerSectionProps = SectionSharedProps & {
   multimodelEnabled: boolean;
 };
 
+function includeChangedNaturalLanguageBrief(
+  dirtyFields: unknown,
+  changed: boolean,
+): Record<string, unknown> {
+  const fields: Record<string, unknown> =
+    typeof dirtyFields === "object" &&
+    dirtyFields !== null &&
+    !Array.isArray(dirtyFields)
+      ? (dirtyFields as Record<string, unknown>)
+      : {};
+  return changed ? { ...fields, nlRequest: true } : fields;
+}
+
 const EMPTY_EXPECTED_OUTPUT = {
   description: "",
   kind: "",
@@ -1615,6 +1628,7 @@ function useComposerDraftPersistence<
     let baseline: ComposerDraftLoadResult | null = null;
     let loading: Promise<ComposerDraftLoadResult> | null = null;
     let loadingValues = defaults;
+    let briefChangedDuringHydration = false;
     let timer: number | null = null;
     let revision = 0;
     let lastRequested = 0;
@@ -1695,6 +1709,7 @@ function useComposerDraftPersistence<
       result: Promise<ComposerDraftLoadResult>,
       startingValues: TFieldValues,
     ) {
+      briefChangedDuringHydration = false;
       baseline = null;
       loading = result;
       loadingValues = startingValues;
@@ -1709,11 +1724,15 @@ function useComposerDraftPersistence<
         if (problemFramingSelectionDirty) schedule();
         const baseValues =
           observed.status === "found" ? valuesFrom(observed) : startingValues;
+        const dirtyFields = includeChangedNaturalLanguageBrief(
+          form.formState.dirtyFields,
+          mode === "nl" && briefChangedDuringHydration,
+        );
         const merged = mergeComposerDraftValues(
           baseValues,
           startingValues,
           form.getValues(),
-          form.formState.dirtyFields,
+          dirtyFields,
         );
         form.reset(baseValues);
         if (merged.patches.length > 0) {
@@ -1885,15 +1904,19 @@ function useComposerDraftPersistence<
 
     hydrate(loadComposerDraftResult(boundScope, draftKey), defaults);
     const subscription = form.watch((_values, { name, type }) => {
-      if (
-        !baseline ||
-        baseline.status === "unavailable" ||
-        !name ||
-        pendingConflict
-      ) {
+      if (!name || pendingConflict) {
         return;
       }
       if (!form.getFieldState(name).isDirty && type !== "change") {
+        return;
+      }
+      if (!baseline) {
+        if (loading && mode === "nl" && name === "nlRequest") {
+          briefChangedDuringHydration = true;
+        }
+        return;
+      }
+      if (baseline.status === "unavailable") {
         return;
       }
       revision += 1;
@@ -1928,7 +1951,10 @@ function useComposerDraftPersistence<
       } else if (baseline && pending) {
         void write(baseline, values);
       } else if (!baseline && loading) {
-        const dirty = structuredClone(form.formState.dirtyFields);
+        const dirty = includeChangedNaturalLanguageBrief(
+          form.formState.dirtyFields,
+          mode === "nl" && briefChangedDuringHydration,
+        );
         if (Object.keys(dirty).length === 0) {
           return;
         }

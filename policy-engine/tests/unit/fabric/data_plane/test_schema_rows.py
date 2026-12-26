@@ -525,8 +525,23 @@ def test_source_rows_materialize_candidate_observations_with_exact_row_outcomes(
     assert record.source_provenance.unit_status == "reported_consistent_candidate"
     assert record.source_provenance.source_row_index == 0
     assert record.source_provenance.raw_field == "value"
+    assert record.source_provenance.raw_unit == "KG"
     assert record.source_provenance.canonical_unit == "g"
     assert record.source_provenance.unit_multiplier == "1000"
+    assert record.source_provenance.source_unit_declaration_ref.artifact_id == str(
+        unit_ref.artifact_id
+    )
+    assert (
+        record.source_provenance.source_unit_declaration_ref.manifest_profile_sha256
+        == unit_ref.manifest_profile_sha256
+    )
+    assert record.source_provenance.source_profile_id == "worldbank_wdi"
+    assert record.source_provenance.source_version == "fixture-wdi-2024"
+    assert record.source_provenance.geography_ref == "iso3166_alpha3:USA"
+    assert record.source_provenance.population_ref is None
+    assert record.source_provenance.denominator_ref is None
+    assert "source_population_scope_not_established" in record.source_provenance.limitation_codes
+    assert "source_denominator_scope_not_established" in record.source_provenance.limitation_codes
     assert record.source_provenance.source_row_content_sha256.startswith("sha256:")
     assert record.source_provenance.semantic_authority == "not_established"
     assert record.source_provenance.acquisition_permission == "not_established"

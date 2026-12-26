@@ -845,6 +845,11 @@ def normalize_source_observation_rows(
             )
             continue
         raw_unit_value = candidate.get(roles.unit_field) if roles.unit_field is not None else None
+        raw_unit = (
+            raw_unit_value
+            if unit_status == "reported_consistent_candidate" and isinstance(raw_unit_value, str)
+            else declaration.declared_unit.unit_id
+        )
         source_row_content = {
             "source_row_id": source_row_id,
             "metric_field": [roles.metric_field, candidate.get(roles.metric_field)],
@@ -897,7 +902,7 @@ def normalize_source_observation_rows(
             source_row_id=source_row_id,
             source_row_content_sha256=source_row_content_sha256,
             source_row_index=row_index,
-            raw_unit=declaration.declared_unit.unit_id,
+            raw_unit=raw_unit,
             canonical_unit=factor.canonical_unit,
             unit_status=unit_status,
             unit_transform_ref=factor.transform_ref,

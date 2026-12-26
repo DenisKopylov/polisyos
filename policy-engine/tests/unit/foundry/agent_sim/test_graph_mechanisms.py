@@ -178,6 +178,20 @@ def test_graph_observations_apply_independent_variable_masks() -> None:
     assert bool(jnp.all(jnp.isfinite(observations)))
 
 
+def test_graph_observations_hide_values_for_inactive_agent_slots() -> None:
+    observations = build_graph_enhanced_observations(_make_state())
+
+    # The inactive fourth slot has stale but recorded values in the arrays.
+    # It must not expose them as current participant observations.
+    assert bool(jnp.array_equal(observations[3, :3], jnp.zeros((3,), dtype=jnp.float32)))
+    assert bool(
+        jnp.array_equal(
+            observations[:3, :3],
+            jnp.array([[20.0, 4.0, 1.0], [70.0, 6.0, 3.0], [1.0, 2.0, 9.0]], dtype=jnp.float32),
+        )
+    )
+
+
 def test_graph_edge_observation_mask_changes_degree_and_pagerank() -> None:
     state = _make_state()
     fully_observed = build_graph_enhanced_observations(state)
@@ -188,6 +202,27 @@ def test_graph_edge_observation_mask_changes_degree_and_pagerank() -> None:
     assert bool(jnp.isclose(fully_observed[0, -6], 1.0))
     assert bool(jnp.isclose(one_edge_unobserved[0, -6], 0.0))
     assert not bool(jnp.isclose(fully_observed[2, -5], one_edge_unobserved[2, -5]))
+
+
+def test_graph_observations_exclude_edges_of_inactive_nodes_from_pagerank() -> None:
+    state = _make_state()
+    observed_edges = jnp.array([True, True])
+    baseline = build_graph_enhanced_observations(
+        state, observed_masks={"graph.edges": observed_edges}
+    )
+    later_state = state.replace(
+        agents=state.agents.replace(active=jnp.array([False, True, True, False], dtype=jnp.bool_))
+    )
+    later = build_graph_enhanced_observations(
+        later_state, observed_masks={"graph.edges": observed_edges}
+    )
+
+    # Node 2 remains an active recipient through node 1. Node 1 keeps its own
+    # rank, while node 0's edge disappears and its padded rank becomes zero.
+    assert bool(jnp.isclose(baseline[1, -5], later[1, -5]))
+    assert bool(later[2, -5] > 0.0)
+    assert not bool(jnp.isclose(baseline[2, -5], later[2, -5]))
+    assert bool(jnp.isclose(later[0, -5], 0.0))
 
 
 def test_graph_executor_metrics_use_only_observed_edges() -> None:
@@ -225,6 +260,32 @@ def test_graph_aware_executor_passes_masks_to_graph_mechanisms() -> None:
     next_state, _ = executor.run(state, 1)
 
     assert bool(jnp.isclose(next_state.agents.consumption_target[2], 1.0))
+
+
+def test_graph_executor_uses_current_activity_for_each_period() -> None:
+    state = _make_state()
+    executor = GraphAwareExecutor(
+        [SocialInfluenceMechanism(influence_strength=1.0)],
+        distribution_config=DistributionConfig(update_frequency=1),
+        graph_update_frequency=0,
+    )
+
+    after_first, first_metrics = executor.step(state)
+    assert bool(jnp.isclose(after_first.agents.consumption_target[2], 2.0))
+    assert bool(jnp.isclose(first_metrics["social_influence/neighbor_support_count"], 1.0))
+
+    # Keep the edge records but make sender 0 inactive. The existing active mask
+    # in AgentState must remove only that sender from the next period's consumer.
+    later_state = after_first.replace(
+        agents=after_first.agents.replace(
+            active=jnp.array([False, True, True, False], dtype=jnp.bool_),
+            consumption=jnp.array([99.0, 3.0, 9.0, 7.0], dtype=jnp.float32),
+        )
+    )
+    after_second, second_metrics = executor.step(later_state)
+    assert int(after_second.time_step) == int(after_first.time_step) + 1
+    assert bool(jnp.isclose(after_second.agents.consumption_target[2], 3.0))
+    assert bool(jnp.isclose(second_metrics["social_influence/neighbor_support_count"], 1.0))
 
 
 def test_population_executor_passes_masks_to_graph_mechanisms() -> None:

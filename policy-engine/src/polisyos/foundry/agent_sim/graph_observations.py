@@ -51,14 +51,18 @@ def build_graph_enhanced_observations(
         if edge_observed.shape != edges.weights.shape:
             raise ValueError("graph_edge_observation_mask_shape_mismatch")
 
+    observed_wealth = active & wealth_observed
+    observed_income = active & income_observed
+    observed_consumption = active & consumption_observed
+
     base_obs = build_temporal_observations(
         state,
         horizon=horizon,
         include_expectations=include_expectations,
     )
-    base_obs = base_obs.at[:, 0].set(jnp.where(wealth_observed, base_obs[:, 0], 0.0))
-    base_obs = base_obs.at[:, 1].set(jnp.where(income_observed, base_obs[:, 1], 0.0))
-    base_obs = base_obs.at[:, 2].set(jnp.where(consumption_observed, base_obs[:, 2], 0.0))
+    base_obs = base_obs.at[:, 0].set(jnp.where(observed_wealth, base_obs[:, 0], 0.0))
+    base_obs = base_obs.at[:, 1].set(jnp.where(observed_income, base_obs[:, 1], 0.0))
+    base_obs = base_obs.at[:, 2].set(jnp.where(observed_consumption, base_obs[:, 2], 0.0))
 
     neighbor_wealth_messages, wealth_support = aggregate_messages_with_support(
         agents.wealth[:, None],
@@ -94,11 +98,14 @@ def build_graph_enhanced_observations(
     max_degree = jnp.maximum(jnp.max(degrees), 1.0)
     normalized_degree = degrees / max_degree
 
-    pagerank_edges = edges
+    pagerank_edge_mask = active[edges.senders] & active[edges.receivers]
+    if hasattr(edges, "active"):
+        pagerank_edge_mask = pagerank_edge_mask & edges.active
     if edge_observed is not None:
-        pagerank_edges = edges.replace(weights=jnp.where(edge_observed, edges.weights, 0.0))
+        pagerank_edge_mask = pagerank_edge_mask & edge_observed
+    pagerank_edges = edges.replace(weights=jnp.where(pagerank_edge_mask, edges.weights, 0.0))
     pagerank = compute_pagerank(pagerank_edges, n_iterations=20)
-    observed_wealth = active & wealth_observed
+    pagerank = jnp.where(active, pagerank, 0.0)
     wealth_rank = _soft_rank_masked(
         jnp.where(observed_wealth, agents.wealth, 0.0), observed_wealth, temperature=1.0
     )

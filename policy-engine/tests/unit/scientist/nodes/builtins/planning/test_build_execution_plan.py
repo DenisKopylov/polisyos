@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+from polisyos.core.contracts.execution_plan import ExecutionPlan, ExecutionPlanRef
 from polisyos.scientist.nodes.builtins.planning.build_execution_plan import BuildExecutionPlanNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXECUTION_PLAN_REF,
@@ -10,6 +11,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 from polisyos.scientist.orchestration.engine.state_branching import (
     branch_state as real_branch_state,
 )
+from polisyos.scientist.orchestration.llm.cycle import persist_execution_plan
 
 
 def test_plan_generation_default(execution_context, minimal_state):
@@ -31,6 +33,47 @@ def test_plan_reuses_existing_ref(execution_context, minimal_state):
     assert INPUT_EXECUTION_PLAN_REF in outcome.state.inputs
     ref = outcome.state.inputs[INPUT_EXECUTION_PLAN_REF]
     assert str(ref.artifact_id) == plan_id
+
+
+def test_plan_reuses_input_only_source_ref_without_default_replacement(
+    execution_context, minimal_state
+):
+    plan_ref = persist_execution_plan(
+        execution_context.store,
+        ExecutionPlan(plan_id="input_selected_plan", run_id=minimal_state.run_id),
+    )
+    state = minimal_state.model_copy(deep=True)
+    state.inputs[INPUT_EXECUTION_PLAN_REF] = plan_ref
+
+    outcome = BuildExecutionPlanNode().execute(execution_context, state)
+
+    assert outcome.status == "ok"
+    assert outcome.state.inputs[INPUT_EXECUTION_PLAN_REF] == plan_ref
+    assert outcome.state.execution_plan_ref == plan_ref
+    assert outcome.state.params["execution_plan_ref"] == str(plan_ref.artifact_id)
+    assert outcome.artifacts == []
+
+
+def test_conflicting_plan_source_refs_fail_closed(execution_context, minimal_state):
+    param_ref = "sha256:" + "a" * 64
+    input_ref = ExecutionPlanRef(
+        artifact_id="sha256:" + "b" * 64,
+        kind="scientist.execution_plan",
+        media_type="application/json",
+    )
+    state = minimal_state.model_copy(
+        update={
+            "params": {"execution_plan_ref": param_ref},
+            "inputs": {INPUT_EXECUTION_PLAN_REF: input_ref},
+        }
+    )
+
+    outcome = BuildExecutionPlanNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "execution_plan_source_ref_mismatch"
+    assert outcome.state.inputs[INPUT_EXECUTION_PLAN_REF] == input_ref
 
 
 def test_invalid_raw_candidate_is_refused_without_default_replacement(

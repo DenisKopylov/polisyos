@@ -82,28 +82,63 @@ class BuildExecutionPlanNode:
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         existing = state.params.get("execution_plan_ref")
+        input_plan_ref = state.inputs.get(INPUT_EXECUTION_PLAN_REF)
         candidate_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
         events: list[NodeEvent] = []
-        if isinstance(existing, str) and existing:
-            existing_ref = state.inputs.get(INPUT_EXECUTION_PLAN_REF) or ExecutionPlanRef(
-                artifact_id=existing,
-                kind="scientist.execution_plan",
-                media_type="application/json",
+        existing_ref: ExecutionPlanRef | None = None
+        if input_plan_ref is not None:
+            try:
+                existing_ref = ExecutionPlanRef.model_validate(
+                    input_plan_ref.model_dump(mode="python")
+                )
+            except _EXECUTION_PLAN_VALIDATION_ERRORS as exc:
+                return _plan_failure(state, "execution_plan_source_ref_invalid", str(exc))
+            if (
+                existing_ref.kind != "scientist.execution_plan"
+                or existing_ref.media_type != "application/json"
+            ):
+                return _plan_failure(
+                    state,
+                    "execution_plan_source_ref_invalid",
+                    "Selected input reference is not an execution plan artifact",
+                )
+
+        if existing is not None and not isinstance(existing, str):
+            return _plan_failure(
+                state,
+                "execution_plan_source_ref_invalid",
+                "params.execution_plan_ref must be an artifact ID string",
             )
+        if isinstance(existing, str):
+            try:
+                param_ref = ExecutionPlanRef(
+                    artifact_id=existing,
+                    kind="scientist.execution_plan",
+                    media_type="application/json",
+                )
+            except _EXECUTION_PLAN_VALIDATION_ERRORS as exc:
+                return _plan_failure(state, "execution_plan_source_ref_invalid", str(exc))
+            if existing_ref is not None and existing_ref.artifact_id != param_ref.artifact_id:
+                return _plan_failure(
+                    state,
+                    "execution_plan_source_ref_mismatch",
+                    "params.execution_plan_ref conflicts with inputs.execution_plan_ref",
+                )
+            if existing_ref is None:
+                existing_ref = param_ref
+
+        if existing_ref is not None:
             new_state = branch_state(state, write_paths=_SPEC.state_writes).state
             if candidate_ref is not None:
                 try:
                     from polisyos.core.artifacts import validate_core_model_json_artifact
 
-                    source_plan = ExecutionPlanRef.model_validate(
-                        existing_ref.model_dump(mode="python")
-                    )
-                    plan = validate_core_model_json_artifact(ExecutionPlan, ctx.store, source_plan)
+                    plan = validate_core_model_json_artifact(ExecutionPlan, ctx.store, existing_ref)
                     plan_ref, exact_candidate_ref = persist_candidate_execution_plan(
                         ctx.store,
                         plan,
                         candidate_ref,
-                        source_plan_ref=source_plan,
+                        source_plan_ref=existing_ref,
                     )
                 except Exception as exc:
                     return _plan_failure(
@@ -118,6 +153,8 @@ class BuildExecutionPlanNode:
                 new_state.params["execution_plan_ref"] = str(plan_ref.artifact_id)
                 return NodeOutcome(status="ok", state=new_state, artifacts=[plan_ref])
             new_state.inputs[INPUT_EXECUTION_PLAN_REF] = existing_ref
+            new_state.params["execution_plan_ref"] = str(existing_ref.artifact_id)
+            new_state.execution_plan_ref = existing_ref
             events = [NodeEvent(level="info", message="Execution plan already provided")]
             return NodeOutcome(status="ok", state=new_state, events=events)
 

@@ -656,10 +656,11 @@ export function useRunPaper(
   runId: string,
   rawSearch: string,
   client: RunPaperClient = runtimeRunPaperClient,
+  enabled = true,
 ) {
   return useGovernedQuery(
     governedQueryOptions(
-      runPaperQueryOptions(client, runId, rawSearch),
+      { ...runPaperQueryOptions(client, runId, rawSearch), enabled },
       runPaperQueryPolicy(),
     ),
   );

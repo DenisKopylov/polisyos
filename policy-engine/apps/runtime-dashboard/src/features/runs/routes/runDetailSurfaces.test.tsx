@@ -24,7 +24,10 @@ import {
   epochStalenessPositiveFixture,
 } from "@/test/fixtures/epochStaleness";
 import { ToastProvider } from "@/app/providers/ToastProvider";
-import { runPaperPacketFixture } from "@/test/fixtures/runPaper";
+import {
+  runPaperBasisBindingFixture,
+  runPaperPacketFixture,
+} from "@/test/fixtures/runPaper";
 import { LiveAnnouncerProvider } from "@/shared/a11y";
 
 const ownerCapabilityManifest = {
@@ -1950,6 +1953,36 @@ describe("run detail surfaces", () => {
     expect(
       screen.getByText("pages.runs.deck.requiredTitle"),
     ).toBeInTheDocument();
+
+    const basisBinding = runPaperBasisBindingFixture();
+    const decisionPacketRef = basisBinding.decision_packet_ref;
+    if (!decisionPacketRef) {
+      throw new Error("The deck fixture must carry its selected packet ref");
+    }
+    const deckPacket = runPaperPacketFixture({
+      basis_binding: {
+        ...basisBinding,
+        claim_head_content_hash: `sha256:${"f".repeat(64)}`,
+      },
+    });
+    const deckSummary = createSummary();
+    useRunInspectorMock.mockReturnValue({
+      ...deckSummary,
+      artifactRefs: [decisionPacketRef, ...deckSummary.artifactRefs],
+      pipeline: {
+        ...deckSummary.pipeline,
+        decision_packet_ref: decisionPacketRef,
+      },
+    });
+    useRunPaperMock.mockReturnValue({
+      data: {
+        packet: deckPacket,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(deckPacket)),
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
 
     renderRoute("/runs/run-1/deck", "/runs/:runId/deck", <RunDeckPage />);
     expect(screen.getByTestId("run-deck-page")).toBeInTheDocument();

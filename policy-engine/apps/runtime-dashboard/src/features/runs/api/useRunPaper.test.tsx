@@ -372,4 +372,27 @@ describe("run paper governed adapter", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(getRunPaper).toHaveBeenCalledTimes(2);
   });
+
+  it("does not request a Run Paper basis until the selected run is resolved", async () => {
+    const packet = runPaperPacketFixture();
+    const rawPacketBytes = new TextEncoder().encode(JSON.stringify(packet));
+    const getRunPaper = vi.fn().mockResolvedValue({ packet, rawPacketBytes });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    const { result, rerender } = renderHook(
+      ({ enabled }) => useRunPaper("run-1", "", { getRunPaper }, enabled),
+      { initialProps: { enabled: false }, wrapper },
+    );
+
+    expect(result.current.isPending).toBe(true);
+    expect(getRunPaper).not.toHaveBeenCalled();
+
+    rerender({ enabled: true });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getRunPaper).toHaveBeenCalledOnce();
+  });
 });

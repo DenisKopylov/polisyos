@@ -1,4 +1,5 @@
 import type { RunDeckSnapshot } from "@/features/runs/domain/compare";
+import type { RunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { AtlasBrand } from "@/shared/brand/AtlasBrand";
 import { Quantity } from "@/shared/ui/quantity";
 import { Badge, Button } from "@polisyos/atlas-ui";
@@ -11,6 +12,29 @@ export type AtlasRunDeckSlideId =
   | "evidence"
   | "closing";
 
+export type RunDeckSourceBasis = Readonly<
+  | {
+      mayAuthorize: false;
+      projection: RunPaperStatusProjection;
+      reportHref: string;
+      status: "current";
+    }
+  | {
+      bindingStatus: string | null;
+      claimCurrentness: string | null;
+      displayCandidateProjection: boolean;
+      decisionValidityStatus: string | null;
+      intendedAudiences: readonly string[] | null;
+      mayAuthorize: false;
+      projectionHash: string | null;
+      projectionRuleVersion: string | null;
+      reason: string;
+      reportHref: string | null;
+      runId: string;
+      status: "not_established";
+    }
+>;
+
 export type AtlasRunDeckCopy = {
   blockerState: string;
   closingEyebrow: string;
@@ -21,6 +45,16 @@ export type AtlasRunDeckCopy = {
   evidenceEyebrow: string;
   exportSlide: string;
   metricsEyebrow: string;
+  sourceBasisAudience: string;
+  sourceBasisAuthority: string;
+  sourceBasisHash: string;
+  sourceBasisLimitation: string;
+  sourceBasisNo: string;
+  sourceBasisNotEstablished: string;
+  sourceBasisReport: string;
+  sourceBasisRule: string;
+  sourceBasisStatus: string;
+  sourceBasisCurrent: string;
   ownerDecision?: string;
   ownerDecisionEyebrow?: string;
   ownerDecisionTitle?: string;
@@ -39,6 +73,17 @@ export const DEFAULT_ATLAS_RUN_DECK_COPY: AtlasRunDeckCopy = {
   evidenceEyebrow: "Evidence and dissent",
   exportSlide: "Slide PNG",
   metricsEyebrow: "Real runtime metrics",
+  sourceBasisAudience: "Intended audiences",
+  sourceBasisAuthority: "May authorize",
+  sourceBasisHash: "Run-paper projection hash",
+  sourceBasisLimitation:
+    "Descriptive candidate view only. It does not establish causal identification or publication authority.",
+  sourceBasisNo: "No",
+  sourceBasisNotEstablished: "not established",
+  sourceBasisReport: "Open the exact run paper",
+  sourceBasisRule: "Projection rule",
+  sourceBasisStatus: "Basis status",
+  sourceBasisCurrent: "current",
   ownerDecision: "Owner decision",
   ownerDecisionEyebrow: "Owner decision",
   ownerDecisionTitle: "Decision label supplied by the owner",
@@ -49,16 +94,32 @@ export const DEFAULT_ATLAS_RUN_DECK_COPY: AtlasRunDeckCopy = {
 function DeckSlide({
   action,
   children,
+  copy,
   eyebrow,
   id,
+  sourceBasis,
   title,
 }: {
   action?: React.ReactNode;
   children: React.ReactNode;
+  copy: AtlasRunDeckCopy;
   eyebrow: string;
   id: AtlasRunDeckSlideId;
+  sourceBasis?: RunDeckSourceBasis;
   title: string;
 }) {
+  const projectionHash =
+    sourceBasis?.status === "current"
+      ? sourceBasis.projection.projectionHash
+      : (sourceBasis?.projectionHash ?? null);
+  const projectionRuleVersion =
+    sourceBasis?.status === "current"
+      ? sourceBasis.projection.projectionRuleVersion
+      : (sourceBasis?.projectionRuleVersion ?? null);
+  const intendedAudiences =
+    sourceBasis?.status === "current"
+      ? sourceBasis.projection.intendedAudiences
+      : (sourceBasis?.intendedAudiences ?? null);
   return (
     <section
       className="atlas-deck-slide"
@@ -73,6 +134,66 @@ function DeckSlide({
         {action ? <div className="print:hidden">{action}</div> : null}
       </div>
       {children}
+      {sourceBasis ? (
+        <dl
+          className="border-line text-muted mt-4 grid gap-2 border-t pt-3 text-xs sm:grid-cols-2"
+          data-run-deck-source-basis={projectionHash ?? "not_established"}
+          data-run-deck-source-basis-may-authorize={String(
+            sourceBasis.mayAuthorize,
+          )}
+          data-run-deck-source-basis-reason={
+            sourceBasis.status === "not_established"
+              ? sourceBasis.reason
+              : undefined
+          }
+          data-run-deck-source-basis-status={sourceBasis.status}
+          data-testid="run-deck-source-basis"
+        >
+          <div>
+            <dt>{copy.sourceBasisHash}</dt>
+            <dd className="font-mono break-all">
+              {projectionHash ?? "not_established"}
+            </dd>
+          </div>
+          <div>
+            <dt>{copy.sourceBasisRule}</dt>
+            <dd className="font-mono break-all">
+              {projectionRuleVersion ?? "not_established"}
+            </dd>
+          </div>
+          <div>
+            <dt>{copy.sourceBasisStatus}</dt>
+            <dd>
+              {sourceBasis.status === "current"
+                ? copy.sourceBasisCurrent
+                : copy.sourceBasisNotEstablished}
+            </dd>
+          </div>
+          {sourceBasis.status === "not_established" ? (
+            <div className="sm:col-span-2">
+              <p className="font-semibold">{copy.sourceBasisLimitation}</p>
+            </div>
+          ) : null}
+          <div>
+            <dt>{copy.sourceBasisAuthority}</dt>
+            <dd>{copy.sourceBasisNo}</dd>
+          </div>
+          <div>
+            <dt>{copy.sourceBasisAudience}</dt>
+            <dd>{intendedAudiences?.join(", ") ?? "not_established"}</dd>
+          </div>
+          <div>
+            <dt>{copy.sourceBasisReport}</dt>
+            <dd>
+              {sourceBasis.reportHref ? (
+                <a href={sourceBasis.reportHref}>{sourceBasis.reportHref}</a>
+              ) : (
+                "not_established"
+              )}
+            </dd>
+          </div>
+        </dl>
+      ) : null}
     </section>
   );
 }
@@ -83,6 +204,7 @@ export function AtlasRunDeck({
   deckRef,
   onExportSlide,
   rootId = "run-deck-root",
+  sourceBasis,
   testId = "run-deck-page",
 }: {
   copy?: AtlasRunDeckCopy;
@@ -90,6 +212,7 @@ export function AtlasRunDeck({
   deckRef?: React.Ref<HTMLDivElement>;
   onExportSlide?: (id: AtlasRunDeckSlideId) => void;
   rootId?: string;
+  sourceBasis?: RunDeckSourceBasis;
   testId?: string;
 }) {
   const supportingContext = deck.tradeoff.supportingContext ?? [];
@@ -117,8 +240,10 @@ export function AtlasRunDeck({
     <div className="atlas-deck" data-testid={testId} id={rootId} ref={deckRef}>
       <DeckSlide
         action={renderExportAction("cover")}
+        copy={copy}
         eyebrow={deck.cover.eyebrow}
         id="cover"
+        sourceBasis={sourceBasis}
         title={deck.cover.title}
       >
         <div className="atlas-deck-cover">
@@ -153,12 +278,14 @@ export function AtlasRunDeck({
 
       <DeckSlide
         action={renderExportAction("verdict")}
+        copy={copy}
         eyebrow={
           copy.ownerDecisionEyebrow ??
           DEFAULT_ATLAS_RUN_DECK_COPY.ownerDecisionEyebrow ??
           "Owner decision"
         }
         id="verdict"
+        sourceBasis={sourceBasis}
         title={
           copy.ownerDecisionTitle ??
           DEFAULT_ATLAS_RUN_DECK_COPY.ownerDecisionTitle ??
@@ -190,8 +317,10 @@ export function AtlasRunDeck({
 
       <DeckSlide
         action={renderExportAction("metrics")}
+        copy={copy}
         eyebrow={copy.metricsEyebrow}
         id="metrics"
+        sourceBasis={sourceBasis}
         title={deck.metrics.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--metrics">
@@ -226,12 +355,14 @@ export function AtlasRunDeck({
 
       <DeckSlide
         action={renderExportAction("tradeoff")}
+        copy={copy}
         eyebrow={
           copy.decisionContextEyebrow ??
           DEFAULT_ATLAS_RUN_DECK_COPY.decisionContextEyebrow ??
           "Decision context"
         }
         id="tradeoff"
+        sourceBasis={sourceBasis}
         title={deck.tradeoff.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--two">
@@ -260,8 +391,10 @@ export function AtlasRunDeck({
 
       <DeckSlide
         action={renderExportAction("evidence")}
+        copy={copy}
         eyebrow={copy.evidenceEyebrow}
         id="evidence"
+        sourceBasis={sourceBasis}
         title={deck.evidence.title}
       >
         <div className="atlas-deck-grid atlas-deck-grid--evidence">
@@ -277,8 +410,10 @@ export function AtlasRunDeck({
 
       <DeckSlide
         action={renderExportAction("closing")}
+        copy={copy}
         eyebrow={copy.closingEyebrow}
         id="closing"
+        sourceBasis={sourceBasis}
         title={copy.closingTitle}
       >
         <div className="atlas-deck-grid atlas-deck-grid--two">

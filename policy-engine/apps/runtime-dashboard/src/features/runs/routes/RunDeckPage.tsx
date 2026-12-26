@@ -4,6 +4,10 @@ import { useParams } from "react-router-dom";
 import { useRunErrors } from "@/api/hooks/useRunErrors";
 import { useRunTimeline } from "@/api/hooks/useRunTimeline";
 import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
+import {
+  type RunPaperPacket,
+  useRunPaper,
+} from "@/features/runs/api/useRunPaper";
 import { useTelemetryReadyMark } from "@/app/providers/TelemetryProvider";
 import { PrefetchButton } from "@/app/routes/PrefetchButton";
 import {
@@ -17,6 +21,7 @@ import {
   AtlasRunDeck,
   type AtlasRunDeckCopy,
   type AtlasRunDeckSlideId,
+  type RunDeckSourceBasis,
 } from "@/features/runs/components/AtlasRunDeck";
 import {
   buildAuditTrail,
@@ -26,19 +31,218 @@ import {
   buildRunDetailHref,
   buildRunReportHref,
 } from "@/features/runs/domain/searchParams";
+import { buildRunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
 import {
   exportElementAsImage,
   triggerPrint,
 } from "@/shared/export/printExport";
-import { Button, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  PanelSkeleton,
+} from "@polisyos/atlas-ui";
 import { ApiErrorAlert, copyShareLink, exportJson } from "@/shared/ui";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
 import {
   epochNonreceipt,
   TimeSemanticsLabel,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
+
+type RunDeckBasisIssue =
+  | "run_paper_packet_not_received"
+  | "run_paper_basis_not_current"
+  | "run_paper_decision_packet_disagreement";
+
+type RunDeckBasisNotEstablished = Extract<
+  RunDeckSourceBasis,
+  { status: "not_established" }
+>;
+
+function selectedArtifactRefIdentity(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const ref = value as Record<string, unknown>;
+  const profile = ref.manifest_profile_sha256;
+  if (
+    typeof ref.artifact_id !== "string" ||
+    !/^sha256:[0-9a-f]{64}$/u.test(ref.artifact_id) ||
+    typeof ref.kind !== "string" ||
+    typeof ref.media_type !== "string" ||
+    (profile !== undefined &&
+      profile !== null &&
+      (typeof profile !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(profile)))
+  ) {
+    return null;
+  }
+  return JSON.stringify([
+    ref.artifact_id,
+    ref.kind,
+    ref.media_type,
+    profile ?? null,
+  ]);
+}
+
+function hasOneSelectedReference(
+  candidates: readonly unknown[],
+  selectedRef: unknown,
+): boolean {
+  const identity = selectedArtifactRefIdentity(selectedRef);
+  return (
+    identity !== null &&
+    candidates.filter(
+      (candidate) => selectedArtifactRefIdentity(candidate) === identity,
+    ).length === 1
+  );
+}
+
+function unavailableRunDeckBasis(
+  runId: string,
+  reason: RunDeckBasisIssue,
+  packet?: RunPaperPacket,
+  displayCandidateProjection = false,
+): RunDeckBasisNotEstablished {
+  return {
+    bindingStatus: packet?.basis_binding?.binding_status ?? null,
+    claimCurrentness: packet?.basis_binding?.claim_currentness ?? null,
+    displayCandidateProjection,
+    decisionValidityStatus:
+      packet?.basis_binding?.decision_validity_status ?? null,
+    intendedAudiences: packet?.intended_audiences ?? null,
+    mayAuthorize: false,
+    projectionHash: packet?.projection_hash ?? null,
+    projectionRuleVersion: packet?.projection_rule_version ?? null,
+    reason,
+    reportHref: packet?.report_href ?? null,
+    runId,
+    status: "not_established",
+  };
+}
+
+function hasManagedClaimBasis(
+  packet: RunPaperPacket | undefined,
+  runArtifactRefs: readonly unknown[],
+): boolean {
+  const binding = packet?.basis_binding;
+  if (
+    binding &&
+    (binding.decision_packet_ref != null ||
+      binding.claim_head_ref != null ||
+      binding.claim_ledger_ref != null ||
+      binding.claim_head_generation != null ||
+      binding.claim_currentness === "current" ||
+      binding.decision_validity_status === "active")
+  ) {
+    return true;
+  }
+  const containsManagedRef = (value: unknown) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return false;
+    }
+    const kind = (value as Record<string, unknown>).kind;
+    return (
+      kind === "scientist.decision_packet" ||
+      kind === "scientist.claim_ledger_head" ||
+      kind === "scientist.claim_ledger"
+    );
+  };
+  return (
+    packet?.artifact_links.some((link) =>
+      containsManagedRef(link.artifact_ref),
+    ) || runArtifactRefs.some(containsManagedRef)
+  );
+}
+
+function resolveRunDeckSourceBasis(
+  packet: RunPaperPacket | undefined,
+  runId: string,
+  runArtifactRefs: readonly unknown[],
+): RunDeckSourceBasis | RunDeckBasisNotEstablished {
+  if (!packet) {
+    return unavailableRunDeckBasis(
+      runId,
+      "run_paper_packet_not_received",
+      undefined,
+      !hasManagedClaimBasis(undefined, runArtifactRefs),
+    );
+  }
+  const binding = packet.basis_binding;
+  if (packet.run.run_id !== runId || (binding && binding.run_id !== runId)) {
+    return unavailableRunDeckBasis(
+      runId,
+      "run_paper_decision_packet_disagreement",
+      packet,
+    );
+  }
+  if (!binding) {
+    return unavailableRunDeckBasis(
+      runId,
+      "run_paper_basis_not_current",
+      packet,
+      !hasManagedClaimBasis(packet, runArtifactRefs),
+    );
+  }
+  if (
+    binding.authority_purpose !== "decision_packet_claim_head_linkage" ||
+    !Object.is(binding.may_authorize, false) ||
+    binding.tenant_id !== packet.run.tenant_id ||
+    binding.cell_id !== packet.run.cell_id ||
+    binding.binding_status !== "current" ||
+    binding.predicate_class !== "recomputed" ||
+    binding.decision_validity_status !== "active" ||
+    binding.decision_validity_review_required !== false ||
+    binding.decision_validity_evaluated_at == null ||
+    binding.claim_currentness !== "current" ||
+    binding.claim_bridge_pending !== false ||
+    binding.completed_batch_denominator_established !== true ||
+    binding.claim_predicate_class !== "independently_reconciled" ||
+    binding.claim_head_generation == null ||
+    !Array.isArray(binding.issues) ||
+    binding.issues.length !== 0 ||
+    !Array.isArray(binding.claim_lifecycle_limitations) ||
+    binding.claim_lifecycle_limitations.length !== 0
+  ) {
+    return unavailableRunDeckBasis(
+      runId,
+      "run_paper_basis_not_current",
+      packet,
+      !hasManagedClaimBasis(packet, runArtifactRefs),
+    );
+  }
+  const decisionPacketRef = binding.decision_packet_ref;
+  const claimHeadRef = binding.claim_head_ref;
+  const claimLedgerRef = binding.claim_ledger_ref;
+  if (
+    !decisionPacketRef ||
+    !claimHeadRef ||
+    !claimLedgerRef ||
+    binding.decision_packet_content_hash !== decisionPacketRef.artifact_id ||
+    !/^sha256:[0-9a-f]{64}$/u.test(binding.claim_head_content_hash ?? "") ||
+    binding.claim_ledger_content_hash !== claimLedgerRef.artifact_id ||
+    !hasOneSelectedReference(
+      packet.artifact_links.map((link) => link.artifact_ref),
+      decisionPacketRef,
+    ) ||
+    !hasOneSelectedReference(runArtifactRefs, decisionPacketRef)
+  ) {
+    return unavailableRunDeckBasis(
+      runId,
+      "run_paper_decision_packet_disagreement",
+      packet,
+      false,
+    );
+  }
+  return {
+    mayAuthorize: false,
+    projection: buildRunPaperStatusProjection(packet),
+    reportHref: packet.report_href,
+    status: "current",
+  };
+}
 
 function RunDeckContent({ runId }: { runId: string }) {
   const { t } = useI18n();
@@ -54,6 +258,12 @@ function RunDeckContent({ runId }: { runId: string }) {
     : epochNonreceipt();
   const timelineQuery = useRunTimeline(coreRunId, Boolean(coreRunId));
   const errorsQuery = useRunErrors(coreRunId, Boolean(coreRunId));
+  const runPaperQuery = useRunPaper(
+    coreRunId ?? "",
+    "",
+    undefined,
+    Boolean(coreRunId),
+  );
   const deckRef = useRef<HTMLDivElement | null>(null);
   const auditTrail = useMemo(
     () =>
@@ -71,6 +281,27 @@ function RunDeckContent({ runId }: { runId: string }) {
   const deck = useMemo(
     () => buildRunDeckSnapshot(summary, auditTrail, t),
     [auditTrail, summary, t],
+  );
+  const sourceBasis = useMemo(
+    () =>
+      runPaperQuery.isError
+        ? unavailableRunDeckBasis(
+            coreRunId ?? "",
+            "run_paper_packet_not_received",
+            undefined,
+            !hasManagedClaimBasis(undefined, deck.report.artifactRefs),
+          )
+        : resolveRunDeckSourceBasis(
+            runPaperQuery.data?.packet,
+            coreRunId ?? "",
+            deck.report.artifactRefs,
+          ),
+    [
+      coreRunId,
+      deck.report.artifactRefs,
+      runPaperQuery.data?.packet,
+      runPaperQuery.isError,
+    ],
   );
   const { report } = deck;
   const blockerCountQuantity = untracedDecisionQuantity({
@@ -90,6 +321,20 @@ function RunDeckContent({ runId }: { runId: string }) {
       exportSlide: t("pages.runs.deck.exportSlidePng"),
       holdForReview: t("pages.runs.deck.holdForReview"),
       metricsEyebrow: t("pages.runs.deck.metricsEyebrow"),
+      sourceBasisAudience: t(
+        "pages.runs.report.paper.fields.intendedAudiences",
+      ),
+      sourceBasisAuthority: t("pages.runs.report.paper.fields.authorityState"),
+      sourceBasisHash: t("pages.runs.report.paper.fields.projectionHash"),
+      sourceBasisLimitation: t(
+        "pages.runs.causal.candidateReport.candidateOnly",
+      ),
+      sourceBasisNo: t("common.no"),
+      sourceBasisNotEstablished: t("epochChrome.status.not_established"),
+      sourceBasisReport: t("pages.runs.auditReport"),
+      sourceBasisRule: t("pages.runs.report.paper.fields.projectionRule"),
+      sourceBasisStatus: t("pages.runs.report.paper.fields.binding"),
+      sourceBasisCurrent: t("epochChrome.status.current"),
       ratifyNow: t("pages.runs.deck.ratifyNow"),
       recommendation: t("pages.runs.deck.recommendation"),
       tradeoffEyebrow: t("pages.runs.deck.tradeoffEyebrow"),
@@ -140,6 +385,30 @@ function RunDeckContent({ runId }: { runId: string }) {
     );
   }
 
+  if (
+    summary.runDetailsQuery.isFetching ||
+    runPaperQuery.isLoading ||
+    runPaperQuery.isFetching
+  ) {
+    return (
+      <div
+        aria-busy="true"
+        aria-label={t("common.loading")}
+        data-testid="run-deck-basis-loading"
+        role="status"
+      >
+        <PanelSkeleton rows={8} />
+      </div>
+    );
+  }
+
+  if (
+    sourceBasis.status === "not_established" &&
+    !sourceBasis.displayCandidateProjection
+  ) {
+    return <RunDeckBasisUnavailable basis={sourceBasis} />;
+  }
+
   return (
     <div className="space-y-5">
       <Card className="space-y-4 print:hidden">
@@ -153,7 +422,12 @@ function RunDeckContent({ runId }: { runId: string }) {
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
-              onClick={() => exportJson(`run-${runId}-deck.json`, deck)}
+              onClick={() =>
+                exportJson(`run-${runId}-deck.json`, {
+                  ...deck,
+                  source_basis: sourceBasis,
+                })
+              }
               variant="ghost"
             >
               {t("pages.runs.deck.exportJson")}
@@ -226,6 +500,9 @@ function RunDeckContent({ runId }: { runId: string }) {
         id="run-deck-root"
         ref={deckRef}
       >
+        {sourceBasis.status === "not_established" ? (
+          <RunDeckBasisUnavailable basis={sourceBasis} />
+        ) : null}
         <TimeSemanticsLabel
           epochSemantics={epochSemantics}
           payloadAsOf={epochProjection?.owner_as_of}
@@ -237,6 +514,7 @@ function RunDeckContent({ runId }: { runId: string }) {
           deck={deck}
           onExportSlide={exportSlide}
           rootId="run-deck-content"
+          sourceBasis={sourceBasis}
         />
       </div>
 
@@ -281,6 +559,54 @@ function RunDeckContent({ runId }: { runId: string }) {
         </div>
       </Card>
     </div>
+  );
+}
+
+function RunDeckBasisUnavailable({
+  basis,
+}: {
+  basis: RunDeckBasisNotEstablished;
+}) {
+  const { t } = useI18n();
+  return (
+    <Card
+      className="space-y-4"
+      data-run-deck-basis-may-authorize="false"
+      data-run-deck-basis-reason={basis.reason}
+      data-run-deck-basis-status={basis.status}
+      data-testid="run-deck-basis-unestablished"
+    >
+      {basis.displayCandidateProjection ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Badge kind="warn">{t("epochChrome.status.not_established")}</Badge>
+          <span>{t("pages.runs.report.paper.fields.authorityState")}</span>
+          <code>{t("common.no")}</code>
+        </div>
+      ) : (
+        <EmptyState
+          body={t("pages.runs.deck.unavailableBody")}
+          title={t("pages.runs.unavailableRun")}
+        />
+      )}
+      <dl className="grid gap-2 font-mono text-xs sm:grid-cols-2">
+        <div>
+          <dt>{t("pages.runs.report.paper.fields.projectionHash")}</dt>
+          <dd className="break-all">
+            {basis.projectionHash ?? t("epochChrome.status.not_established")}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("pages.runs.report.paper.fields.binding")}</dt>
+          <dd>
+            {basis.bindingStatus ?? t("epochChrome.status.not_established")}
+          </dd>
+        </div>
+        <div>
+          <dt>{t("pages.runs.report.paper.fields.authorityState")}</dt>
+          <dd>{t("common.no")}</dd>
+        </div>
+      </dl>
+    </Card>
   );
 }
 

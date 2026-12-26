@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
 
+import { queryKeys } from "@/api/queryKeys";
+import type { components } from "@/api/types";
 import * as quantity from "@/shared/ui/quantity";
 import governanceFixture from "@/test/contracts/fixtures/governance-debug.json";
 import runDetailsFixture from "@/test/contracts/fixtures/run-details.json";
@@ -13,7 +15,10 @@ import {
   epochStalenessPositiveFixture,
   withServerSemanticHash,
 } from "@/test/fixtures/epochStaleness";
-import { runPaperPacketFixture } from "@/test/fixtures/runPaper";
+import {
+  runPaperBasisBindingFixture,
+  runPaperPacketFixture,
+} from "@/test/fixtures/runPaper";
 import { server } from "@/test/msw/server";
 import { renderRouteWithProviders } from "@/test/routes";
 
@@ -43,7 +48,6 @@ const decisionCardRef = {
   media_type: "application/json",
   manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
 };
-const artifactPath = `/api/v1/artifacts/${decisionCardRef.artifact_id}/content`;
 const decisionCard = {
   confidence: "LOW",
   generated_at: "2026-03-11T08:00:00Z",
@@ -163,7 +167,13 @@ function readBlob(blob: Blob): Promise<Uint8Array> {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function verifyMountedEpoch(route: "deck" | "report") {
+async function verifyMountedEpoch(
+  route: "deck" | "report",
+  options: {
+    paperPacket?: ReturnType<typeof runPaperPacketFixture>;
+    runArtifactRefs?: readonly components["schemas"]["ArtifactRef-Output"][];
+  } = {},
+) {
   const isReport = route === "report";
   const element = isReport ? <RunReportPage /> : <RunDeckPage />;
   const surface = isReport ? "run-paper-time-semantics" : "run-deck-root";
@@ -172,10 +182,22 @@ async function verifyMountedEpoch(route: "deck" | "report") {
     releaseDetails = () => resolve();
   });
   onTestFinished(() => releaseDetails());
-  const paper = runPaperPacketFixture();
+  const paper =
+    options.paperPacket ??
+    runPaperPacketFixture({
+      basis_binding: {
+        ...runPaperBasisBindingFixture(),
+        claim_head_content_hash: `sha256:${"f".repeat(64)}`,
+      },
+    });
+  const basisDecisionPacketRef = paper.basis_binding?.decision_packet_ref;
+  let runArtifactRefs = options.runArtifactRefs ?? [
+    ...(basisDecisionPacketRef ? [basisDecisionPacketRef] : []),
+    decisionCardRef,
+  ];
   const paperSearch = new URL(paper.replay_address, window.location.origin)
     .search;
-  const paperWire = `${JSON.stringify(paper, null, 2)}\n`;
+  let paperWire = `${JSON.stringify(paper, null, 2)}\n`;
   const requests: string[] = [];
   let epochWire = epochResponse(current);
   let detailSource = "control_run";
@@ -196,7 +218,7 @@ async function verifyMountedEpoch(route: "deck" | "report") {
         run: {
           finished_at: runDetailsFixture.run.finished_at,
           root_artifacts:
-            detailSource === "core_run" && !isReport ? [decisionCardRef] : [],
+            detailSource === "core_run" && !isReport ? runArtifactRefs : [],
           run_id: coreRunId,
           source_kind: detailSource,
           status: runDetailsFixture.run.status,
@@ -246,13 +268,22 @@ async function verifyMountedEpoch(route: "deck" | "report") {
     http.get("*/api/v1/artifacts/:artifactId/content", ({ request }) => {
       const url = new URL(request.url);
       requests.push(decodeURIComponent(url.pathname));
+      const requestedArtifactId = decodeURIComponent(
+        url.pathname.split("/").at(-2) ?? "",
+      );
+      const selectedRef = runArtifactRefs.find(
+        (ref) => ref.artifact_id === requestedArtifactId,
+      );
+      if (!selectedRef) {
+        throw new Error("The requested artifact must be present in run refs");
+      }
       expect(url.searchParams.get("manifest_profile_sha256")).toBe(
-        decisionCardRef.manifest_profile_sha256,
+        selectedRef.manifest_profile_sha256 ?? null,
       );
       return HttpResponse.json({
         meta,
         artifact: {
-          ...decisionCardRef,
+          ...selectedRef,
           max_bytes: 262144,
           mode: "json",
           preview: decisionCard,
@@ -311,6 +342,9 @@ async function verifyMountedEpoch(route: "deck" | "report") {
     ).toHaveTextContent(isReport ? paperTimestamp(current.asOf) : current.asOf),
   );
   expectTimeSemantics(rendered, current, isReport);
+  const selectedDecisionRef = runArtifactRefs.find((ref) =>
+    ref.kind.includes("decision"),
+  );
   const consumerPaths = isReport
     ? [`${paperPath}${paperSearch}`]
     : [
@@ -319,7 +353,10 @@ async function verifyMountedEpoch(route: "deck" | "report") {
         governancePath,
         timelinePath,
         errorsPath,
-        artifactPath,
+        ...(selectedDecisionRef
+          ? [`/api/v1/artifacts/${selectedDecisionRef.artifact_id}/content`]
+          : []),
+        paperPath,
       ];
   await waitFor(() =>
     expect([...requests].sort()).toEqual(
@@ -349,13 +386,59 @@ async function verifyMountedEpoch(route: "deck" | "report") {
   await user.click(screen.getByRole("button", { name: "Print / Save PDF" }));
   expect(print).toHaveBeenCalledOnce();
 
-  return { paperSearch, paperWire, rendered, requests, surface, user };
+  return {
+    paper,
+    paperSearch,
+    paperWire,
+    rendered,
+    requests,
+    replacePaper: async (packet: typeof paper) => {
+      paperWire = `${JSON.stringify(packet, null, 2)}\n`;
+      await queryClient.refetchQueries({
+        exact: true,
+        queryKey: queryKeys.runPaper(coreRunId, ""),
+      });
+    },
+    replaceRunArtifactRefs: async (
+      refs: readonly components["schemas"]["ArtifactRef-Output"][],
+    ) => {
+      runArtifactRefs = refs;
+      await queryClient.refetchQueries({
+        queryKey: ["runtime", "run", routeSelector],
+      });
+    },
+    surface,
+    user,
+  };
 }
 
-it("binds Deck to the Core epoch and preserves the separate quantity scopes", async () => {
+it("binds every deck slide and export to the current non-authorizing Run Paper basis", async () => {
   const quantityRender = vi.spyOn(quantity, "Quantity");
-  const { rendered, user } = await verifyMountedEpoch("deck");
+  const { paper, rendered, user } = await verifyMountedEpoch("deck");
+  expect(paper.basis_binding?.claim_head_content_hash).not.toBe(
+    paper.basis_binding?.claim_head_ref?.artifact_id,
+  );
   expect(rendered).toHaveAttribute("id", "run-deck-root");
+  const basisStamps = within(rendered).getAllByTestId("run-deck-source-basis");
+  expect(basisStamps).toHaveLength(6);
+  for (const stamp of basisStamps) {
+    expect(stamp).toHaveAttribute(
+      "data-run-deck-source-basis",
+      paper.projection_hash,
+    );
+    expect(stamp).toHaveAttribute(
+      "data-run-deck-source-basis-status",
+      "current",
+    );
+    expect(stamp).toHaveAttribute(
+      "data-run-deck-source-basis-may-authorize",
+      "false",
+    );
+    expect(within(stamp).getByRole("link")).toHaveAttribute(
+      "href",
+      paper.report_href,
+    );
+  }
   const blockerCount = quantityRender.mock.calls
     .map(([props]) => props.value)
     .reverse()
@@ -379,11 +462,113 @@ it("binds Deck to the Core epoch and preserves the separate quantity scopes", as
     throw new TypeError("Run deck export did not produce a Blob");
   }
   const deck = JSON.parse(new TextDecoder().decode(await readBlob(blob)));
+  expect(deck.source_basis).toMatchObject({
+    projection: {
+      intendedAudiences: ["reviewer", "expert"],
+      projectionHash: paper.projection_hash,
+      projectionRuleVersion: paper.projection_rule_version,
+      runId: coreRunId,
+    },
+    reportHref: paper.report_href,
+    status: "current",
+  });
+  expect(deck.source_basis.projection.facts).toContainEqual({
+    path: "/basis_binding/may_authorize",
+    value: false,
+  });
   expect(deck.report.decisionScore).toMatchObject({
     lineage: { status: "untraced" },
     point: evaluatorScore,
     time: null,
   });
+});
+
+it("keeps an unbound run visible as a clearly non-authoritative candidate deck", async () => {
+  const candidatePaper = runPaperPacketFixture({ artifact_links: [] });
+  const { rendered, user } = await verifyMountedEpoch("deck", {
+    paperPacket: candidatePaper,
+  });
+
+  expect(rendered).toBeInTheDocument();
+  expect(rendered).toHaveTextContent(
+    "Descriptive candidate view only. It does not establish causal identification or publication authority.",
+  );
+  const basisStamps = within(rendered).getAllByTestId("run-deck-source-basis");
+  expect(basisStamps).toHaveLength(6);
+  for (const stamp of basisStamps) {
+    expect(stamp).toHaveAttribute(
+      "data-run-deck-source-basis-status",
+      "not_established",
+    );
+    expect(stamp).toHaveAttribute(
+      "data-run-deck-source-basis-may-authorize",
+      "false",
+    );
+  }
+
+  const createObjectUrl = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:candidate-run-deck");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+    () => undefined,
+  );
+  await user.click(screen.getByRole("button", { name: "Export deck JSON" }));
+  const blob = createObjectUrl.mock.calls[0]?.[0];
+  if (!(blob instanceof Blob)) {
+    throw new TypeError("Candidate run deck export did not produce a Blob");
+  }
+  const deck = JSON.parse(new TextDecoder().decode(await readBlob(blob)));
+  expect(deck.source_basis).toMatchObject({
+    displayCandidateProjection: true,
+    mayAuthorize: false,
+    status: "not_established",
+  });
+  expect(deck.source_basis).not.toHaveProperty("claim_head_ref");
+  expect(deck.source_basis).not.toHaveProperty("decision_packet_ref");
+});
+
+it("withdraws the deck after its live Claim head basis changes", async () => {
+  const { paper, replacePaper } = await verifyMountedEpoch("deck");
+  expect(screen.getByTestId("run-deck-root")).toBeInTheDocument();
+  const withdrawn = {
+    ...paper,
+    basis_binding: runPaperBasisBindingFixture("limited"),
+  };
+
+  await replacePaper(withdrawn);
+
+  const basis = await screen.findByTestId("run-deck-basis-unestablished");
+  expect(basis).toHaveAttribute(
+    "data-run-deck-basis-reason",
+    "run_paper_basis_not_current",
+  );
+  expect(basis).toHaveAttribute("data-run-deck-basis-may-authorize", "false");
+  expect(basis).toHaveAttribute(
+    "data-run-deck-basis-status",
+    "not_established",
+  );
+  expect(basis).toHaveTextContent(paper.projection_hash);
+  expect(basis).toHaveTextContent("limited");
+  expect(screen.queryByTestId("run-deck-root")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Export deck JSON" }),
+  ).not.toBeInTheDocument();
+});
+
+it("withholds deck claims when the run artifacts disagree with the Run Paper packet", async () => {
+  const { paper, replaceRunArtifactRefs } = await verifyMountedEpoch("deck");
+
+  await replaceRunArtifactRefs([decisionCardRef]);
+
+  const basis = await screen.findByTestId("run-deck-basis-unestablished");
+  expect(basis).toHaveAttribute(
+    "data-run-deck-basis-reason",
+    "run_paper_decision_packet_disagreement",
+  );
+  expect(basis).toHaveTextContent(paper.projection_hash);
+  expect(screen.queryByTestId("run-deck-root")).not.toBeInTheDocument();
+  expect(screen.queryByText(paper.run.run_id)).not.toBeInTheDocument();
 });
 
 it("binds Report, print content and MACHINE bytes to the resolved Core run", async () => {

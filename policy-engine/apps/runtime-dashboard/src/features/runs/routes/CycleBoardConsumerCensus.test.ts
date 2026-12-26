@@ -66,6 +66,7 @@ type ConsumerCensus = {
   paperPayloadEmitters: string[];
   paperPresenterCalls: string[];
   paperRenderers: string[];
+  paperStatusCalls: string[];
   renderers: string[];
   riskClientCalls: string[];
   riskDirectFetchCalls: string[];
@@ -136,6 +137,7 @@ type SymbolAliases = {
   paperHook: Set<ts.Symbol>;
   paperPresenter: Set<ts.Symbol>;
   paperRenderer: Set<ts.Symbol>;
+  paperStatus: Set<ts.Symbol>;
   renderer: Set<ts.Symbol>;
   riskClient: Set<ts.Symbol>;
   riskExport: Set<ts.Symbol>;
@@ -187,6 +189,10 @@ const canonicalSymbols = {
   paperPresenter: {
     exportName: "presentRunPaper",
     sourceSuffix: "/features/runs/domain/runPaperPresentation.ts",
+  },
+  paperStatus: {
+    exportName: "buildRunPaperStatusProjection",
+    sourceSuffix: "/features/runs/domain/runPaperStatusProjection.ts",
   },
   paperRenderer: {
     exportName: "RunPaperDocument",
@@ -245,6 +251,7 @@ function collectLocalAliases(
     paperHook: new Set(),
     paperPresenter: new Set(),
     paperRenderer: new Set(),
+    paperStatus: new Set(),
     renderer: new Set(),
     riskClient: new Set(),
     riskExport: new Set(),
@@ -400,6 +407,7 @@ function inspectConsumers(files: string[]): ConsumerCensus {
     paperPayloadEmitters: [],
     paperPresenterCalls: [],
     paperRenderers: [],
+    paperStatusCalls: [],
     renderers: [],
     riskClientCalls: [],
     riskDirectFetchCalls: [],
@@ -466,6 +474,9 @@ function inspectConsumers(files: string[]): ConsumerCensus {
           matchesSymbol(checker, node.expression, "paperPresenter", aliases)
         ) {
           census.paperPresenterCalls.push(owner);
+        }
+        if (matchesSymbol(checker, node.expression, "paperStatus", aliases)) {
+          census.paperStatusCalls.push(owner);
         }
         if (matchesSymbol(checker, node.expression, "paperExport", aliases)) {
           census.paperMachineExportCalls.push(owner);
@@ -659,10 +670,19 @@ describe("Cycle Board production consumer census", watchdog, () => {
     ]);
     expect(census.paperDirectFetchCalls).toEqual([]);
     expect(census.paperHookCalls).toEqual([
+      "features/runs/routes/RunDeckPage.tsx",
       "features/runs/routes/RunReportPage.tsx",
     ]);
     expect(census.paperPresenterCalls).toEqual([
+      "features/runs/domain/runPaperStatusProjection.ts",
       "features/runs/routes/CaseWorkspacePage.tsx",
+      "features/runs/routes/RunReportPage.tsx",
+    ]);
+    expect(census.paperStatusCalls).toEqual([
+      "features/runs/routes/CaseWorkspacePage.tsx",
+      "features/runs/routes/CaseWorkspacePage.tsx",
+      "features/runs/routes/RunDeckPage.tsx",
+      "features/runs/routes/RunReportPage.tsx",
       "features/runs/routes/RunReportPage.tsx",
     ]);
     expect(census.paperMachineExportCalls).toEqual([

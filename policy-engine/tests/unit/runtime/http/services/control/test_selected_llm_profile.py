@@ -200,6 +200,21 @@ def test_gateway_config_cannot_send_credentials_to_another_endpoint() -> None:
     assert pinned.cache_ttl_s == 0
 
 
+def test_gateway_config_rejects_a_profile_that_does_not_match_the_selection() -> None:
+    selected_profile = _profile("primary", "https://gateway-a.example/v1")
+    selected = selected_llm_profile_from_model(selected_profile)
+    other_profile = selected_profile.model_copy(
+        update={"profile_id": "other", "preset_id": "other-preset"}
+    )
+    config = GatewayLLMConfig(
+        base_url=selected_profile.base_url,
+        api_key="sk-test-key-123456789",
+    )
+
+    with pytest.raises(ValueError, match="llm_profile_gateway_profile_mismatch"):
+        gateway_config_for_selected_profile(selected, other_profile, config)
+
+
 def test_selected_profile_rejects_disabled_profile() -> None:
     with pytest.raises(ValueError, match="llm_profile_unavailable"):
         resolve_nl_profile_selection(

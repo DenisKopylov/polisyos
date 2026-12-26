@@ -279,6 +279,12 @@ def gateway_config_for_selected_profile(
     profile_registry: ModelProfileRegistry | None = None,
 ) -> GatewayLLMConfig:
     """Pin the current gateway secret to the selected, already configured endpoint."""
+    try:
+        current_selection = selected_llm_profile_from_model(profile)
+    except ValueError as exc:
+        raise ValueError("llm_profile_gateway_profile_mismatch") from exc
+    if selected != current_selection:
+        raise ValueError("llm_profile_gateway_profile_mismatch")
     if config is None:
         raise ValueError("llm_profile_gateway_credentials_unavailable")
     try:

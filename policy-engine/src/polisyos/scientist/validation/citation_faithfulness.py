@@ -73,6 +73,51 @@ _UNVERIFIABLE_STATUSES = frozenset(
 )
 _FALSE_VALUES = frozenset({"0", "false", "internal", "no", "private"})
 _SCOPE_DIMENSIONS = ("legal_scope", "jurisdiction", "date", "population")
+_POSITIVE_EFFECT_CUES = frozenset(
+    {
+        "boost",
+        "boosts",
+        "gain",
+        "gains",
+        "higher",
+        "improve",
+        "improved",
+        "improvement",
+        "improves",
+        "increase",
+        "increased",
+        "increases",
+        "raising",
+        "raises",
+        "rise",
+        "rose",
+        "rises",
+    }
+)
+_NEGATIVE_EFFECT_CUES = frozenset(
+    {
+        "decrease",
+        "decreased",
+        "decreases",
+        "decline",
+        "declined",
+        "declines",
+        "fall",
+        "fell",
+        "falls",
+        "limit",
+        "limiting",
+        "limits",
+        "lower",
+        "lowered",
+        "reduced",
+        "reduces",
+        "reduction",
+        "worsen",
+        "worsened",
+    }
+)
+_NEUTRAL_EFFECT_CUES = frozenset({"unchanged", "insignificant", "nonsignificant", "null"})
 _STOP_WORDS = frozenset(
     {
         "a",
@@ -220,7 +265,7 @@ def build_citation_faithfulness_report(
             "semantic_paraphrase_not_proven",
             "metadata_omission_can_hide_scope_mismatch",
             "quoted_text_may_be_selective_without_full_source_context",
-            "structured_support_claim_ids_are_trusted_inputs",
+            "provided_evidence_bytes_are_not_resolved_or_rehashed_here",
         ],
     }
 
@@ -233,7 +278,6 @@ def build_policy_context_citation_faithfulness_report(
 ) -> dict[str, Any]:
     """Build an offline citation-faithfulness report from runtime evidence payloads."""
 
-    claim_ids_by_ref = _claim_ids_by_citation_ref(claims)
     evidence: list[dict[str, Any]] = []
     for norm in _mapping_items((normative_evidence or {}).get("applied_norms")):
         ref_id = _first_nonempty_text(
@@ -262,7 +306,6 @@ def build_policy_context_citation_faithfulness_report(
                 "legal_scope": norm.get("legal_scope") or norm.get("fact_class"),
                 "effective_from": norm.get("effective_from") or norm.get("valid_from"),
                 "effective_to": norm.get("effective_to") or norm.get("valid_to"),
-                "supports_claim_ids": claim_ids_by_ref.get(ref_id, []),
                 "fetch_status": norm.get("fetch_status") or "ok",
             }
         )
@@ -294,7 +337,6 @@ def build_policy_context_citation_faithfulness_report(
                 ),
                 "jurisdiction": source.get("jurisdiction"),
                 "population": source.get("population") or source.get("coverage"),
-                "supports_claim_ids": claim_ids_by_ref.get(ref_id, []),
                 "fetch_status": source.get("fetch_status") or source.get("status") or "ok",
             }
         )
@@ -839,30 +881,23 @@ def _classify_citation(
             reason_codes=["source_contradicts_claim"],
         )
 
-    mismatch_dimensions = _mismatch_dimensions(claim, evidence)
-    explicit_support = _contains_id(evidence, "supports_claim_ids", claim_id)
-    if explicit_support:
-        if any(dimension in mismatch_dimensions for dimension in _SCOPE_DIMENSIONS):
-            return _citation_result(
-                citation_ref=citation_ref,
-                evidence_ref=_evidence_ref(evidence),
-                label="scope_limited",
-                reason_codes=["structured_scope_mismatch"],
-                mismatch_dimensions=mismatch_dimensions,
-            )
-        if "exception" in mismatch_dimensions:
-            return _citation_result(
-                citation_ref=citation_ref,
-                evidence_ref=_evidence_ref(evidence),
-                label="partially_supports",
-                reason_codes=["source_exception_not_preserved"],
-                mismatch_dimensions=mismatch_dimensions,
-            )
+    if _direction_contradicts_span(claim, evidence_text):
         return _citation_result(
             citation_ref=citation_ref,
             evidence_ref=_evidence_ref(evidence),
-            label="supports",
-            reason_codes=["structured_support_match"],
+            label="contradicts",
+            reason_codes=["claim_direction_mismatch"],
+        )
+
+    mismatch_dimensions = _mismatch_dimensions(claim, evidence)
+
+    if "exception" in mismatch_dimensions:
+        return _citation_result(
+            citation_ref=citation_ref,
+            evidence_ref=_evidence_ref(evidence),
+            label="partially_supports",
+            reason_codes=["source_exception_not_preserved"],
+            mismatch_dimensions=mismatch_dimensions,
         )
 
     if _looks_contradictory(_claim_text(claim), evidence_text):
@@ -882,21 +917,13 @@ def _classify_citation(
             reason_codes=["low_lexical_overlap"],
             lexical_overlap=round(lexical_overlap, 6),
         )
+
     if any(dimension in mismatch_dimensions for dimension in _SCOPE_DIMENSIONS):
         return _citation_result(
             citation_ref=citation_ref,
             evidence_ref=_evidence_ref(evidence),
             label="scope_limited",
-            reason_codes=["lexical_match_scope_mismatch"],
-            mismatch_dimensions=mismatch_dimensions,
-            lexical_overlap=round(lexical_overlap, 6),
-        )
-    if "exception" in mismatch_dimensions:
-        return _citation_result(
-            citation_ref=citation_ref,
-            evidence_ref=_evidence_ref(evidence),
-            label="partially_supports",
-            reason_codes=["lexical_match_exception_mismatch"],
+            reason_codes=["structured_scope_mismatch"],
             mismatch_dimensions=mismatch_dimensions,
             lexical_overlap=round(lexical_overlap, 6),
         )
@@ -982,17 +1009,6 @@ def _mapping_items(value: object) -> list[Mapping[str, Any]]:
     return [item for item in value if isinstance(item, Mapping)]
 
 
-def _claim_ids_by_citation_ref(
-    claims: Sequence[Mapping[str, Any]],
-) -> dict[str, list[str]]:
-    output: dict[str, list[str]] = {}
-    for index, claim in enumerate(claims):
-        claim_id = _claim_id(claim, index)
-        for ref in _citation_refs(claim):
-            output.setdefault(ref, []).append(claim_id)
-    return {ref: sorted(dict.fromkeys(ids)) for ref, ids in output.items()}
-
-
 def _first_nonempty_text(*values: object) -> str:
     for value in values:
         text = _to_trimmed_text(value)
@@ -1057,9 +1073,7 @@ def _is_unverifiable(
         return True
     if evidence.get("unverifiable") is True:
         return True
-    return not evidence_text and not (
-        evidence.get("supports_claim_ids") or evidence.get("contradicts_claim_ids")
-    )
+    return not evidence_text
 
 
 def _evidence_text(evidence: Mapping[str, Any]) -> str:
@@ -1099,7 +1113,7 @@ def _mismatch_dimensions(
 def _has_token_mismatch(left: object, right: object) -> bool:
     left_tokens = set(_as_normal_tokens(left))
     right_tokens = set(_as_normal_tokens(right))
-    return bool(left_tokens and right_tokens and left_tokens.isdisjoint(right_tokens))
+    return bool(left_tokens and right_tokens and left_tokens != right_tokens)
 
 
 def _has_date_mismatch(
@@ -1158,66 +1172,53 @@ def _looks_contradictory(claim_text: str, evidence_text: str) -> bool:
     evidence_excludes = bool(
         evidence_tokens.intersection({"exclude", "excluded", "excludes", "except", "ineligible"})
     )
-    return (claim_permits and evidence_prohibits) or (claim_available and evidence_excludes)
+    claim_preserves_exception = bool(
+        claim_tokens.intersection({"except", "exclude", "excluded", "excluding", "unless"})
+    )
+    claim_positive = bool(claim_tokens.intersection(_POSITIVE_EFFECT_CUES))
+    claim_negative = bool(claim_tokens.intersection(_NEGATIVE_EFFECT_CUES))
+    evidence_positive = bool(evidence_tokens.intersection(_POSITIVE_EFFECT_CUES))
+    evidence_negative = bool(evidence_tokens.intersection(_NEGATIVE_EFFECT_CUES))
+    claim_neutral = bool(
+        claim_tokens.intersection(_NEUTRAL_EFFECT_CUES)
+        or "no effect" in claim_text.casefold()
+        or "not significant" in claim_text.casefold()
+    )
+    evidence_neutral = bool(
+        evidence_tokens.intersection(_NEUTRAL_EFFECT_CUES)
+        or "no effect" in evidence_text.casefold()
+        or "no discernible effect" in evidence_text.casefold()
+        or "not significant" in evidence_text.casefold()
+    )
+    direction_conflict = (
+        (claim_positive and evidence_negative and not evidence_positive)
+        or (claim_negative and evidence_positive and not evidence_negative)
+        or (claim_neutral and (evidence_positive or evidence_negative))
+        or (evidence_neutral and (claim_positive or claim_negative))
+    )
+    return (
+        (claim_permits and evidence_prohibits and not claim_preserves_exception)
+        or (claim_available and evidence_excludes and not claim_preserves_exception)
+        or direction_conflict
+    )
 
 
 def _direction_contradicts_span(claim: Mapping[str, Any], evidence_text: str) -> bool:
     claim_direction = _normal_token(claim.get("direction") or claim.get("claim_direction"))
     evidence_tokens = set(_tokens(evidence_text))
-    positive = bool(
-        evidence_tokens.intersection(
-            {
-                "boost",
-                "boosts",
-                "gain",
-                "gains",
-                "higher",
-                "improve",
-                "improved",
-                "improvement",
-                "improves",
-                "increase",
-                "increased",
-                "increases",
-                "raising",
-                "raises",
-            }
-        )
-    )
-    negative = bool(
-        evidence_tokens.intersection(
-            {
-                "decrease",
-                "decreased",
-                "decreases",
-                "limit",
-                "limiting",
-                "limits",
-                "lower",
-                "reduced",
-                "reduces",
-                "reduction",
-            }
-        )
-    )
+    positive = bool(evidence_tokens.intersection(_POSITIVE_EFFECT_CUES))
+    negative = bool(evidence_tokens.intersection(_NEGATIVE_EFFECT_CUES))
     null = bool(
-        evidence_tokens.intersection(
-            {
-                "unchanged",
-                "insignificant",
-                "nonsignificant",
-                "null",
-            }
-        )
+        evidence_tokens.intersection(_NEUTRAL_EFFECT_CUES)
         or "no effect" in evidence_text.casefold()
         or "no discernible effect" in evidence_text.casefold()
         or "not significant" in evidence_text.casefold()
     )
-    if claim_direction == "positive":
+    if claim_direction in {"positive", "increase", "increased", "increasing", "higher", "up"}:
         return null or negative
-    if claim_direction == "negative":
+    if claim_direction in {"negative", "decrease", "decreased", "decreasing", "lower", "down"}:
         return positive or null
-    if claim_direction == "null":
+    if claim_direction in {"null", "none", "no_effect", "unchanged"}:
         return (positive or negative) and not null
     return False
 

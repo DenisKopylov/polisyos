@@ -239,6 +239,129 @@ def test_policy_context_helper_builds_offline_evidence_from_runtime_payloads() -
     assert report["live_llm_judging_enabled"] is False
 
 
+def test_policy_context_does_not_self_attest_support_from_a_shared_norm_reference() -> None:
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "legal.overstated",
+                "claim_family": "legal",
+                "public": True,
+                "text": "The law guarantees a universal tax exemption to every firm.",
+                "norm_refs": ["norm.ua.credit_eligibility"],
+            }
+        ],
+        normative_evidence={
+            "applied_norms": [
+                {
+                    "norm_id": "norm.ua.credit_eligibility",
+                    "legal_text": (
+                        "The law authorizes a targeted credit grant only for eligible "
+                        "microenterprises."
+                    ),
+                }
+            ]
+        },
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "irrelevant"
+    assert citation["reason_codes"] == ["low_lexical_overlap"]
+
+
+def test_claim_direction_drift_blocks_support_with_the_same_citation_and_support_id() -> None:
+    evidence = {
+        "ref_id": "span.direction",
+        "text": "The pilot increased firm survival.",
+        "supports_claim_ids": ["fact.direction"],
+    }
+    supported = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.direction",
+                "claim_family": "factual",
+                "public": True,
+                "text": "The pilot increased firm survival.",
+                "direction": "increase",
+                "citation_refs": ["span.direction"],
+            }
+        ],
+        evidence=[evidence],
+    )
+    changed_direction = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.direction",
+                "claim_family": "factual",
+                "public": True,
+                "text": "The pilot increased firm survival.",
+                "direction": "decrease",
+                "citation_refs": ["span.direction"],
+            }
+        ],
+        evidence=[evidence],
+    )
+
+    assert supported["status"] == "pass"
+    assert supported["claims"][0]["citations"][0]["label"] == "supports"
+    assert changed_direction["status"] == "fail"
+    assert changed_direction["claims"][0]["citations"][0]["label"] == "contradicts"
+    assert changed_direction["claims"][0]["citations"][0]["reason_codes"] == [
+        "claim_direction_mismatch"
+    ]
+
+
+def test_textual_direction_drift_blocks_a_near_match_without_changing_the_citation() -> None:
+    evidence = {
+        "ref_id": "span.direction-text",
+        "text": "The pilot increased firm survival.",
+        "supports_claim_ids": ["fact.direction-text"],
+    }
+    report = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.direction-text",
+                "claim_family": "factual",
+                "public": True,
+                "text": "The pilot decreased firm survival.",
+                "citation_refs": ["span.direction-text"],
+            }
+        ],
+        evidence=[evidence],
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "contradicts"
+    assert citation["reason_codes"] == ["lexical_contradiction_proxy"]
+
+
+def test_claim_id_without_source_text_cannot_make_evidence_verifiable() -> None:
+    report = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.empty_span",
+                "claim_family": "factual",
+                "public": True,
+                "text": "The program increased firm survival.",
+                "citation_refs": ["span.empty"],
+            }
+        ],
+        evidence=[
+            {
+                "ref_id": "span.empty",
+                "text": "",
+                "supports_claim_ids": ["fact.empty_span"],
+            }
+        ],
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "unverifiable"
+    assert citation["reason_codes"] == ["source_not_verifiable"]
+
+
 def test_checker_reports_residual_risk_and_false_pass_limits() -> None:
     case = next(item for item in _cases() if item["case_id"] == "supports_public_legal_claim")
 
@@ -252,6 +375,9 @@ def test_checker_reports_residual_risk_and_false_pass_limits() -> None:
     assert report["false_pass_limits"]
     assert "semantic_paraphrase_not_proven" in report["false_pass_limits"]
     assert "metadata_omission_can_hide_scope_mismatch" in report["false_pass_limits"]
+    assert (
+        "provided_evidence_bytes_are_not_resolved_or_rehashed_here" in report["false_pass_limits"]
+    )
 
 
 def test_span_claim_support_keeps_agent_judgment_candidate_only() -> None:

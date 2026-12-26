@@ -687,8 +687,18 @@ def test_native_registry_reads_a_different_channel_and_registered_operator(tmp_p
     assert view.baseline_scope.channel == "online"
     assert view.provider.state == "disabled"
     assert not view.excluded
-    assert [(row.actions[0].operator, row.actions[0].target_slot) for row in view.candidates] == [
+    observed_pairs = [
+        (row.actions[0].operator, row.actions[0].target_slot) for row in view.candidates
+    ]
+    assert len(observed_pairs) == 2
+    assert len(set(observed_pairs)) == 2
+    assert set(observed_pairs) == {
         ("tax_subsidy", "agents.income"),
         ("labor_market", "agents.income"),
-    ]
-    assert "agents.is_employed" in view.candidates[1].actions[0].writes_slots
+    }
+    mechanism_keys = [row.mechanism_key for row in view.candidates]
+    assert mechanism_keys == sorted(mechanism_keys)
+    labor_candidate = next(
+        row for row in view.candidates if row.actions[0].operator == "labor_market"
+    )
+    assert "agents.is_employed" in labor_candidate.actions[0].writes_slots

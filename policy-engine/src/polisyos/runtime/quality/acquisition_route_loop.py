@@ -2093,10 +2093,31 @@ class AcquisitionRouteLoop:
         manifest_ref = job.capability_manifest_ref
         if payload_ref is None or manifest_ref is None:
             raise AcquisitionRouteClosureError("source_job_owner_refs_missing")
+        try:
+            created = self._control_store.get_job_created_event_payload(job.job_id)
+            raw_selection = created.get("nl_request_payload_artifact_ref")
+            selection = (
+                None
+                if raw_selection is None
+                else ArtifactRef.model_validate(raw_selection, strict=True)
+            )
+            if selection is not None and (
+                selection.manifest_profile_sha256 is None
+                or selection.kind != "runtime.control_job_payload.natural_language_run"
+                or selection.media_type != "application/json"
+                or str(selection.artifact_id) != payload_ref
+                or created.get("payload_ref") != payload_ref
+                or created.get("job_id") != job.job_id
+                or created.get("run_id") != run_id
+            ):
+                raise ValueError("selected_request_mismatch")
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise AcquisitionRouteClosureError("source_artifact_unverified") from exc
         payload = self._read_json_artifact(
-            payload_ref,
+            selection if selection is not None else payload_ref,
             expected_kind="runtime.control_job_payload.natural_language_run",
             expected_schema_name="polisyos.runtime.ControlJobPayload",
+            expected_schema_versions=("1.1",) if selection is not None else ("1.0",),
         )
         if not isinstance(payload, dict) or (
             payload.get("tenant_id") != self._tenant_id

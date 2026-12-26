@@ -60,6 +60,7 @@ from ..control_plane_store import (
 )
 from .job_attempt_publication import (
     _EXECUTION_INTENT_BINDING_KEY,
+    _NL_REQUEST_SNAPSHOT_SCHEMA_V7,
     _build_control_execution_intent_binding,
 )
 from .workflow_stress_intent import (
@@ -1885,6 +1886,15 @@ class ControlJobDiagnosticsMixin:
         submitted_by = execution_scope.actor_subject or "anonymous"
         payload = self._attach_job_actor_scope(payload, policy=policy)
         payload = self._enrich_job_payload(payload, request_id=request_id)
+        snapshot = payload.get("nl_request_snapshot")
+        # A scoped budget may be reopened by a later acquisition worker.
+        # Version 7 binds the chosen model profile to the exact queue view.
+        selected_budget_request = (
+            job_kind == "natural_language_run"
+            and isinstance(snapshot, Mapping)
+            and snapshot.get("schema_version") == _NL_REQUEST_SNAPSHOT_SCHEMA_V7
+            and ("run_budget_scope" in payload or "candidate_acquisition_intent" in payload)
+        )
         selected_nl_payload_tenant_context = None
         if payload.get("memory_use_intent") == "advisory_run_memory.v1":
             tenant_id = execution_scope.tenant_id
@@ -2097,7 +2107,8 @@ class ControlJobDiagnosticsMixin:
                 )
                 payload_ref = str(selected_stress_payload_ref.artifact_id)
             elif job_kind == "natural_language_run" and (
-                "temporal_scope" in payload
+                selected_budget_request
+                or "temporal_scope" in payload
                 or payload.get("joint_interaction_candidate_intent")
                 == "authored_joint_components.v1"
                 or payload.get("memory_use_intent") == "advisory_run_memory.v1"
@@ -2114,7 +2125,8 @@ class ControlJobDiagnosticsMixin:
                     payload_ref = str(selected_nl_payload_ref.artifact_id)
                 except Exception as exc:
                     requires_selected_request = (
-                        "temporal_scope" in payload
+                        selected_budget_request
+                        or "temporal_scope" in payload
                         or payload.get("joint_interaction_candidate_intent")
                         == "authored_joint_components.v1"
                         or payload.get("memory_use_intent") == "advisory_run_memory.v1"

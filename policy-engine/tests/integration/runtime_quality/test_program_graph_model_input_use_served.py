@@ -902,6 +902,8 @@ def _run_activated_held_out_stock_scenario(
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
+    for key, value in controlled_candidate_gateway.environment().items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv("POLISYOS_RUNTIME_EXECUTION_PROFILE", "development")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
     monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
@@ -920,10 +922,16 @@ def _run_activated_held_out_stock_scenario(
         "transport-maintenance-reserve": "regional transport reserve",
         "treasury": "treasury",
     }[fund]
-    problem_data["nl_provenance"]["raw_request"] = (
+    raw_request = (
         f"Evaluate one bounded tax subsidy using the {fund_label}'s opening cash in USD. "
         "Do not promote generated candidates."
     )
+    problem_data["nl_provenance"]["raw_request"] = raw_request
+    for constraint in problem_data["constraints"]:
+        if constraint.get("constraint_id") == "shadow_only":
+            source_text = constraint["source_text"]
+            assert source_text in raw_request
+            constraint["description"] = source_text
     problem = DesignProblem.model_validate(problem_data)
     original_compiler = generation_owner.build_design_problem_from_nl_request
     source_ports: list[ModelInputPort] = []
@@ -958,6 +966,9 @@ def _run_activated_held_out_stock_scenario(
     )
 
     store = FileSystemCAS(cas_root).for_tenant(served.TENANT, served.CELL)
+    compiler_context = {
+        "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(mode="json")
+    }
     with (
         closing(served._ExternalTrust(tmp_path)) as trust,
         ExitStack() as resources,
@@ -993,6 +1004,11 @@ def _run_activated_held_out_stock_scenario(
             problem=problem,
             trinity=trinity,
             evidence_root=tmp_path / "llm",
+        )
+        controlled_candidate_gateway.preapprove_compiler_scope(
+            problem=problem,
+            compiler_context=compiler_context,
+            trusted_source_context={},
         )
 
         def app(root: Path, profile: GenericCycleSimulationProfileV1 | None = None) -> Any:
@@ -1182,6 +1198,16 @@ def _run_activated_held_out_stock_scenario(
             with TestClient(app(root, profile)) as client:
                 control = client.app.state.runtime_container.control_service
                 stop_embedded_control_worker(control)
+                from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+                profile_id = install_local_nl_fixture(
+                    control,
+                    controlled_candidate_gateway,
+                    tmp_path,
+                    model_id=model_id,
+                    questions=(problem.nl_provenance.raw_request,),
+                    include_consolidation=False,
+                )
                 launched = client.post(
                     "/api/v1/control/runs/nl",
                     headers={
@@ -1192,18 +1218,21 @@ def _run_activated_held_out_stock_scenario(
                     json={
                         "request": problem.nl_provenance.raw_request,
                         "llm_model": model_id,
+                        "llm_profile_ids": [profile_id],
                         "max_iterations": 1,
                         "run_budget_usd": 5.0,
                         "run_budget_scope": "metered_paid_producers_and_bounded_candidate",
-                        "context": {
-                            "evaluation_safety_attempt": _valid_intake_for_mode(
-                                "simulate_only"
-                            ).model_dump(mode="json")
-                        },
+                        "context": compiler_context,
                     },
                 )
                 assert launched.status_code == 200, launched.text
                 job_id = launched.json()["job_id"]
+                created = control._control_store.get_job_created_event_payload(job_id)
+                selected_request = ArtifactRef.model_validate(
+                    created["nl_request_payload_artifact_ref"]
+                )
+                assert selected_request.manifest_profile_sha256 is not None
+                assert str(selected_request.artifact_id) == created["payload_ref"]
                 assert (
                     dispatch_one_control_job(
                         store=control._control_store,
@@ -1217,6 +1246,45 @@ def _run_activated_held_out_stock_scenario(
                     None if job is None else job.error_message
                 )
                 assert not control.llm_producer_settlement_store._ledger.snapshot().invocation_reservations
+                from polisyos.runtime.quality.acquisition_route_loop import (
+                    AcquisitionRouteClosureError,
+                    AcquisitionRouteLoop,
+                )
+
+                origin = AcquisitionRouteLoop(
+                    control_store=control._control_store,
+                    artifact_store=control._artifact_store,
+                    event_log=control._diagnostic_event_log,
+                    core_source_resolver=control.resolve_completed_control_job_core_run_source,
+                    tenant_id=served.TENANT,
+                    cell_id=served.CELL,
+                )
+                selected_key = "nl_request_payload_artifact_ref"
+                with tenant_scope(None, tenant_id=served.TENANT, cell_id=served.CELL):
+                    assert (
+                        origin._resolve_completed_nl_origin(run_id=job.run_id).job.job_id == job_id
+                    )
+                    for corrupted in (
+                        {k: v for k, v in created.items() if k != selected_key},
+                        {**created, "job_id": "other-job"},
+                        {
+                            **created,
+                            selected_key: {
+                                **created[selected_key],
+                                "manifest_profile_sha256": "sha256:" + "0" * 64,
+                            },
+                        },
+                    ):
+                        with monkeypatch.context() as changed:
+                            changed.setattr(
+                                control._control_store,
+                                "get_job_created_event_payload",
+                                lambda _job_id, event=corrupted: event,
+                            )
+                            with pytest.raises(
+                                AcquisitionRouteClosureError, match="source_artifact_unverified"
+                            ):
+                                origin._resolve_completed_nl_origin(run_id=job.run_id)
                 seeds.append((job, profile))
 
         @contextmanager

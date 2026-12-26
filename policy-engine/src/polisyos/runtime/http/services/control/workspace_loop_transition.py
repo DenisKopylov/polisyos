@@ -1656,7 +1656,37 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
         if manifest.media_type != artifact_ref.media_type:
             raise ValueError("workspace_loop_input_media_type_mismatch")
         schema = manifest.artifact_schema
-        if schema is None or not schema.name or not schema.version:
+        if slot == "registry_bundle_ref":
+            if schema is not None:
+                raise ValueError("workspace_loop_registry_bundle_schema_unexpected")
+            # The registry builder deliberately emits an unversioned bundle
+            # of typed selected registry refs. Require its real owner contract
+            # and reopen the selected children before passing it downstream.
+            from polisyos.core.registry import (
+                load_registry_bundle_content,
+                load_registry_bundle_payload,
+            )
+
+            if (
+                artifact_ref.manifest_profile_sha256 is None
+                or manifest.kind != "core.registry_bundle"
+            ):
+                raise ValueError("workspace_loop_registry_bundle_unselected")
+            bundle = load_registry_bundle_payload(self._artifact_store, artifact_ref)
+            for role in type(bundle).model_fields:
+                child = getattr(bundle, role)
+                if child is None:
+                    continue
+                edges = [edge for edge in manifest.inputs if edge.role == role]
+                if (
+                    child.manifest_profile_sha256 is None
+                    or len(edges) != 1
+                    or edges[0].artifact_id != child.artifact_id
+                    or edges[0].manifest_profile_sha256 != child.manifest_profile_sha256
+                ):
+                    raise ValueError("workspace_loop_registry_bundle_child_unbound")
+            load_registry_bundle_content(self._artifact_store, artifact_ref)
+        elif schema is None or not schema.name or not schema.version:
             raise ValueError("workspace_loop_input_schema_missing")
         if slot == "data_snapshot_ref":
             from polisyos.core.contracts.fabric import DATA_SNAPSHOT_LINEAGE_SCHEMA_VERSION

@@ -409,6 +409,62 @@ def test_workspace_loop_input_reader_rejects_kind_from_another_slot(runtime_api_
             service._resolved_input_artifact_payloads(state_payload)  # noqa: SLF001
 
 
+def test_workspace_loop_reopens_selected_registry_children_and_refuses_detached_bundle(
+    runtime_api_env,
+) -> None:
+    """Require selected registry children on the exact workflow input manifest."""
+    from polisyos.core.artifacts import PutOptions, SchemaInfo
+    from polisyos.core.registry import build_default_registry_bundle, load_registry_bundle_payload
+
+    service = runtime_api_env["app"].state._control_service
+    store = service._artifact_store
+    with tenant_scope(
+        None, tenant_id=runtime_api_env["tenant_a"], cell_id=runtime_api_env["cell_a"]
+    ):
+        bundle = build_default_registry_bundle(store, return_selected_profile=True)
+        selected = bundle.bundle_ref
+        manifest = store.get_manifest(selected)
+        assert manifest.artifact_schema is None
+        payload = load_registry_bundle_payload(store, selected)
+        detached = store.put_bytes(
+            store.get_bytes(selected),
+            PutOptions(
+                kind=manifest.kind,
+                media_type=manifest.media_type,
+                canon=manifest.canon,
+                tenant_context=manifest.tenant_context,
+                inputs=[edge for edge in manifest.inputs if edge.role != "slot_registry"],
+            ),
+            return_selected_profile=True,
+        )
+        assert detached.artifact_id == selected.artifact_id
+        assert detached.manifest_profile_sha256 != selected.manifest_profile_sha256
+        relabeled = store.put_bytes(
+            store.get_bytes(selected),
+            PutOptions(
+                kind=manifest.kind,
+                media_type=manifest.media_type,
+                canon=manifest.canon,
+                schema=SchemaInfo(name="unrelated.payload", version="1.0"),
+                tenant_context=manifest.tenant_context,
+                inputs=list(manifest.inputs),
+            ),
+            return_selected_profile=True,
+        )
+        with pytest.raises(ValueError, match="workspace_loop_registry_bundle_schema_unexpected"):
+            service._resolved_input_artifact_payloads(
+                {"inputs": {"registry_bundle_ref": relabeled}}
+            )
+        with pytest.raises(ValueError, match="workspace_loop_registry_bundle_child_unbound"):
+            service._resolved_input_artifact_payloads({"inputs": {"registry_bundle_ref": detached}})
+        reopened = service._resolved_input_artifact_payloads(
+            {"inputs": {"registry_bundle_ref": selected}}
+        )
+        assert reopened[str(selected.artifact_id)] == payload.model_dump(
+            mode="json", exclude_none=True
+        )
+
+
 def test_workspace_loop_input_reader_preserves_selected_profile(
     runtime_api_env, monkeypatch
 ) -> None:

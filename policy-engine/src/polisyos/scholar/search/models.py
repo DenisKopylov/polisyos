@@ -810,11 +810,24 @@ class WebEvidenceBundle(BaseModel):
                         f"claim support references missing source relationship: {relation_id}"
                     )
                 owner, source_relationship = relation
-                if (
-                    owner.source_id not in support.source_ids
-                    or source_relationship.basis_snippet_id not in support.snippet_ids
+                if owner.source_id not in support.source_ids or (
+                    source_relationship.basis_snippet_id not in support.snippet_ids
+                    and source_relationship.target_source_id not in support.source_ids
                 ):
-                    raise ValueError("claim support source relationship is not citation-bound")
+                    raise ValueError("claim support source relationship is not support-bound")
+            if self.schema_version == "1.2":
+                expected_relationship_ids = {
+                    relation.relation_id
+                    for owner in self.sources
+                    if owner.source_id in support.source_ids
+                    for relation in owner.source_relationships
+                    if relation.basis_snippet_id in support.snippet_ids
+                    or relation.target_source_id in support.source_ids
+                }
+                if set(support.source_relationship_ids) != expected_relationship_ids:
+                    raise ValueError(
+                        "schema 1.2 claim support source relationships must match its citations"
+                    )
         for signal in self.source_quality_signals:
             if source_ids and signal.source_id not in source_ids:
                 raise ValueError(f"quality signal references missing source_id: {signal.source_id}")
@@ -827,10 +840,21 @@ class WebEvidenceBundle(BaseModel):
         payload["schema_version"] = "1.2"
         for support in payload["claim_supports"]:
             if not support.get("snippet_ids"):
+                support["source_relationship_ids"] = []
                 continue
             snippets_by_id = {row["snippet_id"]: row for row in payload["snippets"]}
             support["source_ids"] = sorted(
                 {snippets_by_id[item]["source_id"] for item in support["snippet_ids"]}
+            )
+            support_source_ids = set(support["source_ids"])
+            support_snippet_ids = set(support["snippet_ids"])
+            support["source_relationship_ids"] = sorted(
+                relation["relation_id"]
+                for source in payload["sources"]
+                if source["source_id"] in support_source_ids
+                for relation in source.get("source_relationships", [])
+                if relation["basis_snippet_id"] in support_snippet_ids
+                or relation["target_source_id"] in support_source_ids
             )
             node_ids = {snippets_by_id[item]["query_node_id"] for item in support["snippet_ids"]}
             query_nodes = {

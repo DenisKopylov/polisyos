@@ -345,7 +345,8 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         source_family_independence_tags=independence_tags,
         source_binding_status=source_binding_status,
     )
-    if include_source_lineage:
+    versioned_bundle = payload.get("schema_version") in {"1.0", "1.1", "1.2"}
+    if include_source_lineage and versioned_bundle:
         from polisyos.scholar.search.source_lineage import build_scholar_source_lineage_projection
 
         source_lineage = build_scholar_source_lineage_projection(

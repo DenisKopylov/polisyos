@@ -35,7 +35,7 @@ from polisyos.scholar.search.models import (
 from polisyos.scholar.search.scoped import ScopedCitation, ScopedSearchRequest
 from polisyos.scholar.search.scoring import build_source_metadata, compress_page_to_snippets
 from polisyos.scholar.search.security import sanitize_untrusted_text
-from polisyos.scholar.search.service import ScholarDeepSearchService
+from polisyos.scholar.search.service import ScholarDeepSearchService, _build_claim_supports
 from polisyos.scholar.search.source_binding import validate_web_evidence_source_binding
 from polisyos.scientist.evidence.verifier import verify_web_evidence_bundle
 from polisyos.scientist.methods.research_dag.models import ResearchEdgeType
@@ -771,6 +771,103 @@ def test_source_relationship_basis_and_target_replay_against_cas(tmp_path: Path)
     missing_target_payload["sources"] = [source_with_relation]
     with pytest.raises(ValueError, match="missing target source"):
         WebEvidenceBundle.model_validate(missing_target_payload)
+
+
+def test_claim_support_keeps_relationship_when_other_source_span_supports_claim(
+    tmp_path: Path,
+) -> None:
+    cas = FileSystemCAS(tmp_path / "cas")
+    base = _bundle_for_source(cas)
+    brief = ResearchBrief(question="minimum wage increased earnings")
+    graph = QueryGraph(
+        brief=brief,
+        nodes=[QueryNode(node_id="q1", query=brief.question, perspective="root")],
+        root_node_ids=["q1"],
+    )
+    claim = "minimum wage increased earnings for workers"
+    owner = base.sources[0]
+    target = SourceMetadata.model_validate(
+        {
+            **owner.model_dump(mode="python"),
+            "source_id": "source:secondary-report",
+            "url": "https://research.example/secondary-report",
+            "domain": "research.example",
+            "artifact_id": None,
+            "raw_artifact_ref": None,
+            "content_sha256": None,
+        }
+    )
+    basis = base.snippets[0].model_copy(
+        update={
+            "snippet_id": "snip.repost-basis",
+            "text": "Reposted from source at archive.",
+            "start_char": 0,
+            "end_char": len("Reposted from source at archive."),
+        }
+    )
+    owner_claim = base.snippets[0].model_copy(
+        update={
+            "snippet_id": "snip.owner-claim",
+            "text": claim,
+            "start_char": 0,
+            "end_char": len(claim),
+        }
+    )
+    target_claim = owner_claim.model_copy(
+        update={
+            "snippet_id": "snip.target-claim",
+            "source_id": target.source_id,
+            "url": target.url,
+        }
+    )
+    relation = SourceRelationship(
+        relation_id="relationship:explicit-repost:source-pair",
+        relation_type="reposts",
+        target_source_id=target.source_id,
+        basis_snippet_id=basis.snippet_id,
+        asserted_by="source_text_candidate",
+    )
+    owner = owner.model_copy(update={"source_relationships": [relation]})
+    snippets = [basis, owner_claim, target_claim]
+
+    supports = _build_claim_supports(
+        claim_texts=[claim], snippets=snippets, sources=[owner, target]
+    )
+    support = supports[0]
+    assert basis.snippet_id not in support.snippet_ids
+    assert set(support.source_ids) == {owner.source_id, target.source_id}
+    assert support.source_relationship_ids == [relation.relation_id]
+
+    bundle = WebEvidenceBundle(
+        schema_version="1.2",
+        bundle_id="bundle.repost-basis-not-claim-span",
+        brief=brief,
+        query_graph=graph,
+        sources=[owner, target],
+        snippets=snippets,
+        claim_supports=supports,
+    )
+    assert bundle.claim_supports[0].source_relationship_ids == [relation.relation_id]
+
+    stale_support = support.model_copy(
+        update={
+            "snippet_ids": [owner_claim.snippet_id],
+            "source_ids": [owner.source_id],
+            "query_node_ids": ["q1"],
+        }
+    )
+    stale_payload = bundle.model_dump(mode="python")
+    stale_payload["claim_supports"] = [stale_support.model_dump(mode="python")]
+    with pytest.raises(ValueError, match="source relationship is not support-bound"):
+        WebEvidenceBundle.model_validate(stale_payload)
+
+    stripped_relationship_payload = bundle.model_dump(mode="python")
+    stripped_relationship_payload["claim_supports"][0]["source_relationship_ids"] = []
+    with pytest.raises(
+        ValueError,
+        match=r"schema 1\.2 claim support source relationships must match its citations",
+    ):
+        WebEvidenceBundle.model_validate(stripped_relationship_payload)
 
 
 def test_legacy_query_without_claim_context_downgrades_in_schema_1_2() -> None:

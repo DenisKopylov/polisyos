@@ -822,8 +822,9 @@ def _build_claim_supports(
         )
         selected = [(score, snippet) for score, snippet in ranked if score > 0][:8]
         snippet_ids = [snippet.snippet_id for _, snippet in selected]
-        snippet_id_set = set(snippet_ids)
         source_ids = sorted(dict.fromkeys(snippet.source_id for _, snippet in selected))
+        snippet_id_set = set(snippet_ids)
+        source_id_set = set(source_ids)
         query_node_ids = sorted(dict.fromkeys(snippet.query_node_id for _, snippet in selected))
         source_relationship_ids = sorted(
             {
@@ -832,6 +833,7 @@ def _build_claim_supports(
                 if (source := source_by_id.get(source_id)) is not None
                 for relation in source.source_relationships
                 if relation.basis_snippet_id in snippet_id_set
+                or relation.target_source_id in source_id_set
             }
         )
         support_score = sum(score for score, _ in selected) / max(len(selected), 1)

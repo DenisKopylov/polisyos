@@ -326,6 +326,7 @@ def test_source_quality_evidence_report_carries_search_lineage_without_independe
         ],
     )
 
+    assert bundle.claim_supports[0].source_ids == ["src.repost"]
     result = build_source_quality_evidence_report(bundle=bundle)
 
     assert result.bundle_id == "bundle.lineage"

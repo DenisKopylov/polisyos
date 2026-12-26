@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from polisyos.runtime.quality.scholar_academic_evidence import (
     build_scholar_academic_evidence_boundary_record,
     normalize_scholar_academic_evidence_report,
@@ -1049,6 +1051,26 @@ def test_scholar_web_bundle_adapter_discounts_same_family_without_duplicate_flag
         "literature:working-paper": 0.5,
         "literature:journal-version": 0.5,
     }
+
+
+def test_versioned_bundle_validation_runs_without_source_relationships() -> None:
+    bundle = {
+        "schema_version": "1.2",
+        "bundle_id": "bundle.invalid-without-relations",
+        "brief": {"question": "Does the programme work?"},
+        "query_graph": {"nodes": [], "root_node_ids": []},
+        "sources": [],
+        "snippets": [],
+        "claim_supports": [],
+    }
+
+    with pytest.raises(ValueError, match=r"query_graph\.brief"):
+        build_scholar_academic_evidence_report_from_web_bundle(
+            scholar_evidence_ref=sha("invalid-versioned-bundle"),
+            bundle=bundle,
+            corpus_snapshot_ref=sha("a"),
+            lineage_ref=sha("b"),
+        )
 
 
 def test_scholar_adapter_blocks_requirement_support_inflation_from_dependent_corpus() -> None:

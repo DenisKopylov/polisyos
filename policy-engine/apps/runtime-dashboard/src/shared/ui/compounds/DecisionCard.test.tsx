@@ -1,6 +1,6 @@
 import type { AvailableGovernedProjectionPacket } from "@polisyos/runtime-api-client";
 import { createGovernedAuthorityPurpose } from "@polisyos/atlas-ui";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { renderWithProviders } from "@/test/render";
 
@@ -127,6 +127,81 @@ describe("DecisionCard", () => {
       "governed-authority",
     );
     expect(card.className).toContain("border-dashed");
+  });
+
+  it.each([
+    {
+      name: "verified authority and an exact admissible grade",
+      packet: GOVERNED_PACKET,
+      verdict: "decision_admissible",
+      posture: "governed-authority",
+      grade: "recognized",
+    },
+    {
+      name: "verified authority and an exact unsupported grade",
+      packet: GOVERNED_PACKET,
+      verdict: "unsupported",
+      posture: "governed-authority",
+      grade: "recognized",
+    },
+    {
+      name: "verified authority and an unrecognized grade",
+      packet: GOVERNED_PACKET,
+      verdict: "future-owner-grade",
+      posture: "governed-authority",
+      grade: "unrecognized",
+    },
+    {
+      name: "fixture authority and an exact admissible grade",
+      packet: FIXTURE_PACKET,
+      verdict: "decision_admissible",
+      posture: "fixture-only",
+      grade: "recognized",
+    },
+    {
+      name: "fixture authority and an exact unsupported grade",
+      packet: FIXTURE_PACKET,
+      verdict: "unsupported",
+      posture: "fixture-only",
+      grade: "recognized",
+    },
+    {
+      name: "fixture authority and an unrecognized grade",
+      packet: FIXTURE_PACKET,
+      verdict: "future-owner-grade",
+      posture: "fixture-only",
+      grade: "unrecognized",
+    },
+  ] as const)("composes $name as independent facets", (row) => {
+    const authorityPurpose = createGovernedAuthorityPurpose(
+      row.packet,
+      "publication_review",
+    );
+
+    renderWithProviders(
+      <DecisionCard
+        authorityPurpose={authorityPurpose}
+        title={row.name}
+        verdict={row.verdict}
+      />,
+    );
+
+    const card = screen.getByTestId(
+      `decision-card-${row.posture === "fixture-only" ? "fixture" : "governed"}`,
+    );
+    expect(card).toHaveAttribute("data-authority-posture", row.posture);
+    expect(card).toHaveAttribute("data-decision-grade-presentation", row.grade);
+    const unknown = within(card).queryAllByRole("group", {
+      name: "Unknown decision grade. From the decision grade field",
+    });
+    expect(
+      unknown.map((element) =>
+        element.getAttribute("data-owner-decision-grade"),
+      ),
+    ).toEqual(row.grade === "unrecognized" ? [row.verdict] : []);
+    expect(within(card).queryAllByText(row.verdict)).toHaveLength(
+      row.grade === "recognized" ? 1 : 0,
+    );
   });
 
   it("preserves owner diagnostic labels without caller-controlled authority clothing", () => {

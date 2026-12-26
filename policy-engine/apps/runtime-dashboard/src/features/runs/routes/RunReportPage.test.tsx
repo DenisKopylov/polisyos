@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import {
   authorityAbstainingRunPaperPacketFixture,
+  runPaperBasisBindingFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
@@ -208,6 +209,82 @@ describe("RunReportPage", () => {
     );
     expect(useEpochStalenessMock).toHaveBeenCalledWith({
       runId: "core-attempt-9",
+    });
+  });
+
+  it("keeps query loading and errors separate from a limited packet basis", () => {
+    const packet = runPaperPacketFixture({
+      basis_binding: runPaperBasisBindingFixture("limited"),
+    });
+    const data = {
+      packet,
+      rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+    };
+
+    useRunPaperMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isLoading: true,
+    });
+    const { rerender } = renderReport();
+
+    expect(screen.queryByTestId("run-report-page")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("run-paper-status-projection"),
+    ).not.toBeInTheDocument();
+
+    useRunPaperMock.mockReturnValue({ data, isError: true, isLoading: false });
+    rerender(
+      <MemoryRouter
+        initialEntries={["/runs/run-1/report?paper_projection_hash=pin"]}
+      >
+        <Routes>
+          <Route path="/runs/:runId/report" element={<RunReportPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("pages.runs.unavailableRun")).toBeVisible();
+    expect(screen.queryByTestId("run-report-page")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("run-paper-status-projection"),
+    ).not.toBeInTheDocument();
+
+    useRunPaperMock.mockReturnValue({ data, isError: false, isLoading: false });
+    rerender(
+      <MemoryRouter
+        initialEntries={["/runs/run-1/report?paper_projection_hash=pin"]}
+      >
+        <Routes>
+          <Route path="/runs/:runId/report" element={<RunReportPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const projection = screen.getByTestId("run-paper-status-projection");
+    expect(screen.getByTestId("run-report-page")).toBeInTheDocument();
+    expect(projection).toHaveAttribute(
+      "data-run-paper-projection-hash",
+      packet.projection_hash,
+    );
+    const facts = queryHelpers
+      .queryAllByAttribute("data-run-paper-status-fact", projection, /.*/)
+      .map((element) =>
+        JSON.parse(
+          element.getAttribute("data-run-paper-status-value") ?? "null",
+        ),
+      );
+    expect(facts).toContainEqual({
+      path: "/basis_binding/binding_status",
+      value: "limited",
+    });
+    expect(facts).toContainEqual({
+      path: "/basis_binding/claim_currentness",
+      value: "not_established",
+    });
+    expect(facts).toContainEqual({
+      path: "/basis_binding/may_authorize",
+      value: false,
     });
   });
 

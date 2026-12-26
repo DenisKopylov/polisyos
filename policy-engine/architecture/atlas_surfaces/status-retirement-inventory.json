@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:9f39f5d45eb6a1fcbdb2c552e1f8493f880be84912a9ea49056d17caf4aa1dc5",
+      "canonical_sha256": "sha256:ab0fbcd3d8fd0857429cb96bb408f586db574c9210cea71705b28be7e5e2511c",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:48e5d96895cdbe994ce16f8bf0b23129dceb7200955a751095adf6985b6c3d24"
+      "types_sha256": "sha256:48470e8cc3f30305f6b85943918ff1527c84150320801b018969cc6a98f7883e"
     }
   },
   "denominators": {
@@ -1424,27 +1424,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2005,
+          "line": 2031,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2010,
+          "line": 2036,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2652,
+          "line": 2678,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2657,
+          "line": 2683,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2677,
+          "line": 2703,
           "kind": "prop"
         },
         {
@@ -3798,8 +3798,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 218,
-        "end_line": 218,
+        "start_line": 231,
+        "end_line": 231,
         "field_name": "tone"
       },
       "literal_members": [
@@ -6149,8 +6149,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 1322,
-        "end_line": 1322,
+        "start_line": 1335,
+        "end_line": 1335,
         "field_name": "status"
       },
       "literal_members": [
@@ -8519,6 +8519,34 @@
         "apps/runtime-dashboard/src/app/providers/ThemeProvider.test.tsx",
         "apps/runtime-dashboard/src/app/providers/tokenDescriptorBinding.test.tsx",
         "packages/atlas-ui/tests/tokenProjectionParity.test.ts"
+      ],
+      "does_not_change_ds1_denominator": true
+    },
+    {
+      "definition_kind": "inline",
+      "current_definition_state": "present",
+      "source_span": {
+        "path": "apps/runtime-dashboard/src/test/visualRunDiagnostic.ts",
+        "start_line": 6,
+        "end_line": 6,
+        "field_name": "state"
+      },
+      "literal_members": [
+        "no_response",
+        "not_observed",
+        "response"
+      ],
+      "type_expression": "\"not_observed\" | \"no_response\" | \"response\"",
+      "owner": {
+        "kind": "local_declaration",
+        "module_path": "apps/runtime-dashboard/src/test/visualRunDiagnostic.ts",
+        "symbol": "VisualRunDiagnosticFacts"
+      },
+      "classification": "test_protocol_status",
+      "rationale": "This state records whether the visual check observed a data response. It is part of the test protocol and does not carry runtime or policy authority.",
+      "verification_refs": [
+        "architecture/atlas_surfaces/test_status_retirement_inventory.py",
+        "apps/runtime-dashboard/src/test/visualRunDiagnostic.test.ts"
       ],
       "does_not_change_ds1_denominator": true
     }

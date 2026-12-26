@@ -336,6 +336,100 @@ def test_textual_direction_drift_blocks_a_near_match_without_changing_the_citati
     assert citation["reason_codes"] == ["lexical_contradiction_proxy"]
 
 
+@pytest.mark.parametrize(
+    ("claim_text", "direction", "evidence_text", "expected_label", "expected_reason"),
+    [
+        (
+            "The pilot increased firm survival.",
+            None,
+            "The pilot did not increase firm survival.",
+            "contradicts",
+            "lexical_contradiction_proxy",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot did not increase firm survival.",
+            "contradicts",
+            "claim_direction_mismatch",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot didn't improve firm survival.",
+            "contradicts",
+            "claim_direction_mismatch",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot may increase firm survival.",
+            "partially_supports",
+            "claim_direction_uncertain",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot may not increase firm survival.",
+            "partially_supports",
+            "claim_direction_uncertain",
+        ),
+        (
+            "The pilot decreased firm survival.",
+            "decrease",
+            "The pilot did not increase firm survival.",
+            "partially_supports",
+            "claim_direction_uncertain",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot did not decrease firm survival.",
+            "partially_supports",
+            "claim_direction_uncertain",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot not only increased firm survival, but also improved retention.",
+            "supports",
+            "lexical_support_proxy",
+        ),
+        (
+            "The pilot increased firm survival.",
+            "increase",
+            "The pilot's increase in firm survival was not statistically significant.",
+            "partially_supports",
+            "claim_direction_uncertain",
+        ),
+    ],
+)
+def test_directional_negation_and_uncertainty_do_not_invert_or_overstate_evidence(
+    claim_text: str,
+    direction: str | None,
+    evidence_text: str,
+    expected_label: str,
+    expected_reason: str,
+) -> None:
+    report = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.directional",
+                "claim_family": "factual",
+                "public": True,
+                "text": claim_text,
+                "direction": direction,
+                "citation_refs": ["span.directional"],
+            }
+        ],
+        evidence=[{"ref_id": "span.directional", "text": evidence_text}],
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert citation["label"] == expected_label
+    assert citation["reason_codes"] == [expected_reason]
+
+
 def test_claim_id_without_source_text_cannot_make_evidence_verifiable() -> None:
     report = build_citation_faithfulness_report(
         claims=[

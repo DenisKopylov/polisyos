@@ -117,7 +117,7 @@ _NEGATIVE_EFFECT_CUES = frozenset(
         "worsened",
     }
 )
-_NEUTRAL_EFFECT_CUES = frozenset({"unchanged", "insignificant", "nonsignificant", "null"})
+_NEUTRAL_EFFECT_CUES = frozenset({"null", "unchanged"})
 _STOP_WORDS = frozenset(
     {
         "a",
@@ -889,6 +889,16 @@ def _classify_citation(
             reason_codes=["claim_direction_mismatch"],
         )
 
+    if _direction_is_uncertain_span(claim, evidence_text) and _lexical_claim_overlap(
+        _claim_text(claim), evidence_text
+    ) >= 0.22:
+        return _citation_result(
+            citation_ref=citation_ref,
+            evidence_ref=_evidence_ref(evidence),
+            label="partially_supports",
+            reason_codes=["claim_direction_uncertain"],
+        )
+
     mismatch_dimensions = _mismatch_dimensions(claim, evidence)
 
     if "exception" in mismatch_dimensions:
@@ -1175,24 +1185,39 @@ def _looks_contradictory(claim_text: str, evidence_text: str) -> bool:
     claim_preserves_exception = bool(
         claim_tokens.intersection({"except", "exclude", "excluded", "excluding", "unless"})
     )
-    claim_positive = bool(claim_tokens.intersection(_POSITIVE_EFFECT_CUES))
-    claim_negative = bool(claim_tokens.intersection(_NEGATIVE_EFFECT_CUES))
-    evidence_positive = bool(evidence_tokens.intersection(_POSITIVE_EFFECT_CUES))
-    evidence_negative = bool(evidence_tokens.intersection(_NEGATIVE_EFFECT_CUES))
+    claim_asserted, claim_negated, _ = _effect_cue_signals(claim_text)
+    evidence_asserted, evidence_negated, evidence_uncertain = _effect_cue_signals(evidence_text)
+    claim_positive, claim_negative = "positive" in claim_asserted, "negative" in claim_asserted
+    evidence_positive, evidence_negative = (
+        "positive" in evidence_asserted,
+        "negative" in evidence_asserted,
+    )
     claim_neutral = bool(
         claim_tokens.intersection(_NEUTRAL_EFFECT_CUES)
         or "no effect" in claim_text.casefold()
-        or "not significant" in claim_text.casefold()
     )
     evidence_neutral = bool(
         evidence_tokens.intersection(_NEUTRAL_EFFECT_CUES)
         or "no effect" in evidence_text.casefold()
         or "no discernible effect" in evidence_text.casefold()
-        or "not significant" in evidence_text.casefold()
     )
     direction_conflict = (
         (claim_positive and evidence_negative and not evidence_positive)
         or (claim_negative and evidence_positive and not evidence_negative)
+        or (
+            claim_positive
+            and "positive" in evidence_negated
+            and "positive" not in evidence_asserted
+            and "positive" not in evidence_uncertain
+        )
+        or (
+            claim_negative
+            and "negative" in evidence_negated
+            and "negative" not in evidence_asserted
+            and "negative" not in evidence_uncertain
+        )
+        or ("positive" in claim_negated and evidence_positive and not claim_positive)
+        or ("negative" in claim_negated and evidence_negative and not claim_negative)
         or (claim_neutral and (evidence_positive or evidence_negative))
         or (evidence_neutral and (claim_positive or claim_negative))
     )
@@ -1205,22 +1230,123 @@ def _looks_contradictory(claim_text: str, evidence_text: str) -> bool:
 
 def _direction_contradicts_span(claim: Mapping[str, Any], evidence_text: str) -> bool:
     claim_direction = _normal_token(claim.get("direction") or claim.get("claim_direction"))
-    evidence_tokens = set(_tokens(evidence_text))
-    positive = bool(evidence_tokens.intersection(_POSITIVE_EFFECT_CUES))
-    negative = bool(evidence_tokens.intersection(_NEGATIVE_EFFECT_CUES))
+    evidence_asserted, evidence_negated, evidence_uncertain = _effect_cue_signals(evidence_text)
+    positive = "positive" in evidence_asserted
+    negative = "negative" in evidence_asserted
+    positive_negated = (
+        "positive" in evidence_negated
+        and "positive" not in evidence_uncertain
+        and "positive" not in evidence_asserted
+    )
+    negative_negated = (
+        "negative" in evidence_negated
+        and "negative" not in evidence_uncertain
+        and "negative" not in evidence_asserted
+    )
     null = bool(
-        evidence_tokens.intersection(_NEUTRAL_EFFECT_CUES)
+        set(_tokens(evidence_text)).intersection(_NEUTRAL_EFFECT_CUES)
         or "no effect" in evidence_text.casefold()
         or "no discernible effect" in evidence_text.casefold()
-        or "not significant" in evidence_text.casefold()
     )
     if claim_direction in {"positive", "increase", "increased", "increasing", "higher", "up"}:
-        return null or negative
+        return null or negative or positive_negated
     if claim_direction in {"negative", "decrease", "decreased", "decreasing", "lower", "down"}:
-        return positive or null
+        return positive or null or negative_negated
     if claim_direction in {"null", "none", "no_effect", "unchanged"}:
         return (positive or negative) and not null
     return False
+
+
+def _direction_is_uncertain_span(claim: Mapping[str, Any], evidence_text: str) -> bool:
+    claim_direction = _normal_token(claim.get("direction") or claim.get("claim_direction"))
+    if claim_direction in {"positive", "increase", "increased", "increasing", "higher", "up"}:
+        expected = "positive"
+    elif claim_direction in {"negative", "decrease", "decreased", "decreasing", "lower", "down"}:
+        expected = "negative"
+    elif claim_direction in {"null", "none", "no_effect", "unchanged"}:
+        expected = "null"
+    else:
+        claim_asserted, _, _ = _effect_cue_signals(_claim_text(claim))
+        if "positive" in claim_asserted and "negative" not in claim_asserted:
+            expected = "positive"
+        elif "negative" in claim_asserted and "positive" not in claim_asserted:
+            expected = "negative"
+        elif _has_statistical_uncertainty(_claim_text(claim)):
+            expected = "uncertain"
+        else:
+            return False
+
+    evidence_asserted, evidence_negated, evidence_uncertain = _effect_cue_signals(evidence_text)
+    if expected == "null":
+        return bool(
+            evidence_negated or evidence_uncertain or _has_statistical_uncertainty(evidence_text)
+        )
+    if expected == "uncertain":
+        return bool(
+            evidence_asserted
+            or evidence_negated
+            or evidence_uncertain
+            or _has_statistical_uncertainty(evidence_text)
+        )
+
+    if expected in evidence_asserted:
+        return bool(expected in evidence_negated or expected in evidence_uncertain) or (
+            _has_statistical_uncertainty(evidence_text)
+        )
+    opposite = "negative" if expected == "positive" else "positive"
+    return bool(
+        expected in evidence_uncertain
+        or opposite in evidence_uncertain
+        or opposite in evidence_negated
+        or _has_statistical_uncertainty(evidence_text)
+    )
+
+
+def _effect_cue_signals(text: str) -> tuple[set[str], set[str], set[str]]:
+    """Return affirmed, negated, and uncertain directional cue families."""
+
+    normalized = re.sub(r"\b([a-z]+)n['’]t\b", r"\1 not", text.casefold())
+    tokens = re.findall(r"[a-z0-9]+", normalized)
+    affirmed: set[str] = set()
+    negated: set[str] = set()
+    uncertain: set[str] = set()
+    uncertainty_cues = {
+        "could", "likely", "may", "might", "perhaps", "possibly", "potential",
+        "potentially", "uncertain", "uncertainty", "unclear", "unlikely",
+    }
+    for index, token in enumerate(tokens):
+        if token in _POSITIVE_EFFECT_CUES:
+            family = "positive"
+        elif token in _NEGATIVE_EFFECT_CUES:
+            family = "negative"
+        else:
+            continue
+
+        preceding = tokens[max(0, index - 3) : index]
+        negation = False
+        for offset, word in enumerate(preceding):
+            if word in {"no", "not", "never", "without"} and not (
+                word == "not" and preceding[offset + 1 : offset + 2] == ["only"]
+            ):
+                negation = True
+        hedged = bool(set(preceding).intersection(uncertainty_cues)) or (
+            negation and bool(set(preceding).intersection({"significant", "significantly"}))
+        )
+        if hedged:
+            uncertain.add(family)
+        elif negation:
+            negated.add(family)
+        else:
+            affirmed.add(family)
+    return affirmed, negated, uncertain
+
+
+def _has_statistical_uncertainty(text: str) -> bool:
+    normalized = _normalized_text(text)
+    return bool(
+        re.search(r"\bnot\s+(?:statistically\s+)?significant(?:ly)?\b", normalized)
+        or re.search(r"\b(?:non|in)significant(?:ly)?\b", normalized)
+    )
 
 
 def _span_text_has_literal_containment(claim_text: str, evidence_text: str) -> bool:

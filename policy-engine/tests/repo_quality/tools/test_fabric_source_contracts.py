@@ -6,6 +6,7 @@ from pathlib import Path
 from polisyos.data_forge.domains.catalog.registry import CatalogSourceRegistryEntry
 from polisyos.fabric.connectors.contracts import SourceContract, load_source_contracts
 from polisyos.fabric.connectors.profiles.models import SourceProfile
+from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
 from tools.quality.validation import fabric_source_contracts
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -204,6 +205,25 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     assert report["inputs"][0]["record_count"] == 35
     assert report["inputs"][1]["record_count"] == 20
     assert report["inputs"][2]["record_count"] == 38
+    assert report["inputs"][0]["root"] == (
+        "src/polisyos/data_forge/domains/catalog/source_registry.yaml"
+    )
+    assert report["inputs"][0]["file_type"] == "YAML"
+    assert report["inputs"][1]["file_types"] == ["Python"]
+    assert report["inputs"][1]["roots"] == [
+        "tools/quality/validation/fabric_source_contracts.py::build_source_contracts",
+        "src/polisyos/fabric/connectors/components.py::_builtin_components",
+        "src/polisyos/fabric/connectors/sources/",
+        "src/polisyos/fabric/connectors/sources/_contracts/__init__.py::ALL_SOURCE_CONTRACTS",
+        "src/polisyos/fabric/connectors/contracts/source_contract.py::SourceContract",
+        "src/polisyos/fabric/connectors/sdk/scaffold.py::build_source_contract_scaffold",
+    ]
+    assert report["inputs"][2]["file_type"] == "Python"
+    assert report["inputs"][2]["roots"] == [
+        "src/polisyos/fabric/connectors/profiles/models.py::SourceProfile",
+        "src/polisyos/fabric/connectors/profiles/builtin_profiles.py::BUILTIN_PROFILES",
+        "src/polisyos/fabric/connectors/profiles/registry.py::SourceProfileRegistry.snapshot_all",
+    ]
     assert report["summary"]["shared_catalog_endpoint_binding_count"] == 7
     assert report["summary"]["profile_endpoint_compatible_entry_count"] == 33
     assert report["summary"]["error_count"] == 24
@@ -232,6 +252,24 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     assert report["summary"]["rights_use_admissibility"] == "not_established"
     assert report["summary"]["terms_authority_not_established_entry_count"] == 35
     assert len({row["source_id"] for row in report["sources"]}) == 35
+    worldbank_row = rows_by_source["worldbank"]
+    assert worldbank_row["binding_status"] == "profile_base_compatible"
+    assert worldbank_row["catalog_enabled"] is True
+    assert worldbank_row["contract"]["contract_status"] == "active"
+    assert worldbank_row["live_availability"] == "not_checked"
+    assert worldbank_row["terms_authority_status"] == "not_established"
+    assert worldbank_row["contract"]["terms"]["authority_status"] == "not_established"
+    assert worldbank_row["contract"]["terms"]["reference_is_independent_evidence"] is False
+    assert {
+        "schema",
+        "semantics",
+        "security",
+        "quality",
+        "lineage",
+        "replay",
+        "freshness",
+        "retention",
+    } <= set(worldbank_row["contract"])
     outside_profile_findings = [
         finding
         for finding in report["findings"]
@@ -241,6 +279,78 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == [
         "catalog-to-SourceContract reconciliation has unresolved bindings"
     ]
+
+
+def test_full_catalog_census_rejects_real_contract_and_profile_removals() -> None:
+    full_report = fabric_source_contracts.build_catalog_source_contract_reconciliation()
+    contracts = fabric_source_contracts.build_source_contracts()
+    profiles = SourceProfileRegistry.get_instance().snapshot_all()
+
+    assert full_report["inputs"][0]["record_count"] == 35
+    assert full_report["inputs"][1]["record_count"] == len(contracts) == 20
+    assert full_report["inputs"][2]["record_count"] == len(profiles) == 38
+    full_rows = {row["source_id"]: row for row in full_report["sources"]}
+    assert full_rows["worldbank"]["contract"] is not None
+    contract_id = full_rows["worldbank"]["contract"]["contract_id"]
+    assert full_rows["worldbank"]["binding_status"] == "profile_base_compatible"
+
+    without_contract = tuple(contract for contract in contracts if contract.id != contract_id)
+    contract_removed_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        contracts=without_contract,
+    )
+    contract_removed_rows = {row["source_id"]: row for row in contract_removed_report["sources"]}
+    worldbank_without_contract = contract_removed_rows["worldbank"]
+    assert contract_removed_report["inputs"][0]["record_count"] == 35
+    assert contract_removed_report["inputs"][1]["record_count"] == 19
+    assert contract_removed_report["inputs"][2]["record_count"] == 38
+    assert (
+        contract_removed_report["summary"]["exact_connector_profile_contract_match_count"]
+        == full_report["summary"]["exact_connector_profile_contract_match_count"] - 1
+    )
+    assert contract_removed_report["summary"]["error_count"] == (
+        full_report["summary"]["error_count"] + 1
+    )
+    assert worldbank_without_contract["contract"] is None
+    assert worldbank_without_contract["binding_status"] == "unmatched"
+    assert "source_contract_missing" in {
+        issue["code"] for issue in worldbank_without_contract["issues"]
+    }
+    assert worldbank_without_contract["live_availability"] == "not_checked"
+    assert worldbank_without_contract["terms_authority_status"] == "not_established"
+    assert contract_removed_report["digest"] != full_report["digest"]
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(
+        contract_removed_report
+    ) == ["catalog-to-SourceContract reconciliation has unresolved bindings"]
+
+    without_profile = tuple(
+        profile for profile in profiles if profile.profile_id != "worldbank_wdi"
+    )
+    profile_removed_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        profiles=without_profile,
+    )
+    profile_removed_rows = {row["source_id"]: row for row in profile_removed_report["sources"]}
+    worldbank_without_profile = profile_removed_rows["worldbank"]
+    assert profile_removed_report["inputs"][0]["record_count"] == 35
+    assert profile_removed_report["inputs"][1]["record_count"] == 20
+    assert profile_removed_report["inputs"][2]["record_count"] == 37
+    assert (
+        profile_removed_report["summary"]["exact_connector_profile_contract_match_count"]
+        == (full_report["summary"]["exact_connector_profile_contract_match_count"])
+    )
+    assert profile_removed_report["summary"]["error_count"] == (
+        full_report["summary"]["error_count"] + 1
+    )
+    assert worldbank_without_profile["contract"]["contract_status"] == "active"
+    assert worldbank_without_profile["live_availability"] == "not_checked"
+    assert worldbank_without_profile["terms_authority_status"] == "not_established"
+    assert worldbank_without_profile["endpoint_binding_status"] == "profile_unavailable"
+    assert "source_profile_missing" in {
+        issue["code"] for issue in worldbank_without_profile["issues"]
+    }
+    assert profile_removed_report["digest"] != full_report["digest"]
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(
+        profile_removed_report
+    ) == ["catalog-to-SourceContract reconciliation has unresolved bindings"]
 
 
 def test_source_platform_report_is_fail_closed_ready() -> None:

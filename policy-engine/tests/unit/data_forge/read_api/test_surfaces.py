@@ -155,12 +155,23 @@ def test_read_api_surface_registry_rejects_unknown_surface() -> None:
 
 
 def test_runtime_contract_exports_keep_canonical_object_identity() -> None:
+    from polisyos.data_forge.domains.catalog.registry import (
+        default_catalog_source_registry_path as owner_default_catalog_source_registry_path,
+    )
+    from polisyos.data_forge.domains.catalog.registry import (
+        load_catalog_source_registry as owner_load_catalog_source_registry,
+    )
+
     assert academic.PreparedSKGRead is CanonicalPreparedSKGRead
     assert academic.PreparedSKGReadReceipt is CanonicalPreparedSKGReadReceipt
     assert academic.PreparedSKGCredalSourceRows is CanonicalPreparedSKGCredalSourceRows
     assert catalog.CatalogRunProfile is CatalogRunProfile
     assert catalog.CatalogSourceRegistryEntry is CatalogSourceRegistryEntry
     assert catalog.CatalogSourceRegistrySpec is CatalogSourceRegistrySpec
+    assert (
+        catalog.default_catalog_source_registry_path is owner_default_catalog_source_registry_path
+    )
+    assert catalog.load_catalog_source_registry is owner_load_catalog_source_registry
 
 
 def test_full35_routes_preserve_owner_identity_and_fail_closed_results() -> None:

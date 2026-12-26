@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from polisyos.data_forge.domains.catalog.registry import (  # noqa: E402
+from polisyos.data_forge.read_api.catalog import (  # noqa: E402
     CatalogSourceRegistryEntry,
     default_catalog_source_registry_path,
     load_catalog_source_registry,
@@ -620,15 +620,16 @@ def build_catalog_source_contract_reconciliation(
                 "roots": (
                     [
                         "tools/quality/validation/fabric_source_contracts.py::build_source_contracts",
-                        "src/polisyos/fabric/connectors/sources/_contracts.py::ALL_SOURCE_CONTRACTS",
-                        "schemas/snapshots/fabric/source_contracts_v2.json",
+                        "src/polisyos/fabric/connectors/components.py::_builtin_components",
+                        "src/polisyos/fabric/connectors/sources/",
+                        "src/polisyos/fabric/connectors/sources/_contracts/__init__.py::ALL_SOURCE_CONTRACTS",
+                        "src/polisyos/fabric/connectors/contracts/source_contract.py::SourceContract",
+                        "src/polisyos/fabric/connectors/sdk/scaffold.py::build_source_contract_scaffold",
                     ]
                     if not contracts_were_provided
                     else ["provided sequence"]
                 ),
-                "file_types": ["Python", "JSON"]
-                if not contracts_were_provided
-                else ["provided objects"],
+                "file_types": ["Python"] if not contracts_were_provided else ["provided objects"],
                 "record_type": "SourceContract v2",
                 "record_count": len(contract_rows),
             },
@@ -638,6 +639,7 @@ def build_catalog_source_contract_reconciliation(
                     [
                         "src/polisyos/fabric/connectors/profiles/models.py::SourceProfile",
                         "src/polisyos/fabric/connectors/profiles/builtin_profiles.py::BUILTIN_PROFILES",
+                        "src/polisyos/fabric/connectors/profiles/registry.py::SourceProfileRegistry.snapshot_all",
                     ]
                     if not profiles_were_provided
                     else ["provided sequence"]

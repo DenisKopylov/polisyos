@@ -71,6 +71,7 @@ from polisyos.scientist.policy_design.objectives import (
     ConstraintStatus,
     ObjectiveStack,
     PolicyEvaluationBundle,
+    PolicyEvaluationVector,
 )
 from polisyos.scientist.policy_design.schema import (
     BudgetAllocationEntry,
@@ -430,8 +431,10 @@ def test_objective_stack_does_not_treat_missing_budget_allocation_as_zero_cost()
     [
         MoneyValue(amount=Decimal("90"), currency="EUR", nominal_year=2026),
         MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=2025),
+        MoneyValue(amount=Decimal("90"), currency="XXX", nominal_year=2026),
+        MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=None),
     ],
-    ids=["currency-mismatch", "nominal-year-mismatch"],
+    ids=["currency-mismatch", "nominal-year-mismatch", "unknown-currency", "unknown-year"],
 )
 def test_objective_stack_does_not_compare_incommensurate_budget_values(
     allocation_amount: MoneyValue,
@@ -467,7 +470,14 @@ def test_objective_stack_does_not_compare_incommensurate_budget_values(
     assert vector.metadata["budget_ratio_reason"] in {
         "budget_allocation_currency_mismatch",
         "budget_allocation_year_mismatch",
+        "budget_currency_not_established",
+        "budget_allocation_year_not_established",
     }
+    assert vector.metadata["budget_cap_amount"] is None
+    assert vector.metadata["budget_allocated_amount"] is None
+    assert vector.metadata["budget_headroom_amount"] is None
+    assert vector.metadata["budget_currency"] is None
+    assert vector.metadata["budget_nominal_year"] is None
 
 
 def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
@@ -731,6 +741,14 @@ def test_policy_budget_sums_recurring_periods_and_reports_transfer_separately() 
     assert vector.metadata["budget_ratio"] == pytest.approx(0.8)
     assert vector.metadata["budget_resource_cost_total"] == "30"
     assert vector.metadata["budget_cash_transfer_total"] == "50"
+    assert vector.metadata["budget_cap_amount"] == "100"
+    assert vector.metadata["budget_allocated_amount"] == "80"
+    assert vector.metadata["budget_headroom_amount"] == "20"
+    assert vector.metadata["budget_currency"] == "USD"
+    assert vector.metadata["budget_nominal_year"] == 2026
+    assert Decimal(vector.metadata["budget_resource_cost_total"]) + Decimal(
+        vector.metadata["budget_cash_transfer_total"]
+    ) == Decimal(vector.metadata["budget_allocated_amount"])
     assert vector.metadata["budget_party_totals"] == [
         {
             "party_ref": "participants",
@@ -763,6 +781,92 @@ def test_policy_budget_sums_recurring_periods_and_reports_transfer_separately() 
     assert vector.metadata["period_capacity_ratio"] == pytest.approx(10 / 15)
     assert vector.metadata["period_capacity_status"] == "established"
     assert vector.feasible is True
+
+
+def test_lifetime_budget_headroom_marks_the_cost_threshold_where_admissibility_changes() -> None:
+    def evaluate(resource_cost: str, transfer: str) -> PolicyEvaluationVector:
+        candidate = PolicyCandidateSchema(
+            schema_version="1.1",
+            candidate_id="candidate_cost_threshold",
+            trinity_bundle=_bundle(),
+            target_population=TargetPopulationSpec(
+                population_id="population_cost_threshold",
+                description="Point-estimate budget threshold fixture",
+            ),
+            budget_allocation=[
+                BudgetAllocationEntry(
+                    allocation_id="delivery_cost",
+                    amount=MoneyValue(
+                        amount=Decimal(resource_cost), currency="USD", nominal_year=2026
+                    ),
+                    cost_class="resource_cost",
+                    cost_category="delivery",
+                    party_ref="treasury",
+                ),
+                BudgetAllocationEntry(
+                    allocation_id="participant_transfer",
+                    amount=MoneyValue(amount=Decimal(transfer), currency="USD", nominal_year=2026),
+                    cost_class="cash_transfer",
+                    cost_category="benefit_transfer",
+                    party_ref="participants",
+                ),
+            ],
+        )
+        return ObjectiveStack().evaluate(
+            PolicyEvaluationBundle(
+                candidate=candidate,
+                simulation_metrics={"policy_value": 8.0},
+                uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+            )
+        )
+
+    below_cap = evaluate("30", "50")
+    at_cap = evaluate("37.5", "62.5")
+    # Fresh proposals are refused by the frame before scoring, even when
+    # a float conversion would make the excess disappear.
+    for resource, transfer in (("37.8", "63"), ("100.000000000000000001", "0")):
+        with pytest.raises(ValueError, match="budget allocation exceeds ProblemFrame"):
+            evaluate(resource, transfer)
+
+    assert below_cap.metadata["budget_ratio"] == pytest.approx(0.8)
+    assert below_cap.metadata["budget_headroom_amount"] == "20"
+    assert below_cap.feasible is True
+    assert at_cap.metadata["budget_ratio"] == pytest.approx(1.0)
+    assert at_cap.metadata["budget_headroom_amount"] == "0.0"
+    assert (
+        at_cap.hard_constraints["policy_budget_constraint"].status is ConstraintStatus.NEAR_BINDING
+    )
+    assert at_cap.feasible is True
+
+
+def test_budget_rechecks_decimal_excess_when_a_prior_allocation_is_repriced() -> None:
+    """An updated amount on a previously admitted plan must not inherit feasibility."""
+    from polisyos.scientist.policy_design.objectives import _budget_ratio
+
+    candidate = PolicyCandidateSchema(
+        candidate_id="repriced",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="reprice_target", description="Repricing control"
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="delivery",
+                amount=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            )
+        ],
+    )
+    assert _budget_ratio(candidate).violates_cap is False
+    old = candidate.budget_allocation[0]
+    for amount in ("100.8", "100.000000000000000001"):
+        changed = old.model_copy(
+            update={"amount": old.amount.model_copy(update={"amount": Decimal(amount)})}
+        )
+        # Exercise the lower-level evaluator independently of initial frame admission.
+        assessment = _budget_ratio(candidate.model_copy(update={"budget_allocation": [changed]}))
+        assert assessment.violates_cap
+        assert assessment.ratio is not None and assessment.ratio > 1.0
+        assert Decimal(assessment.headroom_amount) == Decimal("100") - Decimal(amount)
 
 
 def test_programme_period_capacity_can_separately_bound_fiscal_transfers() -> None:

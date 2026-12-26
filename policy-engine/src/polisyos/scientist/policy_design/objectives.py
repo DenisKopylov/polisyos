@@ -77,6 +77,12 @@ class _BudgetRatioAssessment:
     operator: Literal["<", "<="] | None = None
     resource_total: str | None = None
     transfer_total: str | None = None
+    cap_amount: str | None = None
+    allocated_amount: str | None = None
+    headroom_amount: str | None = None
+    currency: str | None = None
+    nominal_year: int | None = None
+    violates_cap: bool = False
 
 
 class ConstraintStatus(str, Enum):
@@ -1305,12 +1311,7 @@ class ObjectiveStack:
                 else None
             )
         )
-        if (
-            budget_channel is not None
-            and budget_assessment.operator == "<"
-            and budget_ratio is not None
-            and budget_ratio >= 1.0
-        ):
+        if budget_channel is not None and budget_assessment.violates_cap:
             budget_channel = budget_channel.model_copy(update={"status": ConstraintStatus.VIOLATED})
         hard_constraints = {
             "compliance_constraint": _status_channel(
@@ -1420,6 +1421,11 @@ class ObjectiveStack:
                 "budget_ratio_reason": budget_assessment.reason,
                 "budget_resource_cost_total": budget_assessment.resource_total,
                 "budget_cash_transfer_total": budget_assessment.transfer_total,
+                "budget_cap_amount": budget_assessment.cap_amount,
+                "budget_allocated_amount": budget_assessment.allocated_amount,
+                "budget_headroom_amount": budget_assessment.headroom_amount,
+                "budget_currency": budget_assessment.currency,
+                "budget_nominal_year": budget_assessment.nominal_year,
                 "period_capacity_ratio": period_capacity_assessment.ratio,
                 "period_capacity_status": period_capacity_assessment.status,
                 "period_capacity_reason": period_capacity_assessment.reason,
@@ -1633,6 +1639,10 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         return _BudgetRatioAssessment(
             None, "not_established", "budget_allocation_currency_mismatch"
         )
+    if any(entry.amount.nominal_year is None for entry in candidate.budget_allocation):
+        return _BudgetRatioAssessment(
+            None, "not_established", "budget_allocation_year_not_established"
+        )
     if any(
         entry.amount.nominal_year != budget_cap.value.nominal_year
         for entry in candidate.budget_allocation
@@ -1653,6 +1663,11 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
     if not math.isfinite(ratio_value):
         return _BudgetRatioAssessment(None, "not_established", "budget_ratio_not_finite")
+    violates_cap = allocated > cap or (budget_cap.operator == "<" and allocated == cap)
+    if violates_cap and ratio_value <= 1.0:
+        # Keep the float channel on the violating side when Decimal proves an
+        # overrun too small to survive conversion, or when a strict cap is met.
+        ratio_value = math.nextafter(1.0, math.inf)
     resource_total = sum(
         (
             _budget_entry_total(entry)
@@ -1668,6 +1683,12 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         operator=budget_cap.operator,
         resource_total=str(resource_total),
         transfer_total=str(transfer_total),
+        cap_amount=str(cap),
+        allocated_amount=str(allocated),
+        headroom_amount=str(cap - allocated),
+        currency=budget_cap.value.currency,
+        nominal_year=budget_cap.value.nominal_year,
+        violates_cap=violates_cap,
     )
 
 

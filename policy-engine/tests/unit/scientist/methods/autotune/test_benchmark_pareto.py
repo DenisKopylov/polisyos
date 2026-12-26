@@ -233,10 +233,31 @@ def test_method_job_front_reopens_two_splits_and_the_3d_indicator(tmp_path: Path
     assert unmeasured_cost_report.front.members == []
     assert unmeasured_cost_report.hypervolume_indicator is None
 
-    # A valid artifact with a foreign split cannot meet the hidden coordinate.
+    # A supported coordinate refuses an evaluation produced for the other split.
+    selection_policy = policies[0]
+    selection_id = _coordinate_for_policy(selection_policy).coordinate_id
+    candidate = candidate_refs[0]
+    wrong_split_source = MethodJobParetoCandidate(
+        candidate_ref=candidate.candidate_ref,
+        evaluation_refs_by_coordinate={
+            selection_id: candidate.evaluation_refs_by_coordinate[axes[1]]
+        },
+    )
+    wrong_split_ref = writer.persist_method_job_front(
+        suite_ref=suite_ref,
+        policies=(selection_policy,),
+        candidates=(wrong_split_source,),
+    )
+    wrong_split_report = fresh.load_method_job_front(wrong_split_ref)
+    assert wrong_split_report.coordinate_refusals == (
+        {selection_id: "coordinate_runtime_split_mismatch"},
+    )
+    assert wrong_split_report.front.members == []
+    assert wrong_split_report.hypervolume_indicator is None
+
+    # Hidden holdout is outside this comparison's supported split contract.
     hidden = policies[1].model_copy(update={"compare_split": BenchmarkSplit.HIDDEN_HOLDOUT})
     hidden_id = _coordinate_for_policy(hidden).coordinate_id
-    candidate = candidate_refs[0]
     without_hidden_basis = MethodJobParetoCandidate(
         candidate_ref=candidate.candidate_ref,
         evaluation_refs_by_coordinate={hidden_id: candidate.evaluation_refs_by_coordinate[axes[1]]},
@@ -245,7 +266,9 @@ def test_method_job_front_reopens_two_splits_and_the_3d_indicator(tmp_path: Path
         suite_ref=suite_ref, policies=(hidden,), candidates=(without_hidden_basis,)
     )
     hidden_report = fresh.load_method_job_front(unverified)
-    assert hidden_report.coordinate_refusals == ({hidden_id: "coordinate_runtime_split_mismatch"},)
+    assert hidden_report.coordinate_refusals == (
+        {hidden_id: "coordinate_method_job_split_unsupported"},
+    )
     assert hidden_report.front.members == [] and hidden_report.hypervolume_indicator is None
 
     foreign_unit = policies[1].model_copy(update={"unit": "EUR per resident"})

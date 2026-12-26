@@ -843,8 +843,8 @@ class ParetoRegistry:
         transfer_context: TransferContext | None = None,
         objective_basis_by_view: dict[str, ParetoBasisScope] | None = None,
     ) -> FrontierDelta:
-        _validate_finite_metrics(candidate_hash, evaluation)
         evaluation = _normalize_policy_evaluation_vector(evaluation)
+        _validate_finite_metrics(candidate_hash, evaluation)
         seed_payload = deepcopy(seed_payload)
         candidate_proposal = deepcopy(candidate_proposal)
         if seed_payload is None:

@@ -86,6 +86,7 @@ from polisyos.scientist.methods.discovery.priors import (
 )
 from polisyos.scientist.methods.search.adversarial import PlatformMetaEvaluationReport
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
+from polisyos.scientist.methods.search.frontier import policy_candidate_hash
 from polisyos.scientist.methods.search.judge_stack import (
     JudgeInputBundle,
     JudgeName,
@@ -539,6 +540,85 @@ def _evaluation_vector(candidate: PolicyCandidateSchema):
     )
 
 
+def _candidate_payload(candidate_id: str) -> dict[str, object]:
+    """Return the exact policy subject used by registry identity tests."""
+    candidate = _candidate().model_copy(update={"candidate_id": candidate_id})
+    return candidate.model_dump(mode="json", exclude_none=True)
+
+
+def _bind_evaluation_to_candidate(
+    evaluation: PolicyEvaluationVector, candidate_payload: dict[str, object]
+) -> tuple[str, PolicyEvaluationVector]:
+    """Bind candidate-only metric geometry to its exact subject and source values."""
+    candidate_hash = policy_candidate_hash(candidate_payload)
+    objective_channels: dict[str, float] = {}
+    metric_units: dict[str, str] = {}
+    channel_groups: dict[str, dict[str, ObjectiveChannelValue]] = {}
+    for group_name in ("primary", "hard_constraints", "secondary", "penalties"):
+        rebound_group: dict[str, ObjectiveChannelValue] = {}
+        for channel_id, channel in getattr(evaluation, group_name).items():
+            unit = channel.expected_unit or "test-unit"
+            rebound = channel.model_copy(update={"expected_unit": unit})
+            rebound_group[channel_id] = rebound
+            objective_channels[rebound.name] = rebound.value
+            metric_units[f"channel:{group_name}:{rebound.name}"] = unit
+        channel_groups[group_name] = rebound_group
+    bound = evaluation.model_copy(
+        update={
+            **channel_groups,
+            "metadata": {**evaluation.metadata, "candidate_hash": candidate_hash},
+        }
+    )
+    return candidate_hash, bound.with_score_source_results(
+        {
+            "objective_channels": objective_channels,
+            "metric_units": metric_units,
+            "feasible": bound.feasible,
+            "blocking_reasons": list(bound.blocking_reasons),
+        }
+    )
+
+
+def _pareto_geometry_vector(
+    candidate_id: str,
+    *,
+    primary: dict[str, float],
+    secondary: dict[str, float] | None = None,
+    feasible: bool = True,
+    blocking_reasons: list[str] | None = None,
+) -> PolicyEvaluationVector:
+    """Create a constraint-neutral vector for source-bound geometry probes."""
+    primary_channels = {
+        name: ObjectiveChannelValue(
+            name=name,
+            kind=ObjectiveKind.PRIMARY,
+            value=value,
+            direction=ObjectiveDirection.MAXIMIZE,
+            expected_unit="test-unit",
+        )
+        for name, value in primary.items()
+    }
+    secondary_channels = {
+        name: ObjectiveChannelValue(
+            name=name,
+            kind=ObjectiveKind.SECONDARY,
+            value=value,
+            direction=(
+                ObjectiveDirection.MINIMIZE if name == "inequality" else ObjectiveDirection.MAXIMIZE
+            ),
+            expected_unit="test-unit",
+        )
+        for name, value in (secondary or {}).items()
+    }
+    return PolicyEvaluationVector(
+        candidate_id=candidate_id,
+        primary=primary_channels,
+        secondary=secondary_channels,
+        feasible=feasible,
+        blocking_reasons=blocking_reasons or [],
+    )
+
+
 def _declared_global_pareto_basis() -> ParetoBasisScope:
     return ParetoBasisScope(
         scope="declared",
@@ -712,104 +792,125 @@ def _latent_separation_diagnostics() -> dict[str, object]:
     }
 
 
-def test_pareto_registry_tracks_frontiers_and_voi_snapshot(tmp_path) -> None:
+def test_pareto_registry_keeps_unverified_geometry_candidate_only(tmp_path) -> None:
     registry = ParetoRegistry(root=tmp_path / "pareto")
-    candidate = _candidate()
-    vector_a = _evaluation_vector(candidate)
-    vector_b = vector_a.model_copy(
-        update={
-            "candidate_id": "candidate_c",
-            "primary": {
-                **vector_a.primary,
-                "policy_value": vector_a.primary["policy_value"].model_copy(update={"value": 9.0}),
-                "employment": vector_a.primary["employment"].model_copy(update={"value": 0.85}),
-            },
-        }
+    subjects = {
+        candidate_id: _candidate_payload(candidate_id)
+        for candidate_id in ("candidate_b", "candidate_c", "candidate_d", "candidate_bad")
+    }
+    vector_a = _pareto_geometry_vector(
+        "candidate_b",
+        primary={"policy_value": 12.0, "employment": 0.91},
+        secondary={"inequality": 0.01, "simplicity": 0.67},
     )
-    vector_c = vector_a.model_copy(
-        update={
-            "candidate_id": "candidate_d",
-            "primary": {
-                **vector_a.primary,
-                "policy_value": vector_a.primary["policy_value"].model_copy(update={"value": 10.0}),
-                "employment": vector_a.primary["employment"].model_copy(update={"value": 0.95}),
-            },
-            "secondary": {
-                **vector_a.secondary,
-                "inequality": vector_a.secondary["inequality"].model_copy(update={"value": 0.005}),
-                "simplicity": vector_a.secondary["simplicity"].model_copy(update={"value": 0.95}),
-            },
-        }
+    vector_b = _pareto_geometry_vector(
+        "candidate_c",
+        primary={"policy_value": 9.0, "employment": 0.85},
+        secondary={"inequality": 0.01, "simplicity": 0.67},
     )
-    vector_bad = vector_a.model_copy(
-        update={
-            "candidate_id": "candidate_bad",
-            "feasible": False,
-            "blocking_reasons": ["statistical_constraint"],
-        }
+    vector_c = _pareto_geometry_vector(
+        "candidate_d",
+        primary={"policy_value": 10.0, "employment": 0.95},
+        secondary={"inequality": 0.005, "simplicity": 0.95},
     )
+    vector_bad = _pareto_geometry_vector(
+        "candidate_bad",
+        primary={"policy_value": 13.0, "employment": 1.0},
+        feasible=False,
+        blocking_reasons=["statistical_constraint"],
+    )
+    identities = {
+        candidate_id: _bind_evaluation_to_candidate(vector, subjects[candidate_id])
+        for candidate_id, vector in (
+            ("candidate_b", vector_a),
+            ("candidate_c", vector_b),
+            ("candidate_d", vector_c),
+            ("candidate_bad", vector_bad),
+        )
+    }
 
     registry.update(
         "loop",
-        candidate_hash="sha256:" + "a" * 64,
-        evaluation=vector_a,
+        candidate_hash=identities["candidate_b"][0],
+        evaluation=identities["candidate_b"][1],
         candidate_id="candidate_b",
+        seed_payload=subjects["candidate_b"],
         objective_basis_by_view={
             "global_feasible": _declared_global_pareto_basis(),
         },
     )
     registry.update(
-        "loop", candidate_hash="sha256:" + "b" * 64, evaluation=vector_b, candidate_id="candidate_c"
-    )
-    registry.update(
-        "loop", candidate_hash="sha256:" + "c" * 64, evaluation=vector_c, candidate_id="candidate_d"
+        "loop",
+        candidate_hash=identities["candidate_c"][0],
+        evaluation=identities["candidate_c"][1],
+        candidate_id="candidate_c",
+        seed_payload=subjects["candidate_c"],
     )
     registry.update(
         "loop",
-        candidate_hash="sha256:" + "d" * 64,
-        evaluation=vector_bad,
+        candidate_hash=identities["candidate_d"][0],
+        evaluation=identities["candidate_d"][1],
+        candidate_id="candidate_d",
+        seed_payload=subjects["candidate_d"],
+    )
+    registry.update(
+        "loop",
+        candidate_hash=identities["candidate_bad"][0],
+        evaluation=identities["candidate_bad"][1],
         candidate_id="candidate_bad",
+        seed_payload=subjects["candidate_bad"],
     )
 
-    global_frontier = registry.get_frontier("loop", ParetoView.GLOBAL_FEASIBLE)
-    assert {entry.candidate_id for entry in global_frontier} == {"candidate_b", "candidate_d"}
-    assert all(entry.evaluation.feasible for entry in global_frontier)
-
-    equity_frontier = registry.get_frontier("loop", ParetoView.EQUITY_AWARE)
-    assert {entry.candidate_id for entry in equity_frontier} == {"candidate_b", "candidate_d"}
+    assert registry.get_frontier("loop", ParetoView.GLOBAL_FEASIBLE) == []
+    assert registry.get_frontier("loop", ParetoView.EQUITY_AWARE) == []
+    snapshot = registry.get_snapshot("loop")
+    global_projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
+    equity_projection = snapshot.project_view(ParetoView.EQUITY_AWARE)
+    assert global_projection.assessment.status == "no_usable_inputs"
+    assert global_projection.ranked_frontier_hashes == ()
+    assert global_projection.candidate_assessment is not None
+    assert global_projection.candidate_assessment.status == "complete"
+    assert set(global_projection.candidate_frontier_hashes) == {
+        identities["candidate_b"][0],
+        identities["candidate_d"][0],
+    }
+    assert equity_projection.assessment.status == "basis_limited"
+    assert set(equity_projection.candidate_frontier_hashes) == {
+        identities["candidate_b"][0],
+        identities["candidate_d"][0],
+    }
 
     snapshot = registry.to_voi_snapshot("loop")
-    assert "sha256:" + "a" * 64 in snapshot.frontier_candidate_hashes
-    assert "sha256:" + "c" * 64 in snapshot.frontier_candidate_hashes
-    assert "sha256:" + "b" * 64 in snapshot.near_frontier_candidate_hashes
-    assert "sha256:" + "d" * 64 in snapshot.dominated_candidate_hashes
+    assert not snapshot.frontier_candidate_hashes
+    assert not snapshot.near_frontier_candidate_hashes
+    assert not snapshot.dominated_candidate_hashes
+    assert snapshot.unassessed_candidate_hashes == frozenset(
+        identities[candidate_id][0]
+        for candidate_id in ("candidate_b", "candidate_c", "candidate_d")
+    )
 
 
 def test_pareto_registry_keeps_missing_axis_typed_unassessed(tmp_path) -> None:
     registry = ParetoRegistry(root=tmp_path / "pareto")
-    candidate = _candidate()
-    template = _evaluation_vector(candidate)
-    complete = template.model_copy(
-        update={
-            "candidate_id": "complete",
-            "primary": {
-                "policy_value": template.primary["policy_value"].model_copy(update={"value": 1.0}),
-                "employment": template.primary["employment"].model_copy(update={"value": 1.0}),
-            },
-        }
-    )
-    complete_hash = "sha256:" + "f" * 64
+    template = _pareto_geometry_vector("template", primary={"policy_value": 1.0, "employment": 1.0})
+    complete = template.model_copy(update={"candidate_id": "complete"})
+    complete_payload = _candidate_payload("complete")
+    complete_hash, complete = _bind_evaluation_to_candidate(complete, complete_payload)
     registry.update(
         "loop",
         candidate_hash=complete_hash,
         evaluation=complete,
+        seed_payload=complete_payload,
         objective_basis_by_view={
             "global_feasible": _declared_global_pareto_basis(),
         },
     )
 
-    missing_hashes = ["sha256:" + f"{index:064x}" for index in range(1, 7)]
-    for index, candidate_hash in enumerate(missing_hashes, start=2):
+    missing_payloads = [_candidate_payload(f"missing_{index}") for index in range(2, 8)]
+    missing_hashes = [policy_candidate_hash(payload) for payload in missing_payloads]
+    for index, (candidate_hash, payload) in enumerate(
+        zip(missing_hashes, missing_payloads, strict=True), start=2
+    ):
         source = template
         unassessed = source.model_copy(
             update={
@@ -821,39 +922,74 @@ def test_pareto_registry_keeps_missing_axis_typed_unassessed(tmp_path) -> None:
                 },
             }
         )
-        registry.update("loop", candidate_hash=candidate_hash, evaluation=unassessed)
+        _, unassessed = _bind_evaluation_to_candidate(unassessed, payload)
+        registry.update(
+            "loop",
+            candidate_hash=candidate_hash,
+            evaluation=unassessed,
+            seed_payload=payload,
+        )
 
-    empty_axes_hash = "sha256:" + "0" * 64
+    empty_axes_payload = _candidate_payload("no_primary")
+    empty_axes_hash = policy_candidate_hash(empty_axes_payload)
     no_primary = template.model_copy(update={"candidate_id": "no_primary", "primary": {}})
+    _, no_primary = _bind_evaluation_to_candidate(no_primary, empty_axes_payload)
     assert PolicyEvaluationVector().frontier_objectives("global_feasible") == {}
-    registry.update("loop", candidate_hash=empty_axes_hash, evaluation=no_primary)
+    registry.update(
+        "loop",
+        candidate_hash=empty_axes_hash,
+        evaluation=no_primary,
+        seed_payload=empty_axes_payload,
+    )
 
     no_axis_registry = ParetoRegistry(root=tmp_path / "no-axis")
-    no_axis_registry.update("empty", candidate_hash=empty_axes_hash, evaluation=no_primary)
-    no_axis_assessment = no_axis_registry.get_snapshot("empty").view_assessments["global_feasible"]
+    no_axis_registry.update(
+        "empty",
+        candidate_hash=empty_axes_hash,
+        evaluation=no_primary,
+        seed_payload=empty_axes_payload,
+    )
+    no_axis_snapshot = no_axis_registry.get_snapshot("empty")
+    no_axis_assessment = no_axis_snapshot.view_assessments["global_feasible"]
+    no_axis_candidate_assessment = no_axis_snapshot.candidate_assessments_by_view["global_feasible"]
 
     snapshot = registry.get_snapshot("loop")
     view = snapshot.view_assessments["global_feasible"]
+    candidate_view = snapshot.candidate_assessments_by_view["global_feasible"]
     projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     voi_snapshot = registry.to_voi_snapshot("loop")
 
-    assert snapshot.schema_version == "3.0"
-    assert view.status == "partial"
+    assert snapshot.schema_version == "3.1"
+    assert snapshot.identity_rule == "candidate_subject_v2"
+    assert view.status == "no_usable_inputs"
     assert view.input_count == 8
-    assert view.assessed_count == 1
-    assert set(view.unassessed_candidate_hashes) == (set(missing_hashes) | {empty_axes_hash})
-    assert view.missing_coordinate_ids_by_candidate_hash
-    assert complete_hash in snapshot.frontiers["global_feasible"]
+    assert view.assessed_count == 0
+    assert set(view.unassessed_candidate_hashes) == {
+        complete_hash,
+        *missing_hashes,
+        empty_axes_hash,
+    }
+    assert candidate_view.status == "partial"
+    assert candidate_view.input_count == 8
+    assert candidate_view.assessed_count == 1
+    assert set(candidate_view.unassessed_candidate_hashes) == (
+        set(missing_hashes) | {empty_axes_hash}
+    )
+    assert candidate_view.missing_coordinate_ids_by_candidate_hash
+    assert complete_hash in projection.candidate_frontier_hashes
     assert projection.assessment == view
-    assert projection.candidate_frontier_hashes == (complete_hash,)
     assert projection.ranked_frontier_hashes == ()
     assert set(projection.eligible_candidate_hashes) == {
         complete_hash,
         *missing_hashes,
         empty_axes_hash,
     }
-    assert set(projection.unassessed_candidate_hashes) == set(missing_hashes) | {empty_axes_hash}
-    assert voi_snapshot.assessment_status == "partial"
+    assert set(projection.unassessed_candidate_hashes) == {
+        complete_hash,
+        *missing_hashes,
+        empty_axes_hash,
+    }
+    assert voi_snapshot.assessment_status == "no_usable_inputs"
     assert not voi_snapshot.frontier_candidate_hashes
     assert voi_snapshot.position_for(complete_hash) == "unassessed"
     assert voi_snapshot.position_for(missing_hashes[0]) == "unassessed"
@@ -862,31 +998,46 @@ def test_pareto_registry_keeps_missing_axis_typed_unassessed(tmp_path) -> None:
     assert no_axis_assessment.status == "basis_limited"
     assert no_axis_assessment.basis_scope.scope == "not_established"
     assert no_axis_assessment.coverage_status == "no_usable_inputs"
-    assert no_axis_assessment.unresolved_axis_contract_candidate_hashes == [empty_axes_hash]
+    assert no_axis_candidate_assessment.unresolved_axis_contract_candidate_hashes == [
+        empty_axes_hash
+    ]
 
 
 def test_pareto_registry_observed_axis_union_is_not_complete(tmp_path) -> None:
     registry = ParetoRegistry(root=tmp_path / "pareto")
-    template = _evaluation_vector(_candidate())
-    candidate_hashes = ["sha256:" + "1" * 64, "sha256:" + "2" * 64]
+    template = _pareto_geometry_vector("template", primary={"policy_value": 1.0})
+    candidate_payloads = [_candidate_payload(f"observed_only_{index}") for index in range(2)]
+    candidate_hashes = [policy_candidate_hash(payload) for payload in candidate_payloads]
     for index, candidate_hash in enumerate(candidate_hashes):
+        payload = candidate_payloads[index]
         evaluation = template.model_copy(
             update={
                 "candidate_id": f"observed_only_{index}",
                 "primary": {"policy_value": template.primary["policy_value"]},
             }
         )
-        registry.update("observed-only", candidate_hash=candidate_hash, evaluation=evaluation)
+        _, evaluation = _bind_evaluation_to_candidate(evaluation, payload)
+        registry.update(
+            "observed-only",
+            candidate_hash=candidate_hash,
+            evaluation=evaluation,
+            seed_payload=payload,
+        )
 
     snapshot = registry.get_snapshot("observed-only")
     assessment = snapshot.view_assessments["global_feasible"]
+    candidate_assessment = snapshot.candidate_assessments_by_view["global_feasible"]
     projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     voi_snapshot = registry.to_voi_snapshot("observed-only")
 
     assert assessment.status == "basis_limited"
-    assert assessment.coverage_status == "complete"
+    assert assessment.coverage_status == "no_usable_inputs"
     assert assessment.basis_scope.scope == "observed_axis_union"
     assert assessment.basis_scope.coordinate_ids == ["policy_value"]
+    assert candidate_assessment.status == "basis_limited"
+    assert candidate_assessment.coverage_status == "complete"
+    assert candidate_assessment.basis_scope.scope == "observed_axis_union"
+    assert candidate_assessment.basis_scope.coordinate_ids == ["policy_value"]
     assert projection.assessment == assessment
     assert projection.ranked_frontier_hashes == ()
     assert projection.eligible_candidate_hashes == tuple(sorted(candidate_hashes))
@@ -899,35 +1050,44 @@ def test_pareto_registry_observed_axis_union_is_not_complete(tmp_path) -> None:
 def test_pareto_registry_declared_basis_omissions_stay_unassessed_and_finite_control_ranks(
     tmp_path,
 ) -> None:
-    template = _evaluation_vector(_candidate())
+    template = _pareto_geometry_vector("template", primary={"policy_value": 1.0, "employment": 1.0})
     declared_basis = _declared_global_pareto_basis()
     missing_registry = ParetoRegistry(root=tmp_path / "missing")
-    missing_hashes = ["sha256:" + "3" * 64, "sha256:" + "4" * 64]
-    for index, candidate_hash in enumerate(missing_hashes):
+    missing_payloads = [_candidate_payload(f"missing_employment_{index}") for index in range(2)]
+    missing_hashes = [policy_candidate_hash(payload) for payload in missing_payloads]
+    for index, (candidate_hash, payload) in enumerate(
+        zip(missing_hashes, missing_payloads, strict=True)
+    ):
         evaluation = template.model_copy(
             update={
                 "candidate_id": f"missing_employment_{index}",
                 "primary": {"policy_value": template.primary["policy_value"]},
             }
         )
+        _, evaluation = _bind_evaluation_to_candidate(evaluation, payload)
         missing_registry.update(
             "missing-basis-axis",
             candidate_hash=candidate_hash,
             evaluation=evaluation,
+            seed_payload=payload,
             objective_basis_by_view={"global_feasible": declared_basis},
         )
 
-    missing_assessment = missing_registry.get_snapshot("missing-basis-axis").view_assessments[
-        "global_feasible"
-    ]
+    missing_snapshot = missing_registry.get_snapshot("missing-basis-axis")
+    missing_assessment = missing_snapshot.view_assessments["global_feasible"]
+    missing_candidate_assessment = missing_snapshot.candidate_assessments_by_view["global_feasible"]
     missing_voi = missing_registry.to_voi_snapshot("missing-basis-axis")
 
     assert missing_assessment.basis_scope == declared_basis
     assert missing_assessment.status == "no_usable_inputs"
     assert missing_assessment.coverage_status == "no_usable_inputs"
-    assert set(missing_assessment.unassessed_candidate_hashes) == set(missing_hashes)
+    assert missing_candidate_assessment.basis_scope == declared_basis
+    assert missing_candidate_assessment.status == "no_usable_inputs"
+    assert missing_candidate_assessment.coverage_status == "no_usable_inputs"
+    assert set(missing_candidate_assessment.unassessed_candidate_hashes) == set(missing_hashes)
     missing_coordinate_sets = [
-        missing_assessment.missing_coordinate_ids_by_candidate_hash[item] for item in missing_hashes
+        missing_candidate_assessment.missing_coordinate_ids_by_candidate_hash[item]
+        for item in missing_hashes
     ]
     assert all(len(coordinates) == 1 for coordinates in missing_coordinate_sets)
     assert len({coordinates[0] for coordinates in missing_coordinate_sets}) == 1
@@ -935,8 +1095,11 @@ def test_pareto_registry_declared_basis_omissions_stay_unassessed_and_finite_con
     assert not missing_voi.frontier_candidate_hashes
 
     finite_registry = ParetoRegistry(root=tmp_path / "finite")
-    finite_hashes = ["sha256:" + "5" * 64, "sha256:" + "6" * 64]
-    for index, candidate_hash in enumerate(finite_hashes):
+    finite_payloads = [_candidate_payload(f"finite_{index}") for index in range(2)]
+    finite_hashes = [policy_candidate_hash(payload) for payload in finite_payloads]
+    for index, (candidate_hash, payload) in enumerate(
+        zip(finite_hashes, finite_payloads, strict=True)
+    ):
         evaluation = template.model_copy(
             update={
                 "candidate_id": f"finite_{index}",
@@ -950,24 +1113,30 @@ def test_pareto_registry_declared_basis_omissions_stay_unassessed_and_finite_con
                 },
             }
         )
+        _, evaluation = _bind_evaluation_to_candidate(evaluation, payload)
         finite_registry.update(
             "finite-control",
             candidate_hash=candidate_hash,
             evaluation=evaluation,
+            seed_payload=payload,
             objective_basis_by_view={"global_feasible": declared_basis},
         )
 
     finite_snapshot = finite_registry.get_snapshot("finite-control")
     finite_assessment = finite_snapshot.view_assessments["global_feasible"]
+    finite_candidate_assessment = finite_snapshot.candidate_assessments_by_view["global_feasible"]
     finite_projection = finite_snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     finite_voi = finite_registry.to_voi_snapshot("finite-control")
-    assert finite_assessment.status == "complete"
-    assert finite_assessment.coverage_status == "complete"
+    assert finite_assessment.status == "no_usable_inputs"
+    assert finite_assessment.coverage_status == "no_usable_inputs"
+    assert finite_candidate_assessment.status == "complete"
+    assert finite_candidate_assessment.coverage_status == "complete"
     assert finite_snapshot.frontiers["global_feasible"] == [finite_hashes[1]]
-    assert set(finite_projection.ranked_frontier_hashes) == {finite_hashes[1]}
+    assert finite_projection.ranked_frontier_hashes == ()
+    assert set(finite_projection.candidate_frontier_hashes) == {finite_hashes[1]}
     assert finite_projection.eligible_candidate_hashes == tuple(sorted(finite_hashes))
-    assert not finite_projection.unassessed_candidate_hashes
-    assert finite_voi.position_for(finite_hashes[1]) == "frontier"
+    assert set(finite_projection.unassessed_candidate_hashes) == set(finite_hashes)
+    assert finite_voi.position_for(finite_hashes[1]) == "unassessed"
 
 
 def test_v1_pareto_registry_projection_excludes_v2_assessment_fields() -> None:
@@ -2358,7 +2527,8 @@ def test_search_controller_policy_mode_updates_registry(tmp_path) -> None:
 
     class StaticGenerator:
         def generate(self, history, current_best, context):
-            return {"candidate_id": "candidate_b"}
+            del history, current_best, context
+            return _candidate_payload("candidate_b")
 
     def stage_a(candidate_payload, context):
         return 0.0, True
@@ -2394,27 +2564,31 @@ def test_search_controller_policy_mode_updates_registry(tmp_path) -> None:
 
     assert len(result.history) == 1
     assert result.history[0].policy_evaluation is not None
+    assert result.history[0].policy_evaluation_status == "source_unverified"
     assert result.pareto_front == []
-    assert result.pareto_projection is not None
-    assert result.pareto_projection.assessment.status == "basis_limited"
-    assert result.pareto_projection.candidate_frontier_hashes
-    assert result.pareto_projection.unassessed_candidate_hashes
+    assert result.pareto_projection is None
 
     persisted = registry.get_snapshot(controller._search_id)
     assert persisted.loop_id == controller._search_id
-    assert persisted.entries
+    assert len(persisted.entries) == 1
+    assert next(iter(persisted.entries.values())).seed_only is True
     assert registry.as_legacy_frontier_payload(controller._search_id) == result.pareto_front
 
 
-def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_valid(
+def test_unverified_typed_objective_is_retained_without_frontier_or_transfer(
     tmp_path,
 ) -> None:
     """Exercise ObjectiveStack, controller state, durable frontier, and seed consumer."""
-    candidate = _candidate()
-    candidate_seed_payload = {
-        "candidate_id": candidate.candidate_id,
-        "metadata": {"domain": candidate.trinity_bundle.problem_frame.domain.value},
-    }
+    base_candidate = _candidate()
+    candidate = base_candidate.model_copy(
+        update={
+            "metadata": {
+                **base_candidate.metadata,
+                "domain": base_candidate.trinity_bundle.problem_frame.domain.value,
+            }
+        }
+    )
+    candidate_seed_payload = candidate.model_dump(mode="json", exclude_none=True)
     stack = ObjectiveStack()
     registry = ParetoRegistry(root=tmp_path / "valid-pareto")
 
@@ -2456,11 +2630,10 @@ def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_
     )
     valid_result = valid_controller.run(initial_context={})
 
-    assert valid_result.best_candidate == candidate_seed_payload
-    assert valid_result.history[0].objective_value != -1_000_000.0
-    assert valid_result.history[0].policy_evaluation_status == "valid"
-    assert valid_result.pareto_projection is not None
-    assert valid_result.pareto_projection.candidate_frontier_hashes
+    assert valid_result.best_candidate is None
+    assert valid_result.history[0].objective_value is None
+    assert valid_result.history[0].policy_evaluation_status == "source_unverified"
+    assert valid_result.pareto_projection is None
     valid_reopened = ParetoRegistry(root=tmp_path / "valid-pareto")
     persisted = valid_reopened.get_snapshot(valid_result.search_id)
     assert len(persisted.entries) == 1
@@ -2471,6 +2644,7 @@ def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_
     assert persisted_entry.candidate_id == candidate.candidate_id
     assert persisted_entry.seed_payload == candidate_seed_payload
     assert persisted_entry.domain == "fiscal"
+    assert persisted_entry.seed_only is True
 
     target_context = TransferContext(
         task_family=persisted_entry.task_family,
@@ -2479,41 +2653,10 @@ def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_
     )
     assert target_context.tenant_hash is None
     transferred = valid_reopened.get_seed_bundle(target_context)
-    assert len(transferred.entries) == 1
-    assert transferred.entries[0].candidate_id == candidate.candidate_id
-    assert transferred.entries[0].seed_only is True
-    assert transferred.entries[0].provenance_weight > 0.0
+    assert transferred.entries == []
     foreign_tenant_context = target_context.model_copy(update={"tenant_hash": "foreign-tenant"})
     assert valid_reopened.get_seed_bundle(foreign_tenant_context).entries == []
-    warm_starts = valid_reopened.build_warm_start_evaluations(target_context)
-    assert len(warm_starts) == 1
-    assert warm_starts[0]["candidate"] == candidate_seed_payload
-    assert warm_starts[0]["metadata"]["seed_only"] is True
-    assert warm_starts[0]["stage_b_result"]["policy_evaluation"]["candidate_id"] == (
-        candidate.candidate_id
-    )
-
-    class NextCandidateGenerator:
-        def generate(self, history, current_best, context):
-            del history, current_best, context
-            return {"candidate_id": "unused-next-candidate"}
-
-    receiving_controller = SearchController(
-        config=SearchConfig(
-            stopping=MaxIterations(1),
-            objective=CompositeObjective([]),
-            initial_evaluations=warm_starts,
-        ),
-        candidate_generator=NextCandidateGenerator(),
-        stage_a_evaluator=lambda _candidate, _context: (0.0, False),
-        stage_b_evaluator=lambda _candidate, _context: {},
-    )
-    received_result = receiving_controller.run(initial_context={})
-    assert received_result.telemetry["training_evaluations"] == 1
-    assert received_result.history[0].candidate == candidate_seed_payload
-    received_stage_b = received_result.history[0].stage_b_result
-    assert received_stage_b is not None
-    assert received_stage_b["policy_evaluation"]["candidate_id"] == candidate.candidate_id
+    assert valid_reopened.build_warm_start_evaluations(target_context) == []
 
     invalid_registry = ParetoRegistry(root=tmp_path / "invalid-pareto")
 
@@ -2540,7 +2683,7 @@ def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_
     invalid_result = invalid_controller.run(initial_context={})
 
     assert invalid_result.best_candidate is None
-    assert invalid_result.history[0].objective_value == float("inf")
+    assert invalid_result.history[0].objective_value is None
     assert invalid_result.history[0].policy_evaluation_status == "invalid"
     assert invalid_result.history[0].is_promising is False
     invalid_reopened = ParetoRegistry(root=tmp_path / "invalid-pareto")
@@ -2574,7 +2717,7 @@ def test_typed_objective_reaches_best_frontier_and_candidate_transfer_only_when_
     ],
     ids=["front-to-back", "back-to-front"],
 )
-def test_search_controller_persists_pareto_membership_for_fresh_reader(
+def test_search_controller_keeps_unverified_rows_out_of_pareto_membership(
     tmp_path, candidate_order
 ) -> None:
     metrics = {
@@ -2599,7 +2742,8 @@ def test_search_controller_persists_pareto_membership_for_fresh_reader(
 
         def generate(self, history, current_best, context):
             del history, current_best, context
-            return {"candidate_id": next(self._candidate_ids)}
+            candidate_id = next(self._candidate_ids)
+            return candidates[candidate_id].model_dump(mode="json", exclude_none=True)
 
     def stage_b(candidate_payload, context):
         del context
@@ -2657,7 +2801,7 @@ def test_search_controller_persists_pareto_membership_for_fresh_reader(
     history_by_id = {row.candidate["candidate_id"]: row for row in result.history}
     assert set(history_by_id) == set(candidate_order)
     assert all(
-        row.policy_evaluation_status == "valid"
+        row.policy_evaluation_status == "source_unverified" and row.policy_evaluation is not None
         for candidate_id, row in history_by_id.items()
         if candidate_id != "malformed"
     )
@@ -2665,7 +2809,7 @@ def test_search_controller_persists_pareto_membership_for_fresh_reader(
     assert malformed.policy_evaluation_status == "invalid"
     assert malformed.policy_evaluation_error == "policy_evaluation_bundle_parse_failed"
     assert malformed.policy_evaluation is None
-    assert malformed.objective_value == float("inf")
+    assert malformed.objective_value is None
     assert malformed.is_promising is False
     assert result.telemetry["policy_evaluation_errors"] == 1
     infeasible = history_by_id["infeasible"].policy_evaluation
@@ -2678,27 +2822,16 @@ def test_search_controller_persists_pareto_membership_for_fresh_reader(
     snapshot = fresh_reader.get_snapshot(result.search_id)
     projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
     frontier = fresh_reader.get_frontier(result.search_id, ParetoView.GLOBAL_FEASIBLE)
-    frontier_ids = {entry.candidate_id for entry in frontier}
     entries_by_id = {entry.candidate_id: entry for entry in snapshot.entries.values()}
-    expected_ids = {"front_a", "front_equal_identity", "incomparable"}
-    feasible_hashes = {
-        entry.candidate_hash
-        for entry in snapshot.entries.values()
-        if entry.evaluation.feasible and not entry.seed_only
-    }
 
     assert set(entries_by_id) == set(candidate_order) - {"malformed"}
     assert entries_by_id["infeasible"].evaluation.feasible is False
-    assert entries_by_id["infeasible"].candidate_hash not in projection.eligible_candidate_hashes
-    assert set(projection.eligible_candidate_hashes) == feasible_hashes
-    assert projection.assessment.status == "complete"
-    assert projection.assessment.coverage_status == "complete"
-    assert projection.assessment.input_count == len(feasible_hashes) == 5
-    assert projection.assessment.assessed_count == len(feasible_hashes) == 5
-    assert frontier_ids == expected_ids
-    assert "dominated_equal_secondary" not in frontier_ids
-    assert "dominated" not in frontier_ids
-    assert len({entry.candidate_hash for entry in frontier}) == len(expected_ids)
+    assert all(entry.seed_only for entry in snapshot.entries.values())
+    assert all(not entry.view_membership for entry in snapshot.entries.values())
+    assert projection.assessment.status == "basis_limited"
+    assert projection.ranked_frontier_hashes == ()
+    assert projection.eligible_candidate_hashes == ()
+    assert frontier == []
 
 
 @pytest.mark.parametrize(
@@ -2716,7 +2849,7 @@ def test_search_controller_persists_pareto_membership_for_fresh_reader(
         ),
     ],
 )
-def test_pareto_registry_persists_directional_axes_for_fresh_reader(
+def test_pareto_registry_retains_directional_candidate_geometry_but_withholds_rank(
     tmp_path, policy_direction, employment_direction
 ) -> None:
     normalized_rows = {
@@ -2742,7 +2875,8 @@ def test_pareto_registry_persists_directional_axes_for_fresh_reader(
     for order_index, order in enumerate((list(normalized_rows), list(reversed(normalized_rows)))):
         registry_root = tmp_path / f"direction_order_{order_index}"
         writer = ParetoRegistry(root=registry_root)
-        for index, candidate_id in enumerate(order, start=1):
+        candidate_hash_by_id: dict[str, str] = {}
+        for candidate_id in order:
             policy_value, employment = normalized_rows[candidate_id]
             policy_raw = (
                 policy_value if policy_direction is ObjectiveDirection.MAXIMIZE else -policy_value
@@ -2769,10 +2903,16 @@ def test_pareto_registry_persists_directional_axes_for_fresh_reader(
                     ),
                 },
             )
+            candidate_payload = _candidate_payload(candidate_id)
+            candidate_hash, evaluation = _bind_evaluation_to_candidate(
+                evaluation, candidate_payload
+            )
+            candidate_hash_by_id[candidate_id] = candidate_hash
             writer.update(
                 "directional-policy-run",
-                candidate_hash=f"sha256:{index:064x}",
+                candidate_hash=candidate_hash,
                 evaluation=evaluation,
+                seed_payload=candidate_payload,
                 objective_basis_by_view={"global_feasible": declared_basis},
             )
 
@@ -2780,13 +2920,26 @@ def test_pareto_registry_persists_directional_axes_for_fresh_reader(
         snapshot = fresh_reader.get_snapshot("directional-policy-run")
         projection = snapshot.project_view(ParetoView.GLOBAL_FEASIBLE)
         frontier = fresh_reader.get_frontier("directional-policy-run", ParetoView.GLOBAL_FEASIBLE)
+        candidate_assessment = snapshot.candidate_assessments_by_view["global_feasible"]
+        candidate_frontier_ids = {
+            snapshot.entries[candidate_hash].candidate_id
+            for candidate_hash in projection.candidate_frontier_hashes
+        }
 
-        assert {entry.candidate_id for entry in frontier} == expected_ids
-        assert projection.assessment.status == "complete"
-        assert projection.assessment.coverage_status == "complete"
+        assert frontier == []
+        assert projection.assessment.status == "no_usable_inputs"
+        assert projection.assessment.coverage_status == "no_usable_inputs"
         assert projection.assessment.basis_scope == declared_basis
         assert projection.assessment.input_count == len(normalized_rows)
-        assert projection.assessment.assessed_count == len(normalized_rows)
+        assert projection.assessment.assessed_count == 0
+        assert projection.ranked_frontier_hashes == ()
+        assert candidate_assessment.status == "complete"
+        assert candidate_assessment.coverage_status == "complete"
+        assert candidate_assessment.basis_scope == declared_basis
+        assert candidate_assessment.input_count == len(normalized_rows)
+        assert candidate_assessment.assessed_count == len(normalized_rows)
+        assert candidate_frontier_ids == expected_ids
+        assert set(candidate_hash_by_id.values()) == set(snapshot.entries)
         assert all(
             entry.evaluation.primary["policy_value"].direction is policy_direction
             and entry.evaluation.primary["employment"].direction is employment_direction
@@ -2806,7 +2959,8 @@ def test_search_controller_accepts_policy_bundle_after_module_reload(tmp_path) -
 
     class StaticGenerator:
         def generate(self, history, current_best, context):
-            return {"candidate_id": "candidate_b"}
+            del history, current_best, context
+            return candidate.model_dump(mode="json", exclude_none=True)
 
     def stage_a(candidate_payload, context):
         return 0.0, True
@@ -2843,15 +2997,15 @@ def test_search_controller_accepts_policy_bundle_after_module_reload(tmp_path) -
     assert len(result.history) == 1
     evaluation = result.history[0].policy_evaluation
     assert isinstance(evaluation, reloaded.PolicyEvaluationVector)
+    assert result.history[0].policy_evaluation_status == "source_unverified"
     assert result.pareto_front == []
-    assert result.pareto_projection is not None
-    assert result.pareto_projection.assessment.status == "basis_limited"
-    assert result.pareto_projection.ranked_frontier_hashes == ()
-    assert len(result.pareto_projection.unassessed_candidate_hashes) == 1
+    assert result.pareto_projection is None
     reopened = ParetoRegistry(root=tmp_path / "pareto_registry")
     entries = reopened.get_snapshot(result.search_id).entries
     assert len(entries) == 1
-    persisted = next(iter(entries.values())).evaluation
+    entry = next(iter(entries.values()))
+    assert entry.seed_only is True
+    persisted = entry.evaluation
     assert isinstance(persisted, PolicyEvaluationVector)
     assert persisted.model_dump(mode="json") == evaluation.model_dump(mode="json")
 
@@ -2883,23 +3037,29 @@ def test_search_controller_revalidates_reloaded_objective_result() -> None:
         stage_a_evaluator=MagicMock(),
         stage_b_evaluator=MagicMock(),
     )
-    stage_b_result = {"policy_evaluation_bundle": reloaded.PolicyEvaluationBundle()}
+    candidate = _candidate()
+    candidate_payload = candidate.model_dump(mode="json", exclude_none=True)
+    stage_b_result = {
+        "policy_evaluation_bundle": reloaded.PolicyEvaluationBundle(candidate=candidate)
+    }
 
-    ordinary = controller._resolve_policy_evaluation_with_status({}, stage_b_result)
+    ordinary = controller._resolve_policy_evaluation_with_status(candidate_payload, stage_b_result)
     assert ordinary.status == "valid"
     assert isinstance(ordinary.value, reloaded.PolicyEvaluationVector)
 
     config.policy_objective_stack = ReturningStack(
         stale_vector_cls.model_construct(primary={"value": "not-a-channel"})
     )
-    malformed = controller._resolve_policy_evaluation_with_status({}, stage_b_result)
+    malformed = controller._resolve_policy_evaluation_with_status(candidate_payload, stage_b_result)
     assert malformed.status == "invalid"
     assert malformed.value is None
     assert malformed.reason == "objective_stack_returned_invalid_vector"
 
     for untyped in ({"candidate_id": "candidate_b"}, ForeignVector()):
         config.policy_objective_stack = ReturningStack(untyped)
-        rejected = controller._resolve_policy_evaluation_with_status({}, stage_b_result)
+        rejected = controller._resolve_policy_evaluation_with_status(
+            candidate_payload, stage_b_result
+        )
         assert rejected.status == "invalid"
         assert rejected.value is None
         assert rejected.reason == "objective_stack_returned_untyped_result"

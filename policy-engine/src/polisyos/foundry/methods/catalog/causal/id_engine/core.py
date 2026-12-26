@@ -1213,6 +1213,64 @@ def idc_algorithm(
             proof_steps=idc_steps + list(inner.proof_steps),
         )
 
+    # A marginal hedge also blocks conditioning on variables whose distribution
+    # is unchanged by do(X). If P(Y | do(X), Z) were identified for this
+    # pre-treatment Z, integrating it against the observed P(Z) would identify
+    # the hedged marginal P(Y | do(X)). The bridge is unavailable whenever any
+    # conditioned variable is a directed descendant of X.
+    treatment_descendants = descendants(graph, treatment, include_self=False)
+    if conditions.isdisjoint(treatment_descendants):
+        marginal_hedge = find_hedge(
+            treatment=treatment,
+            outcome=outcome,
+            graph=graph,
+            available_vars=frozenset(graph.nodes),
+        )
+        if marginal_hedge is not None:
+            query_string = f"P({sorted(outcome)} | do({sorted(treatment)}), {sorted(conditions)})"
+            trace.append(
+                "idc_algorithm: pre-treatment conditioning cannot remove the marginal "
+                "hedge; identifying every conditional stratum would identify P(Y|do(X))"
+            )
+            return IdentificationResult(
+                status=IdentificationStatus.HEDGE_FOUND,
+                estimand_ast=None,
+                hedge_certificate=marginal_hedge,
+                trace=list(trace),
+                required_distributions=[],
+                algorithm_version="idc_nonidentification_from_marginal_hedge_v1",
+                proof_steps=[
+                    ProofStep(
+                        rule_name="IDC_NONIDENTIFICATION_FROM_MARGINAL_HEDGE",
+                        antecedent_vars=tuple(sorted(treatment | conditions)),
+                        consequent_vars=tuple(sorted(outcome)),
+                        applied_to_graph_state=(
+                            "A marginal hedge witnesses non-identification of P(Y|do(X)); "
+                            "all conditioned variables are non-descendants of X, so their "
+                            "distribution is invariant under do(X) and marginalization of "
+                            "an identified conditional query would contradict that hedge."
+                        ),
+                        graph_state_before=(
+                            f"Conditional query P({sorted(outcome)}|do({sorted(treatment)}),"
+                            f"{sorted(conditions)}); marginal hedge F="
+                            f"{sorted(marginal_hedge.hedge_forest)}, "
+                            f"F'={sorted(marginal_hedge.c_component_witness)}"
+                        ),
+                        depth=0,
+                    )
+                ],
+                query_str=query_string,
+                metadata={
+                    "nonidentification_bridge": "pre_treatment_conditioned_marginalization",
+                    "conditioning_non_descendants_of_treatment": sorted(conditions),
+                    "intervention_query_string": query_string,
+                    "marginal_hedge_query": {
+                        "treatment": sorted(treatment),
+                        "outcome": sorted(outcome),
+                    },
+                },
+            )
+
     # ------------------------------------------------------------------
     # Emit IDC_DECOMPOSE proof step
     # ------------------------------------------------------------------

@@ -104,6 +104,7 @@ def test_actual_id_idc_persist_and_fresh_reader_preserve_whole_structural_proof(
     assert proof.metadata["empirical_graph_validity"] == "not_established"
     assert proof.metadata["policy_authority"] is False
     assert proof.metadata["selected_graph_ref"] == graph_ref.model_dump(mode="json")
+    assert proof.graph_ref == CausalEngine._graph_artifact_ref(_graph())
     estimand_ref = EstimandASTRef.model_validate(proof.metadata["estimand_ast_ref"])
     manifest = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas")).get_manifest(ref)
     assert [item.role for item in manifest.inputs].count("estimand") == 1
@@ -153,15 +154,80 @@ print(result.model_dump_json())
     assert json.loads(fresh.stdout) == proof.model_dump(mode="json")
 
 
+@pytest.mark.parametrize(
+    "conditions", [frozenset(), frozenset({"Z"})], ids=("unadjusted", "measured-z")
+)
 def test_nonidentifiable_bow_graph_preserves_actual_certificate_and_fresh_limitation(
-    tmp_path: Path,
+    tmp_path: Path, conditions: frozenset[str]
 ):
-    ref, graph_ref = _produce(tmp_path / "cas", confounded=True)
-    proof = _read(tmp_path / "cas", ref, graph_ref)
+    ref, graph_ref = _produce(tmp_path / "cas", conditions=conditions, confounded=True)
+    proof = _read(tmp_path / "cas", ref, graph_ref, conditions=conditions)
     assert proof.proof_status == "non_identified"
     assert proof.estimand_ast is None
     assert proof.negative_certificate_summary
     assert proof.metadata["policy_authority"] is False
+    assert proof.metadata["selected_graph_ref"] == graph_ref.model_dump(mode="json")
+    assert proof.graph_ref == CausalEngine._graph_artifact_ref(_graph(confounded=True))
+    if conditions:
+        assert proof.theorem_family == "idc_nonidentification_from_marginal_hedge_v1"
+        assert proof.metadata["status"] == "hedge_found"
+        from polisyos.ir.analytics.interventions import load_intervention_query
+        from polisyos.ir.registry.refs import InterventionQueryRef
+
+        store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+        (selected_query,) = [
+            item for item in store.get_manifest(ref).inputs if item.role == "query"
+        ]
+        assert selected_query.manifest_profile_sha256 is not None
+        query_ref = InterventionQueryRef(
+            artifact_id=selected_query.artifact_id,
+            manifest_profile_sha256=selected_query.manifest_profile_sha256,
+        )
+        assert proof.query_ref == str(query_ref.artifact_id)
+        query = load_intervention_query(store, query_ref)
+        assert query.model_dump(mode="json") == proof.metadata["intervention_query"]
+        expected_query = "conditional_distribution:Y | Z <- do(X=query-assignment)"
+        assert proof.metadata["structural_query_string"] == expected_query
+        assert proof.metadata["intervention_query_string"] == expected_query
+        assert tuple(query.target.outcome_variables) == ("Y",)
+        assert tuple(query.target.conditioning) == ("Z",)
+        assert tuple(item.variable for item in query.intervention.assignments) == ("X",)
+        assert "F=['X', 'Y']" in (proof.negative_certificate_summary or "")
+        assert "F'=['Y']" in (proof.negative_certificate_summary or "")
+        assert any(
+            "pre-treatment conditioning cannot remove the marginal hedge" in step
+            for step in proof.proof_trace
+        )
+
+
+def test_idc_marginal_hedge_lift_does_not_apply_to_treatment_descendant_condition() -> None:
+    graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["X", "Y", "Z"],
+        edges=[
+            CausalEdge(src="X", dst="Y"),
+            CausalEdge(src="X", dst="Z"),
+            CausalEdge(src="Z", dst="Y"),
+            CausalEdge(src="X", dst="Y", mark_src=EdgeMark.ARROW, mark_dst=EdgeMark.ARROW),
+        ],
+    )
+    result = CausalEngine().identify(
+        "X",
+        "Y",
+        graph,
+        conditions=frozenset({"Z"}),
+    )
+
+    diagnostics = getattr(result, "quantitative_diagnostics", {})
+    proof_trace = diagnostics.get("proof_trace", getattr(result, "trace", []))
+    algorithm_version = diagnostics.get(
+        "algorithm_version", getattr(result, "algorithm_version", "")
+    )
+    assert algorithm_version != "idc_nonidentification_from_marginal_hedge_v1"
+    assert not any(
+        "pre-treatment conditioning cannot remove the marginal hedge" in str(step)
+        for step in proof_trace
+    )
 
 
 def test_bound_producer_result_cannot_be_audited_against_another_graph() -> None:

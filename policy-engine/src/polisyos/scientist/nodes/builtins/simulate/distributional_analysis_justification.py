@@ -236,6 +236,9 @@ def _resolve_distributional_justification(
     coupling_assumptions = _coupling_assumptions(weighting_mode=weighting_mode)
 
     if isinstance(result, IdentificationResult):
+        # This route is not producer-bound to a selected graph profile. Preserve the
+        # caller's opaque CAS artifact ID; it is distinct from the content fingerprint
+        # that selected CausalEngine runs bind to their proof.
         proof_bundle = proof_bundle_from_identification_result(
             result,
             graph_ref=str(graph_ref.artifact_id),

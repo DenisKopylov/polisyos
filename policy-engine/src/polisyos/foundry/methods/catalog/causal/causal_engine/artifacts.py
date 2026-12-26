@@ -2776,13 +2776,20 @@ class CausalEngineArtifactsMixin:
                 None,
             )
 
+        selected_graph_ref = None
+        if identification_outcome.source_graph_selection is not None:
+            from polisyos.ir.registry.refs import CausalGraphModelRef
+
+            selected_artifact_id, selected_profile_sha256 = (
+                identification_outcome.source_graph_selection
+            )
+            selected_graph_ref = CausalGraphModelRef(
+                artifact_id=selected_artifact_id,
+                manifest_profile_sha256=selected_profile_sha256,
+            )
         proof_bundle = proof_bundle_from_identification_result(
             identification_outcome,
-            graph_ref=(
-                identification_outcome.source_graph_ref
-                if identification_outcome.source_graph_selection is not None
-                else None
-            ),
+            selected_graph_ref=selected_graph_ref,
         )
         from polisyos.ir.analytics.dp_robustness import (
             attach_dp_robustness_to_proof_bundle,

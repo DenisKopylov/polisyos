@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
@@ -56,7 +58,7 @@ from polisyos.ir.analytics.partial_identification import (
     load_bounds_bundle,
     persist_bounds_bundle,
 )
-from polisyos.ir.registry.refs import DualCertificateRef
+from polisyos.ir.registry.refs import CausalGraphModelRef, DualCertificateRef
 
 
 def _partial(lower: float, upper: float, *, method: BoundMethod) -> PartialIdentificationResult:
@@ -83,6 +85,72 @@ def test_proof_bundle_translation_preserves_identified_status() -> None:
     assert bundle.proof_status == "identified"
     assert bundle.completeness_regime == "complete"
     assert bundle.proof_trace == ["rule1", "rule2"]
+    assert "selected_graph_ref" not in bundle.metadata
+
+
+def test_proof_bundle_translation_preserves_exact_selected_graph_profile() -> None:
+    selected_graph_ref = CausalGraphModelRef(
+        artifact_id="sha256:" + "a" * 64,
+        manifest_profile_sha256="sha256:" + "b" * 64,
+    )
+    source_graph_ref = "sha256:" + "c" * 64
+    result = SimpleNamespace(
+        status=IdentificationStatus.IDENTIFIED,
+        algorithm_version="id_v1",
+        estimand_ast=None,
+        trace=["rule1"],
+        query_str="P(Y|do(X))",
+        required_distributions=[],
+        source_graph_ref=source_graph_ref,
+        source_graph_selection=(
+            str(selected_graph_ref.artifact_id),
+            selected_graph_ref.manifest_profile_sha256,
+        ),
+    )
+
+    bundle = proof_bundle_from_identification_result(result)
+
+    assert bundle.proof_status == "identified"
+    assert bundle.graph_ref == source_graph_ref
+    assert CausalGraphModelRef.model_validate(bundle.metadata["selected_graph_ref"]) == (
+        selected_graph_ref
+    )
+    assert bundle.metadata["structural_basis"] == "conditional_on_selected_graph"
+    assert bundle.metadata["empirical_graph_validity"] == "not_established"
+    assert bundle.metadata["policy_authority"] is False
+    with pytest.raises(ValueError, match="identification_proof_selected_graph_binding_mismatch"):
+        proof_bundle_from_identification_result(
+            result,
+            selected_graph_ref=CausalGraphModelRef(
+                artifact_id="sha256:" + "d" * 64,
+                manifest_profile_sha256=selected_graph_ref.manifest_profile_sha256,
+            ),
+        )
+    with pytest.raises(ValueError, match="identification_proof_selected_graph_requires_typed_ref"):
+        proof_bundle_from_identification_result(
+            result,
+            graph_ref=str(selected_graph_ref.artifact_id),
+        )
+
+
+def test_unselected_proof_preserves_opaque_caller_graph_artifact_id() -> None:
+    graph_artifact_id = "sha256:" + "d" * 64
+    result = SimpleNamespace(
+        status=IdentificationStatus.IDENTIFIED,
+        algorithm_version="distribution_law_id_v1",
+        estimand_ast=None,
+        trace=["distribution-law"],
+        query_str="P(Y|do(X))",
+        required_distributions=[],
+        source_graph_ref="graph:" + "c" * 64,
+        source_graph_selection=None,
+    )
+
+    bundle = proof_bundle_from_identification_result(result, graph_ref=graph_artifact_id)
+
+    assert bundle.graph_ref == graph_artifact_id
+    assert "selected_graph_ref" not in bundle.metadata
+    assert "structural_basis" not in bundle.metadata
 
 
 def test_proof_bundle_translation_marks_dynamic_cyclic_path_as_heuristic() -> None:

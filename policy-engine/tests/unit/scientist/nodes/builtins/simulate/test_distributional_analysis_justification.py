@@ -69,6 +69,8 @@ def test_identified_marginal_keeps_coupling_scenario_and_persists_proofs(
     assert resolution.marginal_justification is DistributionalJustification.IDENTIFIED
     assert resolution.coupling_justification is DistributionalJustification.SCENARIO
     assert resolution.proof_bundle is not None
+    assert resolution.proof_bundle.graph_ref == str(graph_ref.artifact_id)
+    assert "selected_graph_ref" not in resolution.proof_bundle.metadata
     assert resolution.coupling_negative_certificate is not None
 
     theorem_family = _distributional_theorem_family(

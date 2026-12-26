@@ -81,6 +81,7 @@ from polisyos.ir.model_layer.canon import CanonSpec
 from polisyos.ir.registry.refs import (
     BridgePlausibilityReportRef,
     CausalEffectReportRef,
+    CausalGraphModelRef,
     DataReadinessReportRef,
     DPRobustnessCertificateRef,
     EvidenceBundleRef,
@@ -1132,6 +1133,7 @@ def proof_bundle_from_identification_result(
     result: _IdentificationResultLike,
     *,
     graph_ref: str | None = None,
+    selected_graph_ref: CausalGraphModelRef | None = None,
     query_ref: str | None = None,
     negative_certificate_summary: str | None = None,
     proof_trace_ref: EvidenceBundleRef | None = None,
@@ -1142,7 +1144,42 @@ def proof_bundle_from_identification_result(
     composability_certificate_ref: ProofComposabilityCertificateRef | None = None,
     witness_index_ref: ProofWitnessIndexRef | None = None,
 ) -> ProofBundle:
-    """Translate an internal identification result into the canonical proof surface."""
+    """Translate an identification result and retain its selected graph binding.
+
+    ``graph_ref`` is an opaque caller-facing reference, such as a CAS artifact ID. It is
+    not compared with ``source_graph_ref``, which is a graph-content fingerprint. An exact
+    selected CAS profile is passed separately as ``selected_graph_ref`` and must agree
+    with the producer's selection tuple before the producer-bound content fingerprint is
+    recorded in the proof.
+    """
+    source_graph_ref = getattr(result, "source_graph_ref", None)
+    raw_graph_selection = getattr(result, "source_graph_selection", None)
+    producer_selected_graph_ref: CausalGraphModelRef | None = None
+    if raw_graph_selection is not None:
+        if (
+            not isinstance(raw_graph_selection, tuple)
+            or len(raw_graph_selection) != 2
+            or any(type(value) is not str or not value for value in raw_graph_selection)
+        ):
+            raise ValueError("identification_proof_selected_graph_ref_invalid")
+        try:
+            producer_selected_graph_ref = CausalGraphModelRef(
+                artifact_id=raw_graph_selection[0],
+                manifest_profile_sha256=raw_graph_selection[1],
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("identification_proof_selected_graph_ref_invalid") from exc
+        if not isinstance(source_graph_ref, str) or not source_graph_ref:
+            raise ValueError("identification_proof_selected_graph_content_ref_missing")
+    if selected_graph_ref is not None:
+        if producer_selected_graph_ref is None:
+            raise ValueError("identification_proof_selected_graph_binding_unavailable")
+        if selected_graph_ref != producer_selected_graph_ref:
+            raise ValueError("identification_proof_selected_graph_binding_mismatch")
+    if producer_selected_graph_ref is not None:
+        if graph_ref is not None:
+            raise ValueError("identification_proof_selected_graph_requires_typed_ref")
+        graph_ref = source_graph_ref
     status_raw = _status_value(getattr(result, "status", "oracle_needed"))
     algorithm_version = str(getattr(result, "algorithm_version", "") or "")
     theorem_family = algorithm_version or "id_unknown"
@@ -1204,6 +1241,13 @@ def proof_bundle_from_identification_result(
         result_metadata.get("composability_status")
         or getattr(composability_certificate, "status", None)
     )
+    if producer_selected_graph_ref is None:
+        result_metadata.pop("selected_graph_ref", None)
+    else:
+        result_metadata["selected_graph_ref"] = producer_selected_graph_ref.model_dump(mode="json")
+        result_metadata["structural_basis"] = "conditional_on_selected_graph"
+        result_metadata["empirical_graph_validity"] = "not_established"
+        result_metadata["policy_authority"] = False
     proof_support_projection_hash = (
         str(
             result_metadata.get("proof_support_projection_hash")

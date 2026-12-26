@@ -262,10 +262,12 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                 refusal: str | None = None,
                 profile_ids: tuple[str, ...] | None = None,
                 model_ids: tuple[str, ...] | None = None,
+                request_client: TestClient | None = None,
             ) -> tuple[ControlJobRecord | None, dict[str, Any]]:
                 selected_profiles = profile_ids or (profile_id,)
                 selected_models = model_ids or (str(recording["model_id"]),)
-                response = client.post(
+                active_client = request_client or client
+                response = active_client.post(
                     _LAUNCH,
                     headers={"Idempotency-Key": uuid4().hex},
                     json={
@@ -295,7 +297,7 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                     )
                     == job_id
                 )
-                served = client.get(f"/api/v1/control/jobs/{job_id}")
+                served = active_client.get(f"/api/v1/control/jobs/{job_id}")
                 assert served.status_code == 200, served.text
                 return service._control_store.get_job(job_id), served.json()
 
@@ -433,6 +435,31 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             assert cohort.revision.revision_number == 3
             assert cohort.frame_scope_refs["speed"] != same.frame_scope_refs["speed"]
             assert cohort.frame_scope_refs["coverage"] == same.frame_scope_refs["coverage"]
+
+            from fastapi.testclient import TestClient
+
+            resumed_client = TestClient(env["app"])
+            try:
+                # Unmanaged submissions retain immutable revisions. A pointer to
+                # the new cohort cannot reuse the earlier approval and scope.
+                resumed = _read(resumed_client, same.revision_ref)
+                assert resumed == same
+                assert resumed.revision_ref == same.revision_ref
+                assert resumed.frame_scope_refs == same.frame_scope_refs
+
+                observed_before_stale_resume = len(observed)
+                stale_job, stale_refusal = launch(
+                    _RAW_PARAPHRASE,
+                    _selection(resumed, "speed").model_copy(
+                        update={"revision_ref": cohort.revision_ref}
+                    ),
+                    request_client=resumed_client,
+                    refusal="nl_framing_selection_not_current",
+                )
+                assert stale_job is None, stale_refusal
+                assert len(observed) == observed_before_stale_resume
+            finally:
+                resumed_client.close()
 
             foreign = same.revision.submission.model_dump(mode="json")
             foreign["previous_revision_ref"] = same.revision_ref.model_dump(mode="json")

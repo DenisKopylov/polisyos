@@ -832,8 +832,10 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
         DecisionTriggerRecord,
         DecisionTriggerType,
     )
+    from polisyos.scientist.evidence.claims.head_index import ClaimLifecycleBridgeAdvanced
     from tests.unit.scientist.evidence.claims.test_head_index import (
         _build_packet_bound_owner_case,
+        _verified_batch_for_packet,
     )
 
     context = runtime_api_env["client"].app.state.runtime_container.runtime_api_context
@@ -844,14 +846,14 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     decision_validity = container.decision_validity_service
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
+        claim_owner, _prepared, decision_packet_ref, initial = _build_packet_bound_owner_case(
             store=context.store,
             head_index_root=tmp_path / "heads",
             completed_batches=decision_validity,
             selected_packet=True,
         )
         envelope = DecisionValidityEnvelope(
-            decision_lineage_key="fixture-lineage",
+            decision_lineage_key="lineage-c",
             policy_fingerprint="fixture-lineage",
         )
         decision_validity.register_decision_packet(
@@ -917,6 +919,7 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
         == snapshot.head.statement.ledger_raw_cas_hash
     )
     assert packet.basis_binding.may_authorize is False
+    assert packet.basis_binding.claim_head_ref == initial.new_head.head_ref
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         assert context.store.verify(decision_packet_ref).ok
         assert context.store.verify(packet.basis_binding.claim_head_ref).ok
@@ -932,6 +935,66 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert bound_event["metadata"]["paper_projection_hash"] == packet.projection_hash
     assert bound_event["metadata"]["basis_binding_status"] == "current"
     assert bound_event["metadata"]["basis_binding"] == packet.basis_binding.model_dump(mode="json")
+
+    dependency_ref = snapshot.ledger.current_claims[0].evidence_refs[0]
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        verified_batch = _verified_batch_for_packet(
+            store=context.store,
+            ledger_ref=snapshot.head.statement.ledger_artifact_ref,
+            packet_ref=decision_packet_ref,
+            batch_seed="c",
+            targets=(
+                (
+                    str(dependency_ref.artifact_id),
+                    "stale",
+                    "The selected evidence basis changed after the RunPaper read.",
+                ),
+            ),
+        )
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        head_advance = claim_owner.advance_verified_batch(
+            verified_batch=verified_batch,
+            decision_packet_ref=decision_packet_ref,
+        )
+    assert isinstance(head_advance, ClaimLifecycleBridgeAdvanced)
+    assert head_advance.head_advance.prior_head_ref == snapshot.head.head_ref
+    assert (
+        head_advance.head_advance.new_head.statement.generation
+        == snapshot.head.statement.generation + 1
+    )
+
+    before_head_advance_read = len(audit.scan_read_only().entries)
+    advanced_response = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+    assert advanced_response.status_code == 200
+    advanced_packet = RunPaperPacket.model_validate(advanced_response.json())
+    advanced_basis = advanced_packet.basis_binding
+    assert advanced_basis is not None
+    assert advanced_basis.binding_status == "current", advanced_basis.issues
+    assert advanced_basis.decision_packet_ref == decision_packet_ref
+    assert advanced_basis.claim_head_ref == head_advance.head_advance.new_head.head_ref
+    assert (
+        advanced_basis.claim_head_content_hash
+        == head_advance.head_advance.new_head.head_content_hash
+    )
+    assert (
+        advanced_basis.claim_head_generation
+        == head_advance.head_advance.new_head.statement.generation
+    )
+    assert (
+        advanced_basis.claim_ledger_ref
+        == head_advance.head_advance.new_head.statement.ledger_artifact_ref
+    )
+    assert advanced_packet.projection_hash != packet.projection_hash
+    advanced_events = audit.scan_read_only().entries[before_head_advance_read:]
+    advanced_event = next(
+        entry
+        for entry in reversed(advanced_events)
+        if entry.get("endpoint") == f"/api/v1/runs/{run_id}/paper"
+        and entry.get("outcome") == "run_paper_projected"
+    )
+    assert advanced_event["metadata"]["paper_projection_hash"] == advanced_packet.projection_hash
+    assert advanced_event["metadata"]["basis_binding_status"] == "current"
+    assert advanced_event["metadata"]["basis_binding"] == advanced_basis.model_dump(mode="json")
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         decision_validity.mark_packet_trigger(

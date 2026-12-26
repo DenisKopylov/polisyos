@@ -1078,8 +1078,25 @@ def _supports_advanced_evidence_depth(
 ) -> bool:
     if prior_knowledge_bundle is None or prior_knowledge_bundle.status != "ok":
         return False
+    if prior_knowledge_bundle.warnings or not prior_knowledge_bundle.support_rows:
+        return False
     if not bool(evidence_support_summary.get("available", False)):
         return False
+    for support in prior_knowledge_bundle.support_rows:
+        if support.support_scope == "hnsw_selected_subset_unreconciled":
+            if (
+                support.independence_status != "independently_reconciled"
+                or support.n_articles < 2
+                or len(set(support.article_refs)) < 2
+            ):
+                return False
+        if (
+            support.confidence is None
+            or support.confidence_status.value != "candidate"
+            or support.evidence_strength is None
+            or support.evidence_strength_status.value != "candidate"
+        ):
+            return False
     coverage_ratio = evidence_support_summary.get("coverage_ratio", 0.0) or 0.0
     if isinstance(coverage_ratio, str | SupportsFloat):
         return float(coverage_ratio) >= 0.8

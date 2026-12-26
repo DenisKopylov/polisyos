@@ -5,17 +5,33 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
+import struct
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import duckdb
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactStore,
+    input_ref_from_artifact_ref,
+    matches_runtime_protocol,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.data_forge.domains.academic.embedding_projection import (
     ACADEMIC_WORK_EMBEDDING_BASIS_KIND,
     project_academic_work_embedding,
+)
+from polisyos.data_forge.domains.academic.knowledge.skg_snapshot import (
+    retained_skg_source_binding,
 )
 from polisyos.data_forge.domains.academic.knowledge.skg_store import (
     decode_edge_evidence_strength,
@@ -64,6 +80,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
 
     import numpy as np
+
+    from polisyos.data_forge.domains.academic.knowledge.skg_query import PreparedSKGRead
 
 _LEGACY_LOOKALIKE_COLUMNS = {
     "design_family_hint",
@@ -135,6 +153,136 @@ _WORK_SELECT = (
     "cited_by_count, fwci, citation_percentile, citation_top_1, citation_top_10, journal, source_id, "
     "is_oa, has_fulltext, full_text_url, trust_score, study_design"
 )
+
+_WORK_SEARCH_SELECTION_KIND = "academic.hnsw_vector_search_selection"
+_WORK_SEARCH_SELECTION_SCHEMA = "policyos.academic.hnsw_vector_search_selection.v1"
+
+
+class AcademicVectorSearchSelection(BaseModel):
+    """Candidate HNSW output bound to its exact query, source, and selected index.
+
+    The record supports reproducible retrieval checks. It does not establish the
+    scientific validity of a hit or the authority of any causal claim.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    purpose: Literal["candidate_retrieval_only"] = "candidate_retrieval_only"
+    query_vector_f32: tuple[float, ...] = Field(min_length=1)
+    query_vector_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    top_k: int = Field(ge=1)
+    min_similarity: float = Field(ge=0.0, le=1.0)
+    source_snapshot_artifact_ref: ArtifactRef
+    source_snapshot_ref: str = Field(min_length=1)
+    source_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_version_id: int = Field(ge=1)
+    embedding_generation_id: str = Field(min_length=1)
+    embedding_generation_inventory_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    results: tuple[WorkSearchResult, ...]
+    authority_band: Literal["candidate"] = "candidate"
+    source_snapshot_authenticity: Literal["not_established"] = "not_established"
+
+    @model_validator(mode="after")
+    def _validate_bound_search(self) -> AcademicVectorSearchSelection:
+        if any(not math.isfinite(value) for value in self.query_vector_f32):
+            raise ValueError("academic_search_query_vector_not_finite")
+        try:
+            query_bytes = struct.pack(f"<{len(self.query_vector_f32)}f", *self.query_vector_f32)
+        except (OverflowError, struct.error) as exc:
+            raise ValueError("academic_search_query_vector_not_float32") from exc
+        if hashlib.sha256(query_bytes).hexdigest() != self.query_vector_sha256:
+            raise ValueError("academic_search_query_vector_digest_mismatch")
+        identifiers = tuple(result.id for result in self.results)
+        if (
+            len(identifiers) > self.top_k
+            or len(identifiers) != len(set(identifiers))
+            or any(
+                not math.isfinite(result.similarity)
+                or not self.min_similarity <= result.similarity <= 1.0
+                for result in self.results
+            )
+        ):
+            raise ValueError("academic_search_result_set_invalid")
+        ref = self.source_snapshot_artifact_ref
+        if ref.kind != "scientist.skg_source_snapshot" or ref.manifest_profile_sha256 is None:
+            raise ValueError("academic_search_source_snapshot_ref_unselected")
+        return self
+
+
+def persist_academic_vector_search_selection(
+    store: ArtifactStore,
+    selection: AcademicVectorSearchSelection,
+) -> ArtifactRef:
+    """Persist one HNSW result and bind it to the retained source snapshot."""
+
+    if not matches_runtime_protocol(store, ArtifactStore):
+        raise ValueError("academic_search_selection_cas_store_required")
+    selection = AcademicVectorSearchSelection.model_validate(selection, strict=True)
+    binding = retained_skg_source_binding(store, selection.source_snapshot_artifact_ref)
+    if (
+        binding.source_reference != selection.source_snapshot_ref
+        or binding.source_sha256 != selection.source_snapshot_sha256
+        or binding.source_version_id != selection.source_version_id
+    ):
+        raise ValueError("academic_search_source_snapshot_binding_mismatch")
+    ref = store.put_json(
+        selection,
+        PutOptions(
+            kind=_WORK_SEARCH_SELECTION_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_WORK_SEARCH_SELECTION_SCHEMA, version="1.0"),
+            inputs=[
+                input_ref_from_artifact_ref(
+                    selection.source_snapshot_artifact_ref,
+                    role="source_snapshot",
+                )
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("academic_search_selection_manifest_profile_missing")
+    return ref
+
+
+def load_academic_vector_search_selection(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+) -> AcademicVectorSearchSelection:
+    """Resolve the selected search record and its retained-source manifest edge."""
+
+    if not matches_runtime_protocol(store, ArtifactStore):
+        raise ValueError("academic_search_selection_cas_store_required")
+    if ref.kind != _WORK_SEARCH_SELECTION_KIND or ref.manifest_profile_sha256 is None:
+        raise ValueError("academic_search_selection_ref_unselected")
+    manifest = store.get_manifest(ref)
+    if (
+        manifest.kind != _WORK_SEARCH_SELECTION_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _WORK_SEARCH_SELECTION_SCHEMA
+        or manifest.artifact_schema.version != "1.0"
+    ):
+        raise ValueError("academic_search_selection_type_mismatch")
+    selection = validate_core_model_json_artifact(AcademicVectorSearchSelection, store, ref)
+    expected_inputs = [
+        input_ref_from_artifact_ref(
+            selection.source_snapshot_artifact_ref,
+            role="source_snapshot",
+        )
+    ]
+    if manifest.inputs != expected_inputs:
+        raise ValueError("academic_search_selection_lineage_mismatch")
+    binding = retained_skg_source_binding(store, selection.source_snapshot_artifact_ref)
+    if (
+        binding.source_reference != selection.source_snapshot_ref
+        or binding.source_sha256 != selection.source_snapshot_sha256
+        or binding.source_version_id != selection.source_version_id
+    ):
+        raise ValueError("academic_search_source_snapshot_binding_mismatch")
+    return selection
 
 
 class ScholarKnowledgeStore:
@@ -326,6 +474,153 @@ class ScholarKnowledgeStore:
                         **{**result.model_dump(), "pre_extracted_estimates": estimates},
                     )
                 results.append(result)
+        return results
+
+    def record_works_by_vector_search(
+        self,
+        query_vector: np.ndarray,
+        *,
+        prepared_read: PreparedSKGRead,
+        source_snapshot_artifact_ref: ArtifactRef,
+        artifact_store: ArtifactStore,
+        top_k: int = 20,
+        min_similarity: float = 0.3,
+    ) -> ArtifactRef:
+        """Persist a replayable HNSW result for one stable prepared SKG source.
+
+        The result is candidate retrieval evidence. Its manifest points to the
+        retained source bytes, and the payload binds the exact float32 query,
+        current index generation, settings, and returned work records.
+        """
+
+        import numpy as np
+
+        if not prepared_read.matches_path(self._db_path):
+            raise ValueError("academic_search_prepared_source_path_mismatch")
+        if not prepared_read.source_generation_matches():
+            raise ValueError("academic_search_prepared_source_changed")
+        binding = retained_skg_source_binding(artifact_store, source_snapshot_artifact_ref)
+        source_version_id = prepared_read.query.latest_skg_version_id()
+        if (
+            source_version_id is None
+            or prepared_read.query.skg_snapshot_ref(version_id=source_version_id)
+            != prepared_read.source_snapshot_ref
+            or binding.source_reference != prepared_read.source_snapshot_ref
+            or binding.source_sha256 != prepared_read.source_snapshot_sha256
+            or binding.source_version_id != source_version_id
+        ):
+            raise ValueError("academic_search_prepared_source_snapshot_mismatch")
+        query = np.asarray(query_vector, dtype=np.float32)
+        if query.ndim != 1 or not np.isfinite(query).all():
+            raise ValueError("academic_search_query_vector_invalid")
+        if type(top_k) is not int or top_k < 1:
+            raise ValueError("academic_search_top_k_invalid")
+        if not math.isfinite(min_similarity) or not 0.0 <= min_similarity <= 1.0:
+            raise ValueError("academic_search_min_similarity_invalid")
+
+        selected_before = resolve_embedding_generation(self._index_dir)
+        if selected_before is None or not selected_before.selected:
+            raise ValueError("academic_search_selected_generation_unavailable")
+        results = self.search_works_by_vector(
+            query,
+            top_k=top_k,
+            min_similarity=min_similarity,
+        )
+        selected_during = self._work_generation
+        selected_after = resolve_embedding_generation(self._index_dir)
+        if (
+            selected_during is None
+            or selected_after is None
+            or not selected_during.selected
+            or selected_during.generation_id != selected_before.generation_id
+            or selected_during.inventory != selected_before.inventory
+            or selected_after.generation_id != selected_during.generation_id
+            or selected_after.inventory != selected_during.inventory
+            or not prepared_read.source_generation_matches()
+        ):
+            raise ValueError("academic_search_generation_changed_during_query")
+        if selected_during.inventory_path is None:
+            raise ValueError("academic_search_selected_inventory_missing")
+        inventory_sha256 = hashlib.sha256(selected_during.inventory_path.read_bytes()).hexdigest()
+        query_bytes = query.astype("<f4", copy=False).tobytes(order="C")
+        selection = AcademicVectorSearchSelection(
+            query_vector_f32=tuple(float(value) for value in query),
+            query_vector_sha256=hashlib.sha256(query_bytes).hexdigest(),
+            top_k=top_k,
+            min_similarity=float(min_similarity),
+            source_snapshot_artifact_ref=source_snapshot_artifact_ref,
+            source_snapshot_ref=prepared_read.source_snapshot_ref,
+            source_snapshot_sha256=prepared_read.source_snapshot_sha256,
+            source_version_id=source_version_id,
+            embedding_generation_id=selected_during.generation_id,
+            embedding_generation_inventory_sha256=inventory_sha256,
+            results=tuple(results),
+        )
+        if not prepared_read.source_generation_matches():
+            raise ValueError("academic_search_prepared_source_changed_after_query")
+        ref = persist_academic_vector_search_selection(artifact_store, selection)
+        if not prepared_read.source_generation_matches():
+            raise ValueError("academic_search_prepared_source_changed_after_persist")
+        return ref
+
+    def verify_vector_search_selection(
+        self,
+        selection: AcademicVectorSearchSelection,
+        *,
+        prepared_read: PreparedSKGRead,
+    ) -> tuple[WorkSearchResult, ...]:
+        """Replay one saved selection against its still-current source and index."""
+
+        import numpy as np
+
+        selection = AcademicVectorSearchSelection.model_validate(selection, strict=True)
+        if not prepared_read.matches_path(self._db_path):
+            raise ValueError("academic_search_prepared_source_path_mismatch")
+        source_version_id = prepared_read.query.latest_skg_version_id()
+        if (
+            not prepared_read.source_generation_matches()
+            or prepared_read.source_snapshot_ref != selection.source_snapshot_ref
+            or prepared_read.source_snapshot_sha256 != selection.source_snapshot_sha256
+            or source_version_id != selection.source_version_id
+            or prepared_read.query.skg_snapshot_ref(version_id=source_version_id)
+            != selection.source_snapshot_ref
+        ):
+            raise ValueError("academic_search_selection_source_snapshot_mismatch")
+        selected_before = resolve_embedding_generation(self._index_dir)
+        if (
+            selected_before is None
+            or not selected_before.selected
+            or selected_before.generation_id != selection.embedding_generation_id
+            or selected_before.inventory_path is None
+            or hashlib.sha256(selected_before.inventory_path.read_bytes()).hexdigest()
+            != selection.embedding_generation_inventory_sha256
+        ):
+            raise ValueError("academic_search_selection_generation_mismatch")
+        results = tuple(
+            self.search_works_by_vector(
+                np.asarray(selection.query_vector_f32, dtype=np.float32),
+                top_k=selection.top_k,
+                min_similarity=selection.min_similarity,
+            )
+        )
+        selected_during = self._work_generation
+        selected_after = resolve_embedding_generation(self._index_dir)
+        if (
+            selected_during is None
+            or selected_after is None
+            or selected_during.inventory_path is None
+            or selected_after.inventory_path is None
+            or selected_during.generation_id != selection.embedding_generation_id
+            or selected_after.generation_id != selection.embedding_generation_id
+            or hashlib.sha256(selected_during.inventory_path.read_bytes()).hexdigest()
+            != selection.embedding_generation_inventory_sha256
+            or hashlib.sha256(selected_after.inventory_path.read_bytes()).hexdigest()
+            != selection.embedding_generation_inventory_sha256
+            or not prepared_read.source_generation_matches()
+        ):
+            raise ValueError("academic_search_selection_generation_changed_during_replay")
+        if results != selection.results:
+            raise ValueError("academic_search_selection_result_mismatch")
         return results
 
     # ------------------------------------------------------------------

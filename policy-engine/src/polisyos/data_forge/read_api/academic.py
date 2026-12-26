@@ -283,10 +283,19 @@ if TYPE_CHECKING:
         confidence_layer_vintage_for_snapshot_digest as confidence_layer_vintage_for_snapshot_digest,  # noqa: E501
     )
     from polisyos.data_forge.domains.academic.knowledge.store import (
+        AcademicVectorSearchSelection as AcademicVectorSearchSelection,
+    )
+    from polisyos.data_forge.domains.academic.knowledge.store import (
+        ScholarKnowledgeStore as ScholarKnowledgeStore,
+    )
+    from polisyos.data_forge.domains.academic.knowledge.store import (
         audit_academic_claim_lineage as audit_academic_claim_lineage,
     )
     from polisyos.data_forge.domains.academic.knowledge.store import (
         iter_causal_claim_results_v2 as iter_causal_claim_results_v2,
+    )
+    from polisyos.data_forge.domains.academic.knowledge.store import (
+        load_academic_vector_search_selection as load_academic_vector_search_selection,
     )
     from polisyos.data_forge.domains.academic.knowledge.store import (
         load_causal_claim_results_v2 as load_causal_claim_results_v2,

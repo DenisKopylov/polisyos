@@ -9,7 +9,12 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.data_forge.read_api.academic import SKGQuery
+from polisyos.core.artifacts import ArtifactRef, ArtifactStore
+from polisyos.data_forge.read_api.academic import (
+    ScholarKnowledgeStore,
+    SKGQuery,
+    load_academic_vector_search_selection,
+)
 from polisyos.ir.analytics.cross_graph import (
     EvidenceSourceKind,
     EvidenceSourceState,
@@ -60,6 +65,8 @@ class PriorMiner:
         bundle: GraphPriorBundle,
         *,
         prepared_read: PreparedSKGRead | None = None,
+        search_selection_ref: ArtifactRef | None = None,
+        search_store: ArtifactStore | None = None,
     ) -> PriorKnowledgeBundle:
         target_edge_keys = _target_edge_keys(bundle)
         academic_status = build_path_source_status(
@@ -100,8 +107,31 @@ class PriorMiner:
             )
 
         index_dir = str(self._config.academic_index_dir or "").strip() or None
+        search_selection = None
+        if search_selection_ref is not None or search_store is not None:
+            if (
+                search_selection_ref is None
+                or search_store is None
+                or prepared_read is None
+                or not index_dir
+            ):
+                raise ValueError("academic_search_selection_replay_inputs_required")
+            search_selection = load_academic_vector_search_selection(
+                search_store,
+                search_selection_ref,
+            )
+            search_reader = ScholarKnowledgeStore(Path(db_path), Path(index_dir))
+            try:
+                search_reader.verify_vector_search_selection(
+                    search_selection,
+                    prepared_read=prepared_read,
+                )
+            finally:
+                search_reader.close()
+
         query: SKGQuery | None = None
         owns_query = False
+        search_skg_query_fingerprints: tuple[str, ...] = ()
         try:
             if prepared_read is not None:
                 if not prepared_read.matches_path(db_path):
@@ -116,6 +146,11 @@ class PriorMiner:
             variables = sorted(
                 {node for edge_key in target_edge_keys for node in _edge_nodes(edge_key)}
             )
+            query_marker = (
+                prepared_read.query_execution_marker()
+                if search_selection is not None and prepared_read is not None
+                else None
+            )
             rows = query.query_prior_for_variables(
                 variables,
                 min_confidence=self._config.min_confidence,
@@ -125,6 +160,17 @@ class PriorMiner:
             )
             version_id = query.latest_skg_version_id()
             snapshot_ref = query.skg_snapshot_ref(version_id=version_id)
+            if search_selection is not None and (
+                prepared_read is None
+                or not prepared_read.source_generation_matches()
+                or version_id != search_selection.source_version_id
+                or snapshot_ref != search_selection.source_snapshot_ref
+            ):
+                raise ValueError("academic_search_selection_source_changed_during_prior_query")
+            if query_marker is not None and prepared_read is not None:
+                search_skg_query_fingerprints = prepared_read.query_fingerprints_since(query_marker)
+                if not search_skg_query_fingerprints:
+                    raise ValueError("academic_search_selection_prior_query_trace_missing")
         except Exception as exc:
             failed_status = update_source_status(
                 academic_status,
@@ -149,60 +195,123 @@ class PriorMiner:
 
         support_rows: list[PriorKnowledgeSupport] = []
         matched_keys: set[str] = set()
+        selected_work_ids = (
+            {result.id for result in search_selection.results}
+            if search_selection is not None
+            else None
+        )
         for row in rows:
             edge_key = _row_edge_key(row)
             if edge_key not in target_edge_keys:
                 continue
-            matched_keys.add(edge_key)
             article_refs = _distinct_refs(_row_string_list(row, "article_refs"))
+            if selected_work_ids is not None:
+                article_refs = [ref for ref in article_refs if ref in selected_work_ids]
+                if not article_refs:
+                    continue
+            else:
+                # A search hit identifies a paper, not a reconciled causal edge.
+                # Keep it on the active disambiguation plan until reconciliation.
+                matched_keys.add(edge_key)
             declared_article_count = _row_int(row, "n_articles")
             bounded_article_count = (
                 min(declared_article_count, len(article_refs)) if article_refs else 0
             )
+            search_subset_unreconciled = search_selection is not None
             support_rows.append(
                 PriorKnowledgeSupport(
                     edge_key=edge_key,
                     src=_row_string(row, "src"),
                     dst=_row_string(row, "dst"),
-                    direction=_row_string(row, "direction", default="mixed"),
-                    confidence=_row_float(row, "confidence"),
+                    direction=(
+                        "not_established"
+                        if search_subset_unreconciled
+                        else _row_string(row, "direction", default="mixed")
+                    ),
+                    confidence=(
+                        None if search_subset_unreconciled else _row_float(row, "confidence")
+                    ),
+                    confidence_status=(
+                        "not_established" if search_subset_unreconciled else "candidate"
+                    ),
                     n_articles=bounded_article_count,
                     evidence_strength=(
                         _row_string(row, "evidence_strength")
-                        if row.get("evidence_strength") is not None
+                        if not search_subset_unreconciled
+                        and row.get("evidence_strength") is not None
                         else None
                     ),
-                    evidence_strength_status=_row_string(
-                        row,
-                        "evidence_strength_status",
-                        default=(
-                            "candidate"
-                            if row.get("evidence_strength") is not None
-                            else "not_established"
-                        ),
+                    evidence_strength_status=(
+                        "not_established"
+                        if search_subset_unreconciled
+                        else _row_string(
+                            row,
+                            "evidence_strength_status",
+                            default=(
+                                "candidate"
+                                if row.get("evidence_strength") is not None
+                                else "not_established"
+                            ),
+                        )
                     ),
+                    support_scope=(
+                        "hnsw_selected_subset_unreconciled"
+                        if search_subset_unreconciled
+                        else "whole_skg_edge_summary_candidate"
+                    ),
+                    independence_status="not_established",
                     candidate_layer=_row_string(
                         row,
                         "candidate_layer",
                         default=self._config.support_mode,
                     ),
                     article_refs=article_refs,
-                    quality_signals=_row_object_map(row, "quality_signals"),
+                    quality_signals={}
+                    if search_subset_unreconciled
+                    else _row_object_map(row, "quality_signals"),
                     metadata={
                         "domain": self._config.domain,
                         "support_mode": self._config.support_mode,
                         "declared_n_articles": declared_article_count,
                         "distinct_article_ref_count": len(article_refs),
                         "article_count_basis": (
-                            "distinct_article_refs" if article_refs else "not_established"
+                            "selected_search_result_intersection"
+                            if search_subset_unreconciled
+                            else ("distinct_article_refs" if article_refs else "not_established")
                         ),
                         "independence_status": "not_established",
+                        **(
+                            {
+                                "search_selection_scope": "matching_hnsw_result_ids",
+                                "confidence_scope": "not_established_for_search_subset",
+                                "evidence_strength_scope": "not_established_for_search_subset",
+                                "confidence_recomputed_for_search_subset": False,
+                                "edge_completeness_status": "not_established_for_search_subset",
+                            }
+                            if search_subset_unreconciled
+                            else {}
+                        ),
                     },
                 )
             )
 
         unresolved = sorted(target_edge_keys - matched_keys)
         provenance_refs = [snapshot_ref] if snapshot_ref else []
+        warnings: list[str] = []
+        status = "ok"
+        if search_selection is not None:
+            if search_selection_ref is None:
+                raise ValueError("academic_search_selection_ref_missing_after_read")
+            provenance_refs.append(str(search_selection_ref.artifact_id))
+            if not search_selection.results:
+                status = "degraded"
+                warnings.append("academic_search_selection_no_results")
+            elif not support_rows:
+                status = "degraded"
+                warnings.append("academic_search_selection_no_prior_overlap")
+            else:
+                status = "degraded"
+                warnings.append("academic_search_subset_edge_summary_not_reconciled")
         academic_status = update_source_status(
             academic_status,
             state=EvidenceSourceState.AVAILABLE,
@@ -210,7 +319,7 @@ class PriorMiner:
             detail="academic_support_loaded",
         )
         return PriorKnowledgeBundle(
-            status="ok",
+            status=status,
             support_mode=f"academic_{self._config.support_mode}",
             query_edge_keys=sorted(target_edge_keys),
             support_rows=support_rows,
@@ -219,12 +328,47 @@ class PriorMiner:
             skg_snapshot_ref=snapshot_ref,
             provenance_refs=provenance_refs,
             source_statuses={"academic": academic_status},
-            warnings=[],
+            warnings=warnings,
             metadata={
                 "academic_db_path": db_path,
                 "academic_index_dir": index_dir,
-                "build_status": "ok",
+                "build_status": status,
                 "n_support_rows": len(support_rows),
+                **(
+                    {
+                        "search_selection_ref": search_selection_ref.model_dump(mode="json"),
+                        "search_selection_query_vector_sha256": (
+                            search_selection.query_vector_sha256
+                        ),
+                        "search_selection_source_snapshot_sha256": (
+                            search_selection.source_snapshot_sha256
+                        ),
+                        "search_selection_generation_id": (
+                            search_selection.embedding_generation_id
+                        ),
+                        "search_selection_result_ids": sorted(selected_work_ids or ()),
+                        "search_selection_authority": "candidate",
+                        "search_selection_replay": "recomputed",
+                        "search_skg_query": {
+                            "variables": sorted(
+                                {
+                                    node
+                                    for edge_key in target_edge_keys
+                                    for node in _edge_nodes(edge_key)
+                                }
+                            ),
+                            "min_confidence": self._config.min_confidence,
+                            "limit": self._config.limit,
+                            "domain": self._config.domain,
+                            "support_mode": self._config.support_mode,
+                            "query_fingerprints": list(search_skg_query_fingerprints),
+                            "execution_scope": "prepared_read_connection",
+                            "output_record": "prior_support_rows_and_query_edge_keys",
+                        },
+                    }
+                    if search_selection is not None and search_selection_ref is not None
+                    else {}
+                ),
             },
         )
 

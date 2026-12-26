@@ -3303,6 +3303,7 @@ class PreparedSKGRead:
     query_version: str
     prepared_at: datetime
     confidence_vintage: ConfidenceLayerVintage | None = None
+    search_selection_ref: ArtifactRef | None = field(default=None, init=False)
     _closed: bool = field(default=False, init=False, repr=False, compare=False)
 
     def query_execution_marker(self) -> int:
@@ -3335,14 +3336,20 @@ class PreparedSKGRead:
         return self.source_snapshot.sha256
 
     def cache_binding(self, *, selector_version: str) -> dict[str, str]:
-        """Return the exact source-byte identity added to the cache key."""
-        return {
+        """Bind both the prepared database and any selected search generation."""
+        binding = {
             "source_binding_schema_version": self.source_binding_schema_version,
             "query_version": self.query_version,
             "selector_version": selector_version,
             "source_snapshot_ref": self.source_snapshot_ref,
             "source_snapshot_sha256": self.source_snapshot_sha256,
         }
+        if self.search_selection_ref is not None:
+            binding["search_selection_id"] = str(self.search_selection_ref.artifact_id)
+            binding["search_selection_profile"] = str(
+                self.search_selection_ref.manifest_profile_sha256
+            )
+        return binding
 
     def source_generation_matches(self) -> bool:
         """Check that the database file generation stayed stable for this read."""

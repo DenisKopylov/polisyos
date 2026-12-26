@@ -230,6 +230,18 @@ ACADEMIC_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.data_forge.domains.academic",
         "load_academic_skg_summary",
     ),
+    "AcademicVectorSearchSelection": (
+        "polisyos.data_forge.domains.academic.knowledge.store",
+        "AcademicVectorSearchSelection",
+    ),
+    "ScholarKnowledgeStore": (
+        "polisyos.data_forge.domains.academic.knowledge.store",
+        "ScholarKnowledgeStore",
+    ),
+    "load_academic_vector_search_selection": (
+        "polisyos.data_forge.domains.academic.knowledge.store",
+        "load_academic_vector_search_selection",
+    ),
     "load_causal_claim_results_v2": (
         "polisyos.data_forge.domains.academic.knowledge.store",
         "load_causal_claim_results_v2",

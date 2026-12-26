@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
-from polisyos.data_forge.read_api.academic import SKGQuery
+from polisyos.data_forge.read_api.academic import (
+    ScholarKnowledgeStore,
+    SKGQuery,
+    load_academic_vector_search_selection,
+)
 from polisyos.foundry.methods.catalog.causal.protocols import (
     TabularCausalDiscoveryData,
     TimeSeriesCausalData,
@@ -58,6 +62,7 @@ from polisyos.scientist.orchestration.engine.protocol import (
     NodeOutcome,
     NodeSpec,
 )
+from polisyos.scientist.orchestration.engine.skg_snapshot import retain_prepared_skg_read
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 
@@ -81,6 +86,7 @@ _SPEC = NodeSpec(
         "params.discovery_data",
         "params.discovery_variable_names",
         "params.discovery_query",
+        "params.discovery_academic_search",
         "params.discovery_time_series",
         "params.discovery_time_index",
         "params.discovery_domain",
@@ -121,6 +127,16 @@ _DISCOVERY_RUNTIME_ERRORS = (
 )
 
 
+class _AcademicSearch(BaseModel):
+    """Explicit retrieval request. A vector never establishes study quality."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    query_vector: list[float] = Field(min_length=1)
+    top_k: int = Field(default=20, ge=1)
+    min_similarity: float = Field(default=0.3, ge=0.0, le=1.0)
+
+
 @dataclass(frozen=True)
 class RunDiscoveryBlueprintRuntimeNode:
     """Planning DAG node that executes the discovery-first blueprint over tabular evidence inputs.
@@ -140,7 +156,6 @@ class RunDiscoveryBlueprintRuntimeNode:
         state: ExperimentState,
     ) -> PreparedSKGRead | None:
         """Prepare the academic rows used by discovery prior mining."""
-        del ctx
         evidence_source_params = {
             "academic_db_path": state.params.get("academic_db_path"),
             "academic_index_dir": state.params.get("academic_index_dir"),
@@ -161,9 +176,31 @@ class RunDiscoveryBlueprintRuntimeNode:
             if evidence_sources.academic_index_dir
             else db_path.parent
         )
-        if not index_dir.exists():
-            index_dir = db_path.parent
-        return SKGQuery.prepare_read(db_path=db_path, index_dir=index_dir)
+        if "discovery_academic_search" not in state.params:
+            if not index_dir.exists():
+                index_dir = db_path.parent
+            return SKGQuery.prepare_read(db_path=db_path, index_dir=index_dir)
+        request = _AcademicSearch.model_validate(state.params["discovery_academic_search"])
+        if not evidence_sources.academic_index_dir or not index_dir.is_dir():
+            raise ValueError("discovery_academic_index_required")
+        prepared = SKGQuery.prepare_read(db_path=db_path, index_dir=index_dir)
+        try:
+            reader = ScholarKnowledgeStore(db_path, index_dir)
+            try:
+                prepared.search_selection_ref = reader.record_works_by_vector_search(
+                    np.asarray(request.query_vector, dtype=np.float32),
+                    prepared_read=prepared,
+                    source_snapshot_artifact_ref=retain_prepared_skg_read(ctx.store, prepared),
+                    artifact_store=ctx.store,
+                    top_k=request.top_k,
+                    min_similarity=request.min_similarity,
+                )
+            finally:
+                reader.close()
+            return prepared
+        except BaseException:
+            prepared.close()
+            raise
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         data = state.params.get("discovery_data")
@@ -210,7 +247,7 @@ class RunDiscoveryBlueprintRuntimeNode:
                 status="fail",
                 state=state,
                 error=NodeError(
-                    code=node_errors.ERROR_SCHEMA_MISMATCH,
+                    code=node_errors.ERROR_VALIDATION,
                     message=str(exc),
                 ),
             )
@@ -273,13 +310,52 @@ class RunDiscoveryBlueprintRuntimeNode:
             ],
         )
         graph_prior_bundle = GraphPriorBuilder().build(matrix, utility_report)
-        prior_knowledge_bundle = PriorMiner(
+        miner = PriorMiner(
             config=PriorMinerConfig(
                 academic_db_path=evidence_sources.academic_db_path,
                 academic_index_dir=evidence_sources.academic_index_dir,
                 domain=str(state.params.get("discovery_domain") or "").strip() or None,
             )
-        ).mine(graph_prior_bundle, prepared_read=ctx.prepared_skg_read)
+        )
+        prepared = ctx.prepared_skg_read
+        search_requested = "discovery_academic_search" in state.params
+        owns_read = search_requested and prepared is None
+        try:
+            if owns_read:
+                # Cache-disabled and timed executions still use the same selection owner.
+                prepared = self.prepare_cache_input(ctx, state)
+            selection_ref = prepared.search_selection_ref if prepared is not None else None
+            if search_requested:
+                if selection_ref is None:
+                    raise ValueError("discovery_academic_search_not_prepared")
+                request = _AcademicSearch.model_validate(state.params["discovery_academic_search"])
+                selection = load_academic_vector_search_selection(ctx.store, selection_ref)
+                if (
+                    selection.query_vector_f32
+                    != tuple(np.asarray(request.query_vector, dtype=np.float32).tolist())
+                    or selection.top_k != request.top_k
+                    or selection.min_similarity != request.min_similarity
+                ):
+                    raise ValueError("discovery_academic_search_request_mismatch")
+            elif selection_ref is not None:
+                raise ValueError("discovery_academic_search_unrequested")
+            prior_knowledge_bundle = miner.mine(
+                graph_prior_bundle,
+                prepared_read=prepared,
+                search_selection_ref=selection_ref,
+                search_store=ctx.store if search_requested else None,
+            )
+        except _DISCOVERY_RUNTIME_ERRORS as exc:
+            if not search_requested and (prepared is None or prepared.search_selection_ref is None):
+                raise
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(code=node_errors.ERROR_VALIDATION, message=str(exc)),
+            )
+        finally:
+            if owns_read and prepared is not None:
+                prepared.close()
         channel_coverage = dict(utility_report.metadata.get("channel_coverage") or {})
         graph_prior_bundle = graph_prior_bundle.model_copy(
             update={
@@ -291,6 +367,7 @@ class RunDiscoveryBlueprintRuntimeNode:
                         if channel_coverage.get("transportability")
                         and channel_coverage.get("benchmark")
                         and prior_knowledge_bundle.status == "ok"
+                        and not search_requested
                         else "degraded"
                     ),
                     "prior_mining_status": prior_knowledge_bundle.status,
@@ -387,10 +464,7 @@ def _resolve_causal_query(
             raise ValueError(f"Invalid discovery_query payload: {exc}") from exc
     if len(variable_names) < 2:
         raise ValueError("Discovery runtime requires at least two variables.")
-    return CausalQuery(
-        treatment_variable=str(variable_names[0]),
-        outcome_variable=str(variable_names[1]),
-    )
+    raise ValueError("Discovery requires an explicit discovery_query with a causal target.")
 
 
 def _resolve_selection_diagram(

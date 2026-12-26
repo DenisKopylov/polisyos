@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.core.artifacts import ArtifactStore
+from polisyos.core.artifacts import ArtifactRef, ArtifactStore, input_ref_from_artifact_ref
 from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
 from polisyos.core.artifacts.protocol import CoreJSONArtifactProfileReader
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -14,6 +14,10 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.scientist import (
     GraphPriorBundleRef,
     PriorKnowledgeBundleRef,
+)
+from polisyos.data_forge.read_api.academic import (
+    AcademicVectorSearchSelection,
+    load_academic_vector_search_selection,
 )
 from polisyos.ir import AlgebraicAssumptionStatus, AlgebraicFalsificationScope
 from polisyos.ir.analytics import ClaimVocabularyAxisStatus
@@ -115,24 +119,66 @@ class PriorKnowledgeSupport(BaseModel):
     src: str = Field(min_length=1)
     dst: str = Field(min_length=1)
     direction: str = Field(min_length=1)
-    confidence: float = Field(ge=0.0, le=1.0)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence_status: ClaimVocabularyAxisStatus = ClaimVocabularyAxisStatus.CANDIDATE
     n_articles: int = Field(default=0, ge=0)
     evidence_strength: str | None = Field(default="unknown", min_length=1)
     evidence_strength_status: ClaimVocabularyAxisStatus = ClaimVocabularyAxisStatus.CANDIDATE
+    support_scope: Literal[
+        "whole_skg_edge_summary_candidate",
+        "hnsw_selected_subset_unreconciled",
+    ] = "whole_skg_edge_summary_candidate"
+    independence_status: Literal["not_established", "independently_reconciled"] = "not_established"
     candidate_layer: str = Field(default="hybrid", min_length=1)
     article_refs: list[str] = Field(default_factory=list)
     quality_signals: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _restore_omitted_strength(cls, data: Any) -> Any:
+        # CAS omits nulls. A declared absence must survive a round trip,
+        # whereas legacy whole-edge records default to "unknown".
+        if (
+            isinstance(data, dict)
+            and "evidence_strength" not in data
+            and data.get("evidence_strength_status") == ClaimVocabularyAxisStatus.NOT_ESTABLISHED
+        ):
+            return {**data, "evidence_strength": None}
+        return data
+
     @model_validator(mode="after")
-    def _validate_evidence_strength_status(self) -> PriorKnowledgeSupport:
-        if self.evidence_strength is None:
-            if self.evidence_strength_status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED:
-                raise ValueError(
-                    "evidence_strength must be absent when its status is not_established"
-                )
-        elif self.evidence_strength_status is not ClaimVocabularyAxisStatus.CANDIDATE:
-            raise ValueError("evidence_strength requires candidate status when present")
+    def _validate_support_scope_and_statuses(self) -> PriorKnowledgeSupport:
+        for name, value, status in (
+            ("confidence", self.confidence, self.confidence_status),
+            ("evidence_strength", self.evidence_strength, self.evidence_strength_status),
+        ):
+            if value is None and status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED:
+                raise ValueError(f"{name} must be absent when its status is not_established")
+            if value is not None and status is not ClaimVocabularyAxisStatus.CANDIDATE:
+                raise ValueError(f"{name} requires candidate status when present")
+
+        if self.support_scope == "hnsw_selected_subset_unreconciled":
+            if (
+                self.confidence is not None
+                or self.confidence_status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED
+                or self.evidence_strength is not None
+                or self.evidence_strength_status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED
+                or self.independence_status != "not_established"
+                or self.direction != "not_established"
+                or self.quality_signals
+                or self.n_articles > len(set(self.article_refs))
+                or len(self.article_refs) != len(set(self.article_refs))
+            ):
+                raise ValueError("unreconciled_search_subset_cannot_forward_edge_summary_evidence")
+        if self.metadata.get("independence_status") not in {
+            None,
+            self.independence_status,
+        }:
+            raise ValueError("metadata independence status must match the typed status")
+        if self.metadata.get("search_selection_scope") == "matching_hnsw_result_ids":
+            if self.support_scope != "hnsw_selected_subset_unreconciled":
+                raise ValueError("HNSW-selected support requires unreconciled subset scope")
         return self
 
 
@@ -195,7 +241,7 @@ class PriorKnowledgeBundle(ArtifactMinimalityMixin):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: str = Field(default="1.1", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.1", "1.2"] = "1.2"
     artifact_functions: set[ArtifactFunction] = Field(
         default_factory=lambda: artifact_functions_field(
             ArtifactFunction.ROUTING,
@@ -502,6 +548,20 @@ def _revalidate_current_graph_prior_bundle(
         raise ValueError("graph prior bundle failed current schema validation") from exc
 
 
+def _required_search_selection(
+    bundle: PriorKnowledgeBundle, inputs: list[InputRef]
+) -> object | None:
+    """Reject a detached selection even if a caller removed its metadata reference."""
+    ref = bundle.metadata.get("search_selection_ref")
+    if ref is None and (
+        any(row.support_scope == "hnsw_selected_subset_unreconciled" for row in bundle.support_rows)
+        or any(key.startswith("search_selection_") for key in bundle.metadata)
+        or any(edge.role == "academic_search_selection" for edge in inputs)
+    ):
+        raise ValueError("prior_search_selection_ref_missing")
+    return ref
+
+
 def persist_prior_knowledge_bundle(
     store: FileSystemCAS,
     bundle: PriorKnowledgeBundle,
@@ -509,6 +569,26 @@ def persist_prior_knowledge_bundle(
     inputs: list[InputRef] | None = None,
 ) -> PriorKnowledgeBundleRef:
     """Persist the prior-knowledge bundle used to seed discovery reasoning and retrieval."""
+    persisted_inputs = list(inputs or [])
+    raw_selection_ref = _required_search_selection(bundle, persisted_inputs)
+    if raw_selection_ref is not None:
+        try:
+            selection_ref = ArtifactRef.model_validate(raw_selection_ref, strict=True)
+            selection = load_academic_vector_search_selection(store, selection_ref)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("prior_search_selection_ref_invalid") from exc
+        expected_selection_input = input_ref_from_artifact_ref(
+            selection_ref,
+            role="academic_search_selection",
+        )
+        selected_inputs = [
+            edge for edge in persisted_inputs if edge.role == "academic_search_selection"
+        ]
+        if selected_inputs and selected_inputs != [expected_selection_input]:
+            raise ValueError("prior_search_selection_input_mismatch")
+        if not selected_inputs:
+            persisted_inputs.append(expected_selection_input)
+        _validate_prior_search_selection_projection(bundle, selection)
     ref = store.put_json(
         bundle,
         PutOptions(
@@ -518,7 +598,7 @@ def persist_prior_knowledge_bundle(
                 name=PRIOR_KNOWLEDGE_BUNDLE_SCHEMA_NAME,
                 version=bundle.schema_version,
             ),
-            inputs=list(inputs or []),
+            inputs=persisted_inputs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
     )
@@ -534,7 +614,78 @@ def load_prior_knowledge_bundle(
     from polisyos.core.artifacts import load_core_json_artifact
 
     payload = load_core_json_artifact(store, ref)
-    return PriorKnowledgeBundle.model_validate(payload)
+    bundle = PriorKnowledgeBundle.model_validate(payload)
+    manifest = store.get_manifest(ref)
+    raw_selection_ref = _required_search_selection(bundle, list(manifest.inputs))
+    if raw_selection_ref is not None:
+        try:
+            selection_ref = ArtifactRef.model_validate(raw_selection_ref, strict=True)
+            selection = load_academic_vector_search_selection(store, selection_ref)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("prior_search_selection_readback_invalid") from exc
+        expected_selection_input = input_ref_from_artifact_ref(
+            selection_ref,
+            role="academic_search_selection",
+        )
+        if [edge for edge in manifest.inputs if edge.role == "academic_search_selection"] != [
+            expected_selection_input
+        ]:
+            raise ValueError("prior_search_selection_readback_mismatch")
+        _validate_prior_search_selection_projection(bundle, selection)
+    return bundle
+
+
+def _validate_prior_search_selection_projection(
+    bundle: PriorKnowledgeBundle,
+    selection: AcademicVectorSearchSelection,
+) -> None:
+    """Check that candidate support rows remain inside the persisted HNSW hits."""
+
+    selected_ids = {result.id for result in selection.results}
+    if (
+        bundle.status != "degraded"
+        or set(bundle.unresolved_edges) != set(bundle.query_edge_keys)
+        or bundle.skg_snapshot_ref != selection.source_snapshot_ref
+        or bundle.skg_version_id != selection.source_version_id
+        or bundle.metadata.get("search_selection_source_snapshot_sha256")
+        != selection.source_snapshot_sha256
+        or bundle.metadata.get("search_selection_generation_id")
+        != selection.embedding_generation_id
+        or bundle.metadata.get("search_selection_authority") != "candidate"
+        or any(support.edge_key not in bundle.query_edge_keys for support in bundle.support_rows)
+    ):
+        raise ValueError("prior_search_selection_basis_mismatch")
+    if bundle.metadata.get("search_selection_query_vector_sha256") != (
+        selection.query_vector_sha256
+    ) or bundle.metadata.get("search_selection_result_ids") != sorted(selected_ids):
+        raise ValueError("prior_search_selection_payload_mismatch")
+    for support in bundle.support_rows:
+        if (
+            not support.article_refs
+            or not set(support.article_refs) <= selected_ids
+            or support.direction != "not_established"
+            or support.quality_signals
+            or len(set(support.article_refs)) != len(support.article_refs)
+            or not 0 <= support.n_articles <= len(support.article_refs)
+            or support.metadata.get("distinct_article_ref_count") != len(support.article_refs)
+            or support.edge_key.partition("@lag=")[0] != f"{support.src}->{support.dst}"
+            or support.support_scope != "hnsw_selected_subset_unreconciled"
+            or support.confidence is not None
+            or support.confidence_status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED
+            or support.evidence_strength is not None
+            or support.evidence_strength_status is not ClaimVocabularyAxisStatus.NOT_ESTABLISHED
+            or support.independence_status != "not_established"
+            or support.metadata.get("search_selection_scope") != "matching_hnsw_result_ids"
+            or support.metadata.get("confidence_scope") != "not_established_for_search_subset"
+            or support.metadata.get("evidence_strength_scope")
+            != "not_established_for_search_subset"
+            or support.metadata.get("edge_completeness_status")
+            != "not_established_for_search_subset"
+            or support.metadata.get("independence_status") != "not_established"
+            or support.metadata.get("article_count_basis") != "selected_search_result_intersection"
+            or support.metadata.get("confidence_recomputed_for_search_subset") is not False
+        ):
+            raise ValueError("prior_search_selection_support_projection_mismatch")
 
 
 def _prior_edge_from_entry(entry: EdgeConfidenceEntry) -> PriorEdge:

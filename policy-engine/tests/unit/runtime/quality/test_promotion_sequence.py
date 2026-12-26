@@ -487,7 +487,17 @@ def test_fixed_time_n8_calibration_is_ledger_refused_and_stays_shadow(
         monitoring.register_callback(tool_id, monitoring.events.PY_START, None)
         monitoring.free_tool_id(tool_id)
     assert entries == ["from_repo"]
-    assert refused.value.code == "n6_census_issuer_not_appointed"
+    assert refused.value.code == "n6_census_issuer_not_appointed", (
+        refused.value.code,
+        refused.value.detail,
+        {
+            key: value
+            for key, value in sys.__dict__.get("_polisyos_loaded_host_v1", {})
+            .get("last_owner_diagnostic", {})
+            .items()
+            if key in {"failure", "failure_detail", "capture_failure", "owner_observation_state"}
+        },
+    )
     assert all(not path.exists() for path in canonical_scope_files)
 
     state_root = tmp_path / "verification-state"
@@ -1021,7 +1031,11 @@ def test_pinned_git_history_receipts_replay_without_current_authority() -> None:
         for name, value in vars(historical_artifacts).items()
         if name.endswith("_BLOB") and isinstance(value, str)
     }
-    assert len(pinned) == 2
+    assert set(pinned) == {
+        "GENERATION_CYCLE_V1_BLOB",
+        "PROMOTION_CONTRACT_V6_BLOB",
+        "PROMOTION_EMITTER_BASE_BLOB",
+    }
     assert second_domain.N10A_PROOF_HEAD_COMMIT == ("d8a8cf076da6233c66b0a90010647c0d437e81c4")
     pinned_paths = {
         "PROMOTION_CONTRACT_BASE": (
@@ -1093,12 +1107,13 @@ def test_pinned_git_history_receipts_replay_without_current_authority() -> None:
     assert non_json == {"PROMOTION_EMITTER_BASE_BLOB"}
     assert carrier_counts == {
         "GENERATION_CYCLE_V1_BLOB": 2,
+        "PROMOTION_CONTRACT_V6_BLOB": 3,
         "N10A_CENSUS": 0,
         "N10A_CYCLE_TRACE": 1,
         "N10A_PACK": 0,
         "PROMOTION_CONTRACT_BASE": 3,
     }
-    assert len(complete) == 6
+    assert len(complete) == 9
     expected_types = {
         promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V1_SCHEMA_VERSION: (
             promotion_sequence_module._LegacyCanonicalPromotionReceiptV1Captured
@@ -1124,7 +1139,7 @@ def test_pinned_git_history_receipts_replay_without_current_authority() -> None:
     assert schema_counts == {
         promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V1_SCHEMA_VERSION: 1,
         promotion_sequence_module.GY_PROMOTION_SEQUENCE_SCHEMA_VERSION: 2,
-        promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V6_SCHEMA_VERSION: 3,
+        promotion_sequence_module._LEGACY_PROMOTION_SEQUENCE_V6_SCHEMA_VERSION: 6,
     }
 
 

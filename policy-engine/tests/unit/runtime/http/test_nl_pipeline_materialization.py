@@ -4952,9 +4952,11 @@ def test_serious_nl_pipeline_persists_normative_applicability_report_ref(
     )
 
 
+@pytest.mark.parametrize("prohibition_first", [True, False])
 def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    prohibition_first: bool,
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -4973,6 +4975,12 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
             "severity": "critical",
         }
     ]
+
+    prohibition = context["active_corpus_constraints"][0]
+    other = {**prohibition, "prohibited_actions": ["An unrelated measure."]}
+    rows = [prohibition, other] if prohibition_first else [other, prohibition]
+    # Same identifiers, different contents; only the exact repeat collapses.
+    context["active_corpus_constraints"] = [*rows, dict(reversed(prohibition.items()))]
 
     monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     _forbid_real_gateway_network(monkeypatch)
@@ -5051,6 +5059,21 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
     assert conflict["code"] == "direct_prohibition_conflict"
     assert conflict["constraint_id"] == "no_uncapped_subsidy"
     assert conflict["norm_refs"] == ["norm.ua.credit_eligibility"]
+    assert [
+        row
+        for row in conflict_report["corpus_constraints"]
+        if row.get("constraint_id") == "no_uncapped_subsidy"
+    ] == rows
+    assert (
+        len(
+            [
+                item
+                for item in conflict_report["conflicts"]
+                if item.get("constraint_id") == "no_uncapped_subsidy"
+            ]
+        )
+        == 1
+    )
     assert captured["payload"]["params"]["runtime_quality_refs"][
         "normative_applicability_report_ref"
     ]

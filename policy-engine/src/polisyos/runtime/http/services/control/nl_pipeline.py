@@ -5921,17 +5921,13 @@ class NaturalLanguageRunMixin:
                         for item in governance_constraints_payload
                         if isinstance(item, Mapping)
                     )
+                # A norm reference can identify several scoped rules. A shared
+                # ID must never let an earlier rule hide a later prohibition.
                 deduped: list[dict[str, Any]] = []
-                seen: set[str] = set()
-                for index, constraint in enumerate(constraints):
-                    fingerprint = str(
-                        constraint.get("constraint_id")
-                        or constraint.get("id")
-                        or constraint.get("norm_id")
-                        or constraint.get("norm_ref")
-                        or repr(sorted(constraint.items()))
-                        or index
-                    )
+                seen: set[bytes] = set()
+                spec = CanonSpec(forbid_floats=False, exclude_none=False)
+                for constraint in constraints:
+                    fingerprint = to_canonical_bytes(constraint, spec)
                     if fingerprint in seen:
                         continue
                     seen.add(fingerprint)

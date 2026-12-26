@@ -28,7 +28,7 @@ DEFAULT_OUTPUT = Path(".polisyos/provider_quality/provider_model_quality_ledger.
 def collect_observations_from_bundle(bundle_dir: Path) -> list[ProviderModelQualityObservation]:
     """Collect provider/model quality observations from one evidence bundle."""
     direct = _load_observations_file(bundle_dir)
-    if direct:
+    if direct is not None:
         return direct
     return _observations_from_llm_variants(bundle_dir)
 
@@ -172,35 +172,49 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_observations_file(bundle_dir: Path) -> list[ProviderModelQualityObservation]:
-    candidates = [
-        bundle_dir / "quality_evidence" / OBSERVATIONS_FILE,
-        bundle_dir / OBSERVATIONS_FILE,
-    ]
+def _load_observations_file(bundle_dir: Path) -> list[ProviderModelQualityObservation] | None:
+    """Use only the selected collection. Legacy variant inference requires no collection."""
     bundle = _load_json(bundle_dir / "bundle.json")
+    if not isinstance(bundle, dict):
+        raise ValueError("provider_quality_observations_bundle_invalid")
+    files = bundle.get("files", {})
+    if not isinstance(files, dict) or not isinstance(files.get("quality_evidence", {}), dict):
+        raise ValueError("provider_quality_observations_file_map_invalid")
+    quality_files = files.get("quality_evidence", {})
+    key = "provider_model_quality_observations"
+    if key in quality_files:
+        raw_path = quality_files[key]
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("provider_quality_observations_path_invalid")
+        relative = Path(raw_path)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("provider_quality_observations_path_invalid")
+        selected = bundle_dir / relative
+    else:
+        candidates = (
+            bundle_dir / "quality_evidence" / OBSERVATIONS_FILE,
+            bundle_dir / OBSERVATIONS_FILE,
+        )
+        selected = next((p for p in candidates if p.exists() or p.is_symlink()), None)
+        if selected is None:
+            return None
+    if selected.resolve() != bundle_dir.resolve() / selected.relative_to(bundle_dir):
+        raise ValueError("provider_quality_observations_path_invalid")
+    payload = _load_json(selected)
+    rows = payload.get("observations") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("provider_quality_observations_missing_or_invalid")
+    observations = [ProviderModelQualityObservation.model_validate(row) for row in rows]
+    command = bundle.get("command")
+    if isinstance(command, dict) and (command.get("matrix_lane_id") or command.get("lane_id")):
+        lane_id = _lane_id(bundle, bundle_dir=bundle_dir)
+        if any(item.lane_id != lane_id for item in observations):
+            raise ValueError("provider_quality_observations_lane_mismatch")
     upstream_blockers = _upstream_spine_blocker_refs_from_bundle(bundle_dir)
-    quality_files = ((bundle or {}).get("files") or {}).get("quality_evidence")
-    if isinstance(quality_files, dict):
-        raw_path = quality_files.get("provider_model_quality_observations")
-        if isinstance(raw_path, str) and raw_path.strip():
-            candidates.insert(0, bundle_dir / raw_path)
-
-    for candidate in candidates:
-        payload = _load_json(candidate)
-        if payload is None:
-            continue
-        raw_observations = payload.get("observations") if isinstance(payload, dict) else payload
-        if not isinstance(raw_observations, list):
-            continue
-        return [
-            _with_bundle_confounding(
-                ProviderModelQualityObservation.model_validate(item),
-                upstream_blocker_refs=upstream_blockers,
-            )
-            for item in raw_observations
-            if isinstance(item, dict)
-        ]
-    return []
+    return [
+        _with_bundle_confounding(item, upstream_blocker_refs=upstream_blockers)
+        for item in observations
+    ]
 
 
 def _observations_from_llm_variants(bundle_dir: Path) -> list[ProviderModelQualityObservation]:

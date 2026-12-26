@@ -255,6 +255,61 @@ def _write_controlled_lane_bundle(
     return bundle_dir
 
 
+@pytest.mark.parametrize("change", ["absent", "invalid", "empty", "mixed", "other_lane", "outside"])
+def test_declared_provider_evidence_cannot_be_replaced_by_a_stale_projection(
+    tmp_path: Path, change: str
+) -> None:
+    ledger = _ledger_module()
+    root = tmp_path / "bundles"
+    bundle = _write_controlled_lane_bundle(
+        root,
+        lane_id="controlled",
+        provider="recorded",
+        model_id="model",
+        model_fingerprint="fixed",
+        request_fingerprint_prefix="bounded",
+    )
+    source = bundle / "quality_evidence" / ledger.OBSERVATIONS_FILE
+    retained = source.read_bytes()
+    # A second, structurally valid copy is an unselected historical projection.
+    (bundle / ledger.OBSERVATIONS_FILE).write_bytes(retained)
+    _write_controlled_lane_bundle(
+        root,
+        lane_id="sibling",
+        provider="recorded",
+        model_id="another",
+        model_fingerprint="second",
+        request_fingerprint_prefix="other",
+    )
+    assert len(ledger.collect_observations(root)) == 6
+    payload = json.loads(retained)
+    if change == "absent":
+        source.unlink()
+    elif change == "invalid":
+        source.write_text("{", encoding="utf-8")
+    elif change == "outside":
+        (root / "other.json").write_bytes(retained)
+        manifest_path = bundle / "bundle.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["quality_evidence"]["provider_model_quality_observations"] = (
+            "../other.json"
+        )
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    else:
+        rows = payload["observations"]
+        if change == "empty":
+            rows.clear()
+        elif change == "mixed":
+            rows[1] = None
+        else:
+            rows[1]["lane_id"] = "different"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+    output = tmp_path / "ledger.json"
+    with pytest.raises(ValueError, match="provider_quality_observations_"):
+        ledger.main(["--input-root", str(root), "--output", str(output)])
+    assert not output.exists()
+
+
 def test_provider_quality_ledger_cli_builds_from_simulated_and_quarantined_lanes(
     tmp_path: Path,
 ) -> None:

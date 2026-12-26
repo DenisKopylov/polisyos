@@ -5067,6 +5067,25 @@ class RunGenericCycleSimulationN5ResultBody(_RunN5FiniteResultBody):
         return self
 
 
+class RunCandidateSimulationN5WorkGroup(BaseModel):
+    """Observed calls for one physical specification, including shared or absent roles."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    physical_spec_ref: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    completed_units: StrictInt = Field(ge=0)
+    failed_units: StrictInt = Field(ge=0)
+    trajectory_indices: tuple[Annotated[StrictInt, Field(ge=0)], ...]
+
+    @model_validator(mode="after")
+    def _require_observed_work(self) -> Self:
+        if not self.completed_units and (self.trajectory_indices or not self.failed_units):
+            raise ValueError("candidate_n5_group_work_not_observed")
+        if tuple(sorted(set(self.trajectory_indices))) != self.trajectory_indices:
+            raise ValueError("candidate_n5_group_roles_not_unique")
+        return self
+
+
 class RunCandidateSimulationN5EvidenceBoundary(BaseModel):
     """Display-only receipt and limitation facts for one resolved N5 result."""
 
@@ -5087,6 +5106,27 @@ class RunCandidateSimulationN5EvidenceBoundary(BaseModel):
     selected_method_fqn: StrictStr | None = Field(default=None, min_length=1)
     requested_replication_count: StrictInt | None = Field(default=None, ge=1, strict=True)
     observed_replication_seed_count: StrictInt | None = Field(default=None, ge=0, strict=True)
+    planned_units_by_spec: (
+        dict[
+            Annotated[StrictStr, Field(pattern=r"^[a-f0-9]{64}$")],
+            Annotated[StrictInt, Field(ge=1)],
+        ]
+        | None
+    ) = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description="Selected request and recorded work plan agree. Omitted if not established.",
+    )
+    observed_work_groups: tuple[RunCandidateSimulationN5WorkGroup, ...] | None = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description="Observed specifications only. Missing groups do not establish zero work.",
+    )
+    physical_work_interruption: StrictStr | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     world_uncertainty_relation: Literal["unchanged", "changed", "not_established"]
     authority_blockers: tuple[StrictStr, ...] = ()
     unsupported_reason_codes: tuple[StrictStr, ...] = ()
@@ -5116,6 +5156,38 @@ class RunCandidateSimulationN5ResultBody(_RunN5FiniteResultBody):
         default=None,
         exclude_if=lambda value: value is None,
     )
+
+    @model_validator(mode="after")
+    def _bind_work_groups(self) -> Self:
+        # Display consistency only. The source reader verifies the events and
+        # the selected request before projecting trajectory indices.
+        if self.evidence_boundary is not None:
+            groups = self.evidence_boundary.observed_work_groups
+            if groups is None and self.evidence_boundary.planned_units_by_spec is not None:
+                raise ValueError("candidate_n5_planned_work_unobserved")
+            if groups is not None:
+                planned = self.evidence_boundary.planned_units_by_spec
+                if planned is not None and any(
+                    group.completed_units + group.failed_units
+                    > planned.get(group.physical_spec_ref, 0)
+                    for group in groups
+                ):
+                    raise ValueError("candidate_n5_observed_work_outside_plan")
+                if (
+                    planned is not None
+                    and self.evidence_boundary.physical_work_interruption is None
+                    and {group.physical_spec_ref: group.completed_units for group in groups}
+                    != planned
+                ):
+                    raise ValueError("candidate_n5_incomplete_work_without_interruption")
+                indices = sorted(index for group in groups for index in group.trajectory_indices)
+                if (
+                    len({group.physical_spec_ref for group in groups}) != len(groups)
+                    or indices != list(range(len(self.trajectories)))
+                    or self.evidence_boundary.simulation_receipt_trajectory_count != len(indices)
+                ):
+                    raise ValueError("candidate_n5_work_group_trajectory_binding_invalid")
+        return self
 
     @model_validator(mode="after")
     def _bind_declared_units(self) -> RunCandidateSimulationN5ResultBody:

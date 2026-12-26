@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -13,10 +14,12 @@ from polisyos.core.artifacts import (
 from polisyos.core.contracts import (
     RunCandidateSimulationN5EvidenceBoundary,
     RunCandidateSimulationN5ResultBody,
+    RunCandidateSimulationN5WorkGroup,
 )
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactManifest, CoreJSONArtifactStore
+    from polisyos.runtime.quality.candidate_simulation import CandidateSimulationExecutionV5
     from polisyos.runtime.quality.generation_source import N4CandidateScenarioSourceRecordV3
     from polisyos.runtime.quality.joint_simulation_horizon import (
         JointSimulationRequest,
@@ -50,6 +53,7 @@ def build_candidate_n5_result_body(
     store: CoreJSONArtifactStore,
     ref: ArtifactRef,
     result: JointSimulationResult,
+    execution: CandidateSimulationExecutionV5,
     source: N4CandidateScenarioSourceRecordV3,
     tenant_id: str,
     cell_id: str,
@@ -62,6 +66,27 @@ def build_candidate_n5_result_body(
         tenant_id=tenant_id,
         cell_id=cell_id,
     )
+    from polisyos.runtime.quality.n5_candidate_content import CONTENT_OBSERVATION_KEY
+
+    selected_work = None
+    if CONTENT_OBSERVATION_KEY in result.diagnostics:
+        from polisyos.runtime.quality.acquisition_evaluation import (
+            rebuild_selected_candidate_n5_request,
+        )
+        from polisyos.runtime.quality.generation_source import N4CandidateScenarioSourceRecordV3
+
+        if isinstance(source, N4CandidateScenarioSourceRecordV3):
+            selected_work = (
+                execution.n5_input_ref,
+                rebuild_selected_candidate_n5_request(
+                    store=store,
+                    input_ref=execution.n5_input_ref,
+                    run_id=execution.run_id,
+                    job_id=execution.job_id,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                ),
+            )
     return RunCandidateSimulationN5ResultBody.model_validate(
         {
             **build_candidate_simulation_result_payload(
@@ -70,6 +95,7 @@ def build_candidate_n5_result_body(
                 result=result,
                 authority_purpose=authority_purpose,
                 include_candidate_evidence_boundary=True,
+                selected_work=selected_work,
             ),
             **n5_declared_candidate_units(source, result),
         }
@@ -85,6 +111,7 @@ def build_candidate_simulation_result_payload(
     store: CoreJSONArtifactStore | None = None,
     request: JointSimulationRequest | None = None,
     include_candidate_evidence_boundary: bool = False,
+    selected_work: tuple[ArtifactRef, JointSimulationRequest] | None = None,
 ) -> dict[str, object]:
     """Project finite numerical fields and selected-slot units when replay establishes them."""
     if ref.manifest_profile_sha256 is None or manifest.artifact_schema is None:
@@ -124,7 +151,9 @@ def build_candidate_simulation_result_payload(
         "publication_authority": False,
     }
     if include_candidate_evidence_boundary:
-        payload["evidence_boundary"] = _build_n5_evidence_boundary(result).model_dump(mode="json")
+        payload["evidence_boundary"] = _build_n5_evidence_boundary(
+            result, selected_work=selected_work
+        ).model_dump(mode="json")
     if request is not None:
         if store is None:
             raise ValueError("generic_n5_outcome_units_store_not_established")
@@ -132,8 +161,43 @@ def build_candidate_simulation_result_payload(
     return payload
 
 
+def _observed_work_groups(
+    result: JointSimulationResult,
+) -> tuple[RunCandidateSimulationN5WorkGroup, ...] | None:
+    """Count calls once, even when the same run supports several trajectory roles."""
+    events = result.physical_work_observations
+    if not events:
+        return None
+    event_specs = {event.event_id: event.physical_spec_ref for event in events}
+    completed: Counter[str] = Counter()
+    failed: Counter[str] = Counter()
+    roles: dict[str, list[int]] = {}
+    for event in events:
+        spec = event.physical_spec_ref
+        roles.setdefault(spec, [])
+        if event.status == "completed":
+            completed[spec] += 1
+        else:
+            failed[spec] += 1
+    # The result owner checks every role's ordered seed/event binding above.
+    for index, trajectory in enumerate(result.trajectories):
+        event_id = trajectory.diagnostics["physical_work_event_ids"][0]
+        roles[event_specs[event_id]].append(index)
+    return tuple(
+        RunCandidateSimulationN5WorkGroup(
+            physical_spec_ref=spec,
+            completed_units=completed[spec],
+            failed_units=failed[spec],
+            trajectory_indices=tuple(indices),
+        )
+        for spec, indices in roles.items()
+    )
+
+
 def _build_n5_evidence_boundary(
     result: JointSimulationResult,
+    *,
+    selected_work: tuple[ArtifactRef, JointSimulationRequest] | None,
 ) -> RunCandidateSimulationN5EvidenceBoundary:
     """Build a display-only projection from one already verified numerical result."""
     selected = tuple(item for item in result.engine_decisions if item.decision == "selected")
@@ -146,11 +210,26 @@ def _build_n5_evidence_boundary(
     ):
         raise ValueError("candidate_n5_result_body_authority_blockers_not_established")
 
-    raw_seeds = result.diagnostics.get("replication_seeds")
+    planned = None
+    if selected_work is not None:
+        from polisyos.runtime.quality.n5_candidate_content import (
+            read_candidate_n5_content_observation,
+        )
+
+        input_ref, request = selected_work
+        observation = read_candidate_n5_content_observation(
+            result, input_ref=input_ref, expected_request=request
+        )
+        completion = observation.completion
+        work = completion.completed_units + completion.failed_units
+        if len(set(work)) != len(work) or set(work).difference(completion.planned_units):
+            raise ValueError("candidate_n5_observed_work_outside_plan")
+        planned = dict(Counter(spec for spec, _ in completion.planned_units))
+    groups = _observed_work_groups(result)
+    # Every projected numerical trajectory is bound to the full ordered seed
+    # set. Without observed events the request alone is not execution proof.
     observed_replication_seed_count = (
-        len(raw_seeds)
-        if isinstance(raw_seeds, (list, tuple)) and all(type(seed) is int for seed in raw_seeds)
-        else None
+        len(result.diagnostics["replication_seeds"]) if groups is not None else None
     )
     raw_requested = result.diagnostics.get("requested_replications")
     requested_replication_count = (
@@ -181,6 +260,9 @@ def _build_n5_evidence_boundary(
         selected_method_fqn=selected[0].method_fqn,
         requested_replication_count=requested_replication_count,
         observed_replication_seed_count=observed_replication_seed_count,
+        planned_units_by_spec=planned,
+        observed_work_groups=groups,
+        physical_work_interruption=result.diagnostics.get("physical_work_interruption"),
         world_uncertainty_relation=world_uncertainty_relation,
         authority_blockers=tuple(raw_blockers),
         unsupported_reason_codes=unsupported_reason_codes,

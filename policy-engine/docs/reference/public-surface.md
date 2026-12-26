@@ -395,7 +395,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 13 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1039 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1040 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 24 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -852,7 +852,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1039)</summary>
+<details><summary>Entrypoint exports (1040)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -893,6 +893,7 @@ RetainedFabricInputScopeProjection
 RetainedFabricInputSource
 RunCandidateSimulationN5EvidenceBoundary
 RunCandidateSimulationN5ResultBody
+RunCandidateSimulationN5WorkGroup
 ScopedCorrespondenceBasis
 ScopedCorrespondenceBasisRef
 ScopedCorrespondenceEvaluation

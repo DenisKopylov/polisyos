@@ -2193,6 +2193,9 @@ export type RunCandidateSimulationN5Observation =
 export type RunCandidateSimulationN5ResultBody =
   RuntimeApiComponents["schemas"]["RunCandidateSimulationN5ResultBody"];
 
+export type RunCandidateSimulationN5WorkGroup =
+  RuntimeApiComponents["schemas"]["RunCandidateSimulationN5WorkGroup"];
+
 export type RunCandidateSimulationN8ChildSourceBinding =
   RuntimeApiComponents["schemas"]["RunCandidateSimulationN8ChildSourceBinding"];
 

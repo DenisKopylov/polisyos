@@ -416,3 +416,235 @@ def test_candidate_experiment_result_read_errors_keep_http_classification(
         _raise_service_error(AcquisitionActionServiceError(code))
     assert raised.value.status_code == status_code
     assert raised.value.code == code
+
+
+@pytest.mark.parametrize("allowance", [0, 1, 3, 5, 6])
+def test_candidate_work_groups_reconcile_saved_roles_with_the_native_ledger(
+    tmp_path: Path, allowance: int
+) -> None:
+    """A partial specification is visible even when it produced no trajectory."""
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.runtime.http.services.acquisition_n5_projection import (
+        build_candidate_simulation_result_payload,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        _load_candidate_quota_interrupted_joint_simulation_result,
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from tests.unit.runtime.quality.test_n5_invocation_quota import (
+        _native_request,
+        _observer,
+        _quota_owner,
+    )
+
+    request = _native_request()
+    assert request.replications == len(request.intervention_atoms) == 2
+    owner = tmp_path / "owner"
+    observer = _observer(*_quota_owner(owner, total=allowance + 1, protected=1))
+    result = JointSimulationHorizonController(producer_budget_observer=observer).run(request)
+    path = tmp_path / "cas"
+    ref = persist_joint_simulation_result(result, store=FileSystemCAS(path))
+    reader = FileSystemCAS.open_existing_read_only(path)
+    if allowance < 2:
+        fresh = _load_candidate_quota_interrupted_joint_simulation_result(
+            ref,
+            store=reader,
+            expected_request=request,
+            expected_receipt_payload_hash=result.receipt.payload_hash,
+        )
+    else:
+        fresh = load_joint_simulation_result(ref, store=reader, expected_request=request)
+    ledger = FileBudgetLedger(owner / "ledger.json").snapshot()
+    events = fresh.physical_work_observations
+    assert len(events) == len(ledger.invocation_reservations) == allowance
+    assert {event.invocation_quota_operation_id for event in events} == set(
+        ledger.invocation_reservations
+    )
+    assert all(row.status == "completed" for row in ledger.invocation_reservations.values())
+
+    def project() -> RunCandidateSimulationN5ResultBody:
+        return RunCandidateSimulationN5ResultBody.model_validate(
+            build_candidate_simulation_result_payload(
+                ref=ref,
+                manifest=reader.get_manifest(ref),
+                result=fresh,
+                authority_purpose="candidate_scenario_n5_only",
+                include_candidate_evidence_boundary=True,
+            )
+        )
+
+    if allowance < 2:
+        assert not fresh.trajectories
+        with pytest.raises(ValueError, match="candidate_n5_result_body_execution_not_successful"):
+            project()
+        return
+    body = project()
+    boundary = body.evidence_boundary
+    assert boundary is not None and not body.publication_authority
+    assert boundary.world_uncertainty_relation == "unchanged"
+    assert boundary.observed_replication_seed_count == boundary.requested_replication_count == 2
+    assert boundary.physical_work_interruption == (
+        "n5_invocation_quota_exhausted" if allowance < 6 else None
+    )
+    groups = boundary.observed_work_groups
+    assert groups is not None
+    # The two singleton roles precede a shared pair/joint run. One completed
+    # seed of a new specification creates no numerical role or failed event.
+    expected = {
+        3: [(2, (0,)), (1, ())],
+        5: [(2, (0,)), (2, (1,)), (1, ())],
+        6: [(2, (0,)), (2, (1,)), (2, (2, 3))],
+    }[allowance]
+    assert [(g.completed_units, g.trajectory_indices) for g in groups] == expected
+    assert all(g.failed_units == 0 for g in groups)
+    assert [g.physical_spec_ref for g in groups] == list(
+        dict.fromkeys(event.physical_spec_ref for event in events)
+    )
+    assert sum(g.completed_units for g in groups) == allowance
+    assert [item.run_level for item in body.trajectories] == (
+        ["individual", "individual", "pairwise", "joint"][: len(body.trajectories)]
+    )
+    assert ("joint" in {item.run_level for item in body.trajectories}) == (allowance == 6)
+
+    assert boundary.planned_units_by_spec is None
+    invalid = body.model_dump(mode="json")
+    invalid["evidence_boundary"]["observed_work_groups"][0]["trajectory_indices"] = []
+    with pytest.raises(ValidationError, match="candidate_n5_work_group_trajectory_binding_invalid"):
+        RunCandidateSimulationN5ResultBody.model_validate(invalid)
+
+
+def test_interrupted_candidate_groups_include_the_unreached_source_plan(
+    tmp_path: Path,
+) -> None:
+    """A new reader checks the recorded denominator against the selected numerical request."""
+    from polisyos.runtime.http.services.acquisition_n5_projection import (
+        build_candidate_simulation_result_payload,
+    )
+    from polisyos.runtime.quality import n5_candidate_content as content
+    from polisyos.runtime.quality.generation_cycle import (
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+    from tests.unit.runtime.quality.test_n5_invocation_quota import (
+        _native_request,
+        _observer,
+        _quota_owner,
+    )
+
+    path = tmp_path / "cas"
+    store = artifacts.FileSystemCAS(path)
+    request = _native_request()
+    # The numerical binding is under test. The V5 source owner separately
+    # reconstructs the request from its historical input and custody scope.
+    input_ref = store.put_bytes(
+        request.model_dump_json().encode(),
+        artifacts.ArtifactWriteOptions(kind="test.n5.work_plan", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    observer = _observer(*_quota_owner(tmp_path / "owner", total=4, protected=1))
+    controller = JointSimulationHorizonController(producer_budget_observer=observer)
+    scope = content.CandidateN5ContentRun(
+        controller=controller, request=request, input_ref=input_ref
+    )
+    token = content._ACTIVE.set(scope)
+    try:
+        raw = controller.run(request)
+    finally:
+        content._ACTIVE.reset(token)
+    result = content.bind_candidate_n5_content_observation(raw, scope=scope)
+    ref = persist_joint_simulation_result(result, store=store)
+    reader = artifacts.FileSystemCAS.open_existing_read_only(path)
+    fresh = load_joint_simulation_result(ref, store=reader, expected_request=request)
+
+    def project(selected: Any) -> RunCandidateSimulationN5ResultBody:
+        return RunCandidateSimulationN5ResultBody.model_validate(
+            build_candidate_simulation_result_payload(
+                ref=ref,
+                manifest=reader.get_manifest(ref),
+                result=fresh,
+                authority_purpose="candidate_scenario_n5_only",
+                include_candidate_evidence_boundary=True,
+                selected_work=(input_ref, selected),
+            )
+        )
+
+    body = project(request)
+    boundary = body.evidence_boundary
+    assert boundary is not None
+    planned = boundary.planned_units_by_spec
+    groups = boundary.observed_work_groups
+    assert groups is not None and planned is not None
+    assert list(planned.values()) == [2, 2, 2]
+    assert [group.completed_units for group in groups] == [2, 1]
+    assert len(set(planned).difference(group.physical_spec_ref for group in groups)) == 1
+    assert boundary.physical_work_interruption == "n5_invocation_quota_exhausted"
+    assert body.publication_authority is False
+    with pytest.raises(ValueError, match="candidate_n5_content_source_plan_mismatch"):
+        project(request.model_copy(update={"seed": request.seed + 1}))
+    changed = body.model_dump(mode="json")
+    del changed["evidence_boundary"]["planned_units_by_spec"][groups[0].physical_spec_ref]
+    with pytest.raises(ValidationError, match="candidate_n5_observed_work_outside_plan"):
+        RunCandidateSimulationN5ResultBody.model_validate(changed)
+    changed = body.model_dump(mode="json")
+    del changed["evidence_boundary"]["physical_work_interruption"]
+    with pytest.raises(ValidationError, match="candidate_n5_incomplete_work_without_interruption"):
+        RunCandidateSimulationN5ResultBody.model_validate(changed)
+    changed = body.model_dump(mode="json")
+    del changed["evidence_boundary"]["observed_work_groups"]
+    with pytest.raises(ValidationError, match="candidate_n5_planned_work_unobserved"):
+        RunCandidateSimulationN5ResultBody.model_validate(changed)
+
+
+def test_failed_call_counts_as_attempted_work_without_a_numerical_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real second call with a missing output keeps the first trajectory limited."""
+    from polisyos.foundry.methods.catalog.causal.ncm_engine import NCMEngineMethod
+    from polisyos.runtime.http.services.acquisition_n5_projection import (
+        build_candidate_simulation_result_payload,
+    )
+    from polisyos.runtime.quality.generation_cycle import (
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+    from tests.unit.runtime.quality.test_n5_invocation_quota import _native_request
+
+    native = NCMEngineMethod.pure_step
+    calls = 0
+
+    def lose_second_output(state: Any, params: Any) -> dict[str, Any]:
+        nonlocal calls
+        output = native(state, params)
+        calls += 1
+        return {"counterfactual_result": {"world_summaries": []}} if calls == 2 else output
+
+    monkeypatch.setattr(NCMEngineMethod, "pure_step", staticmethod(lose_second_output))
+    request = _native_request().model_copy(update={"replications": 1})
+    result = JointSimulationHorizonController().run(request)
+    path = tmp_path / "cas"
+    ref = persist_joint_simulation_result(result, store=artifacts.FileSystemCAS(path))
+    reader = artifacts.FileSystemCAS.open_existing_read_only(path)
+    fresh = load_joint_simulation_result(ref, store=reader, expected_request=request)
+    body = RunCandidateSimulationN5ResultBody.model_validate(
+        build_candidate_simulation_result_payload(
+            ref=ref,
+            manifest=reader.get_manifest(ref),
+            result=fresh,
+            authority_purpose="candidate_scenario_n5_only",
+            include_candidate_evidence_boundary=True,
+        )
+    )
+    assert calls == 2
+    boundary = body.evidence_boundary
+    assert boundary is not None and boundary.physical_work_interruption == "n5_physical_work_failed"
+    assert boundary.observed_work_groups is not None
+    assert [
+        (g.completed_units, g.failed_units, g.trajectory_indices)
+        for g in boundary.observed_work_groups
+    ] == [(1, 0, (0,)), (0, 1, ())]
+    assert len(body.trajectories) == 1 and not body.publication_authority

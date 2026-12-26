@@ -3098,6 +3098,7 @@ class AcquisitionActionService:
                 ref=selected.n5_result_ref,
                 result=evaluation.result,
                 source=evaluation.source,
+                execution=execution,
                 tenant_id=history.origin.tenant_id,
                 cell_id=history.origin.cell_id,
                 authority_purpose="candidate_scenario_n5_only",

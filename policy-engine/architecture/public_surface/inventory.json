@@ -2613,8 +2613,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1039,
-          "known_export_count": 1039,
+          "export_count": 1040,
+          "known_export_count": 1040,
           "exports": [
             "MIGRATION_RECEIPT_KIND",
             "MIGRATION_RECEIPT_SCHEMA",
@@ -2654,6 +2654,7 @@
             "RetainedFabricInputSource",
             "RunCandidateSimulationN5EvidenceBoundary",
             "RunCandidateSimulationN5ResultBody",
+            "RunCandidateSimulationN5WorkGroup",
             "ScopedCorrespondenceBasis",
             "ScopedCorrespondenceBasisRef",
             "ScopedCorrespondenceEvaluation",
@@ -3680,8 +3681,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 113578,
-                "sha256": "7251192d281ba36f7d471aa859875ac2130d10b1eabd1e627b5d0099db91fe84"
+                "bytes": 113707,
+                "sha256": "d169ab323c19a60409a5da73a9049b7002f0f383e58b687eb5982a478e33a4c3"
               },
               {
                 "path": "src/polisyos/core/contracts",

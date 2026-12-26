@@ -24691,6 +24691,20 @@ export interface components {
             /** Observed Replication Seed Count */
             observed_replication_seed_count?: number | null;
             /**
+             * Observed Work Groups
+             * @description Observed specifications only. Missing groups do not establish zero work.
+             */
+            observed_work_groups?: components["schemas"]["RunCandidateSimulationN5WorkGroup"][] | null;
+            /** Physical Work Interruption */
+            physical_work_interruption?: string | null;
+            /**
+             * Planned Units By Spec
+             * @description Selected request and recorded work plan agree. Omitted if not established.
+             */
+            planned_units_by_spec?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Projection Authority
              * @default api_display_only
              * @constant
@@ -25027,6 +25041,20 @@ export interface components {
             world_model_record_content_hash: string;
             /** World Model Record Ref */
             world_model_record_ref: string;
+        };
+        /**
+         * RunCandidateSimulationN5WorkGroup
+         * @description Observed calls for one physical specification, including shared or absent roles.
+         */
+        RunCandidateSimulationN5WorkGroup: {
+            /** Completed Units */
+            completed_units: number;
+            /** Failed Units */
+            failed_units: number;
+            /** Physical Spec Ref */
+            physical_spec_ref: string;
+            /** Trajectory Indices */
+            trajectory_indices: number[];
         };
         /**
          * RunCandidateSimulationN8ChildSourceBinding

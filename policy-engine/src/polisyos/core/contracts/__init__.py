@@ -651,6 +651,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "RunRetainedFabricInputScope",
         "RunCandidateSimulationN5EvidenceBoundary",
         "RunCandidateSimulationN5ResultBody",
+        "RunCandidateSimulationN5WorkGroup",
         "AgentPipelineAttempt",
         "CompletedMethodHTESource",
         "AgentPipelineCostEvent",
@@ -2123,6 +2124,7 @@ __all__ = [
     "RetainedFabricInputSource",
     "RunCandidateSimulationN5EvidenceBoundary",
     "RunCandidateSimulationN5ResultBody",
+    "RunCandidateSimulationN5WorkGroup",
     "ScopedCorrespondenceBasis",
     "ScopedCorrespondenceBasisRef",
     "ScopedCorrespondenceEvaluation",
@@ -2950,6 +2952,7 @@ if TYPE_CHECKING:
     from .runtime import (
         RunCandidateSimulationN5EvidenceBoundary,
         RunCandidateSimulationN5ResultBody,
+        RunCandidateSimulationN5WorkGroup,
     )
     from .scientist import (
         DecisionMonitoringContractRef,

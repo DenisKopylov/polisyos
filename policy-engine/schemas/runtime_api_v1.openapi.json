@@ -54567,6 +54567,53 @@
             ],
             "title": "Observed Replication Seed Count"
           },
+          "observed_work_groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RunCandidateSimulationN5WorkGroup"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Observed specifications only. Missing groups do not establish zero work.",
+            "title": "Observed Work Groups"
+          },
+          "physical_work_interruption": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Work Interruption"
+          },
+          "planned_units_by_spec": {
+            "anyOf": [
+              {
+                "minProperties": 1,
+                "patternProperties": {
+                  "^[a-f0-9]{64}$": {
+                    "minimum": 1.0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selected request and recorded work plan agree. Omitted if not established.",
+            "title": "Planned Units By Spec"
+          },
           "projection_authority": {
             "const": "api_display_only",
             "default": "api_display_only",
@@ -55611,6 +55658,43 @@
           "trajectories"
         ],
         "title": "RunCandidateSimulationN5ResultBody",
+        "type": "object"
+      },
+      "RunCandidateSimulationN5WorkGroup": {
+        "additionalProperties": false,
+        "description": "Observed calls for one physical specification, including shared or absent roles.",
+        "properties": {
+          "completed_units": {
+            "minimum": 0.0,
+            "title": "Completed Units",
+            "type": "integer"
+          },
+          "failed_units": {
+            "minimum": 0.0,
+            "title": "Failed Units",
+            "type": "integer"
+          },
+          "physical_spec_ref": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Physical Spec Ref",
+            "type": "string"
+          },
+          "trajectory_indices": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "title": "Trajectory Indices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "physical_spec_ref",
+          "completed_units",
+          "failed_units",
+          "trajectory_indices"
+        ],
+        "title": "RunCandidateSimulationN5WorkGroup",
         "type": "object"
       },
       "RunCandidateSimulationN8ChildSourceBinding": {

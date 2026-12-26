@@ -4,12 +4,94 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left
+from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal, Inexact, localcontext
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from polisyos.scientist.policy_design.schema import BudgetPeriodCapacity, PolicyCandidateSchema
+
+
+MAX_BUDGET_AMOUNT_DIGITS = 64
+MAX_BUDGET_AMOUNT_EXPONENT = 64
+MAX_BUDGET_AMOUNT_ADJUSTED_EXPONENT = 127
+MAX_BUDGET_ARITHMETIC_DIGITS = 256
+_BUDGET_DIVISION_PRECISION = MAX_BUDGET_ARITHMETIC_DIGITS
+
+
+def validate_budget_amount(value: Decimal) -> Decimal:
+    """Reject non-finite or pathological monetary operands before arithmetic."""
+    if not value.is_finite():
+        raise ValueError("budget_amount_not_finite")
+    if (
+        len(value.as_tuple().digits) > MAX_BUDGET_AMOUNT_DIGITS
+        or abs(value.as_tuple().exponent) > MAX_BUDGET_AMOUNT_EXPONENT
+        or (not value.is_zero() and abs(value.adjusted()) > MAX_BUDGET_AMOUNT_ADJUSTED_EXPONENT)
+    ):
+        raise ValueError("budget_amount_out_of_supported_bounds")
+    return value
+
+
+def exact_decimal_add(left: Decimal, right: Decimal) -> Decimal:
+    """Add bounded Decimal operands exactly under a size-derived context."""
+    precision = _addition_precision(left, right)
+    with localcontext(_arithmetic_context(precision, trap_inexact=True)):
+        return left + right
+
+
+def exact_decimal_sum(values: Iterable[Decimal]) -> Decimal:
+    """Sum a finite allocation stream exactly without ambient-context rounding."""
+    total = Decimal(0)
+    for value in values:
+        total = exact_decimal_add(total, value)
+    return total
+
+
+def exact_decimal_subtract(left: Decimal, right: Decimal) -> Decimal:
+    """Subtract bounded Decimal operands without context rounding."""
+    return exact_decimal_add(left, right.copy_negate())
+
+
+def exact_budget_period_total(amount: Decimal, period_count: int) -> Decimal:
+    """Multiply one validated period amount by its declared count exactly."""
+    validate_budget_amount(amount)
+    if type(period_count) is not int or period_count < 1:
+        raise ValueError("budget_period_count_out_of_supported_bounds")
+    multiplier = Decimal(period_count)
+    precision = len(amount.as_tuple().digits) + len(multiplier.as_tuple().digits)
+    with localcontext(_arithmetic_context(precision, trap_inexact=True)):
+        return amount * multiplier
+
+
+def exact_decimal_divide(numerator: Decimal, denominator: Decimal) -> Decimal:
+    """Divide under a stable precision for a deliberately approximate ratio channel."""
+    with localcontext(_arithmetic_context(_BUDGET_DIVISION_PRECISION, trap_inexact=False)):
+        return numerator / denominator
+
+
+def _addition_precision(left: Decimal, right: Decimal) -> int:
+    """Compute the aligned coefficient size required for an exact sum."""
+    if not left.is_finite() or not right.is_finite():
+        raise ValueError("budget_arithmetic_operand_not_finite")
+    left_tuple = left.as_tuple()
+    right_tuple = right.as_tuple()
+    common_exponent = min(left_tuple.exponent, right_tuple.exponent)
+    left_digits = len(left_tuple.digits) + left_tuple.exponent - common_exponent
+    right_digits = len(right_tuple.digits) + right_tuple.exponent - common_exponent
+    precision = max(left_digits, right_digits) + 1
+    if precision > MAX_BUDGET_ARITHMETIC_DIGITS:
+        raise ValueError("budget_arithmetic_precision_out_of_supported_bounds")
+    return precision
+
+
+def _arithmetic_context(precision: int, *, trap_inexact: bool) -> Context:
+    """Create an isolated Decimal context with an explicit precision ceiling."""
+    if not 1 <= precision <= MAX_BUDGET_ARITHMETIC_DIGITS:
+        raise ValueError("budget_arithmetic_result_out_of_supported_bounds")
+    context = Context(prec=precision, rounding=ROUND_HALF_EVEN)
+    context.traps[Inexact] = trap_inexact
+    return context
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,11 +230,13 @@ def assess_period_capacity(
                     allocation.period_start,
                 )
             changes = events.setdefault(group, {})
-            changes[allocation.period_start] = (
-                changes.get(allocation.period_start, Decimal(0)) + allocation.amount.amount
+            changes[allocation.period_start] = exact_decimal_add(
+                changes.get(allocation.period_start, Decimal(0)), allocation.amount.amount
             )
             after_end = span_end + 1
-            changes[after_end] = changes.get(after_end, Decimal(0)) - allocation.amount.amount
+            changes[after_end] = exact_decimal_subtract(
+                changes.get(after_end, Decimal(0)), allocation.amount.amount
+            )
 
     if not events:
         return PeriodCapacityAssessment(None, "not_applicable", "no_matching_capacity_kind")
@@ -166,10 +250,10 @@ def assess_period_capacity(
         load = Decimal(0)
         for period in periods:
             while change_index < len(change_periods) and change_periods[change_index] <= period:
-                load += changes[change_periods[change_index]]
+                load = exact_decimal_add(load, changes[change_periods[change_index]])
                 change_index += 1
             capacity = capacity_by_period[period].amount.amount
-            ratio = load / capacity
+            ratio = exact_decimal_divide(load, capacity)
             current = (ratio, group, period, load, capacity)
             # An overload remains decisive if ratio rounding creates a tie.
             if peak is None or (load > capacity, ratio) > (peak[3] > peak[4], peak[0]):
@@ -183,6 +267,8 @@ def assess_period_capacity(
         return PeriodCapacityAssessment(None, "not_established", "period_capacity_ratio_not_finite")
     if not math.isfinite(ratio_value):
         return PeriodCapacityAssessment(None, "not_established", "period_capacity_ratio_not_finite")
+    if load > capacity and ratio_value <= 1.0:
+        ratio_value = math.nextafter(1.0, math.inf)
     return PeriodCapacityAssessment(
         ratio_value,
         "established",

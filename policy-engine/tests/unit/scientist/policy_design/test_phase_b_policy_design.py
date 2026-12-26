@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -429,10 +429,10 @@ def test_objective_stack_does_not_treat_missing_budget_allocation_as_zero_cost()
 @pytest.mark.parametrize(
     "allocation_amount",
     [
-        MoneyValue(amount=Decimal("90"), currency="EUR", nominal_year=2026),
-        MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=2025),
-        MoneyValue(amount=Decimal("90"), currency="XXX", nominal_year=2026),
-        MoneyValue(amount=Decimal("90"), currency="USD", nominal_year=None),
+        MoneyValue(amount=Decimal("101"), currency="EUR", nominal_year=2026),
+        MoneyValue(amount=Decimal("101"), currency="USD", nominal_year=2025),
+        MoneyValue(amount=Decimal("101"), currency="XXX", nominal_year=2026),
+        MoneyValue(amount=Decimal("101"), currency="USD", nominal_year=None),
     ],
     ids=["currency-mismatch", "nominal-year-mismatch", "unknown-currency", "unknown-year"],
 )
@@ -478,6 +478,50 @@ def test_objective_stack_does_not_compare_incommensurate_budget_values(
     assert vector.metadata["budget_headroom_amount"] is None
     assert vector.metadata["budget_currency"] is None
     assert vector.metadata["budget_nominal_year"] is None
+
+
+@pytest.mark.parametrize(
+    ("currency", "operator", "reason"),
+    [
+        ("XXX", "<=", "budget_currency_not_established"),
+        ("USD", ">=", "budget_operator_is_not_a_cap"),
+    ],
+)
+def test_matching_unknown_currency_or_lower_bound_cannot_establish_a_cost_ceiling(
+    currency: str, operator: str, reason: str
+) -> None:
+    bundle = _bundle()
+    cap = bundle.problem_frame.hard_constraints[0].model_copy(
+        update={
+            "operator": operator,
+            "value": MoneyValue(amount=Decimal("100"), currency=currency, nominal_year=2026),
+        }
+    )
+    frame = bundle.problem_frame.model_copy(update={"hard_constraints": [cap]})
+    candidate = PolicyCandidateSchema(
+        candidate_id="unknown_ceiling",
+        trinity_bundle=bundle.model_copy(update={"problem_frame": frame}),
+        target_population=TargetPopulationSpec(
+            population_id="population_a", description="Default target population"
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="alloc_1",
+                amount=MoneyValue(amount=Decimal("101"), currency=currency, nominal_year=2026),
+            )
+        ],
+    )
+    vector = ObjectiveStack().evaluate(
+        PolicyEvaluationBundle(
+            candidate=candidate,
+            simulation_metrics={"policy_value": 8.0},
+            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+        )
+    )
+    assert not vector.feasible
+    assert "budget_assessment_not_established" in vector.blocking_reasons
+    assert vector.metadata["budget_ratio_reason"] == reason
+    assert vector.metadata["budget_headroom_amount"] is None
 
 
 def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
@@ -867,6 +911,89 @@ def test_budget_rechecks_decimal_excess_when_a_prior_allocation_is_repriced() ->
         assert assessment.violates_cap
         assert assessment.ratio is not None and assessment.ratio > 1.0
         assert Decimal(assessment.headroom_amount) == Decimal("100") - Decimal(amount)
+
+
+@pytest.mark.parametrize("precision", [28, 130])
+def test_budget_admission_and_scoring_are_independent_of_decimal_context(precision: int) -> None:
+    cap = Decimal("1E64")
+    base_bundle = _bundle()
+    cap_constraint = base_bundle.problem_frame.hard_constraints[0].model_copy(
+        update={
+            "value": MoneyValue(amount=cap, currency="USD", nominal_year=2026),
+        }
+    )
+    budget_bundle = base_bundle.model_copy(
+        update={
+            "problem_frame": base_bundle.problem_frame.model_copy(
+                update={"hard_constraints": [cap_constraint]}
+            )
+        }
+    )
+
+    with localcontext() as decimal_context:
+        decimal_context.prec = precision
+        scored_candidate = PolicyCandidateSchema(
+            candidate_id="context_stable_budget",
+            trinity_bundle=budget_bundle,
+            target_population=TargetPopulationSpec(
+                population_id="context_stable_target",
+                description="Exact monetary arithmetic fixture",
+            ),
+            budget_allocation=[
+                BudgetAllocationEntry(
+                    allocation_id="large_cost",
+                    amount=MoneyValue(amount=Decimal("5E63"), currency="USD", nominal_year=2026),
+                ),
+                BudgetAllocationEntry(
+                    allocation_id="small_cost",
+                    amount=MoneyValue(amount=Decimal("1E-64"), currency="USD", nominal_year=2026),
+                ),
+            ],
+        )
+        vector = ObjectiveStack().evaluate(
+            PolicyEvaluationBundle(
+                candidate=scored_candidate,
+                simulation_metrics={"policy_value": 8.0},
+                uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+            )
+        )
+        with localcontext() as exact_context:
+            exact_context.prec = 130
+            expected_allocated = Decimal("5E63") + Decimal("1E-64")
+            expected_headroom = cap - expected_allocated
+        assert vector.metadata["budget_allocated_amount"] == str(expected_allocated)
+        assert vector.metadata["budget_headroom_amount"] == str(expected_headroom)
+        assert vector.metadata["budget_ratio"] == pytest.approx(0.5)
+
+        with pytest.raises(ValueError, match="budget allocation exceeds ProblemFrame"):
+            PolicyCandidateSchema(
+                candidate_id="context_stable_overrun",
+                trinity_bundle=budget_bundle,
+                target_population=TargetPopulationSpec(
+                    population_id="context_stable_overrun_target",
+                    description="One unit above a large cap",
+                ),
+                budget_allocation=[
+                    BudgetAllocationEntry(
+                        allocation_id="at_cap",
+                        amount=MoneyValue(amount=cap, currency="USD", nominal_year=2026),
+                    ),
+                    BudgetAllocationEntry(
+                        allocation_id="one_over",
+                        amount=MoneyValue(
+                            amount=Decimal("1E-64"), currency="USD", nominal_year=2026
+                        ),
+                    ),
+                ],
+            )
+
+
+def test_budget_amount_rejects_pathological_decimal_exponent_before_arithmetic() -> None:
+    with pytest.raises(ValueError, match="budget_amount_out_of_supported_bounds"):
+        BudgetAllocationEntry(
+            allocation_id="oversized_amount",
+            amount=MoneyValue(amount=Decimal("1E65"), currency="USD", nominal_year=2026),
+        )
 
 
 def test_programme_period_capacity_can_separately_bound_fiscal_transfers() -> None:

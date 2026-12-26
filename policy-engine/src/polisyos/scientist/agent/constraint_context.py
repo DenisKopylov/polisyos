@@ -55,6 +55,8 @@ class ConstraintContext:
     soft_constraints: tuple[NormalizedConstraint, ...]
     budget_envelope: Decimal | None
     source_kind: str
+    budget_currency: str | None = None
+    budget_nominal_year: int | None = None
 
     @property
     def total_constraints(self) -> int:
@@ -85,20 +87,32 @@ class ConstraintContextAssembler:
     def _from_ir(self, problem_frame: IRProblemFrame) -> ConstraintContext:
         hard: list[NormalizedConstraint] = []
         soft: list[NormalizedConstraint] = []
-        budget_candidates: list[Decimal] = []
+        budget_candidates: list[tuple[Decimal, str | None, int | None]] = []
 
         for spec in problem_frame.hard_constraints:
             normalized = self._normalize_ir_constraint(spec, hard=True)
             hard.append(normalized)
             maybe_budget = self._extract_budget_candidate_from_ir(spec)
             if maybe_budget is not None:
-                budget_candidates.append(maybe_budget)
+                if isinstance(spec.value, MoneyValue):
+                    budget_candidates.append(
+                        (maybe_budget, spec.value.currency, spec.value.nominal_year)
+                    )
+                else:
+                    budget_candidates.append((maybe_budget, None, None))
 
         for spec in problem_frame.soft_constraints:
             soft.append(self._normalize_ir_constraint(spec, hard=False))
 
         domain = str(getattr(problem_frame.domain, "value", problem_frame.domain or "general"))
-        budget_envelope = min(budget_candidates) if budget_candidates else None
+        budget_envelope: Decimal | None = None
+        budget_currency: str | None = None
+        budget_nominal_year: int | None = None
+        dimensions = {(currency, year) for _, currency, year in budget_candidates}
+        if budget_candidates and len(dimensions) == 1:
+            budget_currency, budget_nominal_year = next(iter(dimensions))
+            if budget_currency != "XXX":
+                budget_envelope = min(amount for amount, _, _ in budget_candidates)
 
         return ConstraintContext(
             domain=domain,
@@ -106,6 +120,8 @@ class ConstraintContextAssembler:
             soft_constraints=tuple(soft),
             budget_envelope=budget_envelope,
             source_kind="ir_problem_frame",
+            budget_currency=budget_currency,
+            budget_nominal_year=budget_nominal_year,
         )
 
     def _from_agent(self, problem_frame: AgentProblemFrame) -> ConstraintContext:
@@ -128,7 +144,7 @@ class ConstraintContextAssembler:
                 )
             )
             if self._looks_like_budget(text) and numeric is not None:
-                budget_candidates.append(abs(numeric))
+                budget_candidates.append(numeric.copy_abs())
 
         return ConstraintContext(
             domain=(problem_frame.domain or "general"),
@@ -187,11 +203,13 @@ class ConstraintContextAssembler:
             return None
 
         if isinstance(spec.value, MoneyValue):
-            return abs(Decimal(spec.value.amount))
+            if spec.operator not in {"<", "<="} or spec.value.amount <= 0:
+                return None
+            return spec.value.amount
         numeric = self._extract_first_decimal(str(spec.value))
         if numeric is None:
             return None
-        return abs(numeric)
+        return numeric.copy_abs()
 
     @staticmethod
     def _extract_first_decimal(text: str) -> Decimal | None:

@@ -47,7 +47,13 @@ from polisyos.scientist.methods.search.objective import (
 from polisyos.scientist.methods.search.uncertainty import (
     UncertaintyEnvelope as SearchUncertaintyEnvelope,
 )
-from polisyos.scientist.policy_design._period_capacity import assess_period_capacity
+from polisyos.scientist.policy_design._period_capacity import (
+    assess_period_capacity,
+    exact_decimal_add,
+    exact_decimal_divide,
+    exact_decimal_subtract,
+    exact_decimal_sum,
+)
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, _budget_entry_total
 
 
@@ -1649,14 +1655,14 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
     ):
         return _BudgetRatioAssessment(None, "not_established", "budget_allocation_year_mismatch")
 
-    allocated = sum(
-        (_budget_entry_total(entry) for entry in candidate.budget_allocation), start=cap * 0
+    allocated = exact_decimal_sum(
+        _budget_entry_total(entry) for entry in candidate.budget_allocation
     )
     if not allocated.is_finite() or allocated < 0:
         return _BudgetRatioAssessment(
             None, "not_established", "budget_allocations_not_finite_nonnegative"
         )
-    ratio = allocated / cap
+    ratio = exact_decimal_divide(allocated, cap)
     try:
         ratio_value = float(ratio)
     except (OverflowError, ValueError):
@@ -1668,15 +1674,12 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         # Keep the float channel on the violating side when Decimal proves an
         # overrun too small to survive conversion, or when a strict cap is met.
         ratio_value = math.nextafter(1.0, math.inf)
-    resource_total = sum(
-        (
-            _budget_entry_total(entry)
-            for entry in candidate.budget_allocation
-            if entry.cost_class == "resource_cost"
-        ),
-        start=cap * 0,
+    resource_total = exact_decimal_sum(
+        _budget_entry_total(entry)
+        for entry in candidate.budget_allocation
+        if entry.cost_class == "resource_cost"
     )
-    transfer_total = allocated - resource_total
+    transfer_total = exact_decimal_subtract(allocated, resource_total)
     return _BudgetRatioAssessment(
         ratio_value,
         "established",
@@ -1685,7 +1688,7 @@ def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssess
         transfer_total=str(transfer_total),
         cap_amount=str(cap),
         allocated_amount=str(allocated),
-        headroom_amount=str(cap - allocated),
+        headroom_amount=str(exact_decimal_subtract(cap, allocated)),
         currency=budget_cap.value.currency,
         nominal_year=budget_cap.value.nominal_year,
         violates_cap=violates_cap,
@@ -1705,7 +1708,7 @@ def _budget_party_totals(candidate: PolicyCandidateSchema | None) -> list[dict[s
             entry.amount.currency,
             entry.amount.nominal_year,
         )
-        grouped[key] = grouped.get(key, Decimal(0)) + _budget_entry_total(entry)
+        grouped[key] = exact_decimal_add(grouped.get(key, Decimal(0)), _budget_entry_total(entry))
     return [
         {
             "party_ref": key[0],

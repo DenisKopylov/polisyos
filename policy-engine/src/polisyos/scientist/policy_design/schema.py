@@ -25,8 +25,13 @@ from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
 from polisyos.ir.kernel import MoneyValue, ParamValue
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
 from polisyos.ir.trinity import TrinityBundle
-from polisyos.scientist.agent.constraint_context import extract_budget_envelope
-from polisyos.scientist.policy_design._period_capacity import assess_period_capacity
+from polisyos.scientist.agent.constraint_context import ConstraintContextAssembler
+from polisyos.scientist.policy_design._period_capacity import (
+    assess_period_capacity,
+    exact_budget_period_total,
+    exact_decimal_sum,
+    validate_budget_amount,
+)
 
 POLICY_CANDIDATE_SCHEMA_VERSION = "1.0"
 _POLICY_CANDIDATE_ARTIFACT_SCHEMA_VERSION = "1.1"
@@ -105,7 +110,8 @@ class BudgetAllocationEntry(KernelModel):
 
     @model_validator(mode="after")
     def _validate_budget_allocation(self) -> BudgetAllocationEntry:
-        if not self.amount.amount.is_finite() or self.amount.amount < Decimal("0"):
+        validate_budget_amount(self.amount.amount)
+        if self.amount.amount < Decimal("0"):
             raise ValueError("budget allocation amount must be finite and non-negative")
         has_period_fields = self.period_start is not None or self.period_count is not None
         if self.period_unit is None:
@@ -128,14 +134,15 @@ class BudgetPeriodCapacity(KernelModel):
 
     @model_validator(mode="after")
     def _validate_positive_finite(self) -> BudgetPeriodCapacity:
-        if not self.amount.amount.is_finite() or self.amount.amount <= Decimal("0"):
+        validate_budget_amount(self.amount.amount)
+        if self.amount.amount <= Decimal("0"):
             raise ValueError("period capacity must be finite and positive")
         return self
 
 
 def _budget_entry_total(entry: BudgetAllocationEntry) -> Decimal:
     """Return one allocation total without expanding its declared periods."""
-    return entry.amount.amount * (entry.period_count or 1)
+    return exact_budget_period_total(entry.amount.amount, entry.period_count or 1)
 
 
 def _validate_budget_semantics_version(
@@ -324,9 +331,30 @@ class PolicyCandidateSchema(KernelModel):
                         f"schedule for '{parameter.intervention_id}'"
                     )
 
-        total_allocated = Decimal("0")
+        budget_context = ConstraintContextAssembler().build(problem_frame)
+        budget_envelope = budget_context.budget_envelope
+        if budget_envelope is not None:
+            validate_budget_amount(budget_envelope)
+        budget_dimensions_match = (
+            budget_context.budget_currency is not None
+            and budget_context.budget_nominal_year is not None
+            and all(
+                entry.amount.currency == budget_context.budget_currency
+                and entry.amount.nominal_year == budget_context.budget_nominal_year
+                for entry in self.budget_allocation
+            )
+        )
+        if budget_envelope is not None and budget_dimensions_match:
+            total_allocated = exact_decimal_sum(
+                _budget_entry_total(budget_entry) for budget_entry in self.budget_allocation
+            )
+            if total_allocated > budget_envelope:
+                raise ValueError(
+                    "budget allocation exceeds ProblemFrame budget envelope: "
+                    f"{total_allocated} > {budget_envelope}"
+                )
+
         for budget_entry in self.budget_allocation:
-            total_allocated += _budget_entry_total(budget_entry)
             if (
                 budget_entry.intervention_id is not None
                 and budget_entry.intervention_id not in intervention_map
@@ -343,13 +371,6 @@ class PolicyCandidateSchema(KernelModel):
                     f"budget allocation '{budget_entry.allocation_id}' references unknown "
                     f"constraint '{budget_entry.constraint_id}'"
                 )
-
-        budget_envelope = extract_budget_envelope(problem_frame)
-        if budget_envelope is not None and total_allocated > budget_envelope:
-            raise ValueError(
-                "budget allocation exceeds ProblemFrame budget envelope: "
-                f"{total_allocated} > {budget_envelope}"
-            )
 
         for item in self.monitoring_plan:
             if item.metric_id not in metric_ids:

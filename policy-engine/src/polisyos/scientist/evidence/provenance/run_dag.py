@@ -6,8 +6,11 @@ import uuid
 from collections import deque
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 
+from polisyos.core.artifacts import ArtifactRef as CoreArtifactRef
+from polisyos.core.artifacts import artifact_ref_identity_key
 from polisyos.core.contracts.provenance import (
     ActivityType,
     AgentType,
@@ -21,6 +24,39 @@ from polisyos.scientist.evidence.provenance.llm_provenance import LLMCallRecord
 
 if TYPE_CHECKING:
     from polisyos.ir.analytics import UncertaintyJoinHandoff
+
+
+def _artifact_entity_identity(ref: object) -> tuple[str, str, dict[str, str]]:
+    """Return the provenance entity identity for one selected artifact view.
+
+    Unselected and legacy references keep their established artifact-only ID.
+    A selected manifest profile uses the complete canonical reference identity,
+    so independent producers and consumers resolve to the same graph entity.
+    """
+    if all(
+        hasattr(ref, attribute)
+        for attribute in (
+            "artifact_id",
+            "kind",
+            "media_type",
+            "manifest_profile_sha256",
+        )
+    ):
+        artifact_id, artifact_kind, media_type, profile_digest = artifact_ref_identity_key(
+            cast("CoreArtifactRef", ref)
+        )
+        identity_suffix = ""
+        if profile_digest is not None:
+            identity_suffix = ":ref:" + ":".join(
+                quote(value, safe="") for value in (artifact_kind, media_type, profile_digest)
+            )
+        attributes = {"artifact_kind": artifact_kind, "media_type": media_type}
+        if profile_digest is not None:
+            attributes["manifest_profile_sha256"] = profile_digest
+        return artifact_id, f"entity:artifact:{artifact_id}{identity_suffix}", attributes
+
+    artifact_id = str(getattr(ref, "artifact_id", ref))
+    return artifact_id, f"entity:artifact:{artifact_id}", {}
 
 
 class RunProvenanceDAG:
@@ -108,8 +144,7 @@ class RunProvenanceDAG:
 
         # Register input entities and usage edges
         for ref in input_refs or []:
-            artifact_id = getattr(ref, "artifact_id", str(ref))
-            entity_id = f"entity:artifact:{artifact_id}"
+            artifact_id, entity_id, attributes = _artifact_entity_identity(ref)
             if entity_id not in self._graph.entities:
                 self._graph.add_entity(
                     ProvenanceEntity(
@@ -117,6 +152,7 @@ class RunProvenanceDAG:
                         entity_type=EntityType.DATASET,
                         label=f"Artifact {artifact_id}",
                         created_at=started_at,
+                        attributes=attributes,
                     )
                 )
             self._graph.add_usage(
@@ -127,14 +163,14 @@ class RunProvenanceDAG:
 
         # Register output entities and generation edges
         for ref in output_refs or []:
-            artifact_id = getattr(ref, "artifact_id", str(ref))
-            entity_id = f"entity:artifact:{artifact_id}"
+            artifact_id, entity_id, attributes = _artifact_entity_identity(ref)
             self._graph.add_entity(
                 ProvenanceEntity(
                     entity_id=entity_id,
                     entity_type=EntityType.DATASET,
                     label=f"Artifact {artifact_id}",
                     created_at=ended_at,
+                    attributes=attributes,
                 )
             )
             self._graph.add_generation(
@@ -145,8 +181,7 @@ class RunProvenanceDAG:
 
             # Derive output from each input
             for in_ref in input_refs or []:
-                in_artifact_id = getattr(in_ref, "artifact_id", str(in_ref))
-                in_entity_id = f"entity:artifact:{in_artifact_id}"
+                _, in_entity_id, _ = _artifact_entity_identity(in_ref)
                 self._graph.add_derivation(
                     derived_id=entity_id,
                     source_id=in_entity_id,
@@ -209,13 +244,15 @@ class RunProvenanceDAG:
         refs = [*envelope_refs]
         if handoff.joint_record_ref is not None:
             refs.append(handoff.joint_record_ref)
-        seen_artifact_ids: set[str] = set()
+
+        # Use the canonical artifact identity so a selected profile remains
+        # addressable across separate handoffs as well as within one handoff.
+        seen_entity_ids: set[str] = set()
         for ref in refs:
-            artifact_id = str(ref.artifact_id)
-            if artifact_id in seen_artifact_ids:
+            artifact_id, entity_id, attributes = _artifact_entity_identity(ref)
+            if entity_id in seen_entity_ids:
                 continue
-            seen_artifact_ids.add(artifact_id)
-            entity_id = f"entity:artifact:{artifact_id}"
+            seen_entity_ids.add(entity_id)
             if entity_id not in self._graph.entities:
                 self._graph.add_entity(
                     ProvenanceEntity(
@@ -223,6 +260,7 @@ class RunProvenanceDAG:
                         entity_type=EntityType.DATASET,
                         label=f"Uncertainty input {artifact_id}",
                         created_at=now,
+                        attributes=attributes,
                     )
                 )
             self._graph.add_usage(
@@ -394,8 +432,7 @@ class RunProvenanceDAG:
 
         # Link evidence refs as input entities
         for ref in evidence_refs or []:
-            artifact_id = getattr(ref, "artifact_id", str(ref))
-            entity_id = f"entity:artifact:{artifact_id}"
+            artifact_id, entity_id, attributes = _artifact_entity_identity(ref)
             if entity_id not in self._graph.entities:
                 self._graph.add_entity(
                     ProvenanceEntity(
@@ -403,6 +440,7 @@ class RunProvenanceDAG:
                         entity_type=EntityType.DATASET,
                         label=f"Evidence {artifact_id}",
                         created_at=now,
+                        attributes=attributes,
                     )
                 )
             self._graph.add_usage(

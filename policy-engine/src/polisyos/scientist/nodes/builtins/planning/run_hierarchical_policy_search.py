@@ -934,9 +934,11 @@ class RunHierarchicalPolicySearchNode:
                 initial_context={"run_id": loop_id, "workflow_run_id": state.run_id},
                 candidate_only_seed_evaluations=candidate_only_seed_evaluations,
                 source_store=ctx.store,
+                # Trials run an inner pipeline. Their temporary compile and
+                # simulation artifacts are not writes to the search producer.
                 stage_b_evaluator=lambda candidate_payload, context: _evaluate_candidate_payload(
                     ctx,
-                    state,
+                    _independent_policy_trial_state(state),
                     candidate_payload=candidate_payload,
                     context=context,
                 ),

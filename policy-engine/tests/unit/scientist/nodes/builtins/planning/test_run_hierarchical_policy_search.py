@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1240,6 +1241,49 @@ def test_legacy_candidate_transfer_continues_cold_with_persisted_limitation(
     assert report.metadata["transfer_limitation"] == limitation
 
 
+def test_ordinary_search_trials_keep_compiler_writes_out_of_the_parent(
+    execution_context, minimal_state, monkeypatch
+) -> None:
+    """Exercise the dispatched Stage B callback under the real outer write scope."""
+    from polisyos.scientist.nodes.builtins.planning import run_hierarchical_policy_search as search
+
+    node = RunHierarchicalPolicySearchNode()
+    candidate = PolicyCandidateSchema.from_trinity_bundle(_bundle())
+    base = minimal_state.model_copy(deep=True)
+    base.params["policy_candidate_schema"] = candidate.model_dump(mode="json")
+    parent = real_branch_state(
+        base, write_paths=node.spec.state_writes, enforce_write_scope=True
+    ).state
+    before = parent.model_dump(mode="python")
+    trials = []
+
+    class ReachedCompile(Exception):
+        pass
+
+    def check_trial(_self, _ctx, state):
+        assert state is not parent
+        assert "trinity_bundle_ref" in state.inputs
+        assert "previous_trial" not in state.artifacts_index
+        state.artifacts_index["previous_trial"] = state.inputs["trinity_bundle_ref"]
+        trials.append(state)
+        raise ReachedCompile
+
+    def run_trials(_self, selected, *, stage_b_evaluator, **kwargs):
+        for _ in range(2):
+            with pytest.raises(ReachedCompile):
+                stage_b_evaluator(selected.as_search_payload(), {})
+        raise ReachedCompile
+
+    monkeypatch.setattr(search.CompileFoundryNode, "execute", check_trial)
+    monkeypatch.setattr(search.HierarchicalPolicySearchAdapter, "run_search", run_trials)
+    with pytest.raises(ReachedCompile):
+        node.execute(execution_context, parent)
+    assert len(trials) == 2 and trials[0] is not trials[1]
+    assert parent.model_dump(mode="python") == before
+    with pytest.raises(ValueError, match="nested branch cannot broaden"):
+        real_branch_state(parent, write_paths=("artifacts_index.previous_trial",))
+
+
 def test_finite_stress_trial_is_independent_of_blueprint_producer_state(
     execution_context,
     minimal_state,
@@ -1390,5 +1434,6 @@ def test_stage_b_refuses_period_overspend_before_compiling(
         "party_ref": "service",
     }
     gate = result["policy_evaluation"]["hard_constraints"]["program_period_capacity_constraint"]
-    assert gate["value"] == 1.0
+    # The exact excess above must remain visible to float-only consumers.
+    assert gate["value"] == math.nextafter(1.0, math.inf)
     assert gate["status"] == "violated"

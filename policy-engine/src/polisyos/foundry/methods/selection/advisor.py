@@ -88,7 +88,7 @@ _COMPARATOR_SPEC = "best_feasible_method_in_highest_admissible_tier_in_hindsight
 _MIN_LOGGING_SUFFICIENCY = 0.35
 _SHIFT_POSSIBLE_THRESHOLD = 0.18
 _SHIFT_DETECTED_THRESHOLD = 0.30
-_TIER_SOURCE_RUNTIME = "runtime_validated"
+_TIER_SOURCE_RUNTIME = "runtime_reported"
 
 AdvisorCostPolicy = Literal["ignore", "annotate", "filter", "pareto"]
 AdvisorDominanceMode = Literal["point", "robust"]
@@ -1715,6 +1715,10 @@ def _verify_receipt_rank_trace(
     if receipt.selection_authority != "foundry_registry_advisor":
         raise ValueError("value_method_selection_advisor_trace_mismatch")
     rows = receipt.ranked_alternatives
+    for row in rows:
+        expected_depth = _truthfulness_depth_score(by_fqn[row.method_fqn].truthfulness_tier)
+        if row.truthfulness_depth != expected_depth:
+            raise ValueError("value_method_selection_truthfulness_depth_mismatch")
     if not rows[0].selected:
         raise ValueError("value_method_selection_selected_rank_mismatch")
     keys = tuple(
@@ -3815,6 +3819,19 @@ def _apply_truthfulness_overlay(
         entry.declared_truthfulness_tier,
         runtime_tier,
     )
+    if entry.declared_truthfulness_tier is None:
+        # A history row can report a runtime tier, but the advisor has no CAS
+        # consumer that can reopen its string evidence_ref. Keep the claim
+        # visible below while leaving effective trust unverified.
+        effective_tier = parse_truthfulness_tier("unverified")
+        if effective_tier is None:  # pragma: no cover - enum contract invariant
+            raise ValueError("truthfulness_unverified_tier_unavailable")
+        truthfulness_notes = (
+            "Runtime reported a truthfulness tier, but its evidence reference is not reopened; "
+            "the advisor keeps the method unverified."
+        )
+    else:
+        truthfulness_notes = entry.truthfulness_notes
     truthfulness_scope = record.truthfulness_scope or entry.truthfulness_scope
     updated_capability_matrix = dict(entry.capability_matrix)
     updated_capability_matrix.update(
@@ -3825,6 +3842,7 @@ def _apply_truthfulness_overlay(
             "truthfulness_status": status.value,
             "truthfulness_scope": truthfulness_scope,
             "truthfulness_evidence_ref": record.truthfulness_evidence_ref,
+            "truthfulness_notes": truthfulness_notes,
         }
     )
     return entry.model_copy(
@@ -3835,12 +3853,19 @@ def _apply_truthfulness_overlay(
             "truthfulness_status": status.value,
             "truthfulness_scope": truthfulness_scope,
             "truthfulness_evidence_ref": record.truthfulness_evidence_ref,
+            "truthfulness_notes": truthfulness_notes,
             "capability_matrix": updated_capability_matrix,
         }
     )
 
 
 def _truthfulness_depth_score(truthfulness_tier: str | None) -> int:
+    """Return the static catalog's comparative candidate weight.
+
+    This score is not an admission or publication signal. A runtime-only tier
+    stays unverified until its evidence reference is resolved by a CAS owner;
+    static canonical registry metadata remains available for candidate ranking.
+    """
     depth = truthfulness_depth(truthfulness_tier)
     if depth > 0:
         return depth

@@ -274,10 +274,7 @@ def test_method_advisor_returns_ranked_payload_and_capability_matrix() -> None:
     assert result.payload[0]["truthfulness_tier"] == "exact"
     assert result.payload[0]["implementation_depth_tier"] == "production_method"
     assert result.payload[0]["advisor_score"] > result.payload[1]["advisor_score"]
-    assert (
-        result.payload[0]["truthfulness_depth_score"]
-        > result.payload[1]["truthfulness_depth_score"]
-    )
+    assert [row["truthfulness_depth_score"] for row in result.payload] == [3, 0]
     assert [item.fqn for item in result.score_trace] == [
         "causal.treatment_effects.tmle@1.0.0",
         "causal.treatment_effects.proxy_score@1.0.0",
@@ -906,6 +903,7 @@ def test_method_selection_context_hash_uses_exact_canonical_selector_payload() -
             "require_declared_accuracy_estimate": False,
             "require_cross_method_consensus": False,
             "minimum_consensus_methods": 2,
+            "cost_calibration_scope": None,
         },
         "requested_method_fqn": None,
         "manifest_targets": ("panel", "tabular"),
@@ -1459,10 +1457,55 @@ def test_method_advisor_applies_runtime_truthfulness_downgrade_from_history() ->
     assert result.payload[1]["truthfulness_status"] == "runtime_downgraded"
     assert result.capability_matrix[1]["truthfulness_tier"] == "unverified"
     assert result.calibrated_regret_certificate is not None
-    assert result.calibrated_regret_certificate.tier_source == "runtime_validated"
+    assert result.calibrated_regret_certificate.tier_source == "runtime_reported"
 
 
-def test_method_advisor_uses_declared_hmc_and_nuts_truthfulness_before_runtime_history() -> None:
+def test_unresolved_runtime_reference_cannot_raise_catalog_truthfulness_depth() -> None:
+    snapshot = MethodCatalogSnapshot(
+        snapshot_id="snapshot",
+        entries=[
+            _entry(
+                "policy.runtime.unverified@1.0.0",
+                family="policy.runtime",
+                variant="unverified",
+                truthfulness_tier="unverified",
+                declared_truthfulness_tier=None,
+            )
+        ],
+    )
+    history = SelectionHistoryStore()
+    history.record(
+        MethodExecutionRecord(
+            method_fqn="policy.runtime.unverified@1.0.0",
+            timestamp=time.time(),
+            latency_ms=25.0,
+            success=True,
+            runtime_truthfulness_tier="exact",
+            truthfulness_scope="posterior",
+            truthfulness_status="runtime_only",
+            truthfulness_evidence_ref="cas://unopened/claimed-exactness",
+        )
+    )
+
+    result = advise_methods(
+        snapshot,
+        MethodAdvisorQuery(
+            criteria=MethodSelectionCriteria(preferred_family="policy.runtime"),
+            limit=1,
+        ),
+        history=history,
+    )
+
+    assert [entry.fqn for entry in result.recommended] == ["policy.runtime.unverified@1.0.0"]
+    assert result.payload[0]["runtime_truthfulness_tier"] == "exact"
+    assert result.payload[0]["truthfulness_evidence_ref"] == "cas://unopened/claimed-exactness"
+    assert result.payload[0]["truthfulness_status"] == "runtime_only"
+    assert result.payload[0]["truthfulness_tier"] == "unverified"
+    assert result.payload[0]["truthfulness_depth_score"] == 0
+    assert "not reopened" in result.payload[0]["truthfulness_notes"]
+
+
+def test_method_advisor_keeps_declared_hmc_and_nuts_tiers_as_candidate_signals() -> None:
     ensure_all_methods_registered()
     full_snapshot = build_method_catalog_snapshot(run_id="R_phase0_truthfulness")
     snapshot = MethodCatalogSnapshot(
@@ -1496,6 +1539,7 @@ def test_method_advisor_uses_declared_hmc_and_nuts_truthfulness_before_runtime_h
         assert row["truthfulness_tier"] == "asymptotic"
         assert row["declared_truthfulness_tier"] == "asymptotic"
         assert row["truthfulness_status"] == "catalog_only"
+        assert row["truthfulness_depth_score"] > 0
 
 
 def test_method_advisor_builds_execution_context_with_full_candidate_slate() -> None:
@@ -3313,13 +3357,47 @@ def test_source_bound_singleton_and_rehashed_hidden_member_fail_closed(
                 )
                 assert automatic["status"] == "selected", automatic
                 assert automatic["selected_method_fqn"] == requested
+                automatic_receipt = MethodSelectionReceipt.model_validate(
+                    automatic["selection_receipt"]
+                )
+                catalog = advisor_module.build_method_catalog_snapshot(
+                    registry=registry,
+                    registry_report=report,
+                    require_bound_discovery=True,
+                )
+                depth_by_fqn = {
+                    entry.fqn: advisor_module._truthfulness_depth_score(entry.truthfulness_tier)
+                    for entry in catalog.entries
+                }
+                assert all(
+                    row.truthfulness_depth == depth_by_fqn[row.method_fqn]
+                    for row in automatic_receipt.ranked_alternatives
+                )
                 advisor_module.verify_value_method_selection_receipt(
-                    MethodSelectionReceipt.model_validate(automatic["selection_receipt"]),
+                    automatic_receipt,
                     candidate=candidate,
                     problem=problem,
                     registry=registry,
                     registry_report=report,
                 )
+                forged_depth = automatic_receipt.model_dump(mode="json")
+                forged_depth["ranked_alternatives"][0]["truthfulness_depth"] += 1
+                forged_depth.pop("content_hash")
+                forged_depth["content_hash"] = (
+                    advisor_module._method_selection_receipt_content_hash(forged_depth)
+                )
+                with pytest.raises(
+                    ValueError,
+                    match="value_method_selection_truthfulness_depth_mismatch",
+                ):
+                    advisor_module.verify_value_method_selection_receipt(
+                        MethodSelectionReceipt.model_validate(forged_depth),
+                        candidate=candidate,
+                        problem=problem,
+                        registry=registry,
+                        registry_report=report,
+                        replay_ranking=False,
+                    )
                 fictional = select_value_method_for_problem(
                     candidate=candidate,
                     problem=problem,

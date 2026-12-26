@@ -23,7 +23,9 @@ def _as_refs(value: object) -> list[str]:
         return []
     refs: list[str] = []
     for item in value:
-        ref = _to_trimmed_text(item)
+        if not isinstance(item, str):
+            continue
+        ref = item.strip()
         if ref and ref not in refs:
             refs.append(ref)
     return refs
@@ -87,17 +89,6 @@ def _claim_evidence_refs(claim: Mapping[str, Any]) -> list[str]:
     return deduped
 
 
-def _no_grounding_rationale(claim: Mapping[str, Any]) -> str:
-    grounding = claim.get("grounding")
-    grounding_map = grounding if isinstance(grounding, Mapping) else {}
-    return _to_trimmed_text(
-        claim.get("no_grounding_rationale")
-        or claim.get("grounding_rationale")
-        or claim.get("not_grounded_rationale")
-        or grounding_map.get("no_grounding_rationale")
-    )
-
-
 def _recommendation_signature(claim: Mapping[str, Any]) -> str | None:
     if _claim_family(claim) != "recommendation" or not _is_major_claim(claim):
         return None
@@ -111,6 +102,11 @@ def _recommendation_signature(claim: Mapping[str, Any]) -> str | None:
     return re.sub(r"\s+", " ", signature.casefold()).strip() or None
 
 
+def _explicit_variant_id(variant: Mapping[str, Any]) -> str:
+    value = variant.get("model_variant_id") or variant.get("variant_id")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _variant_id(variant: Mapping[str, Any], index: int) -> str:
     return _to_trimmed_text(
         variant.get("model_variant_id")
@@ -118,6 +114,12 @@ def _variant_id(variant: Mapping[str, Any], index: int) -> str:
         or variant.get("model")
         or f"variant_{index + 1}"
     )
+
+
+def _variant_completion_status(variant: Mapping[str, Any]) -> str:
+    """Return whether this roster entry has a completed model-variant run."""
+    status = _to_trimmed_text(variant.get("status")).casefold()
+    return "complete" if status == "completed" else "incomplete"
 
 
 def _variant_ref(variant: Mapping[str, Any], index: int) -> dict[str, str]:
@@ -188,7 +190,7 @@ def _unsupported_major_claim_ids(claims: list[dict[str, Any]]) -> list[str]:
     for index, claim in enumerate(claims):
         if not _is_major_claim(claim):
             continue
-        if _claim_evidence_refs(claim) or _no_grounding_rationale(claim):
+        if _claim_evidence_refs(claim):
             continue
         unsupported.append(_claim_id(claim, index))
     return unsupported
@@ -197,8 +199,14 @@ def _unsupported_major_claim_ids(claims: list[dict[str, Any]]) -> list[str]:
 def _material_disagreements(
     variant_claims: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    variant_id_counts: dict[str, int] = {}
+    for index, variant in enumerate(variant_claims):
+        variant_id = _variant_id(variant, index)
+        variant_id_counts[variant_id] = variant_id_counts.get(variant_id, 0) + 1
+
     signatures_by_variant: dict[str, list[str]] = {}
     variant_refs: list[dict[str, str]] = []
+    variant_id_occurrences: dict[str, int] = {}
     for index, variant in enumerate(variant_claims):
         signatures = [
             str(item.get("signature"))
@@ -209,11 +217,21 @@ def _material_disagreements(
         if not signatures:
             continue
         variant_id = _variant_id(variant, index)
-        signatures_by_variant[variant_id] = signatures
+        variant_id_occurrences[variant_id] = variant_id_occurrences.get(variant_id, 0) + 1
+        comparison_key = (
+            f"variant_row_{index + 1}:{variant_id}"
+            if variant_id_counts[variant_id] > 1
+            else variant_id
+        )
+        signatures_by_variant[comparison_key] = signatures
         ref_payload = variant.get("variant_ref")
-        variant_refs.append(
+        resolved_ref = (
             dict(ref_payload) if isinstance(ref_payload, Mapping) else _variant_ref(variant, index)
         )
+        if variant_id_counts[variant_id] > 1:
+            resolved_ref["comparison_key"] = comparison_key
+            resolved_ref["duplicate_occurrence"] = str(variant_id_occurrences[variant_id])
+        variant_refs.append(resolved_ref)
     if len({tuple(value) for value in signatures_by_variant.values()}) <= 1:
         return []
     return [
@@ -239,16 +257,30 @@ def build_model_variant_adjudication(
     selected_variant: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Build a stable adjudication packet for persisted LLM model variants."""
-    selected_variant_id = _to_trimmed_text(selected_variant.get("model_variant_id"))
+    selected_variant_id = _variant_id(selected_variant, 0)
     variant_claims: list[dict[str, Any]] = []
     selected_claims: list[dict[str, Any]] = []
     selected_ref: dict[str, str] = {}
+    selected_matches = 0
+    selected_row: Mapping[str, Any] | None = None
+    explicit_roster = bool(variants)
+    variant_id_counts: dict[str, int] = {}
+    incomplete_variant_ids: list[str] = []
 
     for index, variant in enumerate(variants):
         claims = _claims_from_variant(variant)
         ref = _variant_ref(variant, index)
         variant_id = ref["model_variant_id"]
-        if variant_id == selected_variant_id:
+        variant_id_counts[variant_id] = variant_id_counts.get(variant_id, 0) + 1
+        completion_status = _variant_completion_status(variant)
+        if completion_status == "incomplete":
+            incomplete_variant_ids.append(variant_id)
+        explicit_roster = explicit_roster and bool(_explicit_variant_id(variant))
+        if _explicit_variant_id(variant) and _explicit_variant_id(variant) == _explicit_variant_id(
+            selected_variant
+        ):
+            selected_matches += 1
+            selected_row = variant
             selected_claims = claims
             selected_ref = ref
         variant_claims.append(
@@ -257,8 +289,9 @@ def build_model_variant_adjudication(
                 "model": ref.get("model"),
                 "provider": ref.get("provider"),
                 "status": variant.get("status"),
+                "completion_status": completion_status,
                 "verdict": variant.get("verdict"),
-                "selected_for_workflow": variant_id == selected_variant_id,
+                "selected_for_workflow": False,
                 "variant_ref": ref,
                 "claim_count": len(claims),
                 "major_recommendations": _major_recommendation_summaries(claims),
@@ -267,65 +300,194 @@ def build_model_variant_adjudication(
             }
         )
 
-    if not selected_claims:
-        selected_claims = _claims_from_variant(selected_variant)
-    if not selected_ref:
-        selected_ref = _variant_ref(selected_variant, 0)
+    selected_binding_status = (
+        "reconciled"
+        if selected_matches == 1
+        and variant_id_counts[selected_variant_id] == 1
+        and selected_row is not None
+        and _variant_completion_status(selected_row) == "complete"
+        and _variant_ref(selected_variant, 0) == selected_ref
+        and _claims_from_variant(selected_variant) == selected_claims
+        and all(
+            selected_row.get(key) == selected_variant.get(key)
+            for key in (
+                "verdict",
+                "status",
+                "budget_status",
+                "trinity_bundle_selected_ref",
+                "final_policy_claims_selected_ref",
+                "policy_grounding_matrix_selected_ref",
+            )
+        )
+        else "not_established"
+    )
+    for variant in variant_claims:
+        variant["selected_for_workflow"] = (
+            selected_binding_status == "reconciled"
+            and variant["model_variant_id"] == selected_variant_id
+        )
+    if selected_binding_status != "reconciled":
+        # Do not attach support findings from one arbitrary row to a selection
+        # whose roster identity is missing or duplicated.
+        selected_claims = []
+    duplicate_variant_ids = sorted(
+        variant_id for variant_id, count in variant_id_counts.items() if count > 1
+    )
 
-    disagreements = _material_disagreements(variant_claims)
+    roster_binding = (
+        "reconciled" if explicit_roster and not duplicate_variant_ids else "not_established"
+    )
+    if selected_binding_status != "reconciled":
+        selected_ref = {}
+    evaluator = (
+        _to_trimmed_text(selected_row.get("verdict")).upper()
+        if selected_row is not None and selected_binding_status == "reconciled"
+        else ""
+    )
+    evaluation_blocked = evaluator in {"REJECT", "NEEDS_REVISION", "STOP_BUDGET"}
+
+    completed_variant_claims = [
+        variant for variant in variant_claims if variant["completion_status"] == "complete"
+    ]
+    disagreements = _material_disagreements(completed_variant_claims)
     selected_evidence_refs = _variant_evidence_refs(selected_claims)
     selected_unsupported = _unsupported_major_claim_ids(selected_claims)
     disagreement_codes = [item["code"] for item in disagreements]
     support_status = (
-        "unsupported_claims_present" if selected_unsupported else "selected_claims_supported"
+        "unsupported_claims_present"
+        if selected_unsupported
+        else "references_present"
+        if any(_is_major_claim(row) for row in selected_claims)
+        else "not_established"
+    )
+    # The evaluator only selects a candidate. This comparison never verifies source truth.
+    unresolved = (
+        selected_binding_status != "reconciled"
+        or roster_binding != "reconciled"
+        or support_status == "not_established"
+        or evaluator != "APPROVE"
+    )
+    completion_status = "partial" if not variant_claims or incomplete_variant_ids else "complete"
+    composition_status = (
+        "contested"
+        if disagreements
+        else "partial"
+        if completion_status == "partial"
+        or selected_binding_status != "reconciled"
+        or roster_binding != "reconciled"
+        else "complete"
     )
     rationale_parts = [
-        f"Selected {selected_variant_id or selected_ref.get('model_variant_id')} for workflow.",
-        "It produced a usable Trinity bundle and completed the model-variant pipeline.",
+        f"Selected {selected_variant_id} for workflow."
+        if selected_binding_status == "reconciled"
+        else f"Selection {selected_variant_id} could not be reconciled to exactly one roster entry.",
     ]
+    if completion_status == "complete":
+        rationale_parts.append("Every rostered model variant completed.")
+    else:
+        rationale_parts.append("Some rostered model variants did not complete.")
     if disagreements:
-        rationale_parts.append(
-            "Material recommendation differences were adjudicated against the selected "
-            "variant's explicit claim evidence refs."
-        )
+        rationale_parts.append("Completed variants disagree on a material recommendation.")
     if selected_evidence_refs:
-        rationale_parts.append("Selected major recommendations include evidence refs.")
+        rationale_parts.append(
+            "Selected claims list evidence references. Their support is not verified here."
+        )
+    if support_status == "not_established":
+        rationale_parts.append("No major claim is bound to an established selection.")
+    if evaluator != "APPROVE":
+        rationale_parts.append("Evaluator approval is not established.")
     if selected_unsupported:
         rationale_parts.append(
             "Unsupported selected major claims remain blocking in the grounding matrix."
         )
+    if duplicate_variant_ids:
+        rationale_parts.append("Duplicate model variant identities prevent complete comparison.")
+    if selected_binding_status != "reconciled":
+        rationale_parts.append(
+            "No workflow selection is established until the roster is reconciled."
+        )
+    decision_status = (
+        "not_established"
+        if unresolved
+        else "partial"
+        if completion_status == "partial"
+        else "adjudicated"
+        if disagreements
+        else "selected_without_disagreement"
+    )
+    next_action = (
+        "Reconcile exactly one selected variant with the complete roster before continuing."
+        if selected_binding_status != "reconciled" or roster_binding != "reconciled"
+        else "Resolve the evaluator outcome before relying on this candidate."
+        if evaluator != "APPROVE"
+        else "Bind the selected major claims to their sources."
+        if support_status == "not_established"
+        else "Fix unsupported selected claims before approval."
+        if selected_unsupported
+        else "Complete or account for every rostered model variant before relying on this comparison."
+        if completion_status == "partial"
+        else "Review the material recommendation differences and retain their evidence refs."
+        if disagreements
+        else "Retain this adjudication packet with the final policy quality evidence."
+    )
     decision = {
         "code": ADJUDICATION_CODE,
-        "decision": "select_variant",
-        "status": "adjudicated" if disagreements else "selected_without_disagreement",
+        "decision": "select_variant"
+        if selected_binding_status == "reconciled"
+        else "withhold_selection",
+        "status": decision_status,
+        "composition_status": composition_status,
+        "variant_completion_status": completion_status,
+        "selection_binding_status": selected_binding_status,
         "support_status": support_status,
-        "selected_variant_id": selected_variant_id or selected_ref.get("model_variant_id"),
+        "selected_evaluator_outcome": evaluator or None,
+        "roster_binding_status": roster_binding,
+        "selected_variant_id": selected_variant_id,
         "selected_variant_ref": selected_ref,
         "rationale": " ".join(rationale_parts),
         "evidence_refs": selected_evidence_refs,
         "disagreement_codes": disagreement_codes,
         "unsupported_selected_claim_ids": selected_unsupported,
-        "next_action": (
-            "Fix unsupported selected claims before approval."
-            if selected_unsupported
-            else "Retain this adjudication packet with the final policy quality evidence."
-        ),
+        "next_action": next_action,
     }
+    top_status = (
+        "fail"
+        if selected_unsupported or evaluation_blocked
+        else "not_established"
+        if unresolved
+        else "partial"
+        if completion_status == "partial"
+        else "contested"
+        if disagreements
+        else "pass"
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
-        "status": "fail" if selected_unsupported else "pass",
+        "status": top_status,
+        "composition_status": composition_status,
+        "variant_completion_status": completion_status,
+        "selection_binding_status": selected_binding_status,
         "decision": decision,
+        "support_status": support_status,
+        "selected_evaluator_outcome": evaluator or None,
+        "roster_binding_status": roster_binding,
+        "authority_effect": "none",
         "selected_variant_id": decision["selected_variant_id"],
         "selected_variant_rationale": decision["rationale"],
         "selected_variant_evidence_refs": selected_evidence_refs,
         "variant_claims": variant_claims,
+        "incomplete_variant_ids": incomplete_variant_ids,
+        "duplicate_variant_ids": duplicate_variant_ids,
         "disagreements": disagreements,
         "summary": {
             "variant_count": len(variant_claims),
             "disagreement_count": len(disagreements),
             "selected_evidence_ref_count": len(selected_evidence_refs),
             "unsupported_selected_claim_count": len(selected_unsupported),
+            "incomplete_variant_count": len(incomplete_variant_ids),
+            "duplicate_variant_id_count": len(duplicate_variant_ids),
+            "selected_variant_match_count": selected_matches,
         },
     }
 

@@ -2356,6 +2356,27 @@ def _variant_failure_summary(variants: list[Mapping[str, Any]]) -> str:
     return "; ".join(parts)[:1000]
 
 
+def _select_nl_model_variant(
+    variants: Sequence[dict[str, Any]],
+    *,
+    allow_mock_fallback: bool,
+) -> dict[str, Any] | None:
+    """Select the first usable completed row, preserving explicit mock-test fallback."""
+
+    selectable = [
+        item
+        for item in variants
+        if item.get("_bundle") is not None
+        and str(item.get("budget_status") or "").casefold() in {"not_configured", "within_limit"}
+        and (
+            str(item.get("status") or "").casefold() == "completed"
+            or (allow_mock_fallback and str(item.get("status") or "").casefold() == "fallback_mock")
+        )
+    ]
+    approved = [item for item in selectable if str(item.get("verdict") or "").upper() == "APPROVE"]
+    return approved[0] if approved else selectable[0] if selectable else None
+
+
 def _model_variants_failure_envelope(
     variants: list[Mapping[str, Any]],
 ) -> dict[str, Any]:
@@ -11152,24 +11173,10 @@ class NaturalLanguageRunMixin:
                 details={"variants": len(variants)},
             )
 
-            selected_variant: dict[str, Any] | None = None
-            approved_candidates = [
-                item
-                for item in variants
-                if item.get("_bundle") is not None
-                and item.get("status") not in {"failed"}
-                and str(item.get("verdict", "")).upper() == "APPROVE"
-            ]
-            if approved_candidates:
-                selected_variant = approved_candidates[0]
-            if selected_variant is None:
-                non_failed = [
-                    item
-                    for item in variants
-                    if item.get("_bundle") is not None and item.get("status") not in {"failed"}
-                ]
-                if non_failed:
-                    selected_variant = non_failed[0]
+            selected_variant = _select_nl_model_variant(
+                variants,
+                allow_mock_fallback=allow_mock_fallback,
+            )
             if selected_variant is None:
                 failure = _model_variants_failure_envelope(_mapping_rows(variants))
                 _emit_job_progress(

@@ -47,6 +47,7 @@ from polisyos.runtime.http.services.control.nl_pipeline import (
     _runtime_quality_closure_reference_values,
     _runtime_quality_semantic_binding_reference,
     _RuntimeQualityPublicationCandidate,
+    _select_nl_model_variant,
     build_design_problem_from_nl_request,
     design_problem_compiler_source_semantics_invariant,
     design_problem_provider_constraint_schema,
@@ -68,6 +69,65 @@ from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 from tools.ops_runners.runtime.canary_evidence import assemble_canary_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def test_nl_model_variant_selector_excludes_incomplete_bundles_and_keeps_explicit_mock_lane() -> (
+    None
+):
+    completed = {
+        "model_variant_id": "completed",
+        "status": "completed",
+        "budget_status": "within_limit",
+        "verdict": "REJECT",
+        "_bundle": object(),
+    }
+    budget_exceeded = {
+        "model_variant_id": "over-budget",
+        "status": "budget_exceeded",
+        "budget_status": "exceeded",
+        "verdict": "APPROVE",
+        "_bundle": object(),
+    }
+    failed = {
+        "model_variant_id": "failed",
+        "status": "failed",
+        "budget_status": "not_configured",
+        "verdict": "APPROVE",
+        "_bundle": object(),
+    }
+
+    assert (
+        _select_nl_model_variant(
+            [budget_exceeded, failed, completed],
+            allow_mock_fallback=False,
+        )
+        is completed
+    )
+    assert (
+        _select_nl_model_variant(
+            [budget_exceeded, failed],
+            allow_mock_fallback=False,
+        )
+        is None
+    )
+    unknown_cost = {
+        "model_variant_id": "unknown-cost",
+        "status": "completed",
+        "budget_status": "unknown",
+        "verdict": "APPROVE",
+        "_bundle": object(),
+    }
+    assert _select_nl_model_variant([unknown_cost], allow_mock_fallback=False) is None
+
+    mock_fallback = {
+        "model_variant_id": "test-mock",
+        "status": "fallback_mock",
+        "budget_status": "not_configured",
+        "verdict": "APPROVE",
+        "_bundle": object(),
+    }
+    assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=False) is None
+    assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=True) is mock_fallback
 
 
 def test_production_nl_pipeline_refuses_empty_model_set_before_work() -> None:
@@ -6909,6 +6969,8 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> None:
@@ -6946,7 +7008,7 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
     )
 
     try:
-        _run_nl_pipeline_with_live_admission(
+        result = _run_nl_pipeline_with_live_admission(
             service,
             service._execute_nl_pipeline,
             run_id="R_nl_simulated_multimodel_budget",
@@ -6967,6 +7029,11 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
             expected_outputs_payload=[],
             allow_mock_fallback=False,
         )
+        adjudication_ref = result["llm_model_adjudication_ref"]
+        with tenant_scope(None, tenant_id="tenant-intent", cell_id="cell-intent"):
+            persisted_adjudication = from_canonical_bytes(
+                service._artifact_store.get_bytes(ArtifactID(adjudication_ref))
+            )
     finally:
         service.close()
 
@@ -6985,6 +7052,22 @@ def test_nl_pipeline_simulated_multimodel_honors_run_budget_guard_without_networ
     assert variants[1]["notes"] == ["run_budget_guard_prevented_start"]
     assert params["run_budget_usd"] == 0.0
     assert params["run_cost_usd"] == 0.0
+    assert params["llm_model_adjudication_ref"] == adjudication_ref
+    assert params["llm_model_adjudication"]["status"] == "fail"
+    assert params["llm_model_adjudication"]["variant_completion_status"] == "partial"
+    assert params["llm_model_adjudication"]["composition_status"] == "partial"
+    assert params["llm_model_adjudication"]["decision"]["support_status"] == (
+        "unsupported_claims_present"
+    )
+    assert persisted_adjudication["status"] == "fail"
+    assert persisted_adjudication["variant_completion_status"] == "partial"
+    assert persisted_adjudication["composition_status"] == "partial"
+    assert persisted_adjudication["summary"]["unsupported_selected_claim_count"] > 0
+    assert persisted_adjudication["incomplete_variant_ids"] == [variants[1]["model_variant_id"]]
+    assert persisted_adjudication["decision"]["selection_binding_status"] == "reconciled"
+    assert (
+        persisted_adjudication["decision"]["selected_variant_id"] == variants[0]["model_variant_id"]
+    )
 
 
 def test_policy_grounding_fails_unadjudicated_material_model_disagreement() -> None:
@@ -7421,7 +7504,12 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     assert params["runtime_quality_refs"]["citation_faithfulness_report_ref"] == citation_ref
     assert params["runtime_quality_refs"]["source_quality_report_ref"] == source_ref
     assert adjudication["schema_version"] == "policyos.scientist.llm_model_adjudication.v1"
+    assert adjudication["status"] == "fail"
+    assert adjudication["composition_status"] == "contested"
+    assert adjudication["variant_completion_status"] == "complete"
     assert adjudication["decision"]["code"] == "llm_model_variant_adjudication"
+    assert adjudication["decision"]["composition_status"] == "contested"
+    assert adjudication["summary"]["unsupported_selected_claim_count"] > 0
     assert adjudication["decision"]["selected_variant_id"] == params["llm_selected_variant_id"]
     assert disagreement["code"] == "multi_model_policy_disagreement"
     assert disagreement["variant_refs"][0]["final_policy_claims_ref"].startswith("sha256:")
@@ -7445,6 +7533,7 @@ def test_nl_pipeline_persists_multimodel_adjudication_and_keeps_unsupported_clai
     assert grounding_report["citation_faithfulness"]["status"] == citation_report["status"]
     assert grounding_report["source_quality"]["status"] == source_report["status"]
     assert grounding_report["adjudication_decision"]["artifact_ref"] == adjudication_ref
+    assert grounding_report["adjudication_decision"]["composition_status"] == "contested"
     assert "multi_model_policy_disagreement" not in issue_codes
     assert "claim_family_missing_required_grounding" in issue_codes
     assert grounding_report["status"] == "fail"

@@ -3988,3 +3988,157 @@ def test_g2_validator_blocks_not_routed_unconsumed_or_promoted_task6_records() -
         "layer3_g2_grounded_forecast_handoff_promoted",
         "layer3_g2_s2_design_record_replay_overclaim",
     } <= _issue_codes(report)
+
+
+def test_g2_free_growth_three_synthetic_task_controls_reach_consumer_and_refuse_removed_input(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from polisyos.core.artifacts import FileSystemCAS
+
+    db_path, academic_root = _create_minimal_skg_fixture(tmp_path)
+    g2 = _g2()
+    _patch_skg_paths(monkeypatch, g2, tmp_path, db_path, academic_root)
+    cause = "energy_access.credit_support"
+    effect = "cooperative.resilience"
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            "UPDATE ac_skg_edges SET src = ?, dst = ?, confidence = 0.94", [cause, effect]
+        )
+        connection.execute(
+            "UPDATE ac_skg_edge_evidence SET src = ?, dst = ?, confidence = 0.94",
+            [cause, effect],
+        )
+        connection.execute("UPDATE ac_causal_claims SET cause = ?, effect = ?", [cause, effect])
+        connection.execute("CHECKPOINT")
+
+    base_request = _g2_forecast_request(
+        request_id="g2-request:free-growth-task-impact",
+        case_id="case:free-growth-task-impact",
+        cause=cause,
+        effect=effect,
+        method_task_tags=("exponential-smoothing",),
+        data_modality="time-series",
+        treatment_structure="resource-access",
+        outcome_type="numeric-resilience",
+        required_diagnostics=(),
+        population_ref="population://cooperatives",
+        intervention_ref="do:credit-support",
+        restriction_refs=("restriction://candidate-only",),
+        valid_time_ref="time://synthetic-observation",
+    )
+    fixed_time = "2026-06-12T00:00:00+00:00"
+    impact_state = {
+        "series": [1.0, 1.4, 1.8, 2.6, 3.7],
+        "target_id": effect,
+        "forecast_generated_at": fixed_time,
+    }
+    changed_state = {
+        **impact_state,
+        "series": [1.0, 1.4, 1.8, 2.6, 4.2],
+    }
+    neutral_state = {
+        "forecast_generated_at": fixed_time,
+        "target_id": effect,
+        "series": [1.0, 1.4, 1.8, 2.6, 3.7],
+    }
+    impact_params = {"horizon": 2, "alpha": 0.3, "beta": 0.1}
+    changed_params = {"horizon": 2, "alpha": 0.3, "beta": 0.1}
+    neutral_params = {"beta": 0.1, "alpha": 0.3, "horizon": 2}
+    requests = {
+        "impact": base_request,
+        "changed": base_request.model_copy(
+            update={
+                "request_id": "g2-request:free-growth-task-changed",
+                "case_id": "case:free-growth-task-changed",
+            }
+        ),
+        "neutral": base_request.model_copy(
+            update={
+                "request_id": "g2-request:free-growth-task-neutral",
+                "case_id": "case:free-growth-task-neutral",
+            }
+        ),
+    }
+    inputs = {
+        "impact": (impact_state, impact_params),
+        "changed": (changed_state, changed_params),
+        "neutral": (neutral_state, neutral_params),
+    }
+    store_root = tmp_path / "g2-free-growth-three-task-cas"
+    store = FileSystemCAS(store_root)
+    reports: dict[str, Any] = {}
+    candidates: dict[str, Any] = {}
+
+    for slot, request in requests.items():
+        method_state, method_params = inputs[slot]
+        report = g2.build_g2_free_growth_report(
+            tmp_path,
+            request=request,
+            artifact_store=store,
+            method_state=method_state,
+            method_params=method_params,
+        )
+        assert report.status == "pass", (slot, report.issue_codes, report.failure_reason)
+        assert report.free_growth_fixture_count == 1
+        assert report.candidate_artifact_ref is not None
+        candidate = g2.load_g2_free_growth_candidate(
+            store, report.candidate_artifact_ref, repo_root=tmp_path
+        )
+        assert candidate.authority_status == "candidate_only"
+        assert candidate.method_replay_status == "recomputed"
+
+        consumer_issues: list[Any] = []
+        g2._g2_validate_search_quality_acceptance(
+            tmp_path,
+            {
+                "search_recall_status": "pass",
+                "index_freshness_status": "pass",
+                "hnsw_freshness_status": "not_required_for_request",
+            },
+            {"status": "pass"},
+            report.model_dump(mode="json"),
+            consumer_issues,
+            artifact_store=store,
+        )
+        assert not {
+            "layer3_g2_free_growth_fixture_failed",
+            "layer3_g2_mechanism_generality_single_request",
+        }.intersection(issue.code for issue in consumer_issues), (
+            slot,
+            tuple(issue.code for issue in consumer_issues),
+        )
+        reports[slot] = report
+        candidates[slot] = candidate
+
+    assert candidates["impact"].method_output_digest != candidates["changed"].method_output_digest
+    assert candidates["impact"].method_output_digest == candidates["neutral"].method_output_digest
+    assert len({candidate.request_digest for candidate in candidates.values()}) == 3
+
+    removed_input_ref = candidates["neutral"].execution_input_ref
+    artifact_hex = removed_input_ref.artifact_id.hex
+    input_blob = (
+        store_root
+        / "artifacts"
+        / "sha256"
+        / artifact_hex[:2]
+        / artifact_hex[2:4]
+        / f"{artifact_hex}.blob"
+    )
+    assert input_blob.is_file()
+    input_blob.unlink()
+
+    refusal_issues: list[Any] = []
+    g2._g2_validate_search_quality_acceptance(
+        tmp_path,
+        {
+            "search_recall_status": "pass",
+            "index_freshness_status": "pass",
+            "hnsw_freshness_status": "not_required_for_request",
+        },
+        {"status": "pass"},
+        reports["neutral"].model_dump(mode="json"),
+        refusal_issues,
+        artifact_store=store,
+    )
+    assert "layer3_g2_free_growth_fixture_failed" in {issue.code for issue in refusal_issues}

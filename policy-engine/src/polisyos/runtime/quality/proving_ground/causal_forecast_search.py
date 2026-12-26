@@ -3257,15 +3257,12 @@ def _g2_validate_search_quality_acceptance(
     )
     fixture_count = free_growth.get("free_growth_fixture_count")
     one_candidate_reported = type(fixture_count) is int and fixture_count == 1
-    free_growth_reproduced = (
-        free_growth.get("status") == "pass"
-        and one_candidate_reported
-        and _g2_free_growth_report_is_reconciled(
-            repo_root,
-            free_growth,
-            artifact_store=artifact_store,
-        )
+    candidate_reconciled = one_candidate_reported and _g2_free_growth_report_is_reconciled(
+        repo_root,
+        free_growth,
+        artifact_store=artifact_store,
     )
+    free_growth_reproduced = free_growth.get("status") == "pass" and candidate_reconciled
     _g2_fail_unless(
         issues,
         free_growth_reproduced,
@@ -3275,10 +3272,10 @@ def _g2_validate_search_quality_acceptance(
     )
     _g2_fail_unless(
         issues,
-        one_candidate_reported,
+        not one_candidate_reported or candidate_reconciled,
         "layer3_g2_mechanism_generality_single_request",
         "$.free_growth_report.free_growth_fixture_count",
-        "A single persisted and read-back candidate must support G2 free-growth.",
+        "A single-request count must bind to a persisted candidate before supporting G2.",
     )
 
 

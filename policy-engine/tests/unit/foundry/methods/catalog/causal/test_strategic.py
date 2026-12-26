@@ -401,7 +401,7 @@ def _mean_field_inputs(
             ),
         ),
         "congestion_costs": (0.1, 0.2, 0.15),
-        "intervention_spec": InterventionSpec(type="shifted", shift=0.1).model_dump(mode="json"),
+        "intervention_spec": InterventionSpec().model_dump(mode="json"),
         "intervention_spec_ref": _artifact_ref(
             "mfg-intervention", kind="ir.intervention_certificate"
         ).model_dump(mode="json"),
@@ -897,6 +897,43 @@ def test_mean_field_runtime_routes_anonymous_aggregative_contracts_to_mfg_solver
     assert result.mfg_solver_residual_report.within_tolerance is True
     assert result.mfg_mass_conservation_report is not None
     assert result.mfg_mass_conservation_report.within_tolerance is True
+
+
+@pytest.mark.parametrize(
+    ("intervention_spec", "unbound_fields"),
+    (
+        (InterventionSpec(value=0.4), ["value"]),
+        (InterventionSpec(type="shifted", shift=0.1), ["type", "shift"]),
+        (InterventionSpec(type="truncated", bounds=(0.0, 1.0)), ["type", "bounds"]),
+        (InterventionSpec(type="stochastic", distribution="uniform"), ["type", "distribution"]),
+        (InterventionSpec(legal_constraint_id="participation_rule"), ["legal_constraint_id"]),
+    ),
+)
+def test_mean_field_runtime_blocks_intervention_without_world_model_binding(
+    intervention_spec: InterventionSpec,
+    unbound_fields: list[str],
+) -> None:
+    inputs = _mean_field_inputs()
+    inputs["intervention_spec"] = intervention_spec.model_dump(mode="json")
+
+    result = solve_strategic_response(
+        _mean_field_contract(),
+        {},
+        baseline_policy_value=2.0,
+        mean_field_inputs=inputs,
+    )
+
+    assert result.fallback_mode is StrategicFallbackMode.BLOCKED
+    assert result.blocked_reason == "mean_field_intervention_binding_missing"
+    assert result.performative_shift is None
+    assert result.mfg_equilibrium_certificate is None
+    assert result.closure_summary == {
+        "mode": "blocked",
+        "runtime_branch": "mean_field_equilibrium",
+        "reason": "mean_field_intervention_binding_missing",
+        "intervention_type": intervention_spec.type.value,
+        "unbound_intervention_fields": unbound_fields,
+    }
 
 
 def test_mean_field_runtime_persists_loadable_certificate_with_numerics_evidence(

@@ -21,6 +21,7 @@ from polisyos.ir.analytics.abstraction import (
     abstraction_preserves_query,
     abstraction_recommendation_margin_required,
 )
+from polisyos.ir.analytics.causal_queries import InterventionSpec, InterventionType
 from polisyos.ir.analytics.strategic import (
     EquilibriumSelectionSummary,
     EquilibriumSetSummary,
@@ -689,6 +690,19 @@ def _mean_field_solution_diagnostics(
     )
 
 
+def _unbound_mean_field_intervention_fields(
+    intervention_spec: InterventionSpec,
+) -> tuple[str, ...]:
+    """Return intervention fields the current MFG input cannot apply to its world model."""
+    unbound_fields: list[str] = []
+    if intervention_spec.type is not InterventionType.ATOMIC:
+        unbound_fields.append("type")
+    for field_name in ("value", "distribution", "bounds", "shift", "legal_constraint_id"):
+        if getattr(intervention_spec, field_name) is not None:
+            unbound_fields.append(field_name)
+    return tuple(unbound_fields)
+
+
 def _solve_mean_field_equilibrium(
     strategic_scm: StrategicSCM,
     *,
@@ -716,6 +730,27 @@ def _solve_mean_field_equilibrium(
                 "solution_concept": (
                     None if descriptor is None else descriptor.solution_concept.value
                 ),
+            },
+        )
+
+    unbound_intervention_fields = _unbound_mean_field_intervention_fields(inputs.intervention_spec)
+    if unbound_intervention_fields:
+        return StrategicSolveResult(
+            fallback_mode=StrategicFallbackMode.BLOCKED,
+            equilibrium_profiles=(),
+            selected_equilibrium=None,
+            equilibrium_selection_dependence="mean_field_intervention_binding_missing",
+            multiplicity_note=None,
+            blocked_reason="mean_field_intervention_binding_missing",
+            performative_shift=None,
+            post_adaptation_policy_value=None,
+            bounds=None,
+            closure_summary={
+                "mode": StrategicFallbackMode.BLOCKED.value,
+                "runtime_branch": "mean_field_equilibrium",
+                "reason": "mean_field_intervention_binding_missing",
+                "intervention_type": inputs.intervention_spec.type.value,
+                "unbound_intervention_fields": list(unbound_intervention_fields),
             },
         )
 

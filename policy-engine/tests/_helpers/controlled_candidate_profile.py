@@ -14,7 +14,7 @@ import json
 import math
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -86,6 +86,10 @@ class SyntheticCandidateProviderProfile:
     evidence_root: Path
     usage_basis: ProviderUsageBasis = SOURCE_COUNTER_USAGE_BASIS
     bound_subject_ref: str | None = None
+    expected_compiled_profile_selection_ref: str | None = None
+    # Compiler scope preapproval replaces this frozen profile. Keep the
+    # child route as declared state so replacement retains the selected owner.
+    child_completion: Callable[..., dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         if self.usage_basis not in (SOURCE_COUNTER_USAGE_BASIS, FIXED_FIXTURE_USAGE_BASIS):
@@ -97,6 +101,16 @@ class SyntheticCandidateProviderProfile:
             or any(char not in "0123456789abcdef" for char in self.bound_subject_ref[7:])
         ):
             raise ValueError("synthetic_provider_bound_subject_invalid")
+        if self.expected_compiled_profile_selection_ref is not None and (
+            not isinstance(self.expected_compiled_profile_selection_ref, str)
+            or len(self.expected_compiled_profile_selection_ref) != 71
+            or not self.expected_compiled_profile_selection_ref.startswith("sha256:")
+            or any(
+                char not in "0123456789abcdef"
+                for char in self.expected_compiled_profile_selection_ref[7:]
+            )
+        ):
+            raise ValueError("synthetic_provider_expected_compiled_selection_invalid")
         from polisyos.scientist.orchestration.llm._n4_request import _STAGES
 
         if {stage for stage, _ in self.response_rows} != _STAGES or len(self.response_rows) != len(
@@ -142,6 +156,10 @@ class SyntheticCandidateProviderProfile:
         }
         if self.bound_subject_ref is not None:
             descriptor["bound_subject_ref"] = self.bound_subject_ref
+        if self.expected_compiled_profile_selection_ref is not None:
+            descriptor["expected_compiled_profile_selection_ref"] = (
+                self.expected_compiled_profile_selection_ref
+            )
         return descriptor
 
     def completion(
@@ -219,10 +237,12 @@ class ControlledCandidateGateway:
             Callable[[Mapping[str, object]], Mapping[str, object]] | None
         ) = None
         self._compiler_request_bodies: list[bytes] = []
+        self._gateway_request_count = 0
         self._n4_cursor = 0
         self._provider_profile: SyntheticCandidateProviderProfile | None = None
         self._compiled_problem_ref: str | None = None
         self._configured_child_selections: frozenset[str] = frozenset()
+        self._share_recording_with_children = False
         self._derived_subjects: dict[str, tuple[str, str, str]] = {}
         self._active_root_result_ref: str | None = None
         self._direct_fixture_subjects: frozenset[str] = frozenset()
@@ -236,12 +256,12 @@ class ControlledCandidateGateway:
                     self._send_json(404, {"error": "not_found"})
                     return
                 with self.owner._lock:
+                    self.owner._gateway_request_count += 1
                     recording = self.owner._recording
+                    self.owner._n4_cursor = 0
                 if recording is None:
                     self._send_json(503, {"error": "fixture_not_selected"})
                     return
-                with self.owner._lock:
-                    self.owner._n4_cursor = 0
                 self._send_json(
                     200,
                     {"data": [{"id": recording["model_id"], "object": "model"}]},
@@ -251,6 +271,8 @@ class ControlledCandidateGateway:
                 if self.path != "/v1/chat/completions":
                     self._send_json(404, {"error": "not_found"})
                     return
+                with self.owner._lock:
+                    self.owner._gateway_request_count += 1
                 try:
                     raw_request = self.rfile.read(int(self.headers["Content-Length"]))
                     request = json.loads(raw_request)
@@ -353,6 +375,7 @@ class ControlledCandidateGateway:
                             )
 
                             subject = _read_payload(request)["subject_ref"]
+                            respond = profile.completion
                             with self.owner._lock:
                                 child = self.owner._derived_subjects.get(subject)
                                 if (
@@ -362,7 +385,13 @@ class ControlledCandidateGateway:
                                     and child[2] in self.owner._configured_child_selections
                                 ):
                                     compiled_problem_ref = subject
-                            completion = profile.completion(
+                                    if profile.child_completion is not None:
+                                        respond = profile.child_completion
+                                    elif not self.owner._share_recording_with_children:
+                                        raise ValueError(
+                                            "synthetic_provider_child_completion_missing"
+                                        )
+                            completion = respond(
                                 request,
                                 raw_request=raw_request,
                                 compiled_problem_ref=compiled_problem_ref,
@@ -518,9 +547,49 @@ class ControlledCandidateGateway:
             self._provider_profile = provider_profile
             self._compiled_problem_ref = None
             self._configured_child_selections = frozenset()
+            self._share_recording_with_children = False
             self._derived_subjects = {}
             self._active_root_result_ref = None
             self._direct_fixture_subjects = frozenset()
+
+    def preapprove_compiler_scope(
+        self,
+        *,
+        problem: object,
+        compiler_context: Mapping[str, object] | None = None,
+        trusted_source_context: Mapping[str, object | None] | None = None,
+    ) -> str:
+        """Bind the configured compiler fixture before its first gateway request."""
+        if type(problem) is not DesignProblem:
+            raise TypeError("synthetic_provider_compiler_problem_untyped")
+        if compiler_context is not None and not isinstance(compiler_context, Mapping):
+            raise TypeError("synthetic_provider_compiler_context_untyped")
+        if trusted_source_context is not None and not isinstance(trusted_source_context, Mapping):
+            raise TypeError("synthetic_provider_trusted_source_context_untyped")
+        with self._lock:
+            if self._gateway_request_count:
+                raise ValueError("synthetic_provider_scope_preapproval_after_request")
+            if self._problem is None or self._provider_profile is None:
+                raise ValueError("synthetic_provider_scope_fixture_missing")
+            if self._compiler_reply_factory is not None:
+                raise ValueError("synthetic_provider_compiler_reply_scope_not_static")
+            if self._problem != problem.model_dump(mode="json"):
+                raise ValueError("synthetic_provider_scope_fixture_payload_mismatch")
+            profile = self._provider_profile
+            if profile.expected_compiled_profile_selection_ref is not None:
+                raise ValueError("synthetic_provider_scope_already_preapproved")
+            expected_selection_ref = _expected_compiled_profile_selection_ref(
+                problem,
+                compiler_context={} if compiler_context is None else compiler_context,
+                trusted_source_context=(
+                    {} if trusted_source_context is None else trusted_source_context
+                ),
+            )
+            self._provider_profile = replace(
+                profile,
+                expected_compiled_profile_selection_ref=expected_selection_ref,
+            )
+            return expected_selection_ref
 
     def configure_compiler_reply(
         self,
@@ -547,7 +616,10 @@ class ControlledCandidateGateway:
                 return
             if type(problem) is not DesignProblem:
                 raise TypeError("synthetic_provider_compiler_product_untyped")
-            if cycle_job_profile_selection_ref(problem) != profile.profile_selection_ref:
+            expected_selection_ref = (
+                profile.expected_compiled_profile_selection_ref or profile.profile_selection_ref
+            )
+            if cycle_job_profile_selection_ref(problem) != expected_selection_ref:
                 raise ValueError("synthetic_provider_compiler_semantic_scope_mismatch")
             if self._problem is None or (
                 problem.nl_provenance.raw_request != self._problem["nl_provenance"]["raw_request"]
@@ -572,7 +644,9 @@ class ControlledCandidateGateway:
                 raise ValueError("synthetic_direct_provider_subject_not_admitted")
             self._direct_fixture_subjects = self._direct_fixture_subjects | {subject_ref}
 
-    def configure_child_profile_selections(self, selection_refs: Sequence[str]) -> None:
+    def configure_child_profile_selections(
+        self, selection_refs: Sequence[str], *, share_recording_with_children: bool = False
+    ) -> None:
         """Opt into the exact prepared child profile family, retaining root-only defaults."""
         refs = tuple(selection_refs)
         if (
@@ -589,6 +663,7 @@ class ControlledCandidateGateway:
             raise ValueError("synthetic_provider_child_profile_family_invalid")
         with self._lock:
             self._configured_child_selections = frozenset(refs)
+            self._share_recording_with_children = share_recording_with_children is True
             self._derived_subjects = {}
             self._active_root_result_ref = None
 
@@ -867,6 +942,47 @@ def _source_role_shape_pair(
     return candidates[0]
 
 
+def _expected_compiled_profile_selection_ref(
+    problem: DesignProblem,
+    *,
+    compiler_context: Mapping[str, object],
+    trusted_source_context: Mapping[str, object | None] | None,
+) -> str:
+    """Precompute the compiler's exact profile scope from the configured fixture reply.
+
+    The owner reader is applied before execution. Runtime admission later compares its
+    independently produced problem with this fixed fixture-derived selection reference;
+    it never adopts an arbitrary compiler result after the request has run.
+    """
+    from types import SimpleNamespace
+
+    from polisyos.runtime.http.services.control.nl_pipeline import (
+        _DESIGN_PROBLEM_TOOL_NAME,
+        read_design_problem_compiler_response,
+    )
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_profile_selection_ref
+
+    raw_request = problem.nl_provenance.raw_request
+    if not isinstance(raw_request, str) or not raw_request:
+        raise ValueError("synthetic_provider_compiler_request_missing")
+    configured_reply = problem.model_dump(mode="json")
+    response = SimpleNamespace(
+        tool_calls=(
+            SimpleNamespace(
+                name=_DESIGN_PROBLEM_TOOL_NAME,
+                arguments=configured_reply,
+            ),
+        )
+    )
+    expected_compiled_problem = read_design_problem_compiler_response(
+        response=response,
+        nl_request=raw_request,
+        context=compiler_context,
+        trusted_source_context=trusted_source_context,
+    )
+    return cycle_job_profile_selection_ref(expected_compiled_problem)
+
+
 def synthetic_controlled_candidate_provider_profile(
     recording: dict[str, Any],
     controlled: dict[str, Any],
@@ -879,6 +995,7 @@ def synthetic_controlled_candidate_provider_profile(
     The selected successful bodies remain candidate software fixtures. Token
     magnitudes are explicitly new synthetic quantities, not recovered historical
     usage or billing; the normal traced client computes the current estimate.
+    Compiler scope preapproval belongs to the gateway after it installs this profile.
     """
     n4_contract._validate_recording_fixture(recording)
     n4_contract._validate_recording_fixture(controlled)

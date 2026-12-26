@@ -458,19 +458,23 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
 
     subject = _prefixed_digest(b"child")
     parent = _prefixed_digest(b"parent")
+    root_profile = _prefixed_digest(b"root-profile")
+    child_profile = _prefixed_digest(b"child-profile")
     admissions: list[str] = []
     lease_checks: list[bool] = []
 
-    def observe_admission(job, operation):
+    def observe_admission(job, operation, profile_content_hash, candidate_intent):
         assert job.job_id == "job-01"
         assert operation.n4_binding.subject_ref == subject
+        if profile_content_hash != child_profile or candidate_intent is not None:
+            raise LLMSettlementOwnershipError("simulation_profile_mismatch")
         admissions.append(operation.operation_id)
         # Stop at the genuine admission boundary. This control never sends data.
         raise LLMSettlementOwnershipError("observed_bound_operation")
 
     def require_current() -> None:
         lease_checks.append(True)
-        if len(lease_checks) > 1:
+        if len(lease_checks) > 2:
             raise LLMSettlementOwnershipError("lease_no_longer_current")
 
     async def send(client: LocalNLFixtureClient, selected: str, prompt: str) -> None:
@@ -506,10 +510,7 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
             config=config,
             questions=(raw.decode(),),
             issue=observe_admission,
-            simulation_profile_hashes=(
-                _prefixed_digest(b"root-profile"),
-                _prefixed_digest(b"child-profile"),
-            ),
+            simulation_profile_hashes=(root_profile, child_profile),
         )
         client = LocalNLFixtureClient(
             job=LocalNLFixtureJob(issuer, _authenticated_job(scope), raw.decode()),
@@ -519,6 +520,7 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
             compiler=False,
             n4_subject_ref=subject,
             require_current_simulation=require_current,
+            simulation_profile_content_hash=child_profile,
         )
         with pytest.raises(LLMSettlementOwnershipError, match="subject_mismatch"):
             await send(client, parent, "Another subject")
@@ -526,10 +528,22 @@ async def test_local_simulation_rechecks_subject_and_current_worker_before_each_
             await send(
                 replace(client, require_current_simulation=None), subject, "No current owner"
             )
+        with pytest.raises(LLMSettlementOwnershipError, match="simulation_unbound"):
+            await send(
+                replace(client, simulation_candidate_intent="authored_joint_components.v1"),
+                subject,
+                "Changed candidate intent",
+            )
+        with pytest.raises(LLMSettlementOwnershipError, match="simulation_profile_mismatch"):
+            await send(
+                replace(client, simulation_profile_content_hash=root_profile),
+                subject,
+                "Wrong selected profile",
+            )
         with pytest.raises(LLMSettlementOwnershipError, match="observed_bound_operation"):
             await send(client, subject, "Initial child request")
         with pytest.raises(LLMSettlementOwnershipError, match="lease_no_longer_current"):
             await send(client, subject, "Later child request")
         assert len(admissions) == 1
-        assert len(lease_checks) == 2
+        assert len(lease_checks) == 3
         assert not gateway.compiler_request_bodies()

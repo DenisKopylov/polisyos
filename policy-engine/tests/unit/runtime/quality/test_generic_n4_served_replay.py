@@ -152,6 +152,7 @@ class _ChildProviderProfile:
 
     profile_selection_ref: str
     intervention_id: str
+    bound_subject_ref: str | None = None
 
     def completion(
         self,
@@ -161,6 +162,7 @@ class _ChildProviderProfile:
         compiled_problem_ref: str | None,
     ) -> dict[str, Any]:
         assert compiled_problem_ref is not None
+        assert self.bound_subject_ref == compiled_problem_ref
         assert request["subject_ref"] == compiled_problem_ref
         assert raw_request == b"source-owned child request"
         return {"interventions": [self.intervention_id]}

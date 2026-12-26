@@ -2153,7 +2153,8 @@ def _local_fixture_simulation_pair(
     leaf_owner: RecursiveLeafContextOwner | None,
     scope: VerifiedNLJobScope | None,
     repo_root: Path | None,
-) -> tuple[str, str] | None:
+    candidate_intent: str | None,
+) -> tuple[str, ...] | None:
     """Reopen the complete configured family before permitting a local child.
 
     Root-only jobs remain the default. The optional pair is a restriction on
@@ -2163,20 +2164,24 @@ def _local_fixture_simulation_pair(
 
     if type(fixture) is not LocalNLFixtureJob:
         raise DesignProblemAuthorityError("nl_fixture_simulation_scope_not_established")
-    pair = fixture.issuer.simulation_profile_hashes
+    profile_hashes = fixture.issuer.simulation_profile_hashes
+    configured_intent = fixture.issuer.simulation_candidate_intent
     family_ref = handoff.n4_child_profile_family_ref
-    if pair is None and family_ref is None:
+    if profile_hashes is None and configured_intent is None and family_ref is None:
         return None
     if (
-        type(pair) is not tuple
-        or len(pair) != 2
+        type(profile_hashes) is not tuple
+        or not 2 <= len(profile_hashes) <= 4
         or family_ref is None
         or generic_owner is None
         or leaf_owner is None
         or scope is None
         or handoff.profile.profile_selection_kind != "problem"
-        or handoff.profile.content_hash != pair[0]
-        or pair[0] == pair[1]
+        or handoff.profile.content_hash != profile_hashes[0]
+        or len(set(profile_hashes)) != len(profile_hashes)
+        or configured_intent != candidate_intent
+        or (len(profile_hashes) == 2 and configured_intent is not None)
+        or (len(profile_hashes) > 2 and configured_intent != "authored_joint_components.v1")
     ):
         raise DesignProblemAuthorityError("nl_fixture_simulation_handoff_not_established")
     family = generic_owner.resolve_child_profile_family(
@@ -2187,11 +2192,12 @@ def _local_fixture_simulation_pair(
         context_owner=leaf_owner._context_owner,
         repo_root=repo_root,
     )
-    if family.parent_profile_content_hash != pair[0] or tuple(
-        row.profile_content_hash for row in family.children
-    ) != (pair[1],):
+    if (
+        family.parent_profile_content_hash != profile_hashes[0]
+        or tuple(row.profile_content_hash for row in family.children) != profile_hashes[1:]
+    ):
         raise DesignProblemAuthorityError("nl_fixture_simulation_family_mismatch")
-    return pair
+    return profile_hashes
 
 
 def _require_local_fixture_simulation_binding(
@@ -2569,7 +2575,7 @@ async def compile_and_run_recursive_generation_cycle(
 
     from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
 
-    local_simulation_pair: tuple[str, str] | None = None
+    local_simulation_pair: tuple[str, ...] | None = None
     fixture_simulation = LOCAL_FIXTURE_CONTEXT in context and execution_intent == "simulate_only"
     if LOCAL_FIXTURE_CONTEXT in context:
         from .nl_pipeline import _nl_gateway_client
@@ -2589,7 +2595,12 @@ async def compile_and_run_recursive_generation_cycle(
                 or n4_recursive_source is not None
                 or controller is not None
                 or root_evaluation_context is not None
-                or joint_interaction_candidate_intent is not None
+                or getattr(
+                    getattr(context[LOCAL_FIXTURE_CONTEXT], "issuer", None),
+                    "simulation_candidate_intent",
+                    None,
+                )
+                != joint_interaction_candidate_intent
             ):
                 raise DesignProblemAuthorityError("nl_fixture_simulation_route_not_established")
             _require_local_fixture_simulation_binding(
@@ -2902,6 +2913,7 @@ async def compile_and_run_recursive_generation_cycle(
                 leaf_owner=recursive_leaf_context_owner,
                 scope=verified_nl_job_scope,
                 repo_root=repo_root,
+                candidate_intent=joint_interaction_candidate_intent,
             )
             if local_simulation_pair is not None:
                 from .nl_fixture_bridge import LocalNLFixtureClient
@@ -2923,6 +2935,10 @@ async def compile_and_run_recursive_generation_cycle(
                     root_n4_generation_client,
                     n4_subject_ref=producer_problem_ref,
                     require_current_simulation=require_current_simulation,
+                    simulation_profile_content_hash=(
+                        generic_cycle_simulation_handoff.profile.content_hash
+                    ),
+                    simulation_candidate_intent=joint_interaction_candidate_intent,
                 )
         elif cycle_substrate_context is not None or n4_recursive_source is not None:
             raise DesignProblemAuthorityError(
@@ -3578,7 +3594,13 @@ async def compile_and_run_recursive_generation_cycle(
                 generic_cycle_simulation_handoff.tenant_id,
                 generic_cycle_simulation_handoff.cell_id,
             )
-            for node_ref, child in actual_children.items():
+            child_items = actual_children.items()
+            if fixture_simulation and local_simulation_pair is not None:
+                child_items = (
+                    (row.node_ref, actual_children[row.node_ref]) for row in family.children
+                )
+            used_simulation_child_hashes: set[str] = set()
+            for node_ref, child in child_items:
                 row = family_rows[node_ref]
                 handoff = generic_child_handoffs_by_node.get(node_ref)
                 if (
@@ -3612,9 +3634,10 @@ async def compile_and_run_recursive_generation_cycle(
                     child_subject = gy_content_hash(child.problem.model_dump(mode="json"))
                     if (
                         local_simulation_pair is None
-                        or len(family.children) != 1
+                        or len(family.children) != len(local_simulation_pair) - 1
                         or handoff.profile.profile_selection_kind != "n4_candidate_child"
-                        or handoff.profile.content_hash != local_simulation_pair[1]
+                        or handoff.profile.content_hash not in local_simulation_pair[1:]
+                        or handoff.profile.content_hash in used_simulation_child_hashes
                         or type(root_n4_generation_client) is not LocalNLFixtureClient
                         or child_subject == producer_problem_ref
                         or generic_cycle_simulation_currentness_resolver is None
@@ -3623,7 +3646,13 @@ async def compile_and_run_recursive_generation_cycle(
                     ):
                         raise DesignProblemAuthorityError("nl_fixture_simulation_child_mismatch")
                     physical_n5_budget_scope.require_current_physical_budget_scope()
-                    child_client = replace(root_n4_generation_client, n4_subject_ref=child_subject)
+                    used_simulation_child_hashes.add(handoff.profile.content_hash)
+                    child_client = replace(
+                        root_n4_generation_client,
+                        n4_subject_ref=child_subject,
+                        simulation_profile_content_hash=handoff.profile.content_hash,
+                        simulation_candidate_intent=joint_interaction_candidate_intent,
+                    )
                 generation_ports_by_node[node_ref] = N4GenerationPort(
                     model_id=model_name,
                     llm_client=child_client,
@@ -3634,6 +3663,12 @@ async def compile_and_run_recursive_generation_cycle(
                     call_observer=_observe_n4_call,
                     min_diverse_candidates=min_diverse_candidates,
                 )
+            if (
+                fixture_simulation
+                and local_simulation_pair is not None
+                and (used_simulation_child_hashes != set(local_simulation_pair[1:]))
+            ):
+                raise DesignProblemAuthorityError("nl_fixture_simulation_family_mismatch")
         else:
             if cycle_substrate_context_resolver is None:
                 raise DesignProblemAuthorityError("n4_recursive_child_context_resolver_missing")
@@ -4179,6 +4214,13 @@ async def compile_and_run_recursive_generation_cycle(
             child_profile_family_ref=n4_recursive_source_child_profile_family_ref,
             repo_root=repo_root or Path.cwd(),
         )
+    if local_simulation_pair is not None:
+        from .nl_fixture_bridge import LocalNLFixtureJob
+
+        fixture = context.get(LOCAL_FIXTURE_CONTEXT)
+        if type(fixture) is not LocalNLFixtureJob or fixture.issuer.verify_complete is None:
+            raise DesignProblemAuthorityError("nl_fixture_simulation_incomplete")
+        fixture.issuer.verify_complete(fixture.authenticated)
     return compiled
 
 

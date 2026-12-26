@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from polisyos.common.producer_request import ProducerRequestBinding, read_producer_payload
 from polisyos.core.artifacts import FileSystemCAS
@@ -49,6 +49,8 @@ _REQUEST_CAP_USD = Decimal("0.05")
 # Up to 13 requests for a compiler, a root proposal and one child. Keep
 # the same shared ceiling even if all operation reservations remain open.
 _PAIR_REQUEST_CAP_USD = Decimal("0.03")
+_JOINT_REQUEST_CAP_USD = Decimal("0.50")
+_AUTHORED_JOINT_INTENT = "authored_joint_components.v1"
 _MAX_COMPLETION_TOKENS = 8192
 _MAX_TIMEOUT_S = 120
 _SCOPE_TTL = timedelta(minutes=5)
@@ -101,6 +103,7 @@ def install_local_nl_fixture(
     preselected_frame: bool = False,
     include_consolidation: bool = False,
     simulation_profiles: tuple[GenericCycleSimulationProfileV1, ...] | None = None,
+    simulation_candidate_intent: Literal["authored_joint_components.v1"] | None = None,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
@@ -127,7 +130,7 @@ def install_local_nl_fixture(
     ):
         raise ValueError("local_nl_fixture_configuration_invalid")
 
-    pair = None
+    profile_hashes = None
     if simulation_profiles is not None:
         from polisyos.runtime.quality.generic_simulation_admission import (
             GenericCycleSimulationProfileV1,
@@ -135,16 +138,28 @@ def install_local_nl_fixture(
 
         if (
             type(simulation_profiles) is not tuple
-            or len(simulation_profiles) != 2
+            or not 2 <= len(simulation_profiles) <= 4
             or any(type(p) is not GenericCycleSimulationProfileV1 for p in simulation_profiles)
-            or tuple(p.profile_selection_kind for p in simulation_profiles)
-            != ("problem", "n4_candidate_child")
+            or simulation_profiles[0].profile_selection_kind != "problem"
+            or any(
+                p.profile_selection_kind != "n4_candidate_child" for p in simulation_profiles[1:]
+            )
+            or (len(simulation_profiles) == 2 and simulation_candidate_intent is not None)
+            or (
+                len(simulation_profiles) > 2
+                and simulation_candidate_intent != _AUTHORED_JOINT_INTENT
+            )
+            or tuple(p.profile_id for p in simulation_profiles[1:])
+            != tuple(sorted({p.profile_id for p in simulation_profiles[1:]}))
+            or len({p.profile_id for p in simulation_profiles}) != len(simulation_profiles)
+            or len({p.content_hash for p in simulation_profiles}) != len(simulation_profiles)
             or preselected_frame
             or len(questions) != 1
         ):
             raise ValueError("nl_local_fixture_simulation_profiles_invalid")
-        parent, child = simulation_profiles
-        pair = (parent.content_hash, child.content_hash)
+        profile_hashes = tuple(p.content_hash for p in simulation_profiles)
+    elif simulation_candidate_intent is not None:
+        raise ValueError("nl_local_fixture_simulation_profiles_invalid")
     providers = getattr(service, "_registry_providers", None)
     if type(providers) is not ControlRegistryProviders:
         raise TypeError("local_nl_fixture_registry_providers_missing")
@@ -179,9 +194,14 @@ def install_local_nl_fixture(
     lock = threading.RLock()
     sequence = _allowed_sequence(include_consolidation=include_consolidation)
     child_offset = len(sequence)
-    if pair is not None:
-        sequence += sequence[1:]
-    request_cap = _PAIR_REQUEST_CAP_USD if pair is not None else _REQUEST_CAP_USD
+    sequence_segment_size = len(sequence) - 1
+    child_count = len(profile_hashes) - 1 if profile_hashes is not None else 0
+    if child_count:
+        sequence += sequence[1:] * child_count
+    if child_count > 1:
+        request_cap = min(_PAIR_REQUEST_CAP_USD, _JOINT_REQUEST_CAP_USD / Decimal(len(sequence)))
+    else:
+        request_cap = _PAIR_REQUEST_CAP_USD if child_count else _REQUEST_CAP_USD
     sequences: dict[str, _JobSequence] = {}
     ledgers: dict[str, FileBudgetLedger] = {}
 
@@ -208,6 +228,8 @@ def install_local_nl_fixture(
     def issue(
         job: LocalNLAuthenticatedJob,
         operation: LocalNLPreparedOperation,
+        simulation_profile_content_hash: str | None,
+        operation_candidate_intent: str | None,
     ) -> LocalNLDispatchAdmission:
         """Admit one exact next operation in the server-owned fixture sequence."""
         if (
@@ -242,6 +264,11 @@ def install_local_nl_fixture(
         n4_context: dict[str, object] | None = None
         if operation.operation_kind == _CompilerKind:
             sequence_item = sequence[0]
+            if (
+                simulation_profile_content_hash is not None
+                or operation_candidate_intent is not None
+            ):
+                raise LLMSettlementOwnershipError("nl_local_fixture_compiler_scope_refused")
             if operation.n4_binding is not None:
                 raise LLMSettlementOwnershipError("nl_local_fixture_compiler_n4_binding_refused")
         elif operation.operation_kind == _N4Kind:
@@ -300,14 +327,41 @@ def install_local_nl_fixture(
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_operation_sequence_refused")
 
-            if n4_context is not None and pair is not None:
+            simulation_index: int | None = None
+            if n4_context is not None and profile_hashes is not None:
                 subject = str(n4_context["subject_ref"])
-                index = int(sequence_index >= child_offset)
+                if sequence_index < child_offset:
+                    simulation_index = 0
+                else:
+                    simulation_index = 1 + (sequence_index - child_offset) // sequence_segment_size
                 if (
-                    current.subjects.get(index, subject) != subject
-                    or current.subjects.get(1 - index) == subject
+                    simulation_index >= len(profile_hashes)
+                    or simulation_profile_content_hash != profile_hashes[simulation_index]
+                    or operation_candidate_intent != simulation_candidate_intent
+                ):
+                    raise LLMSettlementOwnershipError(
+                        "nl_local_fixture_simulation_profile_mismatch"
+                    )
+                if current.subjects.get(simulation_index, subject) != subject or any(
+                    existing == subject and index != simulation_index
+                    for index, existing in current.subjects.items()
                 ):
                     raise LLMSettlementOwnershipError("nl_local_fixture_subject_reused")
+            elif (
+                n4_context is None
+                and (
+                    simulation_profile_content_hash is not None
+                    or operation_candidate_intent is not None
+                )
+            ) or (
+                n4_context is not None
+                and profile_hashes is None
+                and (
+                    simulation_profile_content_hash is not None
+                    or operation_candidate_intent is not None
+                )
+            ):
+                raise LLMSettlementOwnershipError("nl_local_fixture_simulation_profile_mismatch")
 
             now = datetime.now(UTC)
             permission_values: dict[str, object] = {
@@ -372,14 +426,31 @@ def install_local_nl_fixture(
                 cas=cas,
                 ledger=ledger_for(job),
             )
-            if n4_context is not None and pair is not None:
-                current.subjects[int(sequence_index >= child_offset)] = str(
-                    n4_context["subject_ref"]
-                )
+            if n4_context is not None and simulation_index is not None:
+                current.subjects[simulation_index] = str(n4_context["subject_ref"])
             current.next_index += 1
             current.operation_ids.add(operation.operation_id)
             sequences[job.run_id] = current
             return admission
+
+    def verify_complete(job: LocalNLAuthenticatedJob) -> None:
+        """Require every configured profile to complete its finite call sequence."""
+        if type(job) is not LocalNLAuthenticatedJob:
+            raise LLMSettlementOwnershipError("nl_local_fixture_request_owner_invalid")
+        identity = (job.tenant_id, job.cell_id, job.job_id, job.actor_id, job.role)
+        with lock:
+            current = sequences.get(job.run_id)
+            if (
+                current is None
+                or current.identity != identity
+                or current.question not in questions
+                or current.next_index != len(sequence)
+                or (
+                    profile_hashes is not None
+                    and set(current.subjects) != set(range(len(profile_hashes)))
+                )
+            ):
+                raise LLMSettlementOwnershipError("nl_local_fixture_simulation_incomplete")
 
     issuer = LocalNLFixtureIssuer(
         profile_id=_PROFILE_ID,
@@ -388,7 +459,9 @@ def install_local_nl_fixture(
         config=fixture_config,
         questions=questions,
         issue=issue,
-        simulation_profile_hashes=pair,
+        simulation_profile_hashes=profile_hashes,
+        simulation_candidate_intent=simulation_candidate_intent,
+        verify_complete=verify_complete,
     )
     service._local_nl_fixture = issuer
     return _PROFILE_ID

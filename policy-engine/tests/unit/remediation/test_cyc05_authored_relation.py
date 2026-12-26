@@ -30,14 +30,12 @@ from tests._helpers.controlled_candidate_profile import ControlledCandidateGatew
 def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Serve controlled compiler/N4 responses through the real HTTP worker."""
 
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-synthetic-local-gateway-key")
-    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 
@@ -122,8 +120,9 @@ async def test_authored_joint_relation_replays_real_source_request_and_selected_
         GenericCycleSimulationAdmissionOwner,
         GenericCycleSimulationProfileV1,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -139,7 +138,16 @@ async def test_authored_joint_relation_replays_real_source_request_and_selected_
         recording_mode="original_second_capture",
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
+        condition_synthetic_provider_on_child_sources=True,
+        preapprove_compiler_scope_before_request=True,
     )
+    candidate_only_constraint = next(
+        constraint
+        for constraint in prepared.recorded_problem.constraints
+        if constraint.constraint_id == "no_authority_without_a"
+    )
+    assert candidate_only_constraint.description == candidate_only_constraint.source_text
+    assert candidate_only_constraint.source_text in prepared.request_json["request"]
     assert len(prepared.children) == 2
 
     original_compiler = generation_cycle_service.build_design_problem_from_nl_request
@@ -218,15 +226,29 @@ async def test_authored_joint_relation_replays_real_source_request_and_selected_
         return result
 
     monkeypatch.setattr(recursive_cycle, "persist_authored_joint_components", observed_persist)
+    candidate_intent = "authored_joint_components.v1"
     request_payload = {
         **prepared.request_json,
-        "joint_interaction_candidate_intent": "authored_joint_components.v1",
+        "joint_interaction_candidate_intent": candidate_intent,
     }
     app = create_runtime_api_app(**prepared.app_kwargs)
     with (
         tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id),
         TestClient(app) as client,
     ):
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        local_profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            include_consolidation=False,
+            simulation_profiles=prepared.app_kwargs["generic_cycle_simulation_profiles"],
+            simulation_candidate_intent=candidate_intent,
+        )
+        request_payload["llm_profile_ids"] = [local_profile_id]
         request_json = json.dumps(request_payload, sort_keys=True, separators=(",", ":"))
         idempotency_key = (
             "test-cyc05-authored-" + hashlib.sha256(request_json.encode("utf-8")).hexdigest()
@@ -242,7 +264,6 @@ async def test_authored_joint_relation_replays_real_source_request_and_selected_
         assert response.status_code == 200, response.text
         accepted = response.json()
         assert accepted["status"] == "accepted"
-        service = app.state._control_service
         dispatched = dispatch_one_control_job(
             store=service._control_store,
             handler=service._process_control_job,

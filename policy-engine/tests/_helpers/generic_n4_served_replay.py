@@ -126,7 +126,8 @@ def _controlled_overlay_candidate_only_raw_request(
         f"{problem.nl_provenance.raw_request} The candidate simulation evaluates "
         "tax_relief_rate and procurement_shock_intensity together with "
         "budget_allocation_multiplier as one joint candidate. This candidate-only "
-        f"simulation does not establish policy authority. {source_text}"
+        "simulation does not establish policy authority, adoption, verified coupling, "
+        f"an effect, or child-to-parent refinement. {source_text}"
     )
 
 
@@ -855,11 +856,18 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
         _response, payload = _recording_response_payload(
             response_rows, response_index, expected_role="formalizer"
         )
+        interventions = payload["policy_spec"]["interventions"]
         _declare_selected_child_scopes(
-            payload["policy_spec"]["interventions"],
+            interventions,
             tax_scope=("firms", "rural"),
-            procurement_scope=("workers", "rural_municipalities"),
+            procurement_scope=("workers", "rural"),
         )
+        for intervention in interventions:
+            if intervention.get("kind") == "procurement_shock_intensity":
+                params = intervention.get("params")
+                if not isinstance(params, dict):
+                    raise ValueError("scoped_second_capture_procurement_parameters_missing")
+                intervention["params"] = {**params, "budget": 10}
         response_hashes.append(
             _replace_recording_response_payload(
                 scoped, response_index=response_index, payload=payload
@@ -1347,8 +1355,8 @@ def _seed_controlled_selected_skg_source(
     )
 
 
-def _source_component_rule_spec(organ_run: Any, child: Any) -> dict[str, Any]:
-    """Select a declared PolicySpec parameter domain, never infer one from its value."""
+def _source_component_rule_spec(organ_run: Any, child: Any) -> tuple[str, str, dict[str, Any]]:
+    """Bind the configured rule to exact source-atom coordinates and parameter domain."""
     matches = tuple(
         candidate
         for candidate in organ_run.result.candidates
@@ -1361,8 +1369,21 @@ def _source_component_rule_spec(organ_run: Any, child: Any) -> dict[str, Any]:
         or sorted(item.atom.content_hash for item in matches) != sorted(child.source_atom_refs)
     ):
         raise ValueError("controlled_component_source_not_unique")
-    return _common_component_domain(
-        bundle.policy_spec, tuple(item.atom.intervention_id for item in matches)
+    coordinates = {
+        (item.atom.operator_kind.trinity_kind, tuple(item.atom.target_world_slots))
+        for item in matches
+    }
+    if len(coordinates) != 1:
+        raise ValueError("controlled_component_source_rule_not_unique")
+    operator_kind, target_world_slots = next(iter(coordinates))
+    if len(target_world_slots) != 1:
+        raise ValueError("controlled_component_source_rule_target_not_unique")
+    return (
+        operator_kind,
+        target_world_slots[0],
+        _common_component_domain(
+            bundle.policy_spec, tuple(item.atom.intervention_id for item in matches)
+        ),
     )
 
 
@@ -2781,6 +2802,7 @@ async def prepare_generic_n4_served_replay(
     materialize_source_parameters: bool = False,
     joint_numeric_model: Literal["additive", "cubic_binary64"] = "additive",
     synthetic_settled_provider: bool = False,
+    preapprove_compiler_scope_before_request: bool = False,
     source_action_projection: Literal["declared_tax_rate_action"] | None = None,
     condition_synthetic_provider_on_child_sources: bool = False,
     raw_request_override: str | None = None,
@@ -2801,6 +2823,8 @@ async def prepare_generic_n4_served_replay(
 
     The controlled two-child scope profile declares each action's grammar scope
     in both formalizer responses, before the configured N4 producer runs.
+    Opt-in compiler preapproval binds the provider to this exact served request
+    context before any caller can dispatch the worker.
     """
     from polisyos.runtime.http.container import RuntimeContainerOverrides
     from polisyos.runtime.http.dependencies import build_runtime_api_context
@@ -3119,6 +3143,22 @@ async def prepare_generic_n4_served_replay(
     ):
         raise AssertionError("original_second_capture_recording_was_mutated")
     recorded_problem = recorded_problem_override or _current_compiler_problem(recording)
+    if (
+        preapprove_compiler_scope_before_request
+        and synthetic_settled_provider
+        and recording_mode in {"original_second_capture", "scoped_second_capture"}
+        and child_count == 2
+        and raw_request_override is None
+    ):
+        # Derive only the controlled reply. Keep the recording and request unchanged.
+        quote = _candidate_only_constraint_source_text(recorded_problem)
+        if not quote or quote not in recorded_problem.nl_provenance.raw_request:
+            raise ValueError("authored_candidate_constraint_quote_not_in_request")
+        problem_payload = recorded_problem.model_dump(mode="python")
+        for item in problem_payload["constraints"]:
+            if item.get("constraint_id") == "no_authority_without_a":
+                item["description"] = quote
+        recorded_problem = type(recorded_problem).model_validate(problem_payload)
     if raw_request_override is not None:
         request_scope = (
             recording_mode == "controlled_overlay"
@@ -3227,6 +3267,10 @@ async def prepare_generic_n4_served_replay(
                 "simulation",
                 "candidate-only",
                 "does not establish policy authority",
+                "adoption",
+                "verified coupling",
+                "an effect",
+                "child-to-parent refinement",
             )
             # The overlay owns a new parent ID. Resolve its request from
             # the selected recording, keeping the three-child scope mandatory.
@@ -3243,6 +3287,10 @@ async def prepare_generic_n4_served_replay(
         ):
             raise ValueError("controlled_n4_raw_request_override_scope_mismatch")
         problem_payload = recorded_problem.model_dump(mode="python")
+        if recording_mode == "controlled_overlay" and child_count == 3:
+            for constraint_payload in problem_payload["constraints"]:
+                if constraint_payload.get("constraint_id") == "no_authority_without_a":
+                    constraint_payload["description"] = constraint_payload["source_text"]
         provenance_payload = recorded_problem.nl_provenance.model_dump(mode="python")
         provenance_payload.update(
             {
@@ -3818,6 +3866,8 @@ async def prepare_generic_n4_served_replay(
             compiled_problem_ref: str | None,
         ) -> dict[str, Any]:
             request_context = _read_payload(request)
+            if request_context["subject_ref"] not in child_profiles_by_problem_ref:
+                raise ValueError("child_conditioned_provider_selection_not_admitted")
             return _complete_child_conditioned_provider_request(
                 subject_ref=request_context["subject_ref"],
                 request=request,
@@ -3830,8 +3880,9 @@ async def prepare_generic_n4_served_replay(
 
         # Keep the root provider's normal behavior while routing only an
         # already-admitted child subject to its derived source profile.
-        provider_profile = dataclasses.replace(provider_profile)
-        object.__setattr__(provider_profile, "completion", complete_for_exact_child_source)
+        provider_profile = dataclasses.replace(
+            provider_profile, child_completion=complete_for_exact_child_source
+        )
         controlled_candidate_gateway.set_fixture(
             copy.deepcopy(recording),
             problem=recorded_problem,
@@ -3848,6 +3899,14 @@ async def prepare_generic_n4_served_replay(
     for index, (child, child_key) in enumerate(zip(children, child_keys, strict=True)):
         _validate_controlled_skg_source(selected_skg_source)
         child_profile_id = f"v6-n4-child-{index}"
+        lever = child.problem.candidate_lever_space.candidate_levers[0]
+        operator_kind = lever.operator_kind
+        target_world_slot = lever.target_slot
+        component_rule_spec = None
+        if materialize_source_parameters:
+            operator_kind, target_world_slot, component_rule_spec = _source_component_rule_spec(
+                organ_run, child
+            )
         generic_child_profiles_list.append(
             _generic_profile_for_selection(
                 tmp_path=tmp_path / "child-materializations" / child_profile_id,
@@ -3857,10 +3916,8 @@ async def prepare_generic_n4_served_replay(
                 profile_id=child_profile_id,
                 profile_selection_ref=child_key,
                 profile_selection_kind="n4_candidate_child",
-                target_world_slot=child.problem.candidate_lever_space.candidate_levers[
-                    0
-                ].target_slot,
-                operator_kind=child.problem.candidate_lever_space.candidate_levers[0].operator_kind,
+                target_world_slot=target_world_slot,
+                operator_kind=operator_kind,
                 store=runtime_api_context.store,
                 substrate_registry_ref=substrate_registry_ref,
                 selected_skg_source=selected_skg_source,
@@ -3869,11 +3926,7 @@ async def prepare_generic_n4_served_replay(
                 candidate_scm_overrides=candidate_scm_overrides.get(index),
                 include_cyclic_ncm_alternative=include_cyclic_ncm_alternative,
                 supported_ncm_alternative_order=supported_ncm_alternative_order,
-                component_rule_spec=(
-                    _source_component_rule_spec(organ_run, child)
-                    if materialize_source_parameters
-                    else None
-                ),
+                component_rule_spec=component_rule_spec,
             )
         )
         source_identity_checkpoints.append(
@@ -3928,7 +3981,10 @@ async def prepare_generic_n4_served_replay(
     ):
         raise AssertionError("controlled_n4_complete_profile_set_lost_selected_source")
     if provider_profile is not None:
-        controlled_candidate_gateway.configure_child_profile_selections(child_keys)
+        controlled_candidate_gateway.configure_child_profile_selections(
+            child_keys,
+            share_recording_with_children=not condition_synthetic_provider_on_child_sources,
+        )
         canonical_derive = design_generation.derive_n4_candidate_child_problems
 
         def derive_and_bind_actual_family(problem: Any, result: Any, *, model_id: str) -> Any:
@@ -4040,6 +4096,16 @@ async def prepare_generic_n4_served_replay(
             )
         },
     }
+    if preapprove_compiler_scope_before_request:
+        if not synthetic_settled_provider:
+            raise ValueError("controlled_n4_compiler_scope_preapproval_requires_provider_profile")
+        # Execution IDs added by the served owner are stripped from profile selection; the
+        # request context below remains the exact candidate context supplied by this fixture.
+        controlled_candidate_gateway.preapprove_compiler_scope(
+            problem=recorded_problem,
+            compiler_context=request_json["context"],
+            trusted_source_context={},
+        )
     app_kwargs = {
         "cas_root": cas_root,
         "container_overrides": RuntimeContainerOverrides(runtime_api_context=runtime_api_context),

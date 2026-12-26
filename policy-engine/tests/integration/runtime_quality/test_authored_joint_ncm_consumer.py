@@ -77,11 +77,12 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
     )
     from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
     from polisyos.runtime.quality.generation_cycle import GenerationCycleController
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import (
         REPO_ROOT,
         prepare_generic_n4_served_replay,
     )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 
     identity = build_fixture_identity_claims()
@@ -94,7 +95,15 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
         recording_mode="scoped_second_capture",
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
+        preapprove_compiler_scope_before_request=True,
     )
+    candidate_only_constraint = next(
+        constraint
+        for constraint in prepared.recorded_problem.constraints
+        if constraint.constraint_id == "no_authority_without_a"
+    )
+    assert candidate_only_constraint.description == candidate_only_constraint.source_text
+    assert candidate_only_constraint.source_text in prepared.request_json["request"]
     original_compiler = served_owner.build_design_problem_from_nl_request
 
     async def compile_with_scoped_span_support(**kwargs: Any) -> Any:
@@ -142,21 +151,35 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
         GenerationCycleController, "_run_n7_acquisition_if_requested", forbid_paid_stage
     )
     monkeypatch.setattr(JointSimulationHorizonController, "run", forbid_paid_stage)
+    candidate_intent = "authored_joint_components.v1"
+    request_payload = {
+        **prepared.request_json,
+        "joint_interaction_candidate_intent": candidate_intent,
+    }
     with (
         tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id),
         TestClient(app) as client,
     ):
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        local_profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            include_consolidation=False,
+            simulation_profiles=prepared.app_kwargs["generic_cycle_simulation_profiles"],
+            simulation_candidate_intent=candidate_intent,
+        )
+        request_payload["llm_profile_ids"] = [local_profile_id]
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "dc01-authored-requirements-before-leaf"},
-            json={
-                **prepared.request_json,
-                "joint_interaction_candidate_intent": "authored_joint_components.v1",
-            },
+            json=request_payload,
         )
         assert response.status_code == 200, response.text
         job_id = response.json()["job_id"]
-        service = app.state._control_service
         assert (
             dispatch_one_control_job(
                 store=service._control_store,
@@ -610,6 +633,9 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
 
         async def prepare_declared(**kwargs: Any) -> Any:
             kwargs["recording_mode"] = "scoped_second_capture"
+            # The scoped capture has its own recorded child responses and
+            # must not opt into the original capture's conditioned provider.
+            kwargs["condition_synthetic_provider_on_child_sources"] = False
             prepared = await prepare(**kwargs)
             assert prepared.source_root is not None
             selected_index = prepared.source_root / GOVERNED_CAPABILITY_ROWS_PATH

@@ -40,10 +40,15 @@ class LocalNLFixtureIssuer:
     endpoint: str
     config: GatewayLLMConfig
     questions: tuple[str, ...]
-    issue: Callable[[LocalNLAuthenticatedJob, LocalNLPreparedOperation], LocalNLDispatchAdmission]
-    # Optional server-issued digests of exactly one root and one child.
+    issue: Callable[
+        [LocalNLAuthenticatedJob, LocalNLPreparedOperation, str | None, str | None],
+        LocalNLDispatchAdmission,
+    ]
+    # Optional server-issued digests of one root and its complete child family.
     # Never populated from a request or inferred from a model response.
-    simulation_profile_hashes: tuple[str, str] | None = None
+    simulation_profile_hashes: tuple[str, ...] | None = None
+    simulation_candidate_intent: str | None = None
+    verify_complete: Callable[[LocalNLAuthenticatedJob], None] | None = None
 
 
 def _with_current_simulation(
@@ -126,6 +131,8 @@ class LocalNLFixtureClient:
     compiler: bool
     n4_subject_ref: str | None = None
     require_current_simulation: Callable[[], None] | None = None
+    simulation_profile_content_hash: str | None = None
+    simulation_candidate_intent: str | None = None
 
     def _config(self) -> GatewayLLMConfig:
         issuer = self.job.issuer
@@ -183,11 +190,21 @@ class LocalNLFixtureClient:
         )
         recheck = None
         if issuer.simulation_profile_hashes is not None and not self.compiler:
-            if self.n4_subject_ref is None or self.require_current_simulation is None:
+            if (
+                self.n4_subject_ref is None
+                or self.require_current_simulation is None
+                or self.simulation_profile_content_hash is None
+                or self.simulation_candidate_intent != issuer.simulation_candidate_intent
+            ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_simulation_unbound")
             recheck = self.require_current_simulation
             recheck()
-        admission = issuer.issue(self.job.authenticated, op)
+        admission = issuer.issue(
+            self.job.authenticated,
+            op,
+            self.simulation_profile_content_hash,
+            self.simulation_candidate_intent,
+        )
         if (
             type(admission) is not LocalNLDispatchAdmission
             or admission.producer_operation_binding.operation_id != op.operation_id

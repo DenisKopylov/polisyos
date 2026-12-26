@@ -24,13 +24,6 @@ _SUPPORTED_CANDIDATE_ONLY_CLAIMS = frozenset(
         "Keep the scenario candidate-only.",
     }
 )
-_CUBIC_AUTHORED_COMPOSITION_REQUEST = (
-    "Using the selected scenario and outcome, assess tax_relief_rate, "
-    "procurement_shock_intensity, and budget_allocation_multiplier together as one "
-    "hypothetical joint candidate package for simulation. This request does not establish "
-    "policy authority, adoption, verified coupling, an effect, or child-to-parent refinement. "
-    + _CANDIDATE_ONLY_SOURCE_CLAUSE
-)
 
 
 class _ExactCandidateOnlySpanSupportClient:
@@ -97,7 +90,8 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         yield gateway
 
 
@@ -106,7 +100,7 @@ async def prepared_cubic_parent(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
-) -> tuple[Any, Any]:
+) -> tuple[Any, Any, str]:
     """Prepare the source-bound three-child parent without serving or running N5."""
     helper_name = "tests._helpers.generic_n4_served_replay"
     helper_path = (
@@ -130,6 +124,7 @@ async def prepared_cubic_parent(
             "controlled_overlay"
         ),
     )
+    cubic_request = generic_n4_served_replay._controlled_overlay_candidate_only_raw_request()
     prepared = await generic_n4_served_replay.prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -141,19 +136,37 @@ async def prepared_cubic_parent(
         materialize_source_parameters=True,
         joint_numeric_model="cubic_binary64",
         synthetic_settled_provider=True,
+        preapprove_compiler_scope_before_request=True,
         condition_synthetic_provider_on_child_sources=True,
-        raw_request_override=_CUBIC_AUTHORED_COMPOSITION_REQUEST,
+        raw_request_override=cubic_request,
     )
     _assert_cubic_root_joint_profile(prepared)
     assert prepared.source_root == source_inputs.root
     assert prepared.app_kwargs["repo_root"] == source_inputs.root
     assert prepared.source_root_witness["n4_repo_root"] == str(source_inputs.root)
-    assert prepared.recorded_problem.problem_statement == _CUBIC_AUTHORED_COMPOSITION_REQUEST
-    assert prepared.recorded_problem.nl_provenance.raw_request == (
-        _CUBIC_AUTHORED_COMPOSITION_REQUEST
+    distorted_outcome = prepared.recorded_problem.outcome_of_interest.model_copy(
+        update={"target_variable": "candidate.distorted_outcome"}
     )
+    distorted_problem = prepared.recorded_problem.model_copy(
+        update={"outcome_of_interest": distorted_outcome}
+    )
+    with pytest.raises(
+        ValueError,
+        match="synthetic_provider_compiler_semantic_scope_mismatch",
+    ):
+        controlled_candidate_gateway.admit_compiled_problem(distorted_problem)
+    assert prepared.recorded_problem.problem_statement == cubic_request
+    assert prepared.recorded_problem.nl_provenance.raw_request == cubic_request
     raw_request = str(prepared.request_json["request"]).casefold()
     assert _CANDIDATE_ONLY_SOURCE_CLAUSE in raw_request
+    for limitation in (
+        "does not establish policy authority",
+        "adoption",
+        "verified coupling",
+        "an effect",
+        "child-to-parent refinement",
+    ):
+        assert limitation in raw_request
     candidate_only_constraint = next(
         constraint
         for constraint in prepared.recorded_problem.constraints
@@ -161,8 +174,8 @@ async def prepared_cubic_parent(
     )
     assert candidate_only_constraint.source_text == _CANDIDATE_ONLY_SOURCE_QUOTE
     assert candidate_only_constraint.source_text in raw_request
-    assert candidate_only_constraint.description in _SUPPORTED_CANDIDATE_ONLY_CLAIMS
-    return generic_n4_served_replay, prepared
+    assert candidate_only_constraint.description == candidate_only_constraint.source_text
+    return generic_n4_served_replay, prepared, cubic_request
 
 
 def _assert_cubic_parent_owner_grounding(generic_n4_served_replay: Any, prepared: Any) -> None:
@@ -310,17 +323,19 @@ async def test_candidate_only_span_support_requires_the_exact_declared_quote() -
 
 @pytest.mark.asyncio
 async def test_cubic_parent_has_three_tracked_owner_relations(
-    prepared_cubic_parent: tuple[Any, Any],
+    prepared_cubic_parent: tuple[Any, Any, str],
 ) -> None:
     """N4 binds each distinct child to an actual tracked owner mechanism."""
-    generic_n4_served_replay, prepared = prepared_cubic_parent
+    generic_n4_served_replay, prepared, _cubic_request = prepared_cubic_parent
     _assert_cubic_parent_owner_grounding(generic_n4_served_replay, prepared)
 
 
 @pytest.mark.asyncio
 async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    prepared_cubic_parent: tuple[Any, Any],
+    prepared_cubic_parent: tuple[Any, Any, str],
+    controlled_candidate_gateway: Any,
 ) -> None:
     """A controlled synthetic NCM kernel preserves source-bound cubic samples to N8."""
     pytest.importorskip("fastapi.testclient")
@@ -335,6 +350,7 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
     from polisyos.runtime.http.container import RuntimeContainerOverrides
     from polisyos.runtime.http.dependencies import build_runtime_api_context
     from polisyos.runtime.http.services.control import generation_cycle as compiler_owner
+    from polisyos.runtime.http.services.control import nl_pipeline as compiler_producer
     from polisyos.runtime.quality import recursive_generation_cycle as recursive_cycle
     from polisyos.runtime.quality.cycle_substrate import (
         cycle_job_design_problem_ref,
@@ -344,7 +360,7 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from tests._helpers.control_worker import dispatch_one_control_job
 
-    generic_n4_served_replay, prepared = prepared_cubic_parent
+    generic_n4_served_replay, prepared, cubic_request = prepared_cubic_parent
     _assert_cubic_parent_owner_grounding(generic_n4_served_replay, prepared)
 
     root_engine_variables = set(prepared.root_profile.n5.engine_variable_map.values())
@@ -387,23 +403,99 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         if constraint.constraint_id == "no_authority_without_a"
     )
     span_support_client = _ExactCandidateOnlySpanSupportClient()
-    original_compiler = compiler_owner.build_design_problem_from_nl_request
+    original_compiler = compiler_producer.build_design_problem_from_nl_request
 
     async def compile_with_source_bound_span_support(**kwargs: Any) -> Any:
         kwargs["span_support_client"] = span_support_client
-        return await original_compiler(**kwargs)
+        compiled = await original_compiler(**kwargs)
+        served_constraint = next(
+            c
+            for c in compiled.constraints
+            if c.constraint_id == candidate_only_constraint.constraint_id
+        )
+        assert (
+            served_constraint.source_text
+            == served_constraint.description
+            == _CANDIDATE_ONLY_SOURCE_QUOTE
+        )
+        assert served_constraint.source_text in compiled.nl_provenance.raw_request.casefold()
+        wrong_outcome = compiled.outcome_of_interest.model_copy(
+            update={"target_variable": "candidate.distorted_outcome"}
+        )
+        distorted = compiled.model_copy(update={"outcome_of_interest": wrong_outcome})
+        with pytest.raises(
+            ValueError,
+            match="synthetic_provider_compiler_semantic_scope_mismatch",
+        ):
+            controlled_candidate_gateway.admit_compiled_problem(distorted)
+        with pytest.raises(
+            ValueError,
+            match="synthetic_provider_scope_preapproval_after_request",
+        ):
+            controlled_candidate_gateway.preapprove_compiler_scope(
+                problem=compiled,
+                compiler_context=kwargs["context"],
+            )
+        controlled_candidate_gateway.admit_compiled_problem(compiled)
+        return compiled
 
     monkeypatch.setattr(
         compiler_owner,
         "build_design_problem_from_nl_request",
         compile_with_source_bound_span_support,
     )
+    from dataclasses import replace
+
+    observed_families: list[tuple[str, ...]] = []
+    resolve_family = compiler_owner._local_fixture_simulation_pair
+
+    def check_complete_family(**kwargs: Any) -> tuple[str, ...]:
+        family = resolve_family(**kwargs)
+        assert family is not None and len(family) == 4
+        assert family == tuple(
+            profile.content_hash
+            for profile in prepared.app_kwargs["generic_cycle_simulation_profiles"]
+        )
+        job = kwargs["fixture"]
+        for wrong in (
+            family[:-1],
+            (family[0], family[2], family[1], family[3]),
+            (*family[:-1], "sha256:" + "a" * 64),
+        ):
+            altered = replace(job.issuer, simulation_profile_hashes=wrong)
+            with pytest.raises(
+                compiler_owner.DesignProblemAuthorityError,
+                match="nl_fixture_simulation_family_mismatch",
+            ):
+                resolve_family(**{**kwargs, "fixture": replace(job, issuer=altered)})
+        with pytest.raises(
+            compiler_owner.DesignProblemAuthorityError,
+            match="nl_fixture_simulation_handoff_not_established",
+        ):
+            resolve_family(**{**kwargs, "candidate_intent": None})
+        observed_families.append(family)
+        return family
+
+    monkeypatch.setattr(compiler_owner, "_local_fixture_simulation_pair", check_complete_family)
     request_payload = {
         **prepared.request_json,
         "joint_interaction_candidate_intent": "authored_joint_components.v1",
     }
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
+        from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+        profile_id = install_local_nl_fixture(
+            app.state._control_service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            include_consolidation=False,
+            simulation_profiles=prepared.app_kwargs["generic_cycle_simulation_profiles"],
+            simulation_candidate_intent="authored_joint_components.v1",
+        )
+        request_payload["llm_profile_ids"] = [profile_id]
         request_json = json.dumps(
             request_payload,
             sort_keys=True,
@@ -429,8 +521,12 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         )
         assert dispatched == accepted["job_id"]
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed"
+        assert job is not None, "control job missing after dispatch"
+        assert job.state == "completed", (
+            f"control job state={job.state}; error_message={job.error_message!r}"
+        )
         assert len(authored_materializations) == 1
+        assert len(observed_families) == 1
         materializations, source_members = authored_materializations[0]
         assert len(materializations) == len(source_members) == 3
         assert {item.original_atom_hash for item in materializations} == {
@@ -453,11 +549,9 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
             assert len(assignments) == 1
             assert assignments[0].value_expr is None
             assert float(assignments[0].value) == expected_value
-        assert len(span_support_client.observations) == 1
-        observed_claim, observed_span, observed_decision = span_support_client.observations[0]
-        assert observed_claim in _SUPPORTED_CANDIDATE_ONLY_CLAIMS
-        assert observed_span == _CANDIDATE_ONLY_SOURCE_QUOTE
-        assert observed_decision == "entails"
+        # The runtime accepts only an exact captured quote. The legacy
+        # semantic client must never supply authority for a paraphrase.
+        assert span_support_client.observations == []
         run_id = str(job.progress["core_run_id"])
         fresh_response = client.get(f"/api/v1/runs/{run_id}")
         assert fresh_response.status_code == 200, fresh_response.text
@@ -606,7 +700,7 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         assert (
             compiled.design_problem.nl_provenance.raw_request
             == prepared.recorded_problem.nl_provenance.raw_request
-            == _CUBIC_AUTHORED_COMPOSITION_REQUEST
+            == cubic_request
         )
         assert (
             compiled.design_problem.outcome_of_interest.target_variable
@@ -698,7 +792,11 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         }
         assert len(child_node_refs) == 3
         child_rows_before = [row for row in candidate_before if row["node_ref"] in child_node_refs]
-        assert len(child_rows_before) == 3
+        assert len(child_rows_before) == 3, (
+            [(row["node_ref"], row.get("n8_status")) for row in candidate_before],
+            sorted(child_node_refs),
+            [(k, v.get("status")) for k, v in bindings_by_selection_ref.items()],
+        )
         assert {row["node_ref"] for row in child_rows_before} == child_node_refs
         assert {row["profile_selection_ref"] for row in child_rows_before} == set(
             prepared.child_keys
@@ -933,7 +1031,9 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         # Reader-scope comparison after a valid selected manifest was opened:
         # the injected different tenant is a simulated fault, not evidence of a
         # real foreign owner grant. The actual selector and request are unchanged.
-        original_profile_reader = runs_route.read_core_manifest_profile
+        from polisyos.runtime.http.services import acquisition_n5_projection
+
+        original_profile_reader = acquisition_n5_projection.read_core_manifest_profile
         scope_checks: list[str] = []
 
         def foreign_scope(reader: Any, ref: Any, *args: Any, **kwargs: Any) -> Any:
@@ -946,7 +1046,7 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
             return manifest, declaration
 
         with monkeypatch.context() as fault:
-            fault.setattr(runs_route, "read_core_manifest_profile", foreign_scope)
+            fault.setattr(acquisition_n5_projection, "read_core_manifest_profile", foreign_scope)
             foreign_response = client.get(f"/api/v1/runs/{run_id}")
         assert scope_checks
         assert foreign_response.status_code == 403, foreign_response.text
@@ -1104,7 +1204,7 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
             GenericCycleSimulationAdmissionOwner,
         )
 
-        resolve_owner = GenericCycleSimulationAdmissionOwner.resolve_n5_execution_join
+        resolve_owner = GenericCycleSimulationAdmissionOwner.resolve_n5_execution_join_with_result
         mismatches: list[str] = []
 
         def mismatched_owner(owner: Any, ref: Any, *, expected: Any) -> Any:
@@ -1117,7 +1217,9 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         with monkeypatch.context() as mismatch:
             mismatch.setattr(store, "get_raw_manifest_bytes", missing_one_owner)
             mismatch.setattr(
-                GenericCycleSimulationAdmissionOwner, "resolve_n5_execution_join", mismatched_owner
+                GenericCycleSimulationAdmissionOwner,
+                "resolve_n5_execution_join_with_result",
+                mismatched_owner,
             )
             mismatch_response = client.get(f"/api/v1/runs/{run_id}")
         assert mismatch_response.status_code == 200, mismatch_response.text
@@ -1165,7 +1267,9 @@ async def test_cubic_joint_residual_survives_persisted_fresh_get_to_n8(
         with monkeypatch.context() as mismatch:
             mismatch.setattr(store, "get_raw_manifest_bytes", missing_one_owner)
             mismatch.setattr(
-                GenericCycleSimulationAdmissionOwner, "resolve_n5_execution_join", different_profile
+                GenericCycleSimulationAdmissionOwner,
+                "resolve_n5_execution_join_with_result",
+                different_profile,
             )
             profile_response = client.get(f"/api/v1/runs/{run_id}")
         assert profile_response.status_code == 200, profile_response.text

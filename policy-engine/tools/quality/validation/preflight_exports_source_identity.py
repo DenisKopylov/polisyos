@@ -24,6 +24,13 @@ class _DynamicImportSourceIdentity:
             return True
         if self.source_context is None:
             return False
+        # Replaying a source boundary compares every earlier statement with
+        # the same target. Different locations already rule out equal locators.
+        # Only the full pinned locator and its unique replay can prove a match.
+        if getattr(left, "lineno", None) != getattr(right, "lineno", None) or getattr(
+            left, "col_offset", None
+        ) != getattr(right, "col_offset", None):
+            return False
         path = self.module_paths.get(module)
         member = self.source_context.member_for_path(path) if path is not None else None
         if member is None:

@@ -168,6 +168,36 @@ def test_source_statement_boundaries_survive_cache_eviction_with_late_rebinds(
     )
 
 
+def test_source_boundary_only_replays_matching_coordinates_and_rejects_changed_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    path = root / "polisyos/boundary.py"
+    path.parent.mkdir(parents=True)
+    source = "import importlib as loader\n" + "item = 1\n" * 80 + "end = loader\n"
+    path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(preflight, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(preflight, "SRC_ROOT", root)
+    context = preflight._dynamic_read_source_context([path], tree_cache_limit=1)
+    bindings = preflight._DynamicImportSourceBindings([path], source_context=context)
+    target = ast.parse(source).body[-1]
+    seen: list[int] = []
+    locate = type(context).node_locator
+
+    def observe(owner: Any, member: Any, node: ast.AST) -> Any:
+        seen.append(getattr(node, "lineno", -1))
+        return locate(owner, member, node)
+
+    monkeypatch.setattr(type(context), "node_locator", observe)
+    assert (
+        bindings._source_import_identity("polisyos.boundary", "loader", before_statement=target)
+        == "importlib"
+    )
+    assert seen and set(seen) == {target.lineno}
+    changed = ast.parse(source.replace("end = loader", "end = forged")).body[-1]
+    assert not bindings._same_selected_node("polisyos.boundary", target, changed)
+
+
 def test_module_call_uses_callsite_globals_before_late_rebinding(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

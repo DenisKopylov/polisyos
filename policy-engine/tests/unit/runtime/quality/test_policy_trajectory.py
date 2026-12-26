@@ -48,6 +48,7 @@ from polisyos.runtime.quality.policy_delivery_incidence import (
     DeliveryCapacityBucket,
     PolicyDeliveryCapacity,
     persist_policy_delivery_capacity,
+    read_policy_delivery_capacity,
 )
 from polisyos.runtime.quality.policy_trajectory import (
     PolicyTrajectoryRead,
@@ -337,6 +338,184 @@ def _full_path(path: TrajectoryPlan) -> tuple[tuple, ...]:
     )
 
 
+def _assert_wait_limit_on_unserved_tail(
+    store: FileSystemCAS,
+    history: TrajectoryHistory,
+    observer: KeyPair,
+    trust: PolicyTrajectoryTrust,
+    mass: TrajectoryAlternative,
+    staged: TrajectoryAlternative,
+) -> None:
+    """An unserved queue can exceed its wait limit before the service deadline."""
+    capacity_ref = persist_policy_delivery_capacity(
+        store,
+        PolicyDeliveryCapacity(
+            case_id=history.case_id,
+            district=history.scope.district,
+            revision="fully-reserved-counter",
+            buckets=tuple(
+                DeliveryCapacityBucket(
+                    start_on=day,
+                    until_on=day + timedelta(days=1),
+                    channel="counter",
+                    slots=2,
+                    incumbent_slots=2,
+                )
+                for day in (_START, _MIDDLE, _SWITCH)
+            ),
+        ),
+    )
+    cohorts = tuple(
+        row.model_copy(
+            update={
+                "first_ready_on": _START if row.release_action == "b" else _SWITCH,
+                "due_on": _END,
+            }
+        )
+        for row in history.cohorts
+    )
+    tail = history.model_copy(
+        update={
+            "until_on": _SETTLEMENT,
+            "complete_through": _SWITCH,
+            "capacity_ref": capacity_ref,
+            "commitments": (),
+            "cohorts": cohorts,
+            "maximum_wait_days": 1,
+        }
+    )
+    selected = _sign(store, observer, persist_trajectory_history(store, tail))
+    request = PolicyTrajectoryRequest(
+        history_ref=selected,
+        as_of=_EARLY,
+        initial_id=mass.id,
+        alternatives=(mass, staged),
+    )
+    result = execute_policy_trajectory(store, request, trust=trust)
+    replay = read_policy_trajectory(store, result, trust=trust)
+    early, later = replay.plans
+    assert [day.waiting_people for day in early.calendar] == [6, 6, 21]
+    assert [day.waiting_people for day in later.calendar] == [0, 6, 21]
+    assert all(not day.delivery for plan in replay.plans for day in plan.calendar)
+    assert early.maximum_observed_wait_days == 2
+    assert early.plan_status == replay.selected_path.plan_status == "infeasible"
+    assert "waiting_or_access_limit_exceeded" in early.limitations
+    assert later.maximum_observed_wait_days == 1
+    assert later.plan_status == "conditional"
+    assert "waiting_or_access_limit_exceeded" not in later.limitations
+    assert "unserved_cohort_tail" in later.limitations
+
+    # The elapsed age is known at the opening of day three, even if its
+    # capacity row was lost. A missing row is not evidence of zero slots.
+    capacity = read_policy_delivery_capacity(store, capacity_ref)
+    gap_ref = persist_policy_delivery_capacity(
+        store, capacity.model_copy(update={"buckets": capacity.buckets[:-1]})
+    )
+    gap = tail.model_copy(update={"capacity_ref": gap_ref})
+    gap_history = _sign(store, observer, persist_trajectory_history(store, gap))
+    gap_request = request.model_copy(update={"history_ref": gap_history})
+    gap_result = execute_policy_trajectory(store, gap_request, trust=trust)
+    with_gap = read_policy_trajectory(store, gap_result, trust=trust)
+    assert with_gap.selected_path.maximum_observed_wait_days == 2
+    assert with_gap.selected_path.plan_status == "infeasible"
+    assert "delivery_bucket_unestablished" in with_gap.selected_path.limitations
+    assert "waiting_or_access_limit_exceeded" in with_gap.selected_path.limitations
+    assert with_gap.plans[1].plan_status == "conditional"
+    assert "delivery_bucket_unestablished" in with_gap.plans[1].limitations
+
+    # Earlier loss makes later queue ages conditional: the missing service
+    # could have cleared the waiting cohort. No service is invented in the ledger.
+    early_gap_ref = persist_policy_delivery_capacity(
+        store, capacity.model_copy(update={"buckets": capacity.buckets[1:]})
+    )
+    early_gap = tail.model_copy(update={"capacity_ref": early_gap_ref})
+    early_gap_history = _sign(store, observer, persist_trajectory_history(store, early_gap))
+    early_request = request.model_copy(update={"history_ref": early_gap_history})
+    early_ref = execute_policy_trajectory(store, early_request, trust=trust)
+    uncertain = read_policy_trajectory(store, early_ref, trust=trust).selected_path
+    assert uncertain.maximum_observed_wait_days == 0
+    assert uncertain.plan_status == "conditional"
+    assert "delivery_bucket_unestablished" in uncertain.limitations
+    assert "waiting_or_access_limit_exceeded" not in uncertain.limitations
+    assert all(not day.delivery for day in uncertain.calendar)
+
+
+def _assert_four_week_capacity(
+    store: FileSystemCAS,
+    baseline: TemporalPolicyBaselineRead,
+    history: TrajectoryHistory,
+    observer: KeyPair,
+    trust: PolicyTrajectoryTrust,
+    mass: TrajectoryAlternative,
+) -> None:
+    """Total spare capacity cannot cover a peak before a later release."""
+    deferred, _ = _compile_rollout(
+        store, baseline, "second_week", second_start=7, last_channel="counter"
+    )
+    last = _START + timedelta(days=27)
+    cohorts = tuple(
+        row.model_copy(
+            update={
+                "first_ready_on": _START + timedelta(days=14 if row.id == "c" else 0),
+                "due_on": last,
+            }
+        )
+        for row in history.cohorts
+    )
+
+    def replay(*, missing_week: bool) -> tuple[TrajectoryPlan, ...]:
+        capacity = PolicyDeliveryCapacity(
+            case_id=history.case_id,
+            district=history.scope.district,
+            revision="four-weeks",
+            buckets=tuple(
+                DeliveryCapacityBucket(
+                    start_on=_START + timedelta(days=i),
+                    until_on=_START + timedelta(days=i + 1),
+                    channel="counter",
+                    slots={0: 8, 7: 6, 14: 7, 21: 20}.get(i, 0),
+                    operator_minutes_per_delivery=15,
+                )
+                for i in range(28)
+                if not (missing_week and 7 <= i < 14)
+            ),
+        )
+        ledger = history.model_copy(
+            update={
+                "capacity_ref": persist_policy_delivery_capacity(store, capacity),
+                "complete_through": last,
+                "until_on": last + timedelta(days=1),
+                "cohorts": cohorts,
+                "commitments": (),
+                "maximum_wait_days": 2,
+            }
+        )
+        request = PolicyTrajectoryRequest(
+            history_ref=_sign(store, observer, persist_trajectory_history(store, ledger)),
+            as_of=_EARLY,
+            initial_id=mass.id,
+            alternatives=(mass, deferred),
+        )
+        result = execute_policy_trajectory(store, request, trust=trust)
+        return read_policy_trajectory(store, result, trust=trust).plans
+
+    immediate, staged = replay(missing_week=False)
+    assert len(immediate.calendar) == len(staged.calendar) == 28
+    assert immediate.total_available_slots == staged.total_available_slots == 41
+    assert immediate.plan_status == "infeasible"
+    assert immediate.maximum_observed_wait_days == 7
+    assert staged.plan_status == "feasible"
+    assert staged.maximum_observed_wait_days == 0
+    assert staged.calendar[7].started_actions == ("b",)
+    assert staged.calendar[7].operator_minutes == 90
+    assert sum(day.used_slots for day in staged.calendar) == 21
+    overloaded, unverified = replay(missing_week=True)
+    assert overloaded.plan_status == "infeasible"
+    assert unverified.plan_status == "conditional"
+    assert "delivery_bucket_unestablished" in unverified.limitations
+    assert "waiting_or_access_limit_exceeded" not in unverified.limitations
+
+
 def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) -> None:
     """Traverse all selected arms, then change actual observation and authority conditions."""
     store, opening_ref, incumbent_trust = _produce_baseline(tmp_path, (8.0, 16.0), "counter")
@@ -395,6 +574,8 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
         history_owner=_OBSERVER,
         history_key_pem=observer.public_pem().decode(),
     )
+    _assert_wait_limit_on_unserved_tail(store, history, observer, trust, mass, staged)
+    _assert_four_week_capacity(store, baseline, history, observer, trust, mass)
     trust_path = tmp_path / "trust.json"
     trust_path.write_text(trust.model_dump_json(indent=2) + "\n", encoding="utf-8")
     opening = PolicyTrajectoryRequest(

@@ -545,12 +545,34 @@ def _calendar_prefix(program: _Program, start: date, through: date) -> tuple:
     )
 
 
-def _waiting_amount(
-    remaining: dict[str, int], queue: tuple[tuple[TrajectoryCohort, date], ...], day: date
+def _unavoidable_queue(
+    queue: tuple[tuple[TrajectoryCohort, date], ...],
+    pending: dict[str, int],
+    bucket: DeliveryCapacityBucket | None,
+    day: date,
 ) -> tuple[int, bool]:
-    count = sum(remaining[row.id] for row, _ in queue)
-    late = any(remaining[row.id] and day >= row.due_on for row, _ in queue)
-    return count, late
+    """Bound waiting and missed deadlines even if an unknown bucket served everyone.
+
+    The reported service calendar only allocates known slots. This independent
+    FIFO count is a lower bound on demand, never a record of extra services.
+    """
+    slots = bucket.available_slots if bucket is not None else None
+    wait = 0
+    missed = False
+    for cohort, arrival in queue:
+        count = pending[cohort.id]
+        if not count:
+            continue
+        wait = max(wait, (day - arrival).days)
+        if slots is None:
+            pending[cohort.id] = 0
+        else:
+            allocated = min(count, slots)
+            pending[cohort.id] -= allocated
+            slots -= allocated
+        if day > cohort.due_on or (day == cohort.due_on and pending[cohort.id]):
+            missed = True
+    return wait, missed
 
 
 def _allocate_day(
@@ -589,6 +611,7 @@ def _calendar(
     history = basis.history
     releases = _releases(program, history.start_on)
     remaining = {row.id: row.people for row in history.cohorts}
+    unavoidable = remaining.copy()
     original_cohorts = {row.id: row for row in history.cohorts}
     admitted_groups: dict[str, int] = defaultdict(int)
     totals: dict[str, int] = defaultdict(int)
@@ -624,6 +647,10 @@ def _calendar(
         for channel, rows in sorted(routed.items()):
             queue = tuple(sorted(rows, key=lambda item: (item[1], item[0].id)))
             bucket = day_capacity.get(channel)
+            wait, missed = _unavoidable_queue(queue, unavoidable, bucket, day)
+            max_wait = max(max_wait, wait)
+            if missed or wait > history.maximum_wait_days:
+                flags.add("waiting_or_access_limit_exceeded")
             if bucket is None:
                 flags.add("delivery_bucket_unestablished")
                 waiting += sum(remaining[row.id] for row, _ in queue)
@@ -632,13 +659,7 @@ def _calendar(
             for row in served:
                 if row.served_on <= original_cohorts[row.cohort_id].due_on:
                     admitted_groups[row.group] += row.people
-                max_wait = max(max_wait, row.queue_wait_days)
-            waiting_here, deadline_missed = _waiting_amount(remaining, queue, day)
-            if deadline_missed or any(
-                row.queue_wait_days > history.maximum_wait_days for row in served
-            ):
-                flags.add("waiting_or_access_limit_exceeded")
-            waiting += waiting_here
+            waiting += sum(remaining[row.id] for row, _ in queue)
             minutes += bucket.operator_minutes_per_delivery * sum(item.people for item in served)
             delivery.extend(served)
         incurred = sum(
@@ -662,7 +683,7 @@ def _calendar(
                 cost_minor=incurred,
             )
         )
-    if any(remaining[row.id] and row.due_on < history.until_on for row in history.cohorts):
+    if any(unavoidable[row.id] and row.due_on < history.until_on for row in history.cohorts):
         flags.add("waiting_or_access_limit_exceeded")
     if remaining and any(remaining.values()):
         flags.add("unserved_cohort_tail")

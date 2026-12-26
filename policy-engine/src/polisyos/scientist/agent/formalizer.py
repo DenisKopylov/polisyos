@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
-from polisyos.core.canon import truncated_hash
+from polisyos.core.canon import CanonSpec, to_canonical_bytes, truncated_hash
 from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
 from polisyos.ir.governance.policy_spec import InterventionSpec as TrinityInterventionSpec
 from polisyos.ir.governance.policy_spec import ParameterSpec, PolicySpec
@@ -637,7 +637,14 @@ def _intervention_claim_payloads(
                 "major": True,
                 "text": action_text,
                 "policy_action": description or kind,
-                "intervention_id": intervention_id,
+                # A fallback label can identify a display row, never an action.
+                **(
+                    {"intervention_id": item["intervention_id"].strip()}
+                    if isinstance(item.get("intervention_id"), str)
+                    and item["intervention_id"].strip()
+                    else {}
+                ),
+                "grounding": _claim_grounding(item),
             }
         )
     return payloads
@@ -662,13 +669,11 @@ def _narrative_fallback_claim_payload(draft: DraftResult) -> dict[str, Any] | No
 
 def _dedupe_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
     deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, bool]] = set()
+    seen: set[bytes] = set()
+    spec = CanonSpec(forbid_floats=False, exclude_none=False)
     for claim in claims:
-        signature = (
-            str(claim.get("claim_family") or ""),
-            _clean_text(claim.get("text")).casefold(),
-            bool(claim.get("major")),
-        )
+        # Separate actions and grounds can have identical display copy.
+        signature = to_canonical_bytes(claim, spec)
         if signature in seen:
             continue
         seen.add(signature)

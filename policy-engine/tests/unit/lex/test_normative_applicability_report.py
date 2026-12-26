@@ -3,10 +3,12 @@ from __future__ import annotations
 import duckdb
 
 from polisyos.lex.normpack.applicability_report import (
+    _recommendation_claims_from_runtime_payload,
     build_normative_applicability_report,
     build_runtime_normative_applicability_report,
     normalize_normative_applicability_report,
 )
+from polisyos.lex.normpack.conflict_check import build_policy_conflict_check_report
 
 
 def _norm(**overrides: object) -> dict[str, object]:
@@ -661,6 +663,87 @@ def test_runtime_report_collects_context_norms_and_recommendation_claims() -> No
     assert report["selected_norm_refs"] == []
     assert "legal_source_relation_verification_not_established" in report["issue_codes"]
     assert report["recommendation_coverage"][0]["claim_id"] == "rec_1"
+
+
+def test_same_label_does_not_hide_an_independent_recommendation() -> None:
+    from polisyos.lex.normpack.applicability_report import (
+        _recommendation_claims_from_runtime_payload,
+    )
+
+    claim = {"claim_id": "item", "text": "Support", "intervention_id": "review"}
+    other = {**claim, "intervention_id": "grant", "norm_refs": ["cap"]}
+    claims = _recommendation_claims_from_runtime_payload(
+        {"policy_recommendations": [claim, other, dict(reversed(claim.items()))]},
+        selected_variant=None,
+    )
+    assert [c["intervention_id"] for c in claims] == ["review", "grant"]
+    assert "norm_refs" not in claims[0] and claims[1]["norm_refs"] == ["cap"]
+
+
+def test_trinity_intervention_id_reaches_normative_claim_and_conflict_check() -> None:
+    selected_variant = {
+        "_bundle": {
+            "policy_spec": {
+                "interventions": [
+                    {
+                        "intervention_id": "uncapped_credit_subsidy",
+                        "description": "The proposed action has an explicit intervention ID.",
+                    },
+                    {"description": "uncapped_credit_subsidy"},
+                    {"intervention_id": "   ", "description": "grant"},
+                    {"intervention_id": 7, "description": "grant"},
+                ]
+            }
+        }
+    }
+    context = {
+        "target_context": {
+            "jurisdiction": "UA",
+            "policy_domain": "wartime_msme_support",
+            "as_of": "2026-05-12",
+        }
+    }
+    claims = _recommendation_claims_from_runtime_payload(
+        context,
+        selected_variant=selected_variant,
+    )
+
+    assert claims[0]["intervention_id"] == "uncapped_credit_subsidy"
+    assert ["intervention_id" in claim for claim in claims] == [True, False, False, False]
+    report = build_runtime_normative_applicability_report(
+        context=context,
+        domain_hint="Ukraine wartime MSME support policy",
+        selected_variant=selected_variant,
+    )
+    assert [row["claim_id"] for row in report["recommendation_coverage"]] == [
+        "intervention:uncapped_credit_subsidy",
+        "intervention:intervention_2",
+        "intervention:intervention_3",
+        "intervention:intervention_4",
+    ]
+    assert report["applied_norms"] == []
+
+    conflict_report = build_policy_conflict_check_report(
+        policy_claims=claims,
+        corpus_constraints=[
+            {
+                "constraint_id": "no_uncapped_subsidy",
+                "constraint_type": "direct_prohibition",
+                "prohibited_actions": [
+                    "uncapped_credit_subsidy",
+                    "intervention_2",
+                    "intervention_3",
+                    "intervention_4",
+                    "7",
+                ],
+            }
+        ],
+    )
+    assert conflict_report["status"] == "fail"
+    assert [row["claim_id"] for row in conflict_report["conflicts"]] == [
+        "intervention:uncapped_credit_subsidy"
+    ]
+    assert conflict_report["conflicts"][0]["matched_actions"] == ["uncapped_credit_subsidy"]
 
 
 def test_runtime_report_reads_lex_kg_as_candidates_and_keeps_relation_refusal(

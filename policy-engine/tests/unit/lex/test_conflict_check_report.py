@@ -59,6 +59,62 @@ def test_conflict_check_blocks_direct_prohibition_conflict() -> None:
     assert conflict["next_action"]
 
 
+def test_direct_prohibition_uses_both_rule_lists_and_all_explicit_actions() -> None:
+    rule = {
+        "constraint_id": "subsidy_rule",
+        "constraint_type": "direct_prohibition",
+        "prohibited_actions": ["grant"],
+        "blocked_actions": ["subsidy", "GRANT"],
+        "norm_ref": "law:cap",
+    }
+    claim = {
+        "claim_id": "action",
+        "action": "review",
+        "policy_action": ["grant", "GRANT"],
+        "intervention_id": "Subsidy",
+    }
+    report = build_policy_conflict_check_report(policy_claims=[claim], corpus_constraints=[rule])
+    assert report["status"] == "fail"
+    (finding,) = report["conflicts"]
+    assert finding["matched_actions"] == ["grant", "Subsidy"]
+    assert finding["norm_refs"] == ["law:cap"]
+    assert finding["blocking"]
+
+    # The same terms in a limitation or a different identifier do not propose the action.
+    limited = {
+        "action": "review",
+        "intervention_id": "subsidy_audit",
+        "text": "No grant or subsidy",
+    }
+    for claims, rules in [([limited], [rule]), ([claim], [])]:
+        clean = build_policy_conflict_check_report(policy_claims=claims, corpus_constraints=rules)
+        assert clean["conflicts"] == []
+
+
+def test_reading_a_conflict_twice_preserves_exact_counts_and_distinct_origins() -> None:
+    block = {
+        "constraint_type": "direct_prohibition",
+        "constraint_id": "exception",
+        "blocked_actions": ["grant"],
+        "norm_ref": "local-rule",
+    }
+    second = {**block, "norm_ref": "national-rule"}
+    report = build_policy_conflict_check_report(
+        policy_claims=[{"claim_id": "plan", "action": "grant"}],
+        corpus_constraints=[block, second, dict(reversed(block.items()))],
+    )
+    assert report["blocking_conflict_count"] == 2
+    assert len({item["conflict_id"] for item in report["conflicts"]}) == 2
+    assert [item["norm_refs"] for item in report["conflicts"]] == [
+        ["local-rule"],
+        ["national-rule"],
+    ]
+    assert (
+        normalize_policy_conflict_check_report(normalize_policy_conflict_check_report(report))
+        == report
+    )
+
+
 def test_conflict_check_flattens_active_norm_constraints() -> None:
     report = build_policy_conflict_check_report(
         policy_claims=[

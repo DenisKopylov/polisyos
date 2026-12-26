@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from polisyos.core.canon import CanonSpec, fingerprint, to_canonical_bytes
+
 SCHEMA_VERSION = "policyos.lex.policy_conflict_check.v1"
 BLOCKING_SEVERITIES = {"critical", "high", "blocker", "fail", "failed"}
 WARN_SEVERITIES = {"medium", "moderate", "low", "warn", "warning"}
@@ -69,13 +71,13 @@ def _claim_text(claim: dict[str, Any]) -> str:
     return _text(claim.get("text") or claim.get("claim") or claim.get("statement"))
 
 
-def _claim_action(claim: dict[str, Any]) -> str:
-    return _text(
-        claim.get("action")
-        or claim.get("policy_action")
-        or claim.get("intervention")
-        or claim.get("intervention_type")
-    )
+def _claim_actions(claim: dict[str, Any]) -> dict[str, str]:
+    """Collect every explicitly proposed action without inferring one from prose."""
+    actions: dict[str, str] = {}
+    for key in ("action", "policy_action", "intervention", "intervention_type", "intervention_id"):
+        for action in _as_refs(claim.get(key)):
+            actions.setdefault(action.casefold(), action)
+    return actions
 
 
 def _claim_budget(claim: dict[str, Any]) -> float | None:
@@ -262,7 +264,7 @@ def _conflict(
         "phase": "corpus_compatibility",
         "conflict_type": conflict_type,
         "claim_id": claim_id,
-        "claim_text": claim_text,
+        "claim_text": claim_text or None,
         "constraint_id": constraint_id,
         "norm_refs": norm_refs,
         "message": message,
@@ -288,11 +290,10 @@ def _claim_norm_refs(claim: dict[str, Any]) -> list[str]:
 
 def _claim_action_tokens(claim: dict[str, Any]) -> set[str]:
     actions = {
-        _claim_action(claim),
+        *_claim_actions(claim),
         _text(claim.get("recommended_action")),
         _text(claim.get("mechanism")),
         _text(claim.get("mechanism_type")),
-        _text(claim.get("intervention_id")),
     }
     return {action.casefold() for action in actions if action}
 
@@ -395,9 +396,12 @@ def _direct_conflicts(
     constraint: dict[str, Any],
     constraint_id: str,
 ) -> list[dict[str, Any]]:
-    action = _claim_action(claim).casefold()
-    prohibited = _as_set(constraint.get("prohibited_actions") or constraint.get("blocked_actions"))
-    if not action or action not in prohibited:
+    actions = _claim_actions(claim)
+    prohibited = _as_set(constraint.get("prohibited_actions")) | _as_set(
+        constraint.get("blocked_actions")
+    )
+    matches = [action for key, action in actions.items() if key in prohibited]
+    if not matches:
         return []
     severity = _severity(constraint.get("severity"), default="critical")
     return [
@@ -409,7 +413,8 @@ def _direct_conflicts(
             claim_text=claim_text,
             constraint_id=constraint_id,
             norm_refs=_constraint_norm_refs(constraint),
-            message=f"Claim {claim_id} proposes prohibited action {_claim_action(claim)}.",
+            message=f"Claim {claim_id} proposes prohibited action {', '.join(matches)}.",
+            matched_actions=matches,
         )
     ]
 
@@ -854,6 +859,32 @@ def _inherit_constraint_metadata(
     return inherited
 
 
+def _bind_rule_findings(
+    detected: list[dict[str, Any]], rule: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Keep the rule and the finding distinct even when their local IDs are reused."""
+    for finding in detected:
+        identity = fingerprint(
+            {"rule": rule, "finding": finding},
+            canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
+        )
+        finding["conflict_id"] = f"{finding['conflict_id']}:{identity}"
+    return detected
+
+
+def _distinct_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Collapse repeat reads without merging different rules or witnesses with the same ID."""
+    seen: set[bytes] = set()
+    result: list[dict[str, Any]] = []
+    spec = CanonSpec(forbid_floats=False, exclude_none=False)
+    for item in records:
+        key = to_canonical_bytes(item, spec)
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
+
+
 def _expanded_corpus_constraints(
     corpus_constraints: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -882,7 +913,7 @@ def _expanded_corpus_constraints(
                 nested_added = True
         if not nested_added or _looks_like_constraint(constraint):
             expanded.append(constraint)
-    return expanded
+    return _distinct_records(expanded)
 
 
 def _normalize_existing_conflict(conflict: dict[str, Any], index: int) -> dict[str, Any]:
@@ -924,12 +955,6 @@ def build_policy_conflict_check_report(
         for index, conflict in enumerate(existing_conflicts or [])
         if isinstance(conflict, dict)
     ]
-    conflicts = [
-        finding for finding in findings if finding.get("classification") != "informational_overlap"
-    ]
-    informational_overlaps = [
-        finding for finding in findings if finding.get("classification") == "informational_overlap"
-    ]
     expanded_constraints = _expanded_corpus_constraints(corpus_constraints)
 
     for claim_index, claim in enumerate(policy_claims):
@@ -947,12 +972,7 @@ def build_policy_conflict_check_report(
                 constraint=constraint,
                 constraint_id=_constraint_id(constraint, constraint_index),
             )
-            for finding in detected_findings:
-                findings.append(finding)
-                if finding.get("classification") == "informational_overlap":
-                    informational_overlaps.append(finding)
-                else:
-                    conflicts.append(finding)
+            findings.extend(_bind_rule_findings(detected_findings, constraint))
 
     for constraint_index, constraint in enumerate(expanded_constraints):
         if not isinstance(constraint, dict):
@@ -962,9 +982,15 @@ def build_policy_conflict_check_report(
             constraint=constraint,
             constraint_id=_constraint_id(constraint, constraint_index),
         )
-        findings.extend(aggregate_findings)
-        conflicts.extend(aggregate_findings)
+        findings.extend(_bind_rule_findings(aggregate_findings, constraint))
 
+    findings = _distinct_records(findings)
+    conflicts = [
+        finding for finding in findings if finding.get("classification") != "informational_overlap"
+    ]
+    informational_overlaps = [
+        finding for finding in findings if finding.get("classification") == "informational_overlap"
+    ]
     status = _status_from_conflicts(conflicts)
     blocking_conflict_count = sum(1 for conflict in conflicts if conflict.get("blocking") is True)
     reviewable_conflict_count = sum(

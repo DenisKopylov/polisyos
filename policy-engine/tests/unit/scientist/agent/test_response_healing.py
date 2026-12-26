@@ -198,6 +198,23 @@ async def test_llm_formalizer_parses_think_prefixed_bundle_without_fallback(
     assert formalized == expected
 
 
+def test_intervention_claims_keep_only_their_own_identity_and_support() -> None:
+    draft = create_mock_draft(draft_id="scoped_interventions")
+    draft.claim_supports = []
+    draft.interventions = [
+        {"intervention_id": "subsidy", "description": "Grant", "norm_refs": ["rule_a"]},
+        {"name": "subsidy_alias", "description": "Review"},
+        {"description": "Grant", "grounding": {"norm_refs": ["rule_b"]}},
+        {"intervention_id": "subsidy", "description": "Grant", "norm_refs": ["rule_a"]},
+    ]
+    first, second, third = build_final_policy_claims_report(draft=draft)["major_claims"]
+    assert first["intervention_id"] == "subsidy"
+    assert first["norm_refs"] == ["rule_a"]
+    assert "intervention_id" not in second and "intervention_id" not in third
+    assert second["grounding"]["norm_refs"] == [] and "norm_refs" not in second
+    assert third["norm_refs"] == ["rule_b"]
+
+
 @pytest.mark.asyncio
 async def test_formalizer_emits_structured_final_policy_claims_from_draft_supports():
     draft = create_mock_draft(draft_id="draft_structured_claims")

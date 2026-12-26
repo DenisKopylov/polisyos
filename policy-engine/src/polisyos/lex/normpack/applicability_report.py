@@ -1133,27 +1133,32 @@ def _recommendation_claims_from_trinity_payload(bundle: object) -> list[dict[str
         intervention = _mapping(raw_intervention)
         if intervention is None:
             continue
-        intervention_id = _to_trimmed_text(
-            intervention.get("intervention_id") or f"intervention_{index + 1}"
+        raw_intervention_id = intervention.get("intervention_id")
+        explicit_intervention_id = (
+            raw_intervention_id.strip()
+            if isinstance(raw_intervention_id, str) and raw_intervention_id.strip()
+            else None
         )
-        claims.append(
-            {
-                "claim_id": f"intervention:{intervention_id}",
-                "claim_type": "recommendation",
-                "major": True,
-                "text": _to_trimmed_text(intervention.get("description") or intervention_id),
-                "norm_refs": _claim_norm_refs(intervention),
-            }
-        )
+        claim_id = explicit_intervention_id or f"intervention_{index + 1}"
+        claim = {
+            "claim_id": f"intervention:{claim_id}",
+            "claim_type": "recommendation",
+            "major": True,
+            "text": _to_trimmed_text(intervention.get("description") or claim_id),
+            "norm_refs": _claim_norm_refs(intervention),
+        }
+        if explicit_intervention_id is not None:
+            claim["intervention_id"] = explicit_intervention_id
+        claims.append(claim)
     return claims
 
 
 def _dedupe_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     result: list[dict[str, Any]] = []
-    for index, claim in enumerate(claims):
+    for claim in claims:
         claim_id = _to_trimmed_text(claim.get("claim_id") or claim.get("id"))
-        fingerprint = claim_id or _to_trimmed_text(claim.get("text")) or f"claim_{index}"
+        fingerprint = _stable_ref(claim)
         if fingerprint in seen:
             continue
         seen.add(fingerprint)

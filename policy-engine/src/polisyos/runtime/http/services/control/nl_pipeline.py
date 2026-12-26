@@ -5700,91 +5700,6 @@ class NaturalLanguageRunMixin:
                     return []
                 return [dict(claim) for claim in raw_claims if isinstance(claim, Mapping)]
 
-            def _ref_list_from_payload(payload: Mapping[str, Any]) -> list[str]:
-                refs: list[str] = []
-                for key in ("norm_refs", "normative_refs", "norm_ids", "legal_refs"):
-                    raw_refs = payload.get(key)
-                    if isinstance(raw_refs, str) and raw_refs.strip():
-                        refs.append(raw_refs.strip())
-                    elif isinstance(raw_refs, list):
-                        refs.extend(str(item).strip() for item in raw_refs if str(item).strip())
-                return refs
-
-            def _context_recommendation_norm_refs() -> list[str]:
-                refs: list[str] = []
-
-                def _walk(value: object, *, depth: int = 0) -> None:
-                    if depth > 6:
-                        return
-                    if isinstance(value, Mapping):
-                        for key in (
-                            "policy_recommendations",
-                            "recommendation_claims",
-                            "recommendations",
-                            "policy_claims",
-                        ):
-                            raw_items = value.get(key)
-                            if isinstance(raw_items, list):
-                                for item in raw_items:
-                                    if isinstance(item, Mapping):
-                                        refs.extend(_ref_list_from_payload(item))
-                        for item in value.values():
-                            _walk(item, depth=depth + 1)
-                    elif isinstance(value, list | tuple):
-                        for item in value:
-                            _walk(item, depth=depth + 1)
-
-                _walk(context)
-                return sorted(set(refs))
-
-            def _merge_context_norm_refs_into_final_claims(
-                report: Mapping[str, Any],
-            ) -> dict[str, Any]:
-                context_norm_refs = _context_recommendation_norm_refs()
-                if not context_norm_refs:
-                    return dict(report)
-                merged = dict(report)
-                raw_claims = merged.get("claims")
-                if not isinstance(raw_claims, list):
-                    return merged
-                claims: list[dict[str, Any]] = []
-                changed = False
-                for raw_claim in raw_claims:
-                    if not isinstance(raw_claim, Mapping):
-                        continue
-                    claim = dict(raw_claim)
-                    family = str(
-                        claim.get("claim_family")
-                        or claim.get("family")
-                        or claim.get("claim_type")
-                        or claim.get("type")
-                        or ""
-                    ).casefold()
-                    major = bool(claim.get("major", True))
-                    existing_refs = _ref_list_from_payload(claim)
-                    if major and family in {"", "recommendation"} and not existing_refs:
-                        claim["norm_refs"] = list(context_norm_refs)
-                        grounding = claim.get("grounding")
-                        grounding_payload = (
-                            dict(grounding) if isinstance(grounding, Mapping) else {}
-                        )
-                        grounding_payload["norm_refs"] = list(context_norm_refs)
-                        claim["grounding"] = grounding_payload
-                        claim["normative_anchor_source"] = "runtime_context_policy_recommendations"
-                        changed = True
-                    claims.append(claim)
-                if not changed:
-                    return merged
-                merged["claims"] = claims
-                merged["major_claims"] = [
-                    dict(claim) for claim in claims if bool(claim.get("major", True))
-                ]
-                summary = dict(merged.get("summary") or {})
-                summary["major_claim_count"] = len(merged["major_claims"])
-                summary["claim_count"] = len(claims)
-                merged["summary"] = summary
-                return merged
-
             def _nested_mapping_value(payload: object, key: str) -> object:
                 if isinstance(payload, Mapping):
                     if key in payload:
@@ -5921,18 +5836,7 @@ class NaturalLanguageRunMixin:
                         for item in governance_constraints_payload
                         if isinstance(item, Mapping)
                     )
-                # A norm reference can identify several scoped rules. A shared
-                # ID must never let an earlier rule hide a later prohibition.
-                deduped: list[dict[str, Any]] = []
-                seen: set[bytes] = set()
-                spec = CanonSpec(forbid_floats=False, exclude_none=False)
-                for constraint in constraints:
-                    fingerprint = to_canonical_bytes(constraint, spec)
-                    if fingerprint in seen:
-                        continue
-                    seen.add(fingerprint)
-                    deduped.append(constraint)
-                return deduped
+                return constraints
 
             def _existing_conflicts_from_quality_context(
                 *,
@@ -10819,9 +10723,8 @@ class NaturalLanguageRunMixin:
                     draft=draft,
                     trinity_bundle=trinity_bundle,
                 )
-                final_policy_claims_report = _merge_context_norm_refs_into_final_claims(
-                    final_policy_claims_report
-                )
+                # Context recommendations remain candidates for legal review.
+                # Only the selected claim producer can bind a norm to a claim.
                 final_policy_claims_selected_ref = await _store_final_policy_claims_report(
                     final_policy_claims_report,
                     trinity_bundle_ref=trinity_selected_ref,

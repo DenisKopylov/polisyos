@@ -4978,6 +4978,9 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
 
     prohibition = context["active_corpus_constraints"][0]
     other = {**prohibition, "prohibited_actions": ["An unrelated measure."]}
+    if not prohibition_first:
+        prohibition["blocked_actions"] = ["targeted_tax_relief"]
+        prohibition["prohibited_actions"] = ["Another unrelated measure."]
     rows = [prohibition, other] if prohibition_first else [other, prohibition]
     # Same identifiers, different contents; only the exact repeat collapses.
     context["active_corpus_constraints"] = [*rows, dict(reversed(prohibition.items()))]
@@ -5058,6 +5061,18 @@ def test_serious_nl_pipeline_conflict_check_uses_active_corpus_constraints(
     assert conflict_report["status"] == "fail"
     assert conflict["code"] == "direct_prohibition_conflict"
     assert conflict["constraint_id"] == "no_uncapped_subsidy"
+    assert conflict["matched_actions"] == [
+        "Temporary targeted tax relief for verified high-need MSMEs."
+        if prohibition_first
+        else "targeted_tax_relief"
+    ]
+    (target,) = [
+        claim
+        for claim in conflict_report["policy_claims"]
+        if claim.get("intervention_id") == "targeted_tax_relief"
+    ]
+    assert "norm.ua.credit_eligibility" not in target.get("norm_refs", [])
+    assert "norm.ua.credit_eligibility" not in target["grounding"]["norm_refs"]
     assert conflict["norm_refs"] == ["norm.ua.credit_eligibility"]
     assert [
         row

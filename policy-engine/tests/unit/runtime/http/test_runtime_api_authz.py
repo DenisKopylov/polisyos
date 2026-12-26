@@ -682,6 +682,7 @@ _OWNER_MUTATING_PERMISSIONS = {
     ): RuntimePermission.RUNS_LAUNCH,
     ("POST", "/api/v1/control/policy-revisions/{run_id}/preview"): RuntimePermission.RUNS_LAUNCH,
     ("POST", "/api/v1/evidence/context-candidates/{case_id}"): RuntimePermission.RUNS_LAUNCH,
+    ("POST", "/api/v1/artifacts/{packet_id}/drafts"): RuntimePermission.ARTIFACTS_RENDER,
     (
         "POST",
         "/api/v1/evidence/context-candidates/{case_id}/proposal",
@@ -691,6 +692,14 @@ _OWNER_MUTATING_PERMISSIONS = {
         "POST",
         "/api/v1/evidence/context-candidates/{case_id}/confirm",
     ): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+    ): RuntimePermission.RUNS_LAUNCH,
+    (
+        "POST",
+        "/api/v1/runs/{run_id}/human-decision-positions",
+    ): RuntimePermission.RUNS_HUMAN_DECISIONS_CREATE,
     ("POST", "/api/v1/evidence/source-search"): RuntimePermission.EVIDENCE_DISCOVER,
     ("POST", "/api/v1/fabric/private-sources/discover"): RuntimePermission.EVIDENCE_DISCOVER,
     ("POST", "/api/v1/fabric/holder-compute/compare-to-target"): RuntimePermission.EVIDENCE_RESOLVE,

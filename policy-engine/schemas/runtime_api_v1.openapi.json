@@ -14014,6 +14014,95 @@
         "title": "ContextOperand",
         "type": "object"
       },
+      "ContextSourceClaimCandidateRequest": {
+        "additionalProperties": false,
+        "description": "User-entered typed assertion to bind to one exact current context citation.",
+        "properties": {
+          "assertion": {
+            "discriminator": {
+              "mapping": {
+                "causal": "#/components/schemas/CausalEstimate",
+                "expertise": "#/components/schemas/ExpertAssessment",
+                "factual": "#/components/schemas/FactualMeasure",
+                "feasibility": "#/components/schemas/FeasibilityAssessment",
+                "legal": "#/components/schemas/LegalApplicability",
+                "participation": "#/components/schemas/ParticipationOccurrence",
+                "preference": "#/components/schemas/ExpressedPreference"
+              },
+              "propertyName": "role"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FactualMeasure"
+              },
+              {
+                "$ref": "#/components/schemas/CausalEstimate"
+              },
+              {
+                "$ref": "#/components/schemas/LegalApplicability"
+              },
+              {
+                "$ref": "#/components/schemas/ParticipationOccurrence"
+              },
+              {
+                "$ref": "#/components/schemas/ExpertAssessment"
+              },
+              {
+                "$ref": "#/components/schemas/ExpressedPreference"
+              },
+              {
+                "$ref": "#/components/schemas/FeasibilityAssessment"
+              }
+            ],
+            "title": "Assertion"
+          },
+          "citation_id": {
+            "pattern": "^span-[1-9][0-9]?$",
+            "title": "Citation Id",
+            "type": "string"
+          },
+          "claim_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+            "title": "Claim Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "claim_id",
+          "revision",
+          "citation_id",
+          "assertion"
+        ],
+        "title": "ContextSourceClaimCandidateRequest",
+        "type": "object"
+      },
+      "ContextSourceClaimCandidateResponse": {
+        "additionalProperties": false,
+        "description": "Persisted unverified claim-candidate reference, without a support result.",
+        "properties": {
+          "candidate_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "status": {
+            "const": "candidate_unverified",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "candidate_ref"
+        ],
+        "title": "ContextSourceClaimCandidateResponse",
+        "type": "object"
+      },
       "ContinuationBranch-Input": {
         "additionalProperties": false,
         "description": "Continuation sidecar for equilibria, periodic orbits, or bifurcation curves.",
@@ -26231,6 +26320,50 @@
         ],
         "type": "string"
       },
+      "ExpertAssessment": {
+        "additionalProperties": false,
+        "description": "Attributed sector knowledge for a declared method and use.",
+        "properties": {
+          "competence_scope": {
+            "minLength": 1,
+            "title": "Competence Scope",
+            "type": "string"
+          },
+          "conclusion": {
+            "minLength": 1,
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "evidence_window": {
+            "$ref": "#/components/schemas/SourceDateWindow"
+          },
+          "expert_id": {
+            "minLength": 1,
+            "title": "Expert Id",
+            "type": "string"
+          },
+          "method": {
+            "minLength": 1,
+            "title": "Method",
+            "type": "string"
+          },
+          "role": {
+            "const": "expertise",
+            "default": "expertise",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expert_id",
+          "competence_scope",
+          "evidence_window",
+          "method",
+          "conclusion"
+        ],
+        "title": "ExpertAssessment",
+        "type": "object"
+      },
       "ExploratoryQuestionSelection": {
         "additionalProperties": false,
         "description": "Let the commissioned recipient open one verified O2 question as a candidate case.",
@@ -26256,6 +26389,59 @@
           "candidate_id"
         ],
         "title": "ExploratoryQuestionSelection",
+        "type": "object"
+      },
+      "ExpressedPreference": {
+        "additionalProperties": false,
+        "description": "One stated preference with its options, distinct from an authorized mandate.",
+        "properties": {
+          "alternative_option": {
+            "minLength": 1,
+            "title": "Alternative Option",
+            "type": "string"
+          },
+          "occurred_on": {
+            "format": "date",
+            "title": "Occurred On",
+            "type": "string"
+          },
+          "occurrence_id": {
+            "minLength": 1,
+            "title": "Occurrence Id",
+            "type": "string"
+          },
+          "preferred_option": {
+            "minLength": 1,
+            "title": "Preferred Option",
+            "type": "string"
+          },
+          "respondent_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Respondent Id"
+          },
+          "role": {
+            "const": "preference",
+            "default": "preference",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_id",
+          "occurred_on",
+          "respondent_id",
+          "preferred_option",
+          "alternative_option"
+        ],
+        "title": "ExpressedPreference",
         "type": "object"
       },
       "FabricDecisionData": {
@@ -27006,6 +27192,53 @@
           "artifact_id"
         ],
         "title": "FairnessAuditReportRef",
+        "type": "object"
+      },
+      "FeasibilityAssessment": {
+        "additionalProperties": false,
+        "description": "Describe one actor's capacity or commitment in the selected conditions.",
+        "properties": {
+          "actor": {
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "constraint": {
+            "minLength": 1,
+            "title": "Constraint",
+            "type": "string"
+          },
+          "evidence_kind": {
+            "enum": [
+              "observed_capacity",
+              "stated_commitment"
+            ],
+            "title": "Evidence Kind",
+            "type": "string"
+          },
+          "evidence_window": {
+            "$ref": "#/components/schemas/SourceDateWindow"
+          },
+          "operation": {
+            "minLength": 1,
+            "title": "Operation",
+            "type": "string"
+          },
+          "role": {
+            "const": "feasibility",
+            "default": "feasibility",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor",
+          "operation",
+          "constraint",
+          "evidence_window",
+          "evidence_kind"
+        ],
+        "title": "FeasibilityAssessment",
         "type": "object"
       },
       "FeedbackActionResponse": {
@@ -44384,6 +44617,59 @@
           "requested_guarantee_status"
         ],
         "title": "OwnedHTERequestContextV1",
+        "type": "object"
+      },
+      "ParticipationOccurrence": {
+        "additionalProperties": false,
+        "description": "Named input from one occurrence for use as participation context.",
+        "properties": {
+          "capacity": {
+            "minLength": 1,
+            "title": "Capacity",
+            "type": "string"
+          },
+          "occurred_on": {
+            "format": "date",
+            "title": "Occurred On",
+            "type": "string"
+          },
+          "occurrence_id": {
+            "minLength": 1,
+            "title": "Occurrence Id",
+            "type": "string"
+          },
+          "participant_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Participant Id"
+          },
+          "role": {
+            "const": "participation",
+            "default": "participation",
+            "title": "Role",
+            "type": "string"
+          },
+          "statement": {
+            "minLength": 1,
+            "title": "Statement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_id",
+          "occurred_on",
+          "participant_id",
+          "capacity",
+          "statement"
+        ],
+        "title": "ParticipationOccurrence",
         "type": "object"
       },
       "PolicyBundleAudience": {
@@ -98369,6 +98655,277 @@
           }
         },
         "summary": "Preview Evidence Context Candidate",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.launch",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate": {
+      "post": {
+        "description": "Persist one user-entered typed assertion against its current exact citation.",
+        "operationId": "materialize_evidence_source_claim_candidate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "manifest_profile_sha256",
+            "required": true,
+            "schema": {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextSourceClaimCandidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "materialize_evidence_source_claim_candidate response example",
+                    "value": {
+                      "candidate_ref": {
+                        "artifact_id": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "kind": "scientist.source_claim_candidate",
+                        "manifest_profile_sha256": "sha256:e79b613f05a6ebf356616cf97caa7b0e4d2dd15853974c3a76251a44ee0222fb",
+                        "media_type": "application/json"
+                      },
+                      "status": "candidate_unverified"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ContextSourceClaimCandidateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Materialize Evidence Source Claim Candidate",
         "tags": [
           "runtime-evidence"
         ],

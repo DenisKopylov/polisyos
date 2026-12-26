@@ -3592,6 +3592,15 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "citations": [],
         "omissions": [],
     },
+    "materialize_evidence_source_claim_candidate": {
+        "status": "candidate_unverified",
+        "candidate_ref": {
+            "artifact_id": _ARTIFACT_ID_SAMPLE,
+            "kind": "scientist.source_claim_candidate",
+            "media_type": "application/json",
+            "manifest_profile_sha256": _SHA_DATA,
+        },
+    },
     "get_current_source_claim": {
         "claim": {
             "claim_id": "bounded-study",

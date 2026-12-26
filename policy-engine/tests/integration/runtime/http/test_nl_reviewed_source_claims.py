@@ -87,7 +87,7 @@ from polisyos.scientist.orchestration.llm._n4_request import _read_payload
 from tests._helpers.candidate_cycle_source_profile import (
     build_candidate_cycle_catalog_serving_source,
 )
-from tests._helpers.control_worker import dispatch_one_control_job
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
     SyntheticCandidateProviderProfile,
@@ -96,6 +96,7 @@ from tests._helpers.controlled_candidate_profile import (
     synthetic_controlled_candidate_provider_profile,
 )
 from tests._helpers.generic_n4_served_replay import _RECORDING_ID, REPO_ROOT
+from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run, install_local_nl_fixture
 from tests.integration.runtime.http.test_control_job_status_audience import _CanonicalPolicy
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
@@ -332,16 +333,20 @@ def _frames(
                     "candidate_lever_space": base.candidate_lever_space.model_dump(mode="json"),
                     "evidence_needs": [
                         {
-                            "need_id": "published_count",
-                            "question": "Which support record applies?",
-                            "required_for": "coverage",
+                            "need_id": "population_register_completeness",
+                            "question": "Is the municipal household register complete for the observation date?",
+                            "required_for": "the completeness of the registered-household denominator",
                         }
                     ],
                     "unknowns": [
                         {
-                            "unknown_id": "coverage_selection",
-                            "question": "Is registration complete?",
-                            "next_work": "Check the coverage of a separate municipal register.",
+                            "unknown_id": "registration_completeness",
+                            "question": "Is the municipal household register complete for the observation date?",
+                            "next_work": "Compare the dated register against an independent municipal count.",
+                            "resolution_kind": "external_fact",
+                            "hard": False,
+                            "evidence_need_id": "population_register_completeness",
+                            "affected_scope_ids": ["registered_households"],
                         }
                     ],
                 }
@@ -505,7 +510,6 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
     with ControlledCandidateGateway() as gateway:
         for name, value in gateway.environment().items():
             monkeypatch.setenv(name, value)
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "sk-local-reviewed-source-fixture")
         controlled_provider = synthetic_controlled_candidate_provider_profile(
             recording, provider_responses, problem=base, evidence_root=tmp_path / "provider"
         )
@@ -532,15 +536,25 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
 
         with TestClient(app) as client:
             service = app.state._control_service
+            stop_embedded_control_worker(service)
+            profile_id = install_local_nl_fixture(
+                service,
+                gateway,
+                tmp_path,
+                model_id=str(recording["model_id"]),
+                questions=(_QUESTION,),
+                preselected_frame=True,
+            )
 
-            def launch(
+            def launch_request(
                 frame: str, snapshot: DataSnapshotRef, *, subject: str = _SUBJECT
-            ) -> ControlJobRecord:
-                response = client.post(
+            ) -> Any:
+                return client.post(
                     "/api/v1/control/runs/nl",
                     headers=_headers(signing_key, cell.cell_id, subject=subject),
                     json={
                         "request": _QUESTION,
+                        "llm_profile_ids": [profile_id],
                         "llm_model": recording["model_id"],
                         "max_iterations": 1,
                         "context": {
@@ -549,6 +563,11 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                         "data_source": {"data_snapshot_ref": snapshot.model_dump(mode="json")},
                     },
                 )
+
+            def launch(
+                frame: str, snapshot: DataSnapshotRef, *, subject: str = _SUBJECT
+            ) -> ControlJobRecord:
+                response = launch_request(frame, snapshot, subject=subject)
                 assert response.status_code == 200, response.text
                 job_id = response.json()["job_id"]
                 assert (
@@ -564,7 +583,7 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                 return job
 
             def completed(job: ControlJobRecord) -> list[ArtifactRef]:
-                assert job.state == "completed", job.progress
+                assert job.state == "completed", job.error_message or job.progress
                 assert job.progress["n9_status"] == "not_run"
                 assert job.run_id is not None
                 with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
@@ -598,6 +617,13 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
 
             positive = launch("covered", provided)
             assert completed(positive).count(ledger_ref) == 1
+            assert positive.run_id is not None
+            assert_local_nl_fixture_run(
+                tmp_path,
+                str(positive.run_id),
+                positive.job_id,
+                preselected_frame=True,
+            )
             assert len(provider_calls) == 1
             reader = f"/api/v1/evidence/source-claims/{selected_claim.claim_id}"
             assert (
@@ -619,9 +645,14 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                 assert generic.status_code in (403, 404)
                 assert _ROW not in generic.text
 
+            actor_refusal = launch_request("covered", provided, subject="other-analyst")
+            assert actor_refusal.status_code == 422, actor_refusal.text
+            assert actor_refusal.json()["code"] == "nl_framing_selection_not_current"
+            assert "job_id" not in actor_refusal.json()
+            assert len(provider_calls) == 1
+
             for frame, snapshot, subject in (
                 ("covered", same_profile_different_bytes, _SUBJECT),
-                ("covered", provided, "other-analyst"),
                 ("foreign_issuer", provided, _SUBJECT),
             ):
                 refusal = launch(frame, snapshot, subject=subject)

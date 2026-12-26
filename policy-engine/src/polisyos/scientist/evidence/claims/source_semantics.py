@@ -76,6 +76,7 @@ _CLAIM_TYPE: dict[ClaimEvidenceRole, ClaimType] = {
 }
 _CANDIDATE = "scientist.source_claim_candidate"
 _REVIEW = "scientist.source_claim_review"
+_CONTEXT_CANDIDATE = "runtime.model_context.candidate"
 _SOURCE_CLAIM_CANON = CanonSpec(exclude_none=False)
 _LEGACY_SOURCE_CLAIM_CANON = CanonInfo.from_spec(CanonSpec())
 _Name = Annotated[str, Field(min_length=1)]
@@ -209,6 +210,7 @@ class SourceClaimCandidate(_SourceClaimModel):
     claim_id: _Name
     revision: int = Field(ge=1, strict=True)
     run_id: _Name
+    candidate_submitter_id: _Name | None = None
     assertion: SourceClaimSemantics
     representation_ref: ArtifactRef
     source_request: SourceUseRequest
@@ -259,12 +261,21 @@ class SourceClaimTarget(_SourceClaimModel):
     is_member_of_excluded_group: bool | None = None
 
 
-def _record_options(kind: str, source_ref: ArtifactRef, *, role: str) -> ArtifactWriteOptions:
+def _record_options(
+    kind: str,
+    source_ref: ArtifactRef,
+    *,
+    role: str,
+    context_candidate_ref: ArtifactRef | None = None,
+) -> ArtifactWriteOptions:
+    inputs = [input_ref_from_artifact_ref(source_ref, role=role)]
+    if context_candidate_ref is not None:
+        inputs.append(input_ref_from_artifact_ref(context_candidate_ref, role="context_candidate"))
     return ArtifactWriteOptions(
         kind=kind,
         media_type="application/json",
         schema=SchemaInfo(name=f"polisyos.{kind}", version="1"),
-        inputs=[input_ref_from_artifact_ref(source_ref, role=role)],
+        inputs=inputs,
     )
 
 
@@ -274,13 +285,30 @@ def persist_source_claim_candidate(
     *,
     rights: SourceRightsJournal,
     scope: AccessScope,
+    context_candidate_ref: ArtifactRef | None = None,
 ) -> ArtifactRef:
-    """Persist a candidate only after resolving the authorized exact source slice."""
-    _read_candidate_source(store, candidate, rights=rights, scope=scope)
+    """Persist a candidate after resolving its source and optional context-candidate origin."""
+    if candidate.candidate_submitter_id is not None and (
+        scope.principal_type != "user" or candidate.candidate_submitter_id != scope.user_sub
+    ):
+        raise ValueError("source_claim_candidate_submitter_mismatch")
+    if context_candidate_ref is not None and (
+        context_candidate_ref.kind != _CONTEXT_CANDIDATE
+        or context_candidate_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("source_claim_context_candidate_profile_required")
+    source = _read_candidate_source(store, candidate, rights=rights, scope=scope)
+    if source.source_type != _SOURCE_CLASS[candidate.assertion.role]:
+        raise ValueError("source_claim_source_class_mismatch")
     with rights.admit(scope, candidate.source_request, ("store",)):
         ref = store.put_json(
             candidate,
-            _record_options(_CANDIDATE, candidate.representation_ref, role="source_representation"),
+            _record_options(
+                _CANDIDATE,
+                candidate.representation_ref,
+                role="source_representation",
+                context_candidate_ref=context_candidate_ref,
+            ),
             canon_spec=_SOURCE_CLAIM_CANON,
             return_selected_profile=True,
         )
@@ -298,6 +326,8 @@ def persist_source_claim_review(
 ) -> ArtifactRef:
     """Persist the exact independent reading signed by its reviewer."""
     candidate = _load_selected(store, review.candidate_ref, _CANDIDATE, SourceClaimCandidate)
+    if candidate.candidate_submitter_id == review.reviewer_id:
+        raise ValueError("source_claim_reviewer_is_candidate_submitter")
     with rights.admit(scope, candidate.source_request, ("read", "derive", "store")):
         ref = store.put_json(
             review,
@@ -463,6 +493,7 @@ def read_source_claim(
             request=candidate.source_request,
             holder_issuer_id=source.holder.issuer_id,
             reviewer_id=review.reviewer_id,
+            candidate_submitter_id=candidate.candidate_submitter_id,
             role=role,
             now=now,
         )
@@ -599,6 +630,7 @@ def _reviewer_is_appointed(
     request: SourceUseRequest,
     holder_issuer_id: str,
     reviewer_id: str,
+    candidate_submitter_id: str | None,
     role: ClaimEvidenceRole,
     now: datetime,
 ) -> bool:
@@ -608,6 +640,7 @@ def _reviewer_is_appointed(
         and appointment.holder_issuer_id == holder_issuer_id
         and appointment.reviewer_id == reviewer_id
         and reviewer_id != holder_issuer_id
+        and reviewer_id != candidate_submitter_id
         and appointment.role == role
         and appointment.purpose == request.purpose
         and appointment.audience == request.audience
@@ -1062,6 +1095,7 @@ def hold_reviewed_factual_measure_projection(
     observation scope. While yielding its record and applied measure, hold the
     exact current source-use grant through the caller's local effect.
     """
+    candidate = _load_selected(store, candidate_ref, _CANDIDATE, SourceClaimCandidate)
     record, result = read_source_claim_view(
         store,
         candidate_ref,
@@ -1104,6 +1138,7 @@ def hold_reviewed_factual_measure_projection(
                 request=request,
                 holder_issuer_id=head.grant.holder.issuer_id,
                 reviewer_id=signature.signer_identity,
+                candidate_submitter_id=candidate.candidate_submitter_id,
                 role="factual",
                 now=now,
             )

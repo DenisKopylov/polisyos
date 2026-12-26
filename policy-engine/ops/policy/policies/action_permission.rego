@@ -348,6 +348,7 @@ protected_resource_paths := {
 			"^/api/v1/evidence/context-candidates/[^/]+/proposal$",
 			"^/api/v1/evidence/context-candidates/[^/]+/cancel$",
 			"^/api/v1/evidence/context-candidates/[^/]+/confirm$",
+			"^/api/v1/evidence/context-candidates/[^/]+/source-claim-candidate$",
 		},
 	},
 	"runtime.evidence.context_candidate.read": {

@@ -272,6 +272,39 @@ test_problem_framing_keeps_submission_and_exact_read_distinct if {
 	not decision.allow with input as runtime_action_input_at(read, "GET", submit_path, source)
 }
 
+test_context_candidate_creation_paths_require_launch_and_exact_binding if {
+	permission := "runs.launch"
+	resource := "runtime.evidence.context_candidate.create"
+	source := "canonical_role_permissions"
+	paths := {
+		"/api/v1/evidence/context-candidates/case-a",
+		"/api/v1/evidence/context-candidates/case-a/proposal",
+		"/api/v1/evidence/context-candidates/case-a/cancel",
+		"/api/v1/evidence/context-candidates/case-a/confirm",
+		"/api/v1/evidence/context-candidates/case-a/source-claim-candidate",
+	}
+	launcher := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", [permission])
+	foreign := runtime_action_input(permission, resource, "tenant_collection", "tenant-b", [permission])
+	viewer := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", ["runs.view"])
+	wrong_authority := runtime_action_input(permission, resource, "request_bound", "", [permission])
+	wrong_resource := runtime_action_input(permission, "runtime.run_collection", "tenant_collection", "tenant-a", [permission])
+	every path in paths {
+		decision.allow with input as runtime_action_input_at(launcher, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(launcher, "GET", path, source)
+		not decision.allow with input as runtime_action_input_at(foreign, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(viewer, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(wrong_authority, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(wrong_resource, "POST", path, source)
+	}
+	every path in {
+		"/api/v1/evidence/context-candidates/case-a/source-claim-candidate/extra",
+		"/api/v1/evidence/context-candidates/case-a/source-claim-candidates",
+		"/api/v1/evidence/context-candidates/case-a/source-claim-candidate-extra",
+	} {
+		not decision.allow with input as runtime_action_input_at(launcher, "POST", path, source)
+	}
+}
+
 test_design_workspace_executor_does_not_admit_review if {
 	path := "/api/v1/runs/run-a/design-workspace-executor"
 	reader := runtime_action_input("runs.view", "runtime.run.design_workspace_executor", "ownership_verified", "tenant-a", ["runs.view"])

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
@@ -19,7 +20,7 @@ from polisyos.runtime.http.authorization import (
     require_action_permission,
 )
 from polisyos.runtime.http.dependencies import require_access_scope
-from polisyos.runtime.http.errors import forbidden, not_found
+from polisyos.runtime.http.errors import conflict, forbidden, not_found
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.routes.private_sources import hold_source_recipient
 from polisyos.runtime.http.services.control.context_confirmation import (
@@ -28,6 +29,9 @@ from polisyos.runtime.http.services.control.context_confirmation import (
     ContextCandidateConfirmations,
     ContextCandidateProposal,
     ContextCandidateTerms,
+)
+from polisyos.runtime.http.services.control.context_source_claims import (
+    persist_context_source_claim_candidate,
 )
 from polisyos.runtime.http.services.control.model_context import (
     CANDIDATE_KIND,
@@ -39,6 +43,7 @@ from polisyos.runtime.http.services.control.model_context import (
     read_context_candidate,
 )
 from polisyos.runtime.http.temporary_artifact_egress import mark_source_use_delivery
+from polisyos.scientist.evidence.claims.source_semantics import SourceClaimSemantics
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -123,6 +128,30 @@ class ContextCandidateProfile:
         }
         if not keys or len(keys) != len(self.cases):
             raise ValueError("Model context requires unique configured case selections.")
+
+
+class ContextSourceClaimCandidateRequest(BaseModel):
+    """User-entered typed assertion to bind to one exact current context citation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    claim_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+    )
+    revision: int = Field(ge=1)
+    citation_id: str = Field(pattern=r"^span-[1-9][0-9]?$")
+    assertion: SourceClaimSemantics
+
+
+class ContextSourceClaimCandidateResponse(BaseModel):
+    """Persisted unverified claim-candidate reference, without a support result."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    status: Literal["candidate_unverified"]
+    candidate_ref: ArtifactRef
 
 
 def _is_loopback_gateway(url: str) -> bool:
@@ -347,3 +376,88 @@ async def read_evidence_context_candidate(
 
         mark_source_use_delivery(request, admit=admit)
     return reading
+
+
+@router.post(
+    "/{case_id}/source-claim-candidate",
+    response_model=ContextSourceClaimCandidateResponse,
+    operation_id="materialize_evidence_source_claim_candidate",
+    dependencies=[Depends(_CREATE)],
+)
+async def materialize_evidence_source_claim_candidate(
+    case_id: _CaseID,
+    artifact_id: _SelectedHash,
+    manifest_profile_sha256: _SelectedHash,
+    request: Request,
+    response: Response,
+    selection: ContextSourceClaimCandidateRequest,
+) -> ContextSourceClaimCandidateResponse:
+    """Persist one user-entered typed assertion against its current exact citation."""
+    scope, profile, case = _configured_case(request, case_id)
+    response.headers["Cache-Control"] = "no-store"
+    context_candidate_ref = ArtifactRef(
+        artifact_id=ArtifactID(artifact_id),
+        kind=CANDIDATE_KIND,
+        media_type="application/json",
+        manifest_profile_sha256=manifest_profile_sha256,
+    )
+    reading = await run_in_threadpool(
+        read_context_candidate,
+        cas=profile.cas,
+        rights=profile.rights,
+        scope=scope,
+        selection=case.selection,
+        record_ref=context_candidate_ref,
+        expected_operation_binding=case.selected_operation,
+        confirmed_budget=(case.route_budgets or {}).get(case.gateway.base_url),
+    )
+    if reading.status != "candidate_unverified":
+        raise conflict(
+            "A current unverified context candidate is required.",
+            code="context_source_claim_reading_unavailable",
+        )
+    try:
+        candidate_ref = await run_in_threadpool(
+            persist_context_source_claim_candidate,
+            store=profile.cas.for_tenant(scope.tenant_id, scope.cell_id),
+            rights=profile.rights,
+            scope=scope,
+            selection=case.selection,
+            reading=reading,
+            context_candidate_ref=context_candidate_ref,
+            claim_id=selection.claim_id,
+            revision=selection.revision,
+            citation_id=selection.citation_id,
+            assertion=selection.assertion,
+        )
+    except SourceAccessRefusal as exc:
+        raise forbidden(
+            "The current source grant does not permit storing this claim candidate."
+        ) from exc
+    except ValueError as exc:
+        raise conflict(
+            "The selected context does not bind this claim candidate to an exact source span.",
+            code="context_source_claim_binding_refused",
+        ) from exc
+
+    def admit(stack: ExitStack) -> Callable[[], None]:
+        check_recipient = hold_source_recipient(request, stack, scope)
+        check_source = stack.enter_context(
+            hold_candidate_delivery(
+                rights=profile.rights,
+                scope=scope,
+                selection=case.selection,
+                reading=reading,
+            )
+        )
+
+        def check_delivery() -> None:
+            check_recipient()
+            check_source()
+
+        return check_delivery
+
+    mark_source_use_delivery(request, admit=admit)
+    return ContextSourceClaimCandidateResponse(
+        status="candidate_unverified", candidate_ref=candidate_ref
+    )

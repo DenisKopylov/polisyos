@@ -22,11 +22,14 @@ from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import (
     ArtifactGovernanceInfo,
+    ArtifactRef,
     ArtifactTenantContextInfo,
     FileSystemCAS,
     PutOptions,
     SchemaInfo,
+    load_core_json_artifact,
 )
+from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
 from polisyos.core.llm import producer_operation_binding_digest
@@ -41,6 +44,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseGrant,
     SignedSourceUseRevocation,
     SourceDateWindow,
+    SourceEffect,
     SourceHolder,
     SourceModelRecipient,
     SourceRecipient,
@@ -75,6 +79,18 @@ from polisyos.runtime.http.services.control.model_context import (
 from polisyos.scholar.discover.http_fetch import capture_url_document
 from polisyos.scholar.search.models import SearchConstraints
 from polisyos.scientist import GatewayLLMConfig, GatewayRouteBudget
+from polisyos.scientist.evidence.claims.models import ClaimSupportStatus
+from polisyos.scientist.evidence.claims.source_semantics import (
+    FactualMeasure,
+    SourceClaimCandidate,
+    SourceClaimReview,
+    SourceClaimReviewAppointment,
+    SourceClaimTarget,
+    persist_source_claim_candidate,
+    persist_source_claim_review,
+    read_source_claim,
+    read_source_claim_view,
+)
 from polisyos.scientist.orchestration.engine import BudgetLimit, BudgetState, FileBudgetLedger
 from polisyos.scientist.orchestration.llm import provider_verification
 from polisyos.scientist.orchestration.llm.dispatch_budget import (
@@ -101,6 +117,7 @@ authenticated_runtime = test_evidence_context_routes.authenticated_runtime
 
 _ROUTE = "/api/v1/evidence/context-candidates/training-case"
 _CONFIRM = _ROUTE + "/confirm"
+_SOURCE_CLAIM_CANDIDATE = _ROUTE + "/source-claim-candidate"
 _READERS = ("evidence-reader", "second-evidence-reader")
 _QUESTION = "Яка різниця між офіційним записом \u0456 переказом? Збережи умову перевірки."
 _METERED_MODEL = "context-completion-budget-test"
@@ -118,6 +135,7 @@ class _CapturedPrompts(list[dict[str, Any]]):
         self.bound_explanation = "The selected records differ under the stated condition."
         self.request_paths: list[str] = []
         self.request_bodies: list[bytes] = []
+        self.extra_documents: dict[str, tuple[str, str]] = {}
 
 
 def _model_recipient(base_url: str, model: str) -> SourceModelRecipient:
@@ -172,7 +190,11 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
             self.wfile.write(payload)
 
         def do_GET(self) -> None:
-            self.reply(_DOCUMENTS[self.path][1].encode(), "text/plain; charset=utf-8")
+            source = _DOCUMENTS.get(self.path) or received.extra_documents.get(self.path)
+            if source is None:
+                self.reply(b"not found", "text/plain; charset=utf-8", status=404)
+                return
+            self.reply(source[1].encode(), "text/plain; charset=utf-8")
 
         def do_POST(self) -> None:
             received.request_paths.append(self.path)
@@ -377,6 +399,8 @@ def _authorized_documents(
     cas: FileSystemCAS,
     *,
     model_recipients: tuple[SourceModelRecipient, ...] = (),
+    extra_documents: dict[str, tuple[str, str]] | None = None,
+    source_effects_by_path: dict[str, tuple[SourceEffect, ...]] | None = None,
 ) -> tuple[
     SourceRightsJournal,
     SourceHolder,
@@ -388,8 +412,9 @@ def _authorized_documents(
     verification_key = signing_key.public_key().public_bytes_raw()
     rights = SourceRightsJournal(root / "rights.sqlite", holder_keys={holder: verification_key})
     sources = {subject: {} for subject in _READERS}
+    selected_documents = {**_DOCUMENTS, **(extra_documents or {})}
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
-        for path, (role, content) in _DOCUMENTS.items():
+        for path, (role, content) in selected_documents.items():
             url = origin + path
             capture = capture_url_document(
                 SourceSpec(
@@ -425,7 +450,9 @@ def _authorized_documents(
                     recipient=SourceRecipient(
                         tenant_id=local.tenant, cell_id=local.cell, subject=subject
                     ),
-                    effects=("read", "model", "derive", "release"),
+                    effects=(source_effects_by_path or {}).get(
+                        path, ("read", "model", "derive", "release")
+                    ),
                     model_recipients=model_recipients,
                     rights_revision=1,
                     legal_profile="training-profile",
@@ -832,6 +859,325 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
         budget.settle(signed_receipt)
         assert budget.read_settled(request["attempt_id"]) == signed_receipt
+
+
+def test_context_reading_materializes_only_unverified_exact_source_claim_candidates(
+    authenticated_runtime: SimpleNamespace,
+    context_origin: tuple[str, _CapturedPrompts],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind a user assertion to one exact citation and require a separate signed review."""
+    local = authenticated_runtime
+    origin, received = context_origin
+    extra_documents = {
+        "/census-writable": (
+            "official_statistics",
+            "2025 municipal census: 38 of 200 registered households had meter access.",
+        ),
+        "/census-read-only": (
+            "official_statistics",
+            "2025 municipal census: 38 of 200 registered households had meter access.",
+        ),
+    }
+    received.extra_documents.update(extra_documents)
+    cas = FileSystemCAS(tmp_path / "source-claim-context-library").for_tenant(
+        local.tenant, local.cell
+    )
+    model_url = origin + "/v1"
+    model = _BOUND_MODEL
+    rights, holder, _source_signer, documents = _authorized_documents(
+        local,
+        tmp_path,
+        origin,
+        cas,
+        model_recipients=(_model_recipient(model_url, model),),
+        extra_documents=extra_documents,
+        source_effects_by_path={
+            "/census-writable": ("read", "model", "derive", "release", "store"),
+        },
+    )
+    scope = AccessScope.from_dict(
+        {
+            "tenant_id": local.tenant,
+            "cell_id": local.cell,
+            "user_sub": _READERS[0],
+            "roles": ["analyst"],
+        }
+    )
+    writable_source = documents[_READERS[0]]["/census-writable"]
+    with rights.admit(
+        scope, writable_source.request, ("read", "derive", "release", "store")
+    ) as head:
+        assert head.status == "current"
+        assert head.grant.recipient == SourceRecipient(
+            tenant_id=local.tenant,
+            cell_id=local.cell,
+            subject=_READERS[0],
+        )
+    selection = ContextSelection(
+        case_id="training-case",
+        case_edition="edition-v32-august-2025",
+        task_role="case-explanation",
+        audience="research-desk",
+        question=_QUESTION,
+        max_context_chars=1_000,
+        sources=(
+            documents[_READERS[0]]["/census-writable"],
+            documents[_READERS[0]]["/census-read-only"],
+            documents[_READERS[0]]["/retelling"],
+            documents[_READERS[0]]["/record"],
+        ),
+        calculation=ContextCalculation(
+            left=ContextOperand(citation_id="span-4", quantity="18"),
+            right=ContextOperand(citation_id="span-3", quantity="11"),
+            unit="одиниць",
+        ),
+    )
+    case = _bound_case(
+        local,
+        tmp_path,
+        monkeypatch,
+        rights,
+        cas,
+        GatewayLLMConfig(
+            base_url=model_url,
+            api_key="",
+            timeout_s=20,
+            max_retries=0,
+            default_provider="training-gateway",
+        ),
+        model,
+        _READERS[0],
+        selection,
+    )
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "source-claim-context-runtime",
+        context_candidates=ContextCandidateProfile(cas, rights, (case,)),
+        **local.app_args,
+    )
+    assertion = FactualMeasure(
+        measure="meter access",
+        population="registered households",
+        observation_window=SourceDateWindow(start=date(2025, 1, 1), end=date(2025, 12, 31)),
+        numerator=38,
+        denominator=200,
+        unit="households",
+        direction="level",
+        applicability="2025 municipal census",
+    )
+    target = SourceClaimTarget(
+        group=assertion.population,
+        as_of=date(2025, 12, 31),
+        measure=assertion.measure,
+        applicability=assertion.applicability,
+    )
+    review_key = Ed25519PrivateKey.generate()
+    reviewer_id = "independent-census-reviewer"
+    verifier = Ed25519Verifier()
+    verifier.add_trusted_key(review_key.public_key(), identity=reviewer_id)
+    appointment = SourceClaimReviewAppointment(
+        tenant_id=local.tenant,
+        cell_id=local.cell,
+        holder_issuer_id=holder.issuer_id,
+        reviewer_id=reviewer_id,
+        role="factual",
+        purpose=selection.task_role,
+        audience=selection.audience,
+        valid_until=local.now + timedelta(minutes=5),
+    )
+
+    with TestClient(app) as client:
+        headers = local.headers()
+        confirmed = _confirm(client, headers)
+        produced = client.post(_CONFIRM, headers=headers, json=confirmed)
+        assert produced.status_code == 200, produced.text
+        context_candidate_ref = ArtifactRef.model_validate(produced.json())
+        reading_response = client.get(
+            _ROUTE,
+            params=_response_ref(produced.json()),
+            headers=headers,
+        )
+        assert reading_response.status_code == 200, reading_response.text
+        reading = reading_response.json()
+        assert reading["status"] == "candidate_unverified"
+        assert reading["authoritative_for"] == []
+        expected_citation_bindings = (
+            # Calculation operands are materialized first, preserving source order.
+            "span-3",
+            "span-4",
+            "span-1",
+            "span-2",
+        )
+        expected_sources = (
+            documents[_READERS[0]]["/retelling"],
+            documents[_READERS[0]]["/record"],
+            documents[_READERS[0]]["/census-writable"],
+            documents[_READERS[0]]["/census-read-only"],
+        )
+        assert tuple(
+            (
+                citation["citation_id"],
+                ArtifactRef.model_validate(citation["representation_ref"]),
+                FragmentLocator.model_validate(citation["locator"]),
+                citation["quote"],
+            )
+            for citation in reading["citations"]
+        ) == tuple(
+            (citation_id, source.representation_ref, source.span.locator, source.span.quote)
+            for citation_id, source in zip(
+                expected_citation_bindings, expected_sources, strict=True
+            )
+        )
+
+        materialized = client.post(
+            _SOURCE_CLAIM_CANDIDATE,
+            params=_response_ref(produced.json()),
+            headers=headers,
+            json={
+                "claim_id": "census-meter-access",
+                "revision": 1,
+                "citation_id": "span-1",
+                "assertion": assertion.model_dump(mode="json"),
+            },
+        )
+        assert materialized.status_code == 200, materialized.text
+        response = materialized.json()
+        assert response["status"] == "candidate_unverified"
+        candidate_ref = ArtifactRef.model_validate(response["candidate_ref"])
+
+        no_store = client.post(
+            _SOURCE_CLAIM_CANDIDATE,
+            params=_response_ref(produced.json()),
+            headers=headers,
+            json={
+                "claim_id": "census-meter-access-no-store",
+                "revision": 1,
+                "citation_id": "span-2",
+                "assertion": assertion.model_dump(mode="json"),
+            },
+        )
+        assert no_store.status_code == 403, no_store.text
+        assert no_store.json()["code"] == "forbidden"
+        assert no_store.json()["detail"] == (
+            "The current source grant does not permit storing this claim candidate."
+        )
+
+        wrong_population = assertion.model_copy(update={"population": "all households"})
+        wrong_candidate = client.post(
+            _SOURCE_CLAIM_CANDIDATE,
+            params=_response_ref(produced.json()),
+            headers=headers,
+            json={
+                "claim_id": "census-meter-access-wrong-population",
+                "revision": 1,
+                "citation_id": "span-1",
+                "assertion": wrong_population.model_dump(mode="json"),
+            },
+        )
+        assert wrong_candidate.status_code == 200, wrong_candidate.text
+        wrong_candidate_ref = ArtifactRef.model_validate(wrong_candidate.json()["candidate_ref"])
+
+    store = cas.for_tenant(local.tenant, local.cell)
+    assert json.loads(store.get_bytes(candidate_ref))["candidate_submitter_id"] == _READERS[0]
+    persisted_candidate = SourceClaimCandidate.model_validate(
+        load_core_json_artifact(store, candidate_ref)
+    )
+    with pytest.raises(ValueError, match="source_claim_candidate_submitter_mismatch"):
+        persist_source_claim_candidate(
+            store,
+            persisted_candidate.model_copy(update={"candidate_submitter_id": reviewer_id}),
+            rights=rights,
+            scope=scope,
+        )
+    manifest = store.get_manifest(candidate_ref)
+    assert any(
+        item.role == "context_candidate"
+        and item.artifact_id == context_candidate_ref.artifact_id
+        and item.manifest_profile_sha256 == context_candidate_ref.manifest_profile_sha256
+        for item in manifest.inputs
+    )
+    assert any(
+        item.role == "source_representation"
+        and item.artifact_id
+        == documents[_READERS[0]]["/census-writable"].representation_ref.artifact_id
+        for item in manifest.inputs
+    )
+
+    unavailable = read_source_claim(
+        store,
+        candidate_ref,
+        review_ref=None,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=(appointment,),
+    )
+    assert unavailable.support_status is ClaimSupportStatus.NOT_EVALUABLE
+
+    with pytest.raises(ValueError, match="source_claim_reviewer_is_candidate_submitter"):
+        persist_source_claim_review(
+            store,
+            SourceClaimReview(
+                candidate_ref=candidate_ref,
+                reviewer_id=_READERS[0],
+                verdict="support",
+                observed=assertion,
+            ),
+            signer=Ed25519Signer(Ed25519PrivateKey.generate()),
+            rights=rights,
+            scope=scope,
+        )
+
+    review_ref = persist_source_claim_review(
+        store,
+        SourceClaimReview(
+            candidate_ref=candidate_ref,
+            reviewer_id=reviewer_id,
+            verdict="support",
+            observed=assertion,
+        ),
+        signer=Ed25519Signer(review_key),
+        rights=rights,
+        scope=scope,
+    )
+    reviewed, scoped = read_source_claim_view(
+        store,
+        candidate_ref,
+        review_ref=review_ref,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=(appointment,),
+        target=target,
+    )
+    assert reviewed.support_status is ClaimSupportStatus.SUPPORTED
+    assert scoped == assertion
+
+    wrong_review_ref = persist_source_claim_review(
+        store,
+        SourceClaimReview(
+            candidate_ref=wrong_candidate_ref,
+            reviewer_id=reviewer_id,
+            verdict="support",
+            observed=assertion,
+        ),
+        signer=Ed25519Signer(review_key),
+        rights=rights,
+        scope=scope,
+    )
+    refuted, scoped = read_source_claim_view(
+        store,
+        wrong_candidate_ref,
+        review_ref=wrong_review_ref,
+        rights=rights,
+        scope=scope,
+        verifier=verifier,
+        appointments=(appointment,),
+        target=target,
+    )
+    assert refuted.support_status is ClaimSupportStatus.REFUTED
+    assert scoped is None
 
 
 def test_unbound_context_candidate_refuses_any_external_model_call(

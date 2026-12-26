@@ -609,6 +609,12 @@ export type ContextModelAudit =
 
 export type ContextOperand = RuntimeApiComponents["schemas"]["ContextOperand"];
 
+export type ContextSourceClaimCandidateRequest =
+  RuntimeApiComponents["schemas"]["ContextSourceClaimCandidateRequest"];
+
+export type ContextSourceClaimCandidateResponse =
+  RuntimeApiComponents["schemas"]["ContextSourceClaimCandidateResponse"];
+
 export type ContinuationBranchInput =
   RuntimeApiComponents["schemas"]["ContinuationBranch-Input"];
 
@@ -1067,8 +1073,14 @@ export type ExecPlanRefOutput =
 export type ExecutionStatus =
   RuntimeApiComponents["schemas"]["ExecutionStatus"];
 
+export type ExpertAssessment =
+  RuntimeApiComponents["schemas"]["ExpertAssessment"];
+
 export type ExploratoryQuestionSelection =
   RuntimeApiComponents["schemas"]["ExploratoryQuestionSelection"];
+
+export type ExpressedPreference =
+  RuntimeApiComponents["schemas"]["ExpressedPreference"];
 
 export type FabricDecisionData =
   RuntimeApiComponents["schemas"]["FabricDecisionData"];
@@ -1110,6 +1122,9 @@ export type FactualMeasure = RuntimeApiComponents["schemas"]["FactualMeasure"];
 
 export type FairnessAuditReportRef =
   RuntimeApiComponents["schemas"]["FairnessAuditReportRef"];
+
+export type FeasibilityAssessment =
+  RuntimeApiComponents["schemas"]["FeasibilityAssessment"];
 
 export type FeedbackActionResponse =
   RuntimeApiComponents["schemas"]["FeedbackActionResponse"];
@@ -1806,6 +1821,9 @@ export type OwnedAttemptPhysicalSourceBindingRef =
 
 export type OwnedHTERequestContextV1 =
   RuntimeApiComponents["schemas"]["OwnedHTERequestContextV1"];
+
+export type ParticipationOccurrence =
+  RuntimeApiComponents["schemas"]["ParticipationOccurrence"];
 
 export type PolicyBundleAudience =
   RuntimeApiComponents["schemas"]["PolicyBundleAudience"];

@@ -103,6 +103,15 @@ source roles, exact quoted editions and any independently recomputed quantity.
 Protected bytes pass through the existing recipient and source-grant delivery
 fence. The selected model step has an empty authority scope.
 
+`POST /api/v1/evidence/context-candidates/{case_id}/source-claim-candidate`
+accepts one explicitly user-entered typed assertion, an exact citation ID, and
+claim revision. It rereads the selected context candidate, binds the assertion
+to the matching server-selected source span, and persists only an unverified
+`SourceClaimCandidate`. The holder grant must include `store`. The model's prose
+is never parsed into claim semantics; a separately appointed reviewer must
+persist a signed `SourceClaimReview` before the source-claim reader can use the
+assertion.
+
 The scoped source-claim reader loads its exact candidate, signed independent
 review, and optional historical ledger record through an installed
 `SourceClaimReadProfile`. It recomputes the current research result against the

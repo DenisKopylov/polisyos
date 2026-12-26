@@ -1604,6 +1604,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/evidence/context-candidates/{case_id}/source-claim-candidate": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Materialize Evidence Source Claim Candidate
+     * @description Persist one user-entered typed assertion against its current exact citation.
+     */
+    post: operations["materialize_evidence_source_claim_candidate"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/evidence/source-claims": {
     parameters: {
       query?: never;
@@ -9129,6 +9149,39 @@ export interface components {
       quantity: string;
     };
     /**
+     * ContextSourceClaimCandidateRequest
+     * @description User-entered typed assertion to bind to one exact current context citation.
+     */
+    ContextSourceClaimCandidateRequest: {
+      /** Assertion */
+      assertion:
+        | _RuntimeApiRequestView_46_61_63_74_75_61_6c_4d_65_61_73_75_72_65
+        | _RuntimeApiRequestView_43_61_75_73_61_6c_45_73_74_69_6d_61_74_65
+        | _RuntimeApiRequestView_4c_65_67_61_6c_41_70_70_6c_69_63_61_62_69_6c_69_74_79
+        | components["schemas"]["ParticipationOccurrence"]
+        | components["schemas"]["ExpertAssessment"]
+        | components["schemas"]["ExpressedPreference"]
+        | components["schemas"]["FeasibilityAssessment"];
+      /** Citation Id */
+      citation_id: string;
+      /** Claim Id */
+      claim_id: string;
+      /** Revision */
+      revision: number;
+    };
+    /**
+     * ContextSourceClaimCandidateResponse
+     * @description Persisted unverified claim-candidate reference, without a support result.
+     */
+    ContextSourceClaimCandidateResponse: {
+      candidate_ref: components["schemas"]["ArtifactRef-Output"];
+      /**
+       * Status
+       * @constant
+       */
+      status: "candidate_unverified";
+    };
+    /**
      * ContinuationBranch
      * @description Continuation sidecar for equilibria, periodic orbits, or bifurcation curves.
      */
@@ -14184,6 +14237,26 @@ export interface components {
       | "refused"
       | "unexecuted";
     /**
+     * ExpertAssessment
+     * @description Attributed sector knowledge for a declared method and use.
+     */
+    ExpertAssessment: {
+      /** Competence Scope */
+      competence_scope: string;
+      /** Conclusion */
+      conclusion: string;
+      evidence_window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
+      /** Expert Id */
+      expert_id: string;
+      /** Method */
+      method: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "expertise";
+    };
+    /**
      * ExploratoryQuestionSelection
      * @description Let the commissioned recipient open one verified O2 question as a candidate case.
      */
@@ -14196,6 +14269,30 @@ export interface components {
       /** Candidate Id */
       candidate_id: string;
       result_ref: components["schemas"]["ArtifactRef-Input"];
+    };
+    /**
+     * ExpressedPreference
+     * @description One stated preference with its options, distinct from an authorized mandate.
+     */
+    ExpressedPreference: {
+      /** Alternative Option */
+      alternative_option: string;
+      /**
+       * Occurred On
+       * Format: date
+       */
+      occurred_on: string;
+      /** Occurrence Id */
+      occurrence_id: string;
+      /** Preferred Option */
+      preferred_option: string;
+      /** Respondent Id */
+      respondent_id: string | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "preference";
     };
     /**
      * FabricDecisionData
@@ -14530,6 +14627,29 @@ export interface components {
        * @default application/json
        */
       media_type: string;
+    };
+    /**
+     * FeasibilityAssessment
+     * @description Describe one actor's capacity or commitment in the selected conditions.
+     */
+    FeasibilityAssessment: {
+      /** Actor */
+      actor: string;
+      /** Constraint */
+      constraint: string;
+      /**
+       * Evidence Kind
+       * @enum {string}
+       */
+      evidence_kind: "observed_capacity" | "stated_commitment";
+      evidence_window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
+      /** Operation */
+      operation: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "feasibility";
     };
     /**
      * FeedbackActionResponse
@@ -22008,6 +22128,30 @@ export interface components {
        * @enum {string}
        */
       treatment_variable_status: "declared" | "not_established";
+    };
+    /**
+     * ParticipationOccurrence
+     * @description Named input from one occurrence for use as participation context.
+     */
+    ParticipationOccurrence: {
+      /** Capacity */
+      capacity: string;
+      /**
+       * Occurred On
+       * Format: date
+       */
+      occurred_on: string;
+      /** Occurrence Id */
+      occurrence_id: string;
+      /** Participant Id */
+      participant_id: string | null;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      role: "participation";
+      /** Statement */
+      statement: string;
     };
     /**
      * PolicyBundleAudience
@@ -42063,6 +42207,99 @@ export interface operations {
       };
     };
   };
+  materialize_evidence_source_claim_candidate: {
+    parameters: {
+      query: {
+        artifact_id: string;
+        manifest_profile_sha256: string;
+      };
+      header?: never;
+      path: {
+        case_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ContextSourceClaimCandidateRequest"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ContextSourceClaimCandidateResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
   list_selected_source_claims: {
     parameters: {
       query?: never;
@@ -51235,6 +51472,44 @@ type _RuntimeApiRequestView_43_61_70_61_62_69_6c_69_74_79_44_69_73_63_6f_76_65_7
     )[];
     search: _RuntimeApiRequestView_53_65_61_72_63_68_52_65_71_75_65_73_74;
   };
+type _RuntimeApiRequestView_43_61_75_73_61_6c_45_73_74_69_6d_61_74_65 = {
+  /** Applicability */
+  applicability: string;
+  /** Comparison */
+  comparison: string;
+  /** Denominator */
+  denominator: number;
+  /**
+   * Direction
+   * @enum {string}
+   */
+  direction: "increase" | "decrease" | "none";
+  /** Horizon Days */
+  horizon_days: number;
+  /**
+   * Identification
+   * @enum {string}
+   */
+  identification: "identified_within_study" | "association_only" | "unresolved";
+  /** Intervention */
+  intervention: string;
+  /** Measure */
+  measure: string;
+  observation_window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
+  /** Population */
+  population: string;
+  /**
+   * @description discriminator enum property added by openapi-typescript
+   * @enum {string}
+   */
+  role: "causal";
+  /** Study Design */
+  study_design: string;
+  /** Unit */
+  unit: string;
+  /** Value */
+  value: string;
+};
 type _RuntimeApiRequestView_44_65_63_69_73_69_6f_6e_54_72_69_67_67_65_72_54_79_70_65 =
 
     | "norm_invalidation"
@@ -51310,6 +51585,31 @@ type _RuntimeApiRequestView_45_76_69_64_65_6e_63_65_4e_65_65_64 = {
    * @enum {string}
    */
   status?: "required" | "satisfied" | "blocked";
+};
+type _RuntimeApiRequestView_46_61_63_74_75_61_6c_4d_65_61_73_75_72_65 = {
+  /** Applicability */
+  applicability: string;
+  /** Denominator */
+  denominator: number;
+  /**
+   * Direction
+   * @enum {string}
+   */
+  direction: "increase" | "decrease" | "none" | "level";
+  /** Measure */
+  measure: string;
+  /** Numerator */
+  numerator: number;
+  observation_window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
+  /** Population */
+  population: string;
+  /**
+   * @description discriminator enum property added by openapi-typescript
+   * @enum {string}
+   */
+  role: "factual";
+  /** Unit */
+  unit: string;
 };
 type _RuntimeApiRequestView_46_65_74_63_68_50_6c_61_6e = {
   /** Connector Id */
@@ -51485,6 +51785,25 @@ type _RuntimeApiRequestView_4a_75_72_69_73_64_69_63_74_69_6f_6e_54_69_6d_65_53_6
     time_semantics?: _RuntimeApiRequestView_54_69_6d_65_53_65_6d_61_6e_74_69_63_73 | null;
     /** Valid Time */
     valid_time: string;
+  };
+type _RuntimeApiRequestView_4c_65_67_61_6c_41_70_70_6c_69_63_61_62_69_6c_69_74_79 =
+  {
+    /** Consequence */
+    consequence: string;
+    effective_window: _RuntimeApiRequestView_53_6f_75_72_63_65_44_61_74_65_57_69_6e_64_6f_77;
+    /** Excluded Group */
+    excluded_group: string | null;
+    /** Included Group */
+    included_group: string;
+    /** Instrument */
+    instrument: string;
+    /** Jurisdiction */
+    jurisdiction: string;
+    /**
+     * @description discriminator enum property added by openapi-typescript
+     * @enum {string}
+     */
+    role: "legal";
   };
 type _RuntimeApiRequestView_4c_65_67_61_6c_51_75_65_72_79_47_65_6e_65_72_61_74_69_6f_6e_49_6e_74_65_6e_74_56_31 =
   {

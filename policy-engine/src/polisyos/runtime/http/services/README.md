@@ -100,6 +100,12 @@ the original field, plus digests of both field and excerpt. Reopen the exact
 source before using an excerpt. Matching bytes locate the candidate and leave
 its meaning and authority for separate assessment.
 
+`context_source_claims.py` binds one explicitly supplied typed assertion to a
+current Clerk context citation and its server-selected source request and span.
+The holder grant must allow storage. The resulting SourceClaimCandidate records
+both the source representation and context-candidate artifact as CAS inputs;
+the candidate stays unverified until the separate signed-review path admits it.
+
 ## Purpose
 
 Use this package for route-adjacent runtime API behavior that needs shared

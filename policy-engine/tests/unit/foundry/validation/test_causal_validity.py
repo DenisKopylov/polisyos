@@ -13,6 +13,7 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.execution_plan import ArtifactRef
 from polisyos.foundry.validation.causal_validity import (
+    AIPW_REFERENCE_COMPARISON_KIND,
     AIPW_REFERENCE_ORACLE_KIND,
     REPORT_KIND,
     REPORT_REF_KEY,
@@ -327,6 +328,7 @@ def test_aipw_reference_comparison_is_source_bound_and_recomputed_on_fresh_read(
     ]
     audit_projection = bound_method_quality_report["synthetic_reference_audit"]
     assert audit_projection["record_state"] == "recomputed_synthetic_reference_only"
+    assert audit_projection["comparison_ref"] == comparison_ref.model_dump(mode="json")
     assert audit_projection["synthetic_measurement_status"] == "within_tolerance"
     assert audit_projection["observed_effect"] == pytest.approx(2.0, abs=1e-8)
     assert audit_projection["authority_role"] == "candidate_diagnostic"
@@ -400,6 +402,19 @@ def test_aipw_reference_comparison_is_source_bound_and_recomputed_on_fresh_read(
         return_selected_profile=True,
     )
     assert read_aipw_synthetic_reference_comparison(fresh, neutral_ref) == comparison
+    neutral_method_quality = normalize_foundry_method_report_with_aipw_reference(
+        fresh,
+        method_quality_report,
+        comparison_ref=neutral_ref,
+    )
+    neutral_audit = neutral_method_quality["synthetic_reference_audit"]
+    assert neutral_method_quality["status"] == bound_method_quality_report["status"]
+    assert neutral_audit["record_state"] == audit_projection["record_state"]
+    assert (
+        neutral_audit["synthetic_measurement_status"]
+        == audit_projection["synthetic_measurement_status"]
+    )
+    assert neutral_audit["comparison_ref"] == neutral_ref.model_dump(mode="json")
 
     evidence_payload = load_core_json_artifact(fresh, job.method_evidence_ref)
     changed_version_evidence_ref = fresh.put_json(
@@ -453,6 +468,57 @@ def test_aipw_reference_comparison_is_source_bound_and_recomputed_on_fresh_read(
             method_evidence_ref=job.method_evidence_ref,
             causal_report_ref=report_ref_core,
         )
+
+    def _persist_comparison_with_oracle(oracle_ref: ArtifactRef) -> ArtifactRef:
+        payload = {
+            **comparison.model_dump(mode="json"),
+            "oracle_ref": oracle_ref.model_dump(mode="json"),
+        }
+        comparison_inputs = [
+            input_ref_from_artifact_ref(oracle_ref, role="oracle"),
+            *[item for item in fresh.get_manifest(comparison_ref).inputs if item.role != "oracle"],
+        ]
+        ref = fresh.put_json(
+            payload,
+            PutOptions(
+                kind=AIPW_REFERENCE_COMPARISON_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.foundry.AIPWSyntheticReferenceComparison", version="1.0"
+                ),
+                inputs=comparison_inputs,
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        return ArtifactRef.model_validate(ref.model_dump(mode="python"))
+
+    missing_oracle_comparison_ref = _persist_comparison_with_oracle(missing_oracle_ref)
+    wrong_unit_comparison_ref = _persist_comparison_with_oracle(wrong_unit_oracle_ref)
+    for comparison_ref_with_bad_oracle, reason in (
+        (missing_oracle_comparison_ref, "aipw_reference_oracle_unavailable"),
+        (wrong_unit_comparison_ref, "aipw_reference_outcome_unit_mismatch"),
+    ):
+        limited_report = normalize_foundry_method_report_with_aipw_reference(
+            fresh,
+            method_quality_report,
+            comparison_ref=comparison_ref_with_bad_oracle,
+        )
+        limited_audit = limited_report["synthetic_reference_audit"]
+        assert limited_audit["record_state"] == "untrusted"
+        assert limited_audit["reason_code"] == reason
+        assert limited_audit["comparison_ref"] == comparison_ref_with_bad_oracle.model_dump(
+            mode="json"
+        )
+        assert "synthetic_measurement_status" not in limited_audit
+        assert limited_audit["method_validity"] == "not_established"
+        assert limited_audit["publication_authority"] is False
+
+        persisted_limited_ref = persist_foundry_method_report(fresh, limited_report)
+        read_limited_audit = read_foundry_method_report_with_aipw_reference(
+            fresh, persisted_limited_ref
+        )["synthetic_reference_audit"]
+        assert read_limited_audit == limited_audit
 
     changed_covariate = np.zeros_like(covariate)
     changed_control = 10.0 + 3.0 * changed_covariate

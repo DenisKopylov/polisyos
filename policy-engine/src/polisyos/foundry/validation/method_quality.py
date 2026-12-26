@@ -2662,6 +2662,7 @@ def normalize_foundry_method_report_with_aipw_reference(
     normalized[_SYNTHETIC_REFERENCE_AUDIT_KEY] = {
         "record_state": "recomputed_synthetic_reference_only",
         "authority_role": "candidate_diagnostic",
+        "comparison_ref": reference_ref.model_dump(mode="json"),
         "authoritative_for": [],
         "may_not_use_for": ["method_validity", "publication_authority"],
         "source_ref": comparison.source_ref.model_dump(mode="json"),
@@ -2759,6 +2760,7 @@ def _untrusted_aipw_reference_audit(
         "publication_authority": False,
     }
     if reference_ref is not None:
+        audit["comparison_ref"] = reference_ref.model_dump(mode="json")
         audit["comparison_ref_id"] = str(reference_ref.artifact_id)
         if reference_ref.manifest_profile_sha256 is not None:
             audit["comparison_manifest_profile_sha256"] = reference_ref.manifest_profile_sha256

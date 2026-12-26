@@ -290,6 +290,137 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
     )
 
 
+def test_typed_plan_candidate_is_audited_and_blocked_before_execution(
+    execution_context,
+    minimal_state,
+):
+    """Bind a plan candidate to a selected catalog and keep readiness below authority."""
+    from polisyos.core.artifacts import (
+        ArtifactRef,
+        ensure_ir_artifact_store,
+        input_ref_from_artifact_ref,
+        validate_core_model_json_artifact,
+    )
+    from polisyos.core.contracts.execution_plan import (
+        ExecutionPlan,
+        MethodCatalogSnapshot,
+        MethodDagNode,
+        PreflightReport,
+    )
+    from polisyos.foundry.methods import get_registry
+    from polisyos.ir.governance.policy_spec import PolicySpec
+    from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+    from polisyos.ir.model_layer.model_spec import ModelSpec
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+    from polisyos.scientist.nodes.builtins.planning.ready_to_run import ReadyToRunNode
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF,
+        ARTIFACT_PREFLIGHT_REPORT_REF,
+        INPUT_TRINITY_BUNDLE_REF,
+    )
+
+    catalog_outcome = BuildMethodCatalogSnapshotNode().execute(execution_context, minimal_state)
+    assert catalog_outcome.status == "ok", catalog_outcome.error
+    catalog_ref = catalog_outcome.state.artifacts_index[ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF]
+    catalog = validate_core_model_json_artifact(
+        MethodCatalogSnapshot, execution_context.store, catalog_ref
+    )
+    signature = next(
+        item
+        for item in get_registry().list_all()
+        if item.fqn == "causal.diagnostics.policy_overlap@1.0.0"
+    )
+    assert signature.fqn in {item.fqn for item in catalog.entries}
+    candidate = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(execution_context.store),
+        TrinityBundle(
+            problem_frame=ProblemFrame(
+                problem_id="typed_plan_candidate_problem",
+                domain=ProblemDomain.CUSTOM,
+            ),
+            policy_spec=PolicySpec(
+                policy_id="typed_plan_candidate_policy",
+                interventions=[],
+            ),
+            model_spec=ModelSpec(
+                model_id="typed_plan_candidate_model",
+                data_snapshot_ref="sha256:" + "b" * 64,
+            ),
+        ),
+    )
+    candidate_ref = ArtifactRef.model_validate(candidate.model_dump(mode="python"))
+
+    plan = ExecutionPlan(
+        schema_version="1.3",
+        plan_id="typed_candidate_plan",
+        run_id=minimal_state.run_id,
+        method_dag=[
+            MethodDagNode(
+                node_id="diagnostic",
+                method_fqn=signature.fqn,
+                method_version=signature.version,
+                backend=signature.execution_backend.value,
+                reads_slots=sorted(signature.input_slot_names),
+                writes_slots=sorted(signature.output_slot_names),
+            )
+        ],
+    )
+
+    def build_and_preflight(proposed_plan):
+        state = catalog_outcome.state.model_copy(deep=True)
+        state.params["execution_plan"] = proposed_plan
+        state.inputs[INPUT_TRINITY_BUNDLE_REF] = candidate_ref
+        built = BuildExecutionPlanNode().execute(execution_context, state)
+        assert built.status == "ok", built.error
+        checked = RunPreflightNode().execute(execution_context, built.state)
+        assert checked.state.preflight_report_ref is not None
+        report = validate_core_model_json_artifact(
+            PreflightReport,
+            execution_context.store,
+            checked.state.preflight_report_ref,
+        )
+        return checked, report
+
+    accepted, accepted_report = build_and_preflight(plan)
+    assert accepted.status == "ok", accepted.error
+    assert accepted_report.ready_to_run is True
+    assert accepted_report.plan_ref == accepted.state.execution_plan_ref
+    assert accepted_report.catalog_snapshot_ref == catalog_ref
+    assert "authority_status" not in PreflightReport.model_fields
+    accepted_manifest = execution_context.store.get_manifest(
+        accepted.state.artifacts_index[ARTIFACT_PREFLIGHT_REPORT_REF]
+    )
+    expected_inputs = {
+        "execution_plan": input_ref_from_artifact_ref(
+            accepted.state.execution_plan_ref, role="execution_plan"
+        ),
+        "method_catalog_snapshot": input_ref_from_artifact_ref(
+            catalog_ref, role="method_catalog_snapshot"
+        ),
+        "policy_candidate": input_ref_from_artifact_ref(candidate_ref, role="policy_candidate"),
+    }
+    if accepted_report.registry_bundle_ref is not None:
+        expected_inputs["registry_bundle"] = input_ref_from_artifact_ref(
+            accepted_report.registry_bundle_ref, role="registry_bundle"
+        )
+    assert {item.role: item for item in accepted_manifest.inputs} == expected_inputs
+    assert ReadyToRunNode().execute(execution_context, accepted.state).status == "ok"
+
+    changed_node = plan.method_dag[0].model_copy(update={"method_version": "99.0.0"})
+    rejected, rejected_report = build_and_preflight(
+        plan.model_copy(
+            update={"plan_id": "typed_candidate_plan_stale", "method_dag": [changed_node]}
+        )
+    )
+    assert rejected.status == "fail"
+    assert rejected_report.ready_to_run is False
+    assert any(
+        row.code == "method_catalog.method_version_mismatch" for row in rejected_report.diagnostics
+    )
+    assert ReadyToRunNode().execute(execution_context, rejected.state).status == "fail"
+
+
 def _persist_graph_hypothesis_context(
     store,
     *,

@@ -236,9 +236,13 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
             return service._control_store.get_job(job_id), served.json()
 
         def run_selected(readback: ProblemFramingReadback, frame_id: str) -> dict[str, object]:
+            # Treat a follow-up launch as a resumed case: reconstruct the user's
+            # choice from the durable revision, not the proposal response object.
+            resumed = _read(client, readback.revision_ref)
+            assert resumed == readback
             observed_before = len(observed)
             job, served = launch(
-                readback.revision.submission.question, _selection(readback, frame_id)
+                resumed.revision.submission.question, _selection(resumed, frame_id)
             )
             assert job is not None, served
             progress = served["progress"]
@@ -251,12 +255,12 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
             assert wire["frame_id"] == frame_id
             frame = next(
                 candidate
-                for candidate in readback.revision.submission.frames
+                for candidate in resumed.revision.submission.frames
                 if candidate.frame_id == frame_id
             )
             assert wire["goals"] == [item.description for item in frame.objectives]
             expected_constraints = [item.description for item in frame.constraints]
-            case = readback.revision.submission.case_context
+            case = resumed.revision.submission.case_context
             assert case is not None
             for record in case.answers:
                 answer = record.answer

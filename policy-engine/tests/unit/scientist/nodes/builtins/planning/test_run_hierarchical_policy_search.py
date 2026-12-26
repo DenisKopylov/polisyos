@@ -132,6 +132,35 @@ def test_search_candidate_route_refuses_same_trinity_bytes_with_wrong_schema(
         _resolve_search_candidate(execution_context, state)
 
 
+@pytest.mark.parametrize("source", ["policy_candidate_schema", "lex_policy_bundle_input"])
+def test_search_refuses_another_program_before_trial_or_checkpoint(
+    execution_context, minimal_state, source: str
+) -> None:
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+
+    selected = _bundle()
+    ref = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(execution_context.store), selected
+    )
+    minimal_state.inputs["trinity_bundle_ref"] = ref
+    other = selected.model_copy(
+        update={"policy_spec": selected.policy_spec.model_copy(update={"policy_id": "other"})}
+    )
+    minimal_state.params[source] = (
+        PolicyCandidateSchema.from_trinity_bundle(other)
+        if source == "policy_candidate_schema"
+        else LexPolicyBundleInput(trinity_bundle=other)
+    )
+    with patch.object(HierarchicalPolicySearchAdapter, "run_search") as search:
+        outcome = RunHierarchicalPolicySearchNode().execute(execution_context, minimal_state)
+    search.assert_not_called()
+    assert outcome.status == "fail" and outcome.error is not None
+    assert "policy_search_trinity_input_mismatch" in outcome.error.message
+    assert outcome.state.inputs["trinity_bundle_ref"] == ref
+    assert "policy_search_result" not in outcome.state.params
+
+
 def _selector() -> SelectorPredicate:
     return SelectorPredicate(
         field="region_code",
@@ -435,12 +464,9 @@ def test_no_registry_hierarchy_persists_candidates_without_global_frontier_claim
         ensure_ir_artifact_store(execution_context.store), candidate.trinity_bundle
     )
     minimal_state.inputs["trinity_bundle_ref"] = original
+    minimal_state.params["policy_candidate_schema"] = candidate
 
     with (
-        patch(
-            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search._resolve_search_candidate",
-            return_value=candidate,
-        ),
         patch(
             "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search.HierarchicalPolicySearchAdapter.run_search",
             return_value=search_result,

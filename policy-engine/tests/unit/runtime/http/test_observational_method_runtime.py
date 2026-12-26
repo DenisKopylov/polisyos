@@ -4916,9 +4916,10 @@ def _exercise_two_real_completed_ex_ante_sources_and_fresh_planner(
         assert observation.environment_manifest_ref is not None
         assert observation.verifier_code_digest == verifier_digest
         assert bundle.environment_manifest_ref is not None
-        occurrence = reconcile_observed_method_occurrence(
-            store, bundle, occurrence_id=observation.occurrence_id
-        )
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            occurrence = reconcile_observed_method_occurrence(
+                store, bundle, occurrence_id=observation.occurrence_id
+            )
         assert occurrence.node_id == "ex_ante_node" and occurrence.status == "succeeded"
         assert occurrence.method_fqn == "policy.evaluation.ex_ante_simulation@1.0.0"
         assert occurrence.method_version == "1.0.0"
@@ -5151,6 +5152,11 @@ def c48_authorized_comparison_runtime_api_env(c48_isolated_runtime_api_env: dict
     )
 
     seed = c48_isolated_runtime_api_env
+    # Both apps share the same job queue. The seed client remains open for
+    # catalog and CAS reads, but only the explicit test dispatch may lease jobs.
+    seed_worker = seed["app"].state._control_service._worker
+    if seed_worker is not None:
+        assert seed_worker.stop(), "comparison seed worker did not drain"
     policy = _ComparisonTargetOPA()
     client, cell, provider = _build_secure_client(
         seed,

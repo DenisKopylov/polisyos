@@ -32,7 +32,7 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.store import PutOptions
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.components import (
     Capability,
     ComponentId,
@@ -1185,32 +1185,39 @@ def _resolve_search_candidate(
 
     explicit = _coerce_policy_candidate(state.params.get("policy_candidate_schema"))
     lex_bundle = _coerce_lex_bundle(state.params.get("lex_policy_bundle_input"))
-    adapter = HierarchicalPolicySearchAdapter()
-
-    if explicit is not None:
-        if lex_bundle is None:
-            return explicit
-        enriched = adapter.build_candidate(lex_bundle)
-        return explicit.model_copy(
-            update={
-                "metadata": {
-                    **dict(enriched.metadata),
-                    **dict(explicit.metadata),
-                }
-            }
-        )
+    if state.params.get("policy_candidate_schema") is not None and explicit is None:
+        raise ValueError("invalid_policy_search_candidate")
+    if state.params.get("lex_policy_bundle_input") is not None and lex_bundle is None:
+        raise ValueError("invalid_policy_search_lex_bundle")
+    trinity_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
+    selected = (
+        load_trinity_bundle_artifact(ensure_ir_artifact_store(ctx.store), trinity_ref)
+        if trinity_ref is not None
+        else None
+    )
+    # Candidate metadata can enrich a launch, but the program, model and
+    # problem must agree before trials run or a checkpoint retains the ref.
+    bundles = [source.trinity_bundle for source in (explicit, lex_bundle) if source is not None]
+    if selected is not None:
+        bundles.append(selected)
+    if len(bundles) > 1:
+        spec = CanonSpec(forbid_floats=False)
+        if (
+            len({to_canonical_bytes(bundle.model_dump(mode="json"), spec) for bundle in bundles})
+            != 1
+        ):
+            raise ValueError("policy_search_trinity_input_mismatch")
 
     if lex_bundle is not None:
-        return adapter.build_candidate(lex_bundle)
-
-    trinity_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
-    if trinity_ref is None:
-        return None
-    bundle = load_trinity_bundle_artifact(
-        ensure_ir_artifact_store(ctx.store),
-        trinity_ref,
-    )
-    return PolicyCandidateSchema.from_trinity_bundle(bundle)
+        enriched = HierarchicalPolicySearchAdapter().build_candidate(lex_bundle)
+        if explicit is None:
+            return enriched
+        return explicit.model_copy(
+            update={"metadata": {**dict(enriched.metadata), **dict(explicit.metadata)}}
+        )
+    if explicit is not None:
+        return explicit
+    return PolicyCandidateSchema.from_trinity_bundle(selected) if selected is not None else None
 
 
 def _independent_policy_trial_state(state: ExperimentState) -> ExperimentState:

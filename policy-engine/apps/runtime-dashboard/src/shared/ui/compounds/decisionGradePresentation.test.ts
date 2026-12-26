@@ -329,6 +329,288 @@ function isInternalExportCheck(
   );
 }
 
+function propertyAssignment(
+  object: ts.ObjectLiteralExpression,
+  name: string,
+): ts.PropertyAssignment | undefined {
+  return object.properties.find(
+    (property): property is ts.PropertyAssignment =>
+      ts.isPropertyAssignment(property) &&
+      ((ts.isIdentifier(property.name) && property.name.text === name) ||
+        (ts.isStringLiteralLike(property.name) && property.name.text === name)),
+  );
+}
+
+function zodObjectShape(
+  expression: ts.Expression,
+): ts.ObjectLiteralExpression | null {
+  if (
+    !ts.isCallExpression(expression) ||
+    !ts.isPropertyAccessExpression(expression.expression) ||
+    expression.expression.name.text !== "object"
+  )
+    return null;
+  const [shape] = expression.arguments;
+  return shape && ts.isObjectLiteralExpression(shape) ? shape : null;
+}
+
+function zodLiteralValue(expression: ts.Expression): string | null {
+  if (
+    !ts.isCallExpression(expression) ||
+    !ts.isPropertyAccessExpression(expression.expression) ||
+    expression.expression.name.text !== "literal"
+  )
+    return null;
+  const [value] = expression.arguments;
+  return value && ts.isStringLiteralLike(value) ? value.text : null;
+}
+
+function zodPropertyLiteral(
+  shape: ts.ObjectLiteralExpression,
+  name: string,
+  expected: string,
+): boolean {
+  const property = propertyAssignment(shape, name);
+  if (!property) return false;
+  const initializer = property.initializer;
+  const literalInitializer =
+    ts.isCallExpression(initializer) &&
+    ts.isPropertyAccessExpression(initializer.expression) &&
+    initializer.expression.name.text === "optional"
+      ? initializer.expression.expression
+      : initializer;
+  return zodLiteralValue(literalInitializer) === expected;
+}
+
+function isNonAuthoritativeModelReport(expression: ts.Expression): boolean {
+  const report = zodObjectShape(expression);
+  const profileComparisonProperty = report
+    ? propertyAssignment(report, "profile_comparison")
+    : null;
+  const profileComparison = profileComparisonProperty
+    ? zodObjectShape(profileComparisonProperty.initializer)
+    : null;
+  return Boolean(
+    report &&
+    zodPropertyLiteral(
+      report,
+      "schema_version",
+      "policyos.scientist.llm_model_adjudication.v1",
+    ) &&
+    zodPropertyLiteral(report, "authority_effect", "none") &&
+    propertyAssignment(report, "variant_claims") &&
+    profileComparison &&
+    zodPropertyLiteral(
+      profileComparison,
+      "schema_version",
+      "polisyos.scientist.llm_profile_comparison.v1",
+    ) &&
+    zodPropertyLiteral(profileComparison, "authority_effect", "none") &&
+    zodPropertyLiteral(
+      profileComparison,
+      "selection_basis",
+      "explicit_user_selected_profiles",
+    ) &&
+    propertyAssignment(profileComparison, "profiles"),
+  );
+}
+
+function propertyNameIs(node: ts.PropertyName, expected: string): boolean {
+  return (
+    (ts.isIdentifier(node) && node.text === expected) ||
+    (ts.isStringLiteralLike(node) && node.text === expected)
+  );
+}
+
+function unwrapParentheses(expression: ts.Expression): ts.Expression {
+  let current = expression;
+  while (ts.isParenthesizedExpression(current)) current = current.expression;
+  return current;
+}
+
+function isPropertyPath(
+  expression: ts.Expression,
+  root: string,
+  path: readonly string[],
+): boolean {
+  let current = expression;
+  for (let index = path.length - 1; index >= 0; index -= 1) {
+    if (
+      !ts.isPropertyAccessExpression(current) ||
+      current.name.text !== path[index]
+    ) {
+      return false;
+    }
+    current = current.expression;
+  }
+  return ts.isIdentifier(current) && current.text === root;
+}
+
+function isSimpleOutcomeProjection(
+  expression: ts.Expression,
+  root: string,
+  path: readonly string[],
+): boolean {
+  if (
+    !ts.isCallExpression(expression) ||
+    !ts.isPropertyAccessExpression(expression.expression) ||
+    expression.expression.name.text !== "map" ||
+    expression.arguments.length !== 1 ||
+    !isPropertyPath(expression.expression.expression, root, path)
+  ) {
+    return false;
+  }
+  const [mapper] = expression.arguments;
+  if (
+    !mapper ||
+    !ts.isArrowFunction(mapper) ||
+    ts.isBlock(mapper.body) ||
+    mapper.parameters.length !== 1 ||
+    mapper.parameters[0]!.initializer !== undefined ||
+    !ts.isObjectBindingPattern(mapper.parameters[0]!.name)
+  ) {
+    return false;
+  }
+  const mapperBody = unwrapParentheses(mapper.body);
+  if (!ts.isObjectLiteralExpression(mapperBody)) return false;
+  const bindings = mapper.parameters[0]!.name.elements;
+  const verdictBinding = bindings.find(
+    (binding) =>
+      binding.propertyName !== undefined &&
+      propertyNameIs(binding.propertyName, "verdict"),
+  );
+  const restBinding = bindings.find((binding) => binding.dotDotDotToken);
+  if (
+    bindings.length !== 2 ||
+    !verdictBinding ||
+    verdictBinding.initializer !== undefined ||
+    !ts.isIdentifier(verdictBinding.name) ||
+    verdictBinding.name.text !== "evaluatorOutcome" ||
+    !restBinding ||
+    !ts.isIdentifier(restBinding.name)
+  ) {
+    return false;
+  }
+  const restName = restBinding.name.text;
+  const restProjection = mapperBody.properties.find(
+    (property): property is ts.SpreadAssignment =>
+      ts.isSpreadAssignment(property) &&
+      ts.isIdentifier(property.expression) &&
+      property.expression.text === restName,
+  );
+  const outcomeProjection = mapperBody.properties.find(
+    (property) =>
+      (ts.isPropertyAssignment(property) &&
+        propertyNameIs(property.name, "evaluatorOutcome")) ||
+      (ts.isShorthandPropertyAssignment(property) &&
+        property.name.text === "evaluatorOutcome"),
+  );
+  const outcomeIsDirectAlias = outcomeProjection
+    ? ts.isPropertyAssignment(outcomeProjection)
+      ? ts.isIdentifier(outcomeProjection.initializer) &&
+        outcomeProjection.initializer.text === verdictBinding.name.text
+      : ts.isShorthandPropertyAssignment(outcomeProjection) &&
+        outcomeProjection.objectAssignmentInitializer === undefined &&
+        outcomeProjection.name.text === verdictBinding.name.text
+    : false;
+  return Boolean(
+    mapperBody.properties.length === 2 &&
+    restProjection &&
+    outcomeProjection &&
+    outcomeIsDirectAlias,
+  );
+}
+
+function isCandidateProjectionObject(
+  expression: ts.Expression,
+  objectName: string,
+): boolean {
+  if (!ts.isObjectLiteralExpression(expression)) return false;
+  const spread = expression.properties.find(
+    (property): property is ts.SpreadAssignment =>
+      ts.isSpreadAssignment(property) &&
+      ts.isPropertyAccessExpression(property.expression) &&
+      ts.isIdentifier(property.expression.expression) &&
+      property.expression.expression.text === objectName &&
+      property.expression.name.text === "profile_comparison",
+  );
+  const projection = propertyAssignment(expression, "profiles");
+  return Boolean(
+    expression.properties.length === 2 &&
+    spread &&
+    projection &&
+    isSimpleOutcomeProjection(projection.initializer, objectName, [
+      "profile_comparison",
+      "profiles",
+    ]),
+  );
+}
+
+function isPureNonAuthoritativeModelProjection(
+  transform: ts.CallExpression,
+): boolean {
+  if (
+    !ts.isPropertyAccessExpression(transform.expression) ||
+    transform.expression.name.text !== "transform" ||
+    !isNonAuthoritativeModelReport(transform.expression.expression) ||
+    transform.arguments.length !== 1
+  ) {
+    return false;
+  }
+  const [projector] = transform.arguments;
+  if (
+    !projector ||
+    !ts.isArrowFunction(projector) ||
+    ts.isBlock(projector.body) ||
+    projector.parameters.length !== 1 ||
+    projector.parameters[0]!.initializer !== undefined ||
+    !ts.isIdentifier(projector.parameters[0]!.name)
+  ) {
+    return false;
+  }
+  const projectorBody = unwrapParentheses(projector.body);
+  if (!ts.isObjectLiteralExpression(projectorBody)) return false;
+  const candidateName = projector.parameters[0]!.name.text;
+  const variantClaims = propertyAssignment(projectorBody, "variant_claims");
+  const profileComparison = propertyAssignment(
+    projectorBody,
+    "profile_comparison",
+  );
+  const rootSpread = projectorBody.properties.find(
+    (property): property is ts.SpreadAssignment =>
+      ts.isSpreadAssignment(property) &&
+      ts.isIdentifier(property.expression) &&
+      property.expression.text === candidateName,
+  );
+  return Boolean(
+    projectorBody.properties.length === 3 &&
+    rootSpread &&
+    variantClaims &&
+    isSimpleOutcomeProjection(variantClaims.initializer, candidateName, [
+      "variant_claims",
+    ]) &&
+    profileComparison &&
+    isCandidateProjectionObject(profileComparison.initializer, candidateName),
+  );
+}
+
+function isNonAuthoritativeModelProjection(node: ts.Node): boolean {
+  let current: ts.Node | undefined = node;
+  while (current) {
+    if (
+      ts.isCallExpression(current) &&
+      current.arguments.some(
+        (argument) => argument.pos <= node.pos && argument.end >= node.end,
+      ) &&
+      isPureNonAuthoritativeModelProjection(current)
+    ) {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 function decisionGradeBypassesAcrossSources(
   sources: Readonly<Record<string, string>>,
 ) {
@@ -472,13 +754,23 @@ function decisionGradeBypassesAcrossSources(
   ): boolean => {
     if (!node) return false;
     if (ts.isIdentifier(node)) {
+      const parent = node.parent;
+      if (
+        (ts.isPropertyAssignment(parent) && parent.name === node) ||
+        (ts.isBindingElement(parent) && parent.propertyName === node) ||
+        (ts.isPropertyAccessExpression(parent) && parent.name === node)
+      ) {
+        return false;
+      }
       return (
         gradeName(node.text) ||
         Boolean(taintedNamesByFile.get(filename)?.has(node.text))
       );
     }
     if (ts.isPropertyAccessExpression(node) && gradeName(node.name.text)) {
-      return true;
+      return !(
+        node.name.text === "verdict" && isNonAuthoritativeModelProjection(node)
+      );
     }
     if (
       ts.isElementAccessExpression(node) &&
@@ -508,6 +800,7 @@ function decisionGradeBypassesAcrossSources(
       const markBinding = (
         binding: ts.BindingName,
         inheritedGrade: boolean,
+        nonAuthoritativeModelProjection = false,
       ) => {
         if (ts.isIdentifier(binding)) {
           if (inheritedGrade || gradeName(binding.text)) {
@@ -522,13 +815,18 @@ function decisionGradeBypassesAcrossSources(
             (propertyName &&
               (ts.isIdentifier(propertyName) ||
                 ts.isStringLiteralLike(propertyName)) &&
-              gradeName(propertyName.text)) ||
+              gradeName(propertyName.text) &&
+              !(
+                nonAuthoritativeModelProjection &&
+                propertyName.text === "verdict"
+              )) ||
             (!propertyName &&
               ts.isIdentifier(element.name) &&
               gradeName(element.name.text));
           markBinding(
             element.name,
             inheritedGrade || Boolean(propertyCarriesGrade),
+            nonAuthoritativeModelProjection,
           );
         }
       };
@@ -540,7 +838,11 @@ function decisionGradeBypassesAcrossSources(
           );
         }
         if (ts.isParameter(node)) {
-          markBinding(node.name, false);
+          markBinding(
+            node.name,
+            false,
+            isNonAuthoritativeModelProjection(node),
+          );
         }
         node.forEachChild(propagate);
       };
@@ -896,6 +1198,66 @@ describe("decision-grade presentation", () => {
 
     expect(offenders).toEqual([]);
   }, 30_000);
+
+  it("requires the explicit non-authoritative model projection for evaluator outcomes", () => {
+    const filename = "features/artifacts/components/ProfileComparisonView.tsx";
+    const source = fs.readFileSync(
+      path.join(dashboardSourceRoot, filename),
+      "utf8",
+    );
+    expect(decisionGradeBypassesAcrossSources({ [filename]: source })).toEqual(
+      [],
+    );
+    expect(
+      decisionGradeBypassesAcrossSources({
+        [filename]: source.replace(
+          'authority_effect: z.literal("none")',
+          'authority_effect: z.literal("review")',
+        ),
+      }),
+    ).not.toEqual([]);
+    expect(
+      decisionGradeBypassesAcrossSources({
+        [filename]: source.replace(
+          'authority_effect: z.literal("none"),\n      selection_basis',
+          'authority_effect: z.literal("review"),\n      selection_basis',
+        ),
+      }),
+    ).not.toEqual([]);
+    const inventedOutcome = source.replace(
+      "verdict: evaluatorOutcome, ...claim",
+      'verdict: evaluatorOutcome = "APPROVE", ...claim',
+    );
+    expect(inventedOutcome).not.toBe(source);
+    expect(
+      decisionGradeBypassesAcrossSources({ [filename]: inventedOutcome }),
+    ).not.toEqual([]);
+    const classifiedProjection = source.replace(
+      "        evaluatorOutcome,\n      }),",
+      '        evaluatorOutcome: evaluatorOutcome === "APPROVE" ? evaluatorOutcome : null,\n      }),',
+    );
+    expect(classifiedProjection).not.toBe(source);
+    expect(
+      decisionGradeBypassesAcrossSources({
+        [filename]: classifiedProjection,
+      }),
+    ).not.toEqual([]);
+    const reassignedOutcome = source.replace(
+      "        evaluatorOutcome,\n      }),",
+      '        evaluatorOutcome: evaluatorOutcome === "APPROVE" ? "REJECT" : evaluatorOutcome,\n      }),',
+    );
+    expect(reassignedOutcome).not.toBe(source);
+    expect(
+      decisionGradeBypassesAcrossSources({
+        [filename]: reassignedOutcome,
+      }),
+    ).not.toEqual([]);
+    expect(
+      decisionGradeBypassesAcrossSources({
+        [filename]: `${source}\nfunction classifyUntyped(packet: { verdict: string }) { return packet.verdict === "APPROVE"; }`,
+      }),
+    ).not.toEqual([]);
+  });
 
   it("catches renamed and destructured aliases, maps, sets, and helper-hidden classifiers", () => {
     const adversarialSource = `

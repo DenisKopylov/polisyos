@@ -163,7 +163,7 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
+    const deck = buildRunDeckSnapshot(summary, [], (key) => key);
 
     expect(report).toMatchObject({
       decisionConfidence: "HIGH",
@@ -176,19 +176,35 @@ describe("run comparison helpers", () => {
     expect(deck.metrics.cards).toHaveLength(4);
     expect(deck.evidence.provenance).toContain("world-bank");
 
-    const unknownReport = buildRunReportSnapshot(
-      {
-        ...(summary as unknown as Record<string, unknown>),
-        decisionScore: score(null),
-      } as never,
-      [],
+    expect(deck.report).toEqual(report);
+    const revised = {
+      ...(summary as unknown as Record<string, unknown>),
+      artifactRefs: [],
+      decisionHeadline: "Do not release the grant",
+      primaryIssue: { message: "Mandate withdrawn" },
+    } as never;
+    const revisedDeck = buildRunDeckSnapshot(revised, [], (key) => key);
+    expect(revisedDeck.report).toEqual(buildRunReportSnapshot(revised, []));
+    expect(revisedDeck.report.runId).toBe(deck.report.runId);
+    expect(revisedDeck.verdict.headline).toBe("Do not release the grant");
+    expect(revisedDeck.tradeoff.reviewContext.join(" ")).toContain(
+      "Mandate withdrawn",
     );
+    expect(revisedDeck.tradeoff.supportingContext.join(" ")).toContain(
+      "No artifact references are available",
+    );
+    expect(revisedDeck.report.artifactRefs).toEqual([]);
+    expect(deck.report.artifactRefs).toEqual([
+      { artifact_id: "artifact-1", kind: "decision_card" },
+    ]);
+    expect(deck.verdict.headline).toBe("Reject with conditions");
+
     const unknownDeck = buildRunDeckSnapshot(
       {
         ...(summary as unknown as Record<string, unknown>),
         decisionScore: score(null),
       } as never,
-      unknownReport,
+      [],
       (key) => key,
     );
     expect(
@@ -222,7 +238,7 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
+    const deck = buildRunDeckSnapshot(summary, [], (key) => key);
 
     expect(report.impactOwnerLabels).toEqual([
       {
@@ -272,7 +288,7 @@ describe("run comparison helpers", () => {
     } as never;
 
     const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, report, (key) => key);
+    const deck = buildRunDeckSnapshot(summary, [], (key) => key);
 
     expect(report.primaryVerdict).toBeNull();
     expect(report.decisionHeadline).toBe("Unknown owner decision");

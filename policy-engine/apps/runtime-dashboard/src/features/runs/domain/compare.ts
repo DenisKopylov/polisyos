@@ -380,7 +380,7 @@ export function buildRunReportSnapshot(
   const strongestEvidence = pickStrongestEvidence(summary);
 
   return {
-    artifactRefs: summary.artifactRefs,
+    artifactRefs: summary.artifactRefs.map((ref) => ({ ...ref })),
     auditTrail,
     blockerCount: summary.blockerCount,
     governanceBlockerProjection: summary.governanceBlockerProjection,
@@ -406,9 +406,11 @@ export function buildRunReportSnapshot(
 
 export function buildRunDeckSnapshot(
   summary: RunDetailSummary,
-  report: RunReportSnapshot,
+  auditTrail: AuditTrailEntry[],
   t: Parameters<typeof governanceBlockerStatusMessage>[1],
 ): RunDeckSnapshot {
+  // Derive both projections together, so an earlier report cannot be paired with a new run revision.
+  const report = buildRunReportSnapshot(summary, auditTrail);
   const evidencePlanCount = summary.evidenceContext?.fetchPlans.length ?? 0;
   const promotionCount =
     summary.evidenceContext?.promotionCandidates.length ?? 0;
@@ -455,7 +457,9 @@ export function buildRunDeckSnapshot(
       supportingContext: [
         `Owner decision grade: ${verdictLabel}. Owner confidence label: ${confidenceLabel}.`,
         `${evidencePlanCount} evidence plans and ${promotionCount} promotion candidates are already in context.`,
-        `Artifact continuity is preserved across ${report.artifactRefs.length} refs.`,
+        report.artifactRefs.length > 0
+          ? `The run lists ${report.artifactRefs.length} artifact references.`
+          : "No artifact references are available for review.",
       ],
       title: "Owner decision evidence and review context",
     },

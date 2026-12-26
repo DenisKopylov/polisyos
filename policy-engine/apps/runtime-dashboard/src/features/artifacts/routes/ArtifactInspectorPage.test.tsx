@@ -2301,18 +2301,29 @@ describe("ArtifactInspectorPage", () => {
       data: { artifact: manifest },
     });
     const profiles = ["primary", "secondary"].map((profile_id, i) => {
-      const failed = mode === "partial" && i === 1;
+      const failed =
+        ["partial", "top-partial", "top-fail-partial"].includes(mode) &&
+        i === 1;
+      const evaluatorOutcome = failed
+        ? null
+        : mode === "top-evaluator-reject" && i === 0
+          ? "REJECT"
+          : mode === "top-evaluator-needs-revision" && i === 0
+            ? "NEEDS_REVISION"
+            : mode === "top-evaluator-stop-budget" && i === 0
+              ? "STOP_BUDGET"
+              : mode === "top-pass-evaluator-contested" && i === 1
+                ? "REJECT"
+                : mode === "contested" && i === 1
+                  ? "REJECT"
+                  : "APPROVE";
       return {
         profile_id,
         model_id: "model-" + String(i),
         model_variant_id: "variant-" + String(i),
         profile_fingerprint: "sha256:" + String(i + 1).repeat(64),
         outcome: failed ? "failed" : "completed",
-        verdict: failed
-          ? null
-          : mode === "contested" && i === 1
-            ? "REJECT"
-            : "APPROVE",
+        verdict: evaluatorOutcome,
         bundle_readback:
           failed || (mode === "missing-readback" && i === 1)
             ? "not_established"
@@ -2327,12 +2338,119 @@ describe("ArtifactInspectorPage", () => {
             },
       };
     });
+    const failMode = [
+      "top-fail",
+      "top-fail-partial",
+      "top-fail-contested",
+      "top-evaluator-reject",
+      "top-evaluator-needs-revision",
+      "top-evaluator-stop-budget",
+    ].includes(mode);
+    const evaluatorFailureMode = [
+      "top-evaluator-reject",
+      "top-evaluator-needs-revision",
+      "top-evaluator-stop-budget",
+    ].includes(mode);
+    const unresolvedMode = mode === "top-not-established";
+    const partialMode = ["partial", "top-partial", "top-fail-partial"].includes(
+      mode,
+    );
+    const contestedMode = [
+      "contested",
+      "different-actions",
+      "invented-disagreement",
+      "top-contested",
+      "top-fail-contested",
+    ].includes(mode);
+    const topStatus = failMode
+      ? "fail"
+      : unresolvedMode
+        ? "not_established"
+        : partialMode
+          ? "partial"
+          : contestedMode
+            ? "contested"
+            : "pass";
+    const compositionStatus =
+      mode === "legacy"
+        ? undefined
+        : contestedMode
+          ? "contested"
+          : partialMode || unresolvedMode
+            ? "partial"
+            : "complete";
+    const variantCompletionStatus =
+      mode === "legacy" ? undefined : partialMode ? "partial" : "complete";
+    const selectionBindingStatus =
+      mode === "legacy"
+        ? undefined
+        : unresolvedMode
+          ? "not_established"
+          : "reconciled";
+    const rosterBindingStatus = mode === "legacy" ? undefined : "reconciled";
+    const selectedOutcome =
+      mode === "legacy"
+        ? undefined
+        : unresolvedMode
+          ? null
+          : mode === "top-evaluator-reject"
+            ? "REJECT"
+            : mode === "top-evaluator-needs-revision"
+              ? "NEEDS_REVISION"
+              : mode === "top-evaluator-stop-budget"
+                ? "STOP_BUDGET"
+                : "APPROVE";
+    const adjudicationSupportStatus =
+      mode === "legacy"
+        ? "selected_claims_supported"
+        : failMode && !evaluatorFailureMode
+          ? "unsupported_claims_present"
+          : unresolvedMode
+            ? "not_established"
+            : "references_present";
+    const decisionStatus =
+      mode === "legacy"
+        ? undefined
+        : unresolvedMode
+          ? "not_established"
+          : evaluatorFailureMode
+            ? "not_established"
+            : partialMode
+              ? "partial"
+              : contestedMode
+                ? "adjudicated"
+                : "selected_without_disagreement";
     const preview = {
       schema_version: "policyos.scientist.llm_model_adjudication.v1",
-      status: "pass",
-      disagreements: ["different-actions", "invented-disagreement"].includes(
-        mode,
-      )
+      authority_effect: mode === "legacy" ? undefined : "none",
+      status: topStatus,
+      composition_status: compositionStatus,
+      variant_completion_status: variantCompletionStatus,
+      selection_binding_status: selectionBindingStatus,
+      roster_binding_status: rosterBindingStatus,
+      support_status: adjudicationSupportStatus,
+      selected_evaluator_outcome: selectedOutcome,
+      selected_variant_id: mode === "legacy" ? undefined : "variant-0",
+      decision:
+        mode === "legacy"
+          ? undefined
+          : {
+              status: decisionStatus,
+              composition_status: compositionStatus,
+              variant_completion_status: variantCompletionStatus,
+              selection_binding_status: selectionBindingStatus,
+              roster_binding_status: rosterBindingStatus,
+              support_status: adjudicationSupportStatus,
+              selected_evaluator_outcome: selectedOutcome,
+              selected_variant_id: "variant-0",
+            },
+      disagreements: [
+        "different-actions",
+        "invented-disagreement",
+        "contested",
+        "top-contested",
+        "top-fail-contested",
+      ].includes(mode)
         ? [{ code: "multi_model_policy_disagreement" }]
         : [],
       variant_claims: profiles.map((row, i) => ({
@@ -2347,23 +2465,46 @@ describe("ArtifactInspectorPage", () => {
         major_recommendations: [
           {
             signature:
-              mode === "different-actions" && i === 1 ? "withdraw" : "maintain",
+              [
+                "contested",
+                "different-actions",
+                "top-contested",
+                "top-fail-contested",
+              ].includes(mode) && i === 1
+                ? "withdraw"
+                : "maintain",
           },
         ],
         model: mode === "forged" && i === 1 ? "wrong-model" : row.model_id,
         status: row.outcome,
         verdict: row.verdict,
+        completion_status:
+          mode === "legacy"
+            ? undefined
+            : partialMode && i === 1
+              ? "incomplete"
+              : "complete",
+        selected_for_workflow:
+          mode === "legacy" ? undefined : !unresolvedMode && i === 0,
       })),
       profile_comparison: {
         schema_version: "polisyos.scientist.llm_profile_comparison.v1",
         status: [
+          "top-evaluator-reject",
+          "top-evaluator-needs-revision",
+          "top-pass-evaluator-contested",
           "false-dispute",
           "different-actions",
           "invented-disagreement",
+          "top-contested",
+          "top-fail-contested",
+          "contested",
         ].includes(mode)
           ? "contested"
-          : mode === "partial" || mode === "contested"
-            ? mode
+          : partialMode ||
+              mode === "missing-readback" ||
+              mode === "top-evaluator-stop-budget"
+            ? "partial"
             : "complete",
         selection_basis: "explicit_user_selected_profiles",
         authority_effect: "none",
@@ -2415,21 +2556,118 @@ describe("ArtifactInspectorPage", () => {
     "renders a scoped non-authorizing profile comparison (%s)",
     async (mode) => {
       const comparison = await renderModelComparison(mode);
-      expect(comparison).toHaveAttribute(
-        "data-comparison-status",
-        mode === "different-actions" ? "contested" : mode,
-      );
-      expect(comparison).toHaveTextContent("primary");
-      expect(comparison).toHaveTextContent("secondary");
-      expect(comparison).toHaveTextContent(
+      const expectedComparisonStatus =
+        mode === "different-actions" ? "contested" : mode;
+      const expectedOutcome =
         mode === "partial"
           ? "failed"
           : mode === "contested"
             ? "REJECT"
-            : "APPROVE",
+            : "APPROVE";
+      expect(comparison).toHaveAttribute(
+        "data-comparison-status",
+        expectedComparisonStatus,
       );
+      expect(comparison).toHaveTextContent("primary");
+      expect(comparison).toHaveTextContent("secondary");
+      expect(comparison).toHaveTextContent(expectedOutcome);
     },
   );
+
+  it.each([
+    ["top-fail", "fail"],
+    ["top-fail-partial", "fail"],
+    ["top-fail-contested", "fail"],
+    ["top-evaluator-reject", "fail"],
+    ["top-evaluator-needs-revision", "fail"],
+    ["top-evaluator-stop-budget", "fail"],
+    ["top-pass-evaluator-contested", "pass"],
+    ["top-not-established", "not_established"],
+    ["top-partial", "partial"],
+    ["top-contested", "contested"],
+  ])("preserves model adjudication status (%s)", async (mode, status) => {
+    const comparison = await renderModelComparison(mode);
+    const evaluatorOutcomeByMode: Record<string, string | undefined> = {
+      "top-evaluator-reject": "REJECT",
+      "top-evaluator-needs-revision": "NEEDS_REVISION",
+      "top-evaluator-stop-budget": "STOP_BUDGET",
+    };
+    const evaluatorOutcome = evaluatorOutcomeByMode[mode];
+    const expectedStatusMessage = evaluatorOutcome
+      ? evaluatorOutcome
+      : status === "fail"
+        ? "pages.artifacts.profileComparison.blocked"
+        : status === "not_established"
+          ? "pages.artifacts.profileComparison.unavailable"
+          : "primary";
+    expect(comparison).toHaveAttribute("data-adjudication-status", status);
+    expect(comparison).toHaveAttribute(
+      "data-comparison-status",
+      mode === "top-evaluator-stop-budget" ||
+        mode === "top-partial" ||
+        mode === "top-fail-partial"
+        ? "partial"
+        : mode === "top-evaluator-reject" ||
+            mode === "top-evaluator-needs-revision" ||
+            mode === "top-pass-evaluator-contested" ||
+            mode === "top-fail-contested" ||
+            mode === "top-contested"
+          ? "contested"
+          : "complete",
+    );
+    expect(comparison).toHaveAttribute(
+      "data-adjudication-composition-status",
+      mode === "top-fail-partial" || mode === "top-partial"
+        ? "partial"
+        : mode === "top-fail-contested" || mode === "top-contested"
+          ? "contested"
+          : mode === "top-not-established"
+            ? "partial"
+            : "complete",
+    );
+    expect(comparison).toHaveAttribute(
+      "data-variant-completion-status",
+      mode === "top-partial" || mode === "top-fail-partial"
+        ? "partial"
+        : "complete",
+    );
+    expect(comparison).toHaveAttribute(
+      "data-selection-binding-status",
+      mode === "top-not-established" ? "not_established" : "reconciled",
+    );
+    expect(comparison).toHaveAttribute(
+      "data-roster-binding-status",
+      "reconciled",
+    );
+    expect(
+      comparison?.getAttribute("data-selected-evaluator-outcome") ?? null,
+    ).toBe(
+      mode === "top-not-established" ? null : (evaluatorOutcome ?? "APPROVE"),
+    );
+    expect(comparison).toHaveAttribute(
+      "data-support-status",
+      status === "fail"
+        ? evaluatorOutcome
+          ? "references_present"
+          : "unsupported_claims_present"
+        : mode === "top-not-established"
+          ? "not_established"
+          : "references_present",
+    );
+    expect(comparison).toHaveTextContent(expectedStatusMessage);
+    expect(
+      comparison?.textContent?.includes(
+        "pages.artifacts.profileComparison.blocked",
+      ),
+    ).toBe(status === "fail" && evaluatorOutcome === undefined);
+  });
+
+  it("keeps reading v1 comparisons without the newer status axes", async () => {
+    const comparison = await renderModelComparison("legacy");
+    expect(comparison).toHaveAttribute("data-adjudication-status", "pass");
+    expect(comparison).not.toHaveAttribute("data-variant-completion-status");
+    expect(comparison).not.toHaveAttribute("data-selection-binding-status");
+  });
 
   it("uses the exact selected profile for manifest and content reads", async () => {
     const profile = `sha256:${"a".repeat(64)}`;

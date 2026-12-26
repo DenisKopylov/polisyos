@@ -21,7 +21,6 @@ import {
 import {
   buildAuditTrail,
   buildRunDeckSnapshot,
-  buildRunReportSnapshot,
 } from "@/features/runs/domain/compare";
 import {
   buildRunDetailHref,
@@ -69,14 +68,11 @@ function RunDeckContent({ runId }: { runId: string }) {
       timelineQuery.data?.timeline.events,
     ],
   );
-  const report = useMemo(
-    () => buildRunReportSnapshot(summary, auditTrail),
-    [auditTrail, summary],
-  );
   const deck = useMemo(
-    () => buildRunDeckSnapshot(summary, report, t),
-    [report, summary, t],
+    () => buildRunDeckSnapshot(summary, auditTrail, t),
+    [auditTrail, summary, t],
   );
+  const { report } = deck;
   const blockerCountQuantity = untracedDecisionQuantity({
     point: report.blockerCount,
     metricId: "deck_blocker_count",

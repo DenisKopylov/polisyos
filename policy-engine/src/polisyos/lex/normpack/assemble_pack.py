@@ -1387,6 +1387,32 @@ def persist_norm_pack(
     Returns:
         Artifact id of the persisted ``polisyos.ir.NormPack`` payload.
     """
+    return str(
+        persist_norm_pack_ref(
+            cas=cas,
+            norm_pack=norm_pack,
+            provision_index_artifact_ids=provision_index_artifact_ids,
+            claim_set_artifact_ids=claim_set_artifact_ids,
+            conflict_resolution_artifact_ids=conflict_resolution_artifact_ids,
+            trust_assessment_artifact_ids=trust_assessment_artifact_ids,
+            selected_doc_meta_artifact_ids=selected_doc_meta_artifact_ids,
+            legal_corpus_review_ref=legal_corpus_review_ref,
+        ).artifact_id
+    )
+
+
+def persist_norm_pack_ref(
+    *,
+    cas: FileSystemCAS,
+    norm_pack: NormPack,
+    provision_index_artifact_ids: list[str],
+    claim_set_artifact_ids: list[str],
+    conflict_resolution_artifact_ids: list[str],
+    trust_assessment_artifact_ids: list[str],
+    selected_doc_meta_artifact_ids: tuple[str, ...] = (),
+    legal_corpus_review_ref: ArtifactRef | None = None,
+) -> ArtifactRef:
+    """Persist a NormPack and return its exact selected CAS manifest reference."""
     inputs: list[InputRef] = []
     seen: set[tuple[str, str]] = set()
 
@@ -1420,7 +1446,7 @@ def persist_norm_pack(
                 input_ref_from_artifact_ref(legal_corpus_review_ref, role="legal_corpus_review")
             )
 
-    ref = cas.put_json(
+    return cas.put_json(
         norm_pack.model_dump(mode="python"),
         opts=PutOptions(
             kind=NORM_PACK_KIND,
@@ -1428,8 +1454,8 @@ def persist_norm_pack(
             schema=SchemaInfo(name="polisyos.ir.NormPack", version="1.0"),
             inputs=inputs or None,
         ),
+        return_selected_profile=True,
     )
-    return str(ref.artifact_id)
 
 
 def emit_norm_pack_world_facts(
@@ -1474,6 +1500,7 @@ def emit_norm_pack_assemble_event(
     semantic_facts: list[Any],
     segment_name: str | None,
     counts: dict[str, int],
+    norm_pack_manifest_profile_sha256: str | None = None,
     selection_coverage: NormPackSelectionCoverage | None = None,
     legal_corpus_review_ref: ArtifactRef | None = None,
 ) -> tuple[str, str, Any]:
@@ -1577,6 +1604,8 @@ def emit_norm_pack_assemble_event(
         and coverage.provisions.status == "complete"
         and coverage.source_census_status == "complete"
         and review is not None
+        and isinstance(norm_pack_manifest_profile_sha256, str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", norm_pack_manifest_profile_sha256) is not None
         and review.expected_requirement_ids
         and len(review.expected_requirement_ids) == len(set(review.expected_requirement_ids))
         and review.action_ids
@@ -1660,6 +1689,7 @@ def emit_norm_pack_assemble_event(
         "pipeline": ASSEMBLY_PIPELINE_ID,
         "norm_pack_replay_lineage_version": "norm_pack_requirement_lineage.v1",
         "norm_pack_artifact_ref": str(norm_pack_artifact_id),
+        "norm_pack_manifest_profile_sha256": norm_pack_manifest_profile_sha256,
         "norm_rule_lineage": norm_rule_lineage,
         "norm_pack_requirement_lineage": requirement_lineage,
         "norm_pack_review_completeness": "complete" if complete_review else "not_established",
@@ -2304,7 +2334,7 @@ def assemble_norm_pack(
         trust_assessment_artifact_ids_by_id[trust_id]
         for trust_id in sorted(trust_assessment_artifact_ids_by_id)
     ]
-    norm_pack_artifact_id = persist_norm_pack(
+    norm_pack_ref = persist_norm_pack_ref(
         cas=cas,
         norm_pack=norm_pack,
         provision_index_artifact_ids=provision_index_artifact_ids,
@@ -2316,6 +2346,7 @@ def assemble_norm_pack(
         ),
         legal_corpus_review_ref=normalized_request.legal_corpus_review_ref,
     )
+    norm_pack_artifact_id = str(norm_pack_ref.artifact_id)
 
     norm_pack_world_id, semantic_facts = emit_norm_pack_world_facts(
         norm_pack_artifact_id=norm_pack_artifact_id,
@@ -2345,6 +2376,7 @@ def assemble_norm_pack(
         conflict_resolution_artifact_ids=conflict_resolution_artifact_ids,
         norm_pack_world_id=norm_pack_world_id,
         norm_pack_artifact_id=norm_pack_artifact_id,
+        norm_pack_manifest_profile_sha256=norm_pack_ref.manifest_profile_sha256,
         norm_rules=norm_pack.norms,
         semantic_facts=semantic_facts,
         segment_name=segment_name or f"lex_normpack_assemble_{run_suffix}",

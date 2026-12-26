@@ -46,13 +46,20 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
     """Reopen two CAS events, retaining a checked negative and an independent peer."""
     from dataclasses import asdict
 
-    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+    from polisyos.core.artifacts import (
+        ArtifactID,
+        ArtifactRef,
+        FileSystemCAS,
+        InputRef,
+        PutOptions,
+        SchemaInfo,
+    )
     from polisyos.fabric.claims.persist import load_json_artifact
     from polisyos.ir.loading.citations import CitationRef, DocumentRef
     from polisyos.ir.loading.norm_pack import NormPack, NormRef, NormRule, RuleType
     from polisyos.lex.normpack.assemble_pack import (
         emit_norm_pack_assemble_event,
-        persist_norm_pack,
+        persist_norm_pack_ref,
     )
     from polisyos.lex.normpack.types import (
         NormPackBuildRequest,
@@ -82,6 +89,8 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
         relation_revision: str | None = None,
         change_fiscal_content: bool = False,
         source_census_status: str = "complete",
+        review_input_profile: str | None = None,
+        extra_legal_review_input: bool = False,
     ):
         versions = dict(source_versions)
         fragments = {
@@ -129,6 +138,11 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
             kind="lex.legal_corpus_review",
             media_type="application/json",
             manifest_profile_sha256=profile_digest,
+        )
+        review_input_ref = (
+            review_ref.model_copy(update={"manifest_profile_sha256": review_input_profile})
+            if review_input_profile is not None
+            else review_ref
         )
         review = NormPackLegalCorpusReview(
             review_ref_identity=(
@@ -255,24 +269,51 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
             for requirement in requirements
         ]
         cas = event.cas
-        norm_pack_artifact_id = persist_norm_pack(
+        norm_pack = NormPack(
+            pack_id=f"normpack.{side}",
+            jurisdiction="ua",
+            effective_date="2026-12-01",
+            norms=rules,
+            metadata={
+                "domain": "benefits",
+                "selection_coverage": asdict(coverage),
+            },
+        )
+        norm_pack_ref = persist_norm_pack_ref(
             cas=cas,
-            norm_pack=NormPack(
-                pack_id=f"normpack.{side}",
-                jurisdiction="ua",
-                effective_date="2026-12-01",
-                norms=rules,
-                metadata={
-                    "domain": "benefits",
-                    "selection_coverage": asdict(coverage),
-                },
-            ),
+            norm_pack=norm_pack,
             provision_index_artifact_ids=[],
             claim_set_artifact_ids=[],
             conflict_resolution_artifact_ids=[],
             trust_assessment_artifact_ids=[],
-            legal_corpus_review_ref=review_ref,
+            selected_doc_meta_artifact_ids=tuple(
+                sorted({row.doc_meta_artifact_id for row in selected})
+            ),
+            legal_corpus_review_ref=review_input_ref,
         )
+        if extra_legal_review_input:
+            selected_manifest = cas.get_manifest_by_profile(
+                norm_pack_ref.artifact_id,
+                norm_pack_ref.manifest_profile_sha256,
+            )
+            norm_pack_ref = cas.put_json(
+                norm_pack.model_dump(mode="python"),
+                opts=PutOptions(
+                    kind="lex.norm_pack",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.ir.NormPack", version="1.0"),
+                    inputs=[
+                        *selected_manifest.inputs,
+                        InputRef(
+                            artifact_id=ArtifactID.model_validate(ref("7")),
+                            role="legal_corpus_review",
+                            manifest_profile_sha256=profile_digest,
+                        ),
+                    ],
+                ),
+                return_selected_profile=True,
+            )
+        norm_pack_artifact_id = str(norm_pack_ref.artifact_id)
         result = emit_norm_pack_assemble_event(
             cas=cas,
             fact_log_root=tmp_path / "facts",
@@ -290,6 +331,7 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
             conflict_resolution_artifact_ids=[],
             norm_pack_world_id=f"normpack-{side}",
             norm_pack_artifact_id=norm_pack_artifact_id,
+            norm_pack_manifest_profile_sha256=norm_pack_ref.manifest_profile_sha256,
             norm_rules=rules,
             semantic_facts=[],
             segment_name=(
@@ -297,7 +339,7 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
             ),
             counts={"docs": 2, "provisions": 2, "claims": 0, "rules": len(rules)},
             selection_coverage=coverage,
-            legal_corpus_review_ref=review_ref,
+            legal_corpus_review_ref=review_input_ref,
         )
         return str(result[0]), str(result[1]), load_json_artifact(cas, result[1])
 
@@ -503,6 +545,58 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
     assert "policy_design_norm_pack_replay_scope_not_established" in {
         row["code"] for row in blocked["issues"]
     }
+
+    _mismatched_profile_event_id, mismatched_profile_ref, mismatched_profile_payload = event(
+        "current",
+        exception_applies=True,
+        review_input_profile=ref("9"),
+    )
+    mismatched_profile = build_lifecycle_reissue_report(
+        report_id="normpack-review-profile-mismatch",
+        case_id="case-normpack-pair",
+        claim_ids=tuple(bindings),
+        claim_requirement_bindings=bindings,
+        norm_pack_replay_context={
+            "original_event_ref": original_ref,
+            "original_norm_pack_ref": original_payload["props"]["norm_pack_artifact_ref"],
+            "current_event_ref": mismatched_profile_ref,
+            "current_norm_pack_ref": mismatched_profile_payload["props"]["norm_pack_artifact_ref"],
+        },
+        norm_pack_cas=event.cas,
+        generated_at="2026-07-03T00:00:00+00:00",
+    )
+    assert mismatched_profile["status"] == "fail"
+    assert "policy_design_norm_pack_replay_scope_not_established" in {
+        row["code"] for row in mismatched_profile["issues"]
+    }
+    assert not any(
+        row["event_family"] == "norm_pack" for row in mismatched_profile["event_impacts"]
+    )
+
+    _extra_review_event_id, extra_review_ref, extra_review_payload = event(
+        "current",
+        exception_applies=True,
+        extra_legal_review_input=True,
+    )
+    extra_review = build_lifecycle_reissue_report(
+        report_id="normpack-extra-review-input",
+        case_id="case-normpack-pair",
+        claim_ids=tuple(bindings),
+        claim_requirement_bindings=bindings,
+        norm_pack_replay_context={
+            "original_event_ref": original_ref,
+            "original_norm_pack_ref": original_payload["props"]["norm_pack_artifact_ref"],
+            "current_event_ref": extra_review_ref,
+            "current_norm_pack_ref": extra_review_payload["props"]["norm_pack_artifact_ref"],
+        },
+        norm_pack_cas=event.cas,
+        generated_at="2026-07-03T00:00:00+00:00",
+    )
+    assert extra_review["status"] == "fail"
+    assert "policy_design_norm_pack_replay_scope_not_established" in {
+        row["code"] for row in extra_review["issues"]
+    }
+    assert not any(row["event_family"] == "norm_pack" for row in extra_review["event_impacts"])
 
     missing = dict(context)
     missing["current_event_ref"] = "sha256:" + "0" * 64

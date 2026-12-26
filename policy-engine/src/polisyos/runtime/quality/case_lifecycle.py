@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.core.artifacts import ArtifactID, FileSystemCAS, load_core_json_artifact
+from polisyos.core.artifacts import ArtifactID, ArtifactRef, FileSystemCAS, load_core_json_artifact
 from polisyos.ir import NormPack, stable_world_id_from_canon
 from polisyos.ir.world import WorldEvent
 from polisyos.runtime.quality.ddm_monitoring import (
@@ -1354,10 +1354,23 @@ def _norm_pack_change_lifecycle_impact(
             return None
         try:
             pack_id = ArtifactID.model_validate(pack_ref)
-            pack_manifest = cas.get_manifest(pack_id)
-            if pack_manifest.kind != "lex.norm_pack" or not cas.verify(pack_id).ok:
+            pack_profile = _text(props.get("norm_pack_manifest_profile_sha256"))
+            if pack_profile is None or re.fullmatch(r"sha256:[0-9a-f]{64}", pack_profile) is None:
                 return None
-            pack_payload = load_core_json_artifact(cas, pack_id)
+            pack_selector = ArtifactRef(
+                artifact_id=pack_id,
+                kind="lex.norm_pack",
+                media_type="application/json",
+                manifest_profile_sha256=pack_profile,
+            )
+            pack_manifest = cas.get_manifest_by_profile(pack_id, pack_profile)
+            if (
+                pack_manifest.kind != "lex.norm_pack"
+                or pack_manifest.media_type != "application/json"
+                or not cas.verify(pack_selector).ok
+            ):
+                return None
+            pack_payload = load_core_json_artifact(cas, pack_selector)
             norm_pack = NormPack.model_validate(pack_payload)
         except (OSError, TypeError, ValueError):
             return None
@@ -1390,8 +1403,23 @@ def _norm_pack_change_lifecycle_impact(
         review_ref_identity = review.get("review_ref_identity")
         if not isinstance(review_ref_identity, list | tuple) or len(review_ref_identity) != 4:
             return None
-        pack_manifest_inputs = {(str(item.artifact_id), item.role) for item in pack_manifest.inputs}
-        if (str(review_ref_identity[0]), "legal_corpus_review") not in pack_manifest_inputs:
+        review_artifact_id, review_kind, review_media_type, review_profile = review_ref_identity
+        if (
+            _text(review_artifact_id) is None
+            or review_kind != "lex.legal_corpus_review"
+            or review_media_type != "application/json"
+            or not isinstance(review_profile, str)
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", review_profile) is None
+        ):
+            return None
+        review_manifest_inputs = [
+            item for item in pack_manifest.inputs if item.role == "legal_corpus_review"
+        ]
+        if (
+            len(review_manifest_inputs) != 1
+            or str(review_manifest_inputs[0].artifact_id) != review_artifact_id
+            or review_manifest_inputs[0].manifest_profile_sha256 != review_profile
+        ):
             return None
         expected = _dedupe_texts(review.get("expected_requirement_ids"))
         if not expected or expected != sorted(expected):

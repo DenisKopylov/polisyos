@@ -707,6 +707,62 @@ def test_profileless_authority_link_keeps_legacy_manifest_hash_shape(tmp_path) -
     assert store.verify(ref).ok
 
 
+@pytest.mark.parametrize("mode", ["absent", "noncallable", "dynamic", "error"])
+def test_profile_resolution_binds_one_optional_reader_and_limits_legacy_fallback(
+    tmp_path: Path, mode: str
+) -> None:
+    """Only an unavailable capability permits a default-only lookup."""
+    from polisyos.core.artifacts._manifest_lifecycle import ManifestLifecycle
+
+    store = FileSystemCAS(tmp_path / "single-lookup")
+    payload = b'{"value":"same"}'
+    default = store.put_bytes(
+        payload, ArtifactWriteOptions(kind="test.first", media_type="application/json")
+    )
+    selected = store.put_bytes(
+        payload,
+        ArtifactWriteOptions(kind="test.second", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    default_digest = ManifestLifecycle.profile_sha256(store.get_manifest(default))
+    selected_digest = selected.manifest_profile_sha256
+    assert selected_digest is not None and selected_digest != default_digest
+    lookups = []
+
+    class Reader:
+        get_manifest = store.get_manifest
+        get_bytes = store.get_bytes
+
+        @property
+        def get_manifest_by_profile(self) -> Any:
+            lookups.append(mode)
+            if mode == "absent":
+                raise AttributeError("legacy reader")
+            if mode == "noncallable":
+                return False
+            if mode == "error":
+                raise OSError("store unavailable")
+            return store.get_manifest_by_profile
+
+    reader: Any = Reader()
+    if mode == "error":
+        with pytest.raises(OSError, match="store unavailable"):
+            resolve_manifest_by_profile(reader, default.artifact_id, default_digest)
+    elif mode == "dynamic":
+        manifest = resolve_manifest_by_profile(reader, selected.artifact_id, selected_digest)
+        assert manifest.kind == "test.second"
+    else:
+        assert (
+            resolve_manifest_by_profile(reader, default.artifact_id, default_digest).kind
+            == "test.first"
+        )
+        assert lookups == [mode]
+        lookups.clear()
+        with pytest.raises(TypeError, match="cannot resolve a non-default"):
+            resolve_manifest_by_profile(reader, selected.artifact_id, selected_digest)
+    assert lookups == [mode]
+
+
 def test_profile_resolver_refuses_malformed_unknown_and_content_mismatch(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "profile-resolution-negative")
     payload = b'{"value":"verified"}'

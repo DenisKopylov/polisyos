@@ -1350,6 +1350,10 @@ def _norm_pack_change_lifecycle_impact(
         ):
             return None
         pack_ref = _text(props.get("norm_pack_artifact_ref"))
+        as_of_value = props.get("as_of")
+        if not isinstance(as_of_value, str) or not as_of_value.strip():
+            return None
+        as_of = as_of_value
         if pack_ref != expected_pack_ref:
             return None
         try:
@@ -1387,7 +1391,7 @@ def _norm_pack_change_lifecycle_impact(
         provisions = coverage.get("provisions")
         if (
             norm_pack.jurisdiction != props.get("jurisdiction")
-            or norm_pack.effective_date != props.get("as_of")
+            or norm_pack.effective_date != as_of
             or norm_pack.metadata.get("domain") != props.get("domain")
             or norm_pack.metadata.get("selection_coverage") != coverage
             or props.get("norm_pack_review_completeness") != "complete"
@@ -1420,6 +1424,10 @@ def _norm_pack_change_lifecycle_impact(
             or str(review_manifest_inputs[0].artifact_id) != review_artifact_id
             or review_manifest_inputs[0].manifest_profile_sha256 != review_profile
         ):
+            return None
+        if props.get("jurisdiction") != review.get("jurisdiction") or props.get(
+            "domain"
+        ) != review.get("domain"):
             return None
         expected = _dedupe_texts(review.get("expected_requirement_ids"))
         if not expected or expected != sorted(expected):
@@ -1582,6 +1590,12 @@ def _norm_pack_change_lifecycle_impact(
             "props": props,
             "coverage": coverage,
             "review": review,
+            "as_of": as_of,
+            "applicability_scope": {
+                "jurisdiction": props.get("jurisdiction"),
+                "domain": props.get("domain"),
+                "as_of": as_of,
+            },
             "expected_requirement_ids": expected,
             "rows": normalized_rows,
         }
@@ -1614,6 +1628,7 @@ def _norm_pack_change_lifecycle_impact(
             "requirement denominator on both sides.",
         )
         return None
+    applicability_date_changed = original["as_of"] != current["as_of"]
     if set(claim_requirement_bindings) != set(claim_ids):
         blocked(
             "policy_design_norm_pack_claim_dependency_map_incomplete",
@@ -1632,11 +1647,15 @@ def _norm_pack_change_lifecycle_impact(
             )
             return None
         bindings[claim_id] = requirements
-    changed_requirements = [
-        requirement_id
-        for requirement_id in original["expected_requirement_ids"]
-        if original["rows"][requirement_id] != current["rows"][requirement_id]
-    ]
+    changed_requirements = (
+        list(original["expected_requirement_ids"])
+        if applicability_date_changed
+        else [
+            requirement_id
+            for requirement_id in original["expected_requirement_ids"]
+            if original["rows"][requirement_id] != current["rows"][requirement_id]
+        ]
+    )
     if not changed_requirements:
         return None
     changed_set = set(changed_requirements)
@@ -1648,6 +1667,8 @@ def _norm_pack_change_lifecycle_impact(
     event_seed = {
         "original_event_ref": original["event_ref"],
         "current_event_ref": current["event_ref"],
+        "original_as_of": original["as_of"],
+        "current_as_of": current["as_of"],
         "changed_requirement_ids": changed_requirements,
         "claim_requirement_bindings": bindings,
     }
@@ -1658,7 +1679,9 @@ def _norm_pack_change_lifecycle_impact(
         "affected_claim_ids": affected_claims,
         "lifecycle_action": "partial_reissue",
         "reason": (
-            "A content-bound NormPack requirement lineage changed for a claim in the "
+            "A NormPack applicability date changed for the complete reviewed profile."
+            if applicability_date_changed
+            else "A content-bound NormPack requirement lineage changed for a claim in the "
             "complete reviewed profile."
         ),
         "evidence_ref": current["pack_ref"],
@@ -1684,6 +1707,8 @@ def _norm_pack_change_lifecycle_impact(
         "current_event_ref": current["event_ref"],
         "original_norm_pack_ref": original["pack_ref"],
         "current_norm_pack_ref": current["pack_ref"],
+        "original_applicability_scope": original["applicability_scope"],
+        "current_applicability_scope": current["applicability_scope"],
         "profile_ref_identity": current_review.get("profile_ref_identity"),
         "verified_requirement_denominator": original["expected_requirement_ids"],
         "claim_requirement_bindings": bindings,
@@ -1692,6 +1717,17 @@ def _norm_pack_change_lifecycle_impact(
                 "requirement_id": requirement_id,
                 "original": original["rows"][requirement_id],
                 "current": current["rows"][requirement_id],
+                "change_reasons": [
+                    reason
+                    for reason, changed in (
+                        ("applicability_date_changed", applicability_date_changed),
+                        (
+                            "reviewed_requirement_lineage_changed",
+                            original["rows"][requirement_id] != current["rows"][requirement_id],
+                        ),
+                    )
+                    if changed
+                ],
             }
             for requirement_id in changed_requirements
         ],

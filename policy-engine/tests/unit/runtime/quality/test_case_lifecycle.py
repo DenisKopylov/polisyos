@@ -91,6 +91,9 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
         source_census_status: str = "complete",
         review_input_profile: str | None = None,
         extra_legal_review_input: bool = False,
+        as_of: str = "2026-12-01",
+        review_ref_letter: str | None = None,
+        event_domain: str = "benefits",
     ):
         versions = dict(source_versions)
         fragments = {
@@ -134,7 +137,7 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
             for requirement in requirements
         )
         review_ref = ArtifactRef(
-            artifact_id=ref("d" if side == "original" else "e"),
+            artifact_id=ref(review_ref_letter or ("d" if side == "original" else "e")),
             kind="lex.legal_corpus_review",
             media_type="application/json",
             manifest_profile_sha256=profile_digest,
@@ -272,7 +275,7 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
         norm_pack = NormPack(
             pack_id=f"normpack.{side}",
             jurisdiction="ua",
-            effective_date="2026-12-01",
+            effective_date=as_of,
             norms=rules,
             metadata={
                 "domain": "benefits",
@@ -317,10 +320,10 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
         result = emit_norm_pack_assemble_event(
             cas=cas,
             fact_log_root=tmp_path / "facts",
-            request=NormPackBuildRequest(jurisdiction="ua", as_of="2026-12-01", domain="benefits"),
+            request=NormPackBuildRequest(jurisdiction="ua", as_of=as_of, domain="benefits"),
             jurisdiction_norm="ua",
-            as_of_norm="2026-12-01",
-            domain_norm="benefits",
+            as_of_norm=as_of,
+            domain_norm=event_domain,
             selected_doc_versions=selected,
             selected_fragment_ids=sorted(fragments.values()),
             norm_claim_ids=[],
@@ -521,6 +524,67 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
     )
     assert original_content_rule["rule_content_ref"] != current_content_rule["rule_content_ref"]
 
+    _date_original_event_id, date_original_ref, date_original_payload = event(
+        "original",
+        exception_applies=False,
+        access_version_changed=False,
+        relation_revision="original",
+        review_ref_letter="d",
+        as_of="2026-12-01",
+    )
+    _date_current_event_id, date_current_ref, date_current_payload = event(
+        "current",
+        exception_applies=False,
+        access_version_changed=False,
+        relation_revision="original",
+        review_ref_letter="d",
+        as_of="2026-11-01",
+    )
+    date_context = {
+        "original_event_ref": date_original_ref,
+        "original_norm_pack_ref": date_original_payload["props"]["norm_pack_artifact_ref"],
+        "current_event_ref": date_current_ref,
+        "current_norm_pack_ref": date_current_payload["props"]["norm_pack_artifact_ref"],
+    }
+    date_change = build_lifecycle_reissue_report(
+        report_id="normpack-applicability-date-reissue",
+        case_id="case-normpack-pair",
+        claim_ids=tuple(bindings),
+        claim_requirement_bindings=bindings,
+        norm_pack_replay_context=date_context,
+        norm_pack_cas=event.cas,
+        generated_at="2026-07-03T00:00:00+00:00",
+    )
+    date_impact = next(
+        row for row in date_change["event_impacts"] if row["event_family"] == "norm_pack"
+    )
+    assert date_impact["affected_claim_ids"] == ["claim/access", "claim/fiscal"]
+    assert date_impact["affected_requirement_ids"] == list(requirements)
+    date_lineage = date_impact["norm_pack_lineage"]
+    assert date_lineage["original_applicability_scope"]["as_of"] == "2026-12-01"
+    assert date_lineage["current_applicability_scope"]["as_of"] == "2026-11-01"
+    assert all(
+        row["change_reasons"] == ["applicability_date_changed"]
+        for row in date_lineage["changed_requirements"]
+    )
+    date_states = {row["claim_id"]: row for row in date_change["claim_revision_states"]}
+    assert all(
+        state["current_validity"] == "revalidation_required" for state in date_states.values()
+    )
+    repeated_date_change = build_lifecycle_reissue_report(
+        report_id="normpack-applicability-date-reissue",
+        case_id="case-normpack-pair",
+        claim_ids=tuple(bindings),
+        claim_requirement_bindings=bindings,
+        norm_pack_replay_context=date_context,
+        norm_pack_cas=event.cas,
+        generated_at="2026-07-03T00:00:00+00:00",
+    )
+    repeated_date_impact = next(
+        row for row in repeated_date_change["event_impacts"] if row["event_family"] == "norm_pack"
+    )
+    assert repeated_date_impact["event_id"] == date_impact["event_id"]
+
     _limited_event_id, limited_event_ref, limited_event_payload = event(
         "current",
         exception_applies=True,
@@ -572,6 +636,28 @@ def test_norm_pack_reissue_reads_complete_lineage_and_changes_only_bound_claims(
     assert not any(
         row["event_family"] == "norm_pack" for row in mismatched_profile["event_impacts"]
     )
+
+    _mismatched_scope_event_id, mismatched_scope_ref, mismatched_scope_payload = event(
+        "current",
+        exception_applies=True,
+        event_domain="housing",
+    )
+    mismatched_scope = build_lifecycle_reissue_report(
+        report_id="normpack-applicability-scope-mismatch",
+        case_id="case-normpack-pair",
+        claim_ids=tuple(bindings),
+        claim_requirement_bindings=bindings,
+        norm_pack_replay_context={
+            "original_event_ref": original_ref,
+            "original_norm_pack_ref": original_payload["props"]["norm_pack_artifact_ref"],
+            "current_event_ref": mismatched_scope_ref,
+            "current_norm_pack_ref": mismatched_scope_payload["props"]["norm_pack_artifact_ref"],
+        },
+        norm_pack_cas=event.cas,
+        generated_at="2026-07-03T00:00:00+00:00",
+    )
+    assert mismatched_scope["status"] == "fail"
+    assert not any(row["event_family"] == "norm_pack" for row in mismatched_scope["event_impacts"])
 
     _extra_review_event_id, extra_review_ref, extra_review_payload = event(
         "current",

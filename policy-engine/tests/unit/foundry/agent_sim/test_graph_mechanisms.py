@@ -19,6 +19,7 @@ from polisyos.foundry.agent_sim.graphs import (
     GraphState,
     aggregate_messages_with_support,
     compute_degrees,
+    compute_pagerank,
     scatter_messages,
 )
 from polisyos.foundry.agent_sim.population import LifecycleConfig
@@ -207,9 +208,6 @@ def test_graph_edge_observation_mask_changes_degree_and_pagerank() -> None:
 def test_graph_observations_exclude_edges_of_inactive_nodes_from_pagerank() -> None:
     state = _make_state()
     observed_edges = jnp.array([True, True])
-    baseline = build_graph_enhanced_observations(
-        state, observed_masks={"graph.edges": observed_edges}
-    )
     later_state = state.replace(
         agents=state.agents.replace(active=jnp.array([False, True, True, False], dtype=jnp.bool_))
     )
@@ -217,12 +215,89 @@ def test_graph_observations_exclude_edges_of_inactive_nodes_from_pagerank() -> N
         later_state, observed_masks={"graph.edges": observed_edges}
     )
 
-    # Node 2 remains an active recipient through node 1. Node 1 keeps its own
-    # rank, while node 0's edge disappears and its padded rank becomes zero.
-    assert bool(jnp.isclose(baseline[1, -5], later[1, -5]))
+    # The active population is renormalized after node 0 leaves. Its stale edge
+    # cannot contribute, and the inactive row has no rank.
+    assert bool(jnp.isclose(jnp.sum(later[1:3, -5]), 1.0, atol=1e-5))
     assert bool(later[2, -5] > 0.0)
-    assert not bool(jnp.isclose(baseline[2, -5], later[2, -5]))
     assert bool(jnp.isclose(later[0, -5], 0.0))
+
+
+def test_pagerank_is_invariant_to_inactive_padding_slots() -> None:
+    compact = EdgeList(
+        senders=jnp.array([0, 1], dtype=jnp.int32),
+        receivers=jnp.array([1, 0], dtype=jnp.int32),
+        weights=jnp.ones((2,), dtype=jnp.float32),
+        edge_types=jnp.zeros((2,), dtype=jnp.int32),
+        n_nodes=2,
+        n_edges=2,
+        is_directed=True,
+    )
+    padded = EdgeList(
+        senders=jnp.array([0, 1, 0, 2, 3], dtype=jnp.int32),
+        receivers=jnp.array([1, 0, 2, 1, 0], dtype=jnp.int32),
+        weights=jnp.ones((5,), dtype=jnp.float32),
+        edge_types=jnp.zeros((5,), dtype=jnp.int32),
+        n_nodes=4,
+        n_edges=5,
+        is_directed=True,
+    )
+
+    compact_rank = compute_pagerank(compact, n_iterations=100)
+    padded_rank = compute_pagerank(
+        padded,
+        active_nodes=jnp.array([True, True, False, False], dtype=jnp.bool_),
+        n_iterations=100,
+    )
+
+    assert bool(jnp.allclose(padded_rank[:2], compact_rank, atol=1e-6))
+    assert bool(jnp.array_equal(padded_rank[2:], jnp.zeros((2,), dtype=jnp.float32)))
+    assert bool(jnp.isclose(jnp.sum(padded_rank), 1.0, atol=1e-6))
+
+
+def test_pagerank_redistributes_active_dangling_mass_and_masks_inactive_edges() -> None:
+    edges = EdgeList(
+        senders=jnp.array([0, 2], dtype=jnp.int32),
+        receivers=jnp.array([1, 0], dtype=jnp.int32),
+        weights=jnp.ones((2,), dtype=jnp.float32),
+        edge_types=jnp.zeros((2,), dtype=jnp.int32),
+        n_nodes=3,
+        n_edges=2,
+        is_directed=True,
+    )
+    rank = compute_pagerank(
+        edges,
+        active_nodes=jnp.array([True, True, False], dtype=jnp.bool_),
+        n_iterations=100,
+    )
+
+    assert bool(jnp.allclose(rank, jnp.array([0.3508772, 0.6491228, 0.0]), atol=1e-5))
+    assert bool(jnp.isclose(jnp.sum(rank), 1.0, atol=1e-6))
+
+
+def test_pagerank_zero_graph_is_uniform_on_active_nodes_and_zero_without_them() -> None:
+    edges = EdgeList(
+        senders=jnp.zeros((0,), dtype=jnp.int32),
+        receivers=jnp.zeros((0,), dtype=jnp.int32),
+        weights=jnp.zeros((0,), dtype=jnp.float32),
+        edge_types=jnp.zeros((0,), dtype=jnp.int32),
+        n_nodes=3,
+        n_edges=0,
+        is_directed=True,
+    )
+
+    rank = compute_pagerank(
+        edges,
+        active_nodes=jnp.array([True, True, False], dtype=jnp.bool_),
+        n_iterations=20,
+    )
+    no_active_nodes = compute_pagerank(
+        edges,
+        active_nodes=jnp.zeros((3,), dtype=jnp.bool_),
+        n_iterations=20,
+    )
+
+    assert bool(jnp.allclose(rank, jnp.array([0.5, 0.5, 0.0]), atol=1e-6))
+    assert bool(jnp.array_equal(no_active_nodes, jnp.zeros((3,), dtype=jnp.float32)))
 
 
 def test_graph_executor_metrics_use_only_observed_edges() -> None:

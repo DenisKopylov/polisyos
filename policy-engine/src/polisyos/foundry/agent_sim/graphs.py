@@ -579,25 +579,51 @@ def compute_degree_centrality(edges: EdgeList | FixedSizeEdgeList) -> jnp.ndarra
 def compute_pagerank(
     edges: EdgeList | FixedSizeEdgeList,
     *,
+    active_nodes: jnp.ndarray | None = None,
     damping: float = 0.85,
     n_iterations: int = 20,
 ) -> jnp.ndarray:
-    """Estimate PageRank-style influence scores over the current graph."""
+    """Estimate PageRank-style influence scores over the active graph.
+
+    Args:
+        edges: Sparse graph with optional per-edge activity.
+        active_nodes: Optional node mask. When omitted, all nodes are included.
+        damping: Probability of following an edge on each iteration.
+        n_iterations: Number of power iterations to perform.
+
+    Returns:
+        jnp.ndarray: Rank scores, with inactive nodes set to zero. Active dangling
+        nodes redistribute their rank over the active population.
+    """
     n_nodes = edges.n_nodes
+    node_mask = (
+        jnp.ones((n_nodes,), dtype=jnp.bool_)
+        if active_nodes is None
+        else jnp.asarray(active_nodes, dtype=jnp.bool_)
+    )
+    if node_mask.shape != (n_nodes,):
+        raise ValueError("pagerank_active_node_mask_shape_mismatch")
+
     weights = edges.weights
     edge_mask = jnp.ones(weights.shape[0], dtype=jnp.bool_)
     if hasattr(edges, "active"):
         edge_mask = edge_mask & edges.active
+    edge_mask = edge_mask & node_mask[edges.senders] & node_mask[edges.receivers]
     weights = jnp.where(edge_mask, weights, 0)
 
     out_deg = jax.ops.segment_sum(weights, edges.senders, num_segments=n_nodes)
-    out_deg = jnp.maximum(out_deg, 1.0)
-    pr0 = jnp.ones((n_nodes,), dtype=jnp.float32) / float(n_nodes)
+    has_outgoing = out_deg > 0.0
+    safe_out_deg = jnp.where(has_outgoing, out_deg, 1.0)
+    active_count = jnp.sum(node_mask.astype(jnp.float32))
+    safe_active_count = jnp.maximum(active_count, 1.0)
+    teleport = node_mask.astype(jnp.float32) / safe_active_count
+    pr0 = teleport
 
     def body(_, pr):
-        messages = pr[edges.senders] * weights / out_deg[edges.senders]
+        messages = pr[edges.senders] * weights / safe_out_deg[edges.senders]
         incoming = jax.ops.segment_sum(messages, edges.receivers, num_segments=n_nodes)
-        return (1.0 - damping) / float(n_nodes) + damping * incoming
+        dangling_mass = jnp.sum(jnp.where(node_mask & ~has_outgoing, pr, 0.0))
+        return (1.0 - damping) * teleport + damping * (incoming + dangling_mass * teleport)
 
     return jax.lax.fori_loop(0, n_iterations, body, pr0)
 

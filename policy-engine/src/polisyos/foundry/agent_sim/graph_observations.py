@@ -104,7 +104,7 @@ def build_graph_enhanced_observations(
     if edge_observed is not None:
         pagerank_edge_mask = pagerank_edge_mask & edge_observed
     pagerank_edges = edges.replace(weights=jnp.where(pagerank_edge_mask, edges.weights, 0.0))
-    pagerank = compute_pagerank(pagerank_edges, n_iterations=20)
+    pagerank = compute_pagerank(pagerank_edges, active_nodes=active, n_iterations=20)
     pagerank = jnp.where(active, pagerank, 0.0)
     wealth_rank = _soft_rank_masked(
         jnp.where(observed_wealth, agents.wealth, 0.0), observed_wealth, temperature=1.0

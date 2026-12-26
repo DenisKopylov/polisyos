@@ -187,11 +187,11 @@ describe("run comparison helpers", () => {
     expect(revisedDeck.report).toEqual(buildRunReportSnapshot(revised, []));
     expect(revisedDeck.report.runId).toBe(deck.report.runId);
     expect(revisedDeck.verdict.headline).toBe("Do not release the grant");
-    expect(revisedDeck.tradeoff.reviewContext.join(" ")).toContain(
-      "Mandate withdrawn",
+    expect(revisedDeck.tradeoff.reviewContext).toContain(
+      "Main uncertainty: Mandate withdrawn",
     );
-    expect(revisedDeck.tradeoff.supportingContext.join(" ")).toContain(
-      "No artifact references are available",
+    expect(revisedDeck.tradeoff.supportingContext).toContain(
+      "No artifact references are available for review.",
     );
     expect(revisedDeck.report.artifactRefs).toEqual([]);
     expect(deck.report.artifactRefs).toEqual([

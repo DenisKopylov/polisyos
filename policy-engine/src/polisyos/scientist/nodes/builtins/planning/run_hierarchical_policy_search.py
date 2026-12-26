@@ -1771,6 +1771,15 @@ def _persist_trinity_bundle(
     from polisyos.core.artifacts import ensure_ir_artifact_store
     from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
 
+    declaration = bundle.model_spec.model_input_port_declaration_ref
+    if declaration is not None:
+        role = "model_input_port_declaration"
+        expected = input_ref_from_artifact_ref(declaration, role=role)
+        supplied = [edge for edge in inputs if edge.role == role]
+        if supplied and supplied != [expected]:
+            raise ValueError("search_model_input_port_declaration_mismatch")
+        if not supplied:
+            inputs.append(expected)
     tenant_context = ctx.run.artifact_tenant_context()
     selected = persist_trinity_bundle_artifact(
         ensure_ir_artifact_store(ctx.store),

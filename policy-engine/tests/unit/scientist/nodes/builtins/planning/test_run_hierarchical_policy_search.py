@@ -1118,6 +1118,39 @@ def test_hierarchical_trinity_persistence_uses_validated_run_owner_context(tmp_p
             # ParamValue is opaque; compare the persisted JSON representation.
             assert loaded_bundle.model_dump(mode="json") == bundle.model_dump(mode="json")
 
+            from polisyos.core.artifacts import input_ref_from_artifact_ref
+            from polisyos.ir.model_layer.model_spec import ModelInputPortDeclarationRef
+
+            role = "model_input_port_declaration"
+            declaration = tenant_store.put_json(
+                {"ports": []},
+                PutOptions(kind="ir.model_input_port_declaration", media_type="application/json"),
+                return_selected_profile=True,
+            )
+            updated = bundle.model_copy(
+                update={
+                    "model_spec": bundle.model_spec.model_copy(
+                        update={
+                            "schema_version": "1.1",
+                            "model_input_port_declaration_ref": ModelInputPortDeclarationRef(
+                                artifact_id=str(declaration.artifact_id),
+                                manifest_profile_sha256=declaration.manifest_profile_sha256,
+                            ),
+                        }
+                    )
+                }
+            )
+            expected = input_ref_from_artifact_ref(declaration, role=role)
+            for parent in (None, declaration):
+                if parent is not None:
+                    state.inputs[role] = parent
+                derivative = _persist_trinity_bundle(node_context, updated, state=state)
+                edges = tenant_store.get_manifest(derivative).inputs
+                assert [edge for edge in edges if edge.role == role] == [expected]
+            state.inputs[role] = registry_ref
+            with pytest.raises(ValueError, match="search_model_input_port_declaration_mismatch"):
+                _persist_trinity_bundle(node_context, updated, state=state)
+
             run.add_output(selected_ref)
             completed = True
         finally:

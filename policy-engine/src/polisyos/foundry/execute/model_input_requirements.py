@@ -888,7 +888,11 @@ def _graph_input_dependencies(
                 method_class = resolve_selected_method(node.method_fqn, version=node.method_version)
             except Exception as exc:
                 raise ValueError("model_input_method_registry_unresolved") from exc
-            from polisyos.foundry.methods.types import validate_registered_method_input
+            from polisyos.foundry.methods.base import SlotType
+            from polisyos.foundry.methods.types.checker import (
+                validate_registered_method_input,
+                validate_registered_model_state_method_input,
+            )
 
             signature = method_class.signature
             if signature.version != node.method_version:
@@ -987,7 +991,27 @@ def _graph_input_dependencies(
                         slot_id,
                         external_selected=slot_id in method_input_slots,
                     )
-                if (model_state_context is None and slot.state_path is None) or source_kind in {
+                state_path_source = slot.state_path is not None and (
+                    model_state_context is None or source_kind == "state_path"
+                )
+                if state_path_source and slot_id in method_input_slots:
+                    raise ValueError("model_input_method_port_shadows_state_slot")
+                if (
+                    state_path_source
+                    and signature_inputs[input_slot_id].slot_type is SlotType.VECTOR
+                ):
+                    try:
+                        validate_registered_model_state_method_input(
+                            signature,
+                            input_slot_id=input_slot_id,
+                            registered_slot_id=slot_id,
+                            registry=registry,
+                        )
+                    except (KeyError, TypeError, ValueError) as exc:
+                        raise ValueError(
+                            "model_input_method_state_vector_profile_unsupported"
+                        ) from exc
+                elif (model_state_context is None and slot.state_path is None) or source_kind in {
                     "external_selected",
                     "model_layout_slot",
                 }:
@@ -1000,8 +1024,6 @@ def _graph_input_dependencies(
                         )
                     except (KeyError, TypeError, ValueError) as exc:
                         raise ValueError("model_input_method_slot_profile_unsupported") from exc
-                elif source_kind == "state_path" and slot_id in method_input_slots:
-                    raise ValueError("model_input_method_port_shadows_state_slot")
             for slot_id in sorted(set(input_slot_sources.values())):
                 dependencies.setdefault(slot_id, []).append(
                     ProgramGraphInputDependency(

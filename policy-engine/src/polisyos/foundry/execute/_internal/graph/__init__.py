@@ -207,6 +207,7 @@ __all__ = [
 _SELECTOR_ADAPTER = TypeAdapter(SelectorExpr)
 _MAX_FAILURE_CARDS = 256
 _ORDERED_PREDECESSOR_UNAVAILABLE = "ordered_composition_required_predecessor_unavailable"
+_METHOD_STATE_WRITES_MISSING = "program_graph_method_state_writes_not_applied"
 _CLASSIFIED_EXECUTOR_FAILURES = (
     BackendAdaptationError,
     BackendCircuitOpenError,
@@ -4356,6 +4357,7 @@ def execute_program_graph(
         constraint_registry = selected_registry.constraint_registry
         units_registry = selected_registry.units_registry
     treasury = _execution_treasury(store, program_ref, exec_plan_ref, program_graph, exec_plan)
+    dispatch_writes: dict[str, set[tuple[str, str]]] = {}
     if (
         closed_world_inputs is not None
         and any(node.node_kind == "method" for node in program_graph.nodes)
@@ -4381,8 +4383,9 @@ def execute_program_graph(
             parameter_override_bundle_ref=parameter_override_bundle_ref,
             actuation_selection_ref=actuation_selection_ref,
         )
-        _require_preparable_method_inputs(
+        dispatch_writes = _method_input_state_dependencies(
             mixed_inventory,
+            execution_graph=program_graph,
             slot_registry=slot_registry,
             step=step,
             model_state_context=model_state_context,
@@ -4745,6 +4748,8 @@ def execute_program_graph(
     derived_artifacts: list[tuple[str, ArtifactRef]] = []
     touched_slots: set[str] = set()
     executed_mutating_nodes: set[str] = set()
+    pending_writes: set[tuple[str, str]] = set()
+    applied_writes: set[tuple[str, str]] = set()
     op_nodes = 0
     checked_constraints = 0
     masks: dict[str, tuple[jnp.ndarray, SlotScope]] = {}
@@ -4803,6 +4808,9 @@ def execute_program_graph(
             merge_registry=merge_registry,
             model_state_context=model_state_context,
         )
+        if dispatch_writes:
+            applied_writes.update(pending_writes)
+            pending_writes.clear()
         if model_state_context is not None:
             model_state_context = model_state_context.with_state(visible_state)
         precision_tracker.after_flush(
@@ -4973,6 +4981,10 @@ def execute_program_graph(
                         payload=payload,
                         patch_map=patch_map,
                     )
+                    if dispatch_writes:
+                        pending_writes.update(
+                            (node_id, slot_id) for slot_id, changes in patch_map.items() if changes
+                        )
                     _persist_welfare_report(node, welfare_report)
                     applied_nodes += 1
                     executed_mutating_nodes.add(node_id)
@@ -5053,11 +5065,28 @@ def execute_program_graph(
                     payload=payload,
                     patch_map=patch_map,
                 )
+                if dispatch_writes:
+                    pending_writes.update(
+                        (node_id, slot_id) for slot_id, changes in patch_map.items() if changes
+                    )
                 _persist_welfare_report(node, welfare_report)
                 applied_nodes += 1
                 executed_mutating_nodes.add(node_id)
                 continue
             if node.node_kind == "method":
+                if required_writes := dispatch_writes.get(node_id):
+                    if (
+                        patch_records
+                        or not required_writes.issubset(applied_writes)
+                        or any(
+                            writer not in executed_mutating_nodes for writer, _ in required_writes
+                        )
+                    ):
+                        raise ProgramNodeValidationError(
+                            "Selected mechanism writes were not applied before method dispatch.",
+                            node_id=node_id,
+                            code=_METHOD_STATE_WRITES_MISSING,
+                        )
                 method_fqn = node.method_fqn
                 if not method_fqn:
                     raise ProgramNodeValidationError(
@@ -5518,7 +5547,7 @@ def execute_program_graph(
                 )
                 or (
                     isinstance(exc, ProgramNodeValidationError)
-                    and exc.code == _ORDERED_PREDECESSOR_UNAVAILABLE
+                    and exc.code in {_ORDERED_PREDECESSOR_UNAVAILABLE, _METHOD_STATE_WRITES_MISSING}
                 )
                 else None
             )
@@ -6368,8 +6397,63 @@ def _require_preparable_method_inputs(
     model_state_context: ModelStatePatchContext | None = None,
 ) -> None:
     """Reject inputs whose value would require numerical execution to discover."""
-    written_paths: set[str] = set()
+    _method_input_state_dependencies(
+        inventory,
+        slot_registry=slot_registry,
+        step=step,
+        model_state_context=model_state_context,
+        execution_graph=None,
+    )
+
+
+def _method_input_state_dependencies(
+    inventory: _ProgramGraphCallInventory,
+    *,
+    slot_registry: SlotRegistry,
+    step: int,
+    model_state_context: ModelStatePatchContext | None,
+    execution_graph: ProgramGraph | None,
+) -> dict[str, set[tuple[str, str]]]:
+    """Require actual mechanism writes for exact agent vectors at sequential dispatch.
+
+    Held-call preparation cannot know post-intervention values. Execution can
+    read them only after the declared producer and the state merge have run.
+    """
+    required: dict[str, set[tuple[str, str]]] = {}
+    dependencies = {
+        (edge.src, edge.dst)
+        for edge in (execution_graph.edges if execution_graph else ())
+        if edge.relation == "depends_on"
+    }
+    positions = {node_id: index for index, node_id in enumerate(inventory.order)}
+    if execution_graph is not None and (
+        len(positions) != len(inventory.order)
+        or set(positions) != set(inventory.nodes)
+        or any(
+            edge.src not in positions
+            or edge.dst not in positions
+            or positions[edge.src] >= positions[edge.dst]
+            for edge in execution_graph.edges
+        )
+    ):
+        raise ValueError("program_graph_method_state_order_not_established")
+    written_paths: dict[str, set[tuple[str, str]]] = {}
     written_model_slots: set[str] = set()
+    # Collect active producers before reading the requested order. A missing
+    # edge must not allow a reader to hide the writer by running first.
+    for (at_step, writer), slot_ids in inventory.mechanism_writes.items():
+        if at_step != step:
+            continue
+        for slot_id in slot_ids:
+            slot = slot_registry.slots.get(slot_id)
+            if slot is None:
+                raise ValueError("program_graph_method_write_path_not_established")
+            if _model_state_contains_slot(model_state_context, slot_id):
+                written_model_slots.add(slot_id)
+            elif slot.state_path:
+                written_paths.setdefault(slot.state_path, set()).add((writer, slot_id))
+            else:
+                raise ValueError("program_graph_method_write_path_not_established")
     for node_id in inventory.order:
         node = inventory.nodes[node_id]
         if node.node_kind == "method":
@@ -6381,26 +6465,43 @@ def _require_preparable_method_inputs(
                     slot_id in written_model_slots
                 ):
                     raise ValueError("program_graph_method_future_state_not_established")
-                if slot.state_path is not None and any(
-                    slot.state_path == path
-                    or slot.state_path.startswith(path + ".")
-                    or path.startswith(slot.state_path + ".")
-                    for path in written_paths
-                ):
-                    raise ValueError("program_graph_method_future_state_not_established")
-            mutating_slots = tuple(node.outputs)
+                if slot.state_path is None:
+                    continue
+                for path, writers in written_paths.items():
+                    if not (
+                        slot.state_path == path
+                        or slot.state_path.startswith(path + ".")
+                        or path.startswith(slot.state_path + ".")
+                    ):
+                        continue
+                    if (
+                        execution_graph is None
+                        or path != slot.state_path
+                        or slot.scope != SlotScope.PER_AGENT
+                        or tuple(slot.shape or ()) != ("n_agents",)
+                        or any(
+                            source_slot != slot_id
+                            or (step, writer) not in inventory.active_mechanisms
+                            or positions.get(writer, len(positions)) >= positions[node_id]
+                            or (writer, node_id) not in dependencies
+                            for writer, source_slot in writers
+                        )
+                    ):
+                        raise ValueError("program_graph_method_future_state_not_established")
+                    required.setdefault(node_id, set()).update(writers)
         else:
-            mutating_slots = inventory.mechanism_writes.get((step, node_id), ())
-        for slot_id in mutating_slots:
+            continue
+        for slot_id in node.outputs:
             slot = slot_registry.slots.get(slot_id)
             if slot is None:
                 raise ValueError("program_graph_method_write_path_not_established")
             if _model_state_contains_slot(model_state_context, slot_id):
                 written_model_slots.add(slot_id)
             elif slot.state_path:
-                written_paths.add(slot.state_path)
+                written_paths.setdefault(slot.state_path, set()).add((node_id, slot_id))
             else:
                 raise ValueError("program_graph_method_write_path_not_established")
+    return required
 
 
 def _require_preparable_method_output_intent(graph: ProgramGraph) -> None:

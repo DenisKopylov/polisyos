@@ -313,6 +313,7 @@ def test_persistent_state_input_is_read_only_and_future_read_is_not_prepared(tmp
         active_mechanisms=MappingProxyType({}),
         mechanism_writes=MappingProxyType({}),
         treasury=None,
+        inactive_apply_node_ids=frozenset(),
     )
     with pytest.raises(ValueError, match="program_graph_method_future_state_not_established"):
         _require_preparable_method_inputs(

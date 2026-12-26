@@ -88,6 +88,72 @@ def validate_registered_method_input(
     return source
 
 
+def validate_registered_model_state_method_input(
+    signature: MethodSignature,
+    *,
+    input_slot_id: str,
+    registered_slot_id: str,
+    registry: RegistryBundleContent,
+) -> RegistrySlotSpec:
+    """Check one per-agent model-state vector against its exact method ABI.
+
+    This boundary is separate from ``validate_registered_method_input``:
+    pathless selected method inputs keep their own GLOBAL vector profile, while
+    a state-backed vector is admitted only from an explicitly identified
+    per-agent ``agents.*`` slot with a declared ``n_agents`` axis and a
+    floating dtype. The method ABI must name the same currency exactly.
+
+    Args:
+        signature: Selected executable method's typed ABI.
+        input_slot_id: Local ABI input name.
+        registered_slot_id: Exact model-state slot selected by the plan.
+        registry: Canonically loaded selected registry bundle.
+
+    Returns:
+        The validated registered state slot.
+
+    Raises:
+        ValueError: A source, state space, cardinality, dtype, or unit is
+            missing or incompatible.
+    """
+    input_slot = signature.get_input_slot(input_slot_id)
+    if (
+        input_slot is None
+        or input_slot.slot_type is not SlotType.VECTOR
+        or input_slot.shape != ("n_agents",)
+    ):
+        raise ValueError("method_state_vector_input_abi_profile_mismatch")
+    source = registry.slot_registry.slots.get(registered_slot_id)
+    if source is None:
+        raise ValueError("method_input_source_unregistered")
+    path_parts = source.state_path.split(".") if source.state_path is not None else ()
+    if (
+        source.scope is not SlotScope.PER_AGENT
+        or source.value_type is not SlotValueType.DECIMAL
+        or len(path_parts) < 2
+        or path_parts[0] != "agents"
+        or any(not part or part != part.strip() for part in path_parts)
+        or source.shape != ["n_agents"]
+        or source.dtype not in {"float32", "float64"}
+    ):
+        raise ValueError("method_state_vector_source_profile_mismatch")
+    unit = (
+        registry.units_registry.units.get(source.unit.unit_id)
+        if source.unit is not None and registry.units_registry is not None
+        else None
+    )
+    if (
+        not isinstance(unit, MoneyUnit)
+        or unit.nominal_year is not None
+        or unit.price_base is not None
+        or input_slot.unit.dimension != "currency"
+        or input_slot.unit.symbol != unit.currency
+        or input_slot.unit.scale != 1.0
+    ):
+        raise ValueError("method_input_abi_unit_mismatch")
+    return source
+
+
 def _validate_registered_vector_method_input(
     input_slot: SlotSpec,
     *,

@@ -236,6 +236,7 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
             lowered_ir_ref=None,
             semantic_closure_notes=[],
         )
+    supplied_registry_ref = registry_bundle_ref
     if ordered_composition or method_plan is not None:
         registry_bundle_ref = _selected_profile_ref(store, registry_bundle_ref)
 
@@ -262,6 +263,15 @@ def compile_trinity(store: CoreJSONArtifactStore, request: CompileRequest) -> Co
                 lowered_ir_ref=None,
                 semantic_closure_notes=[],
             )
+        # For a state-backed input, the registry selects the world variable
+        # observed by the method. Preserve a missing selection in the lineage
+        # so graph construction cannot authorize a transfer on a default view.
+        if supplied_registry_ref.manifest_profile_sha256 is None and any(
+            registry_content.slot_registry.slots[slot_id].state_path is not None
+            for slots in method_dataflow_resolution.registry_inputs.values()
+            for slot_id in slots
+        ):
+            registry_bundle_ref = supplied_registry_ref
         if preflight_report is not None:
             if preflight_report.registry_bundle_ref is not None and (
                 artifact_ref_identity_key(preflight_report.registry_bundle_ref)

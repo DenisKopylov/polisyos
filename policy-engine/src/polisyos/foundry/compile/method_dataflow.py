@@ -26,10 +26,12 @@ from polisyos.foundry.methods.base import (
     MethodKind,
     MethodSignature,
     SideEffectProfile,
+    SlotType,
 )
 from polisyos.foundry.methods.types.checker import (
     check_slot_compatibility,
     validate_registered_method_input,
+    validate_registered_model_state_method_input,
 )
 from polisyos.ir.analytics import MethodOutputBindingIdentity
 
@@ -375,12 +377,29 @@ def _normalize_input_sources(
         if isinstance(source, RegistrySlotInputPortSource):
             if registry_content is not None:
                 try:
-                    validate_registered_method_input(
-                        signature,
-                        input_slot_id=input_name,
-                        registered_slot_id=source.slot_id,
-                        registry=registry_content,
-                    )
+                    registered_slot = registry_content.slot_registry.slots.get(source.slot_id)
+                    input_slot = signature.get_input_slot(input_name)
+                    if (
+                        registered_slot is not None
+                        and registered_slot.state_path is not None
+                        and input_slot is not None
+                        and input_slot.slot_type is SlotType.VECTOR
+                    ):
+                        if not require_explicit:
+                            raise ValueError("method_state_vector_plan_binding_must_be_explicit")
+                        validate_registered_model_state_method_input(
+                            signature,
+                            input_slot_id=input_name,
+                            registered_slot_id=source.slot_id,
+                            registry=registry_content,
+                        )
+                    else:
+                        validate_registered_method_input(
+                            signature,
+                            input_slot_id=input_name,
+                            registered_slot_id=source.slot_id,
+                            registry=registry_content,
+                        )
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ValueError(
                         f"method_dataflow_registry_input_source_invalid:{exc}"

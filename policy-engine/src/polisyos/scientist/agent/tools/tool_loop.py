@@ -22,6 +22,7 @@ from .registry import (
     ToolCallResult,
     ToolRegistry,
     _json_sha256,
+    _tool_status,
     load_tool_execution_artifact,
 )
 
@@ -452,6 +453,58 @@ def _dependencies_satisfied(
     return True
 
 
+def _readback_tool_execution_result(
+    result: ToolCallResult,
+    *,
+    result_store: Any | None,
+    run_id: str | None,
+    call_id: str,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> ToolCallResult:
+    """Reconcile a persisted execution or refusal before its result is consumed."""
+    if result_store is None or result.call_ref is None:
+        return result
+    try:
+        artifact = load_tool_execution_artifact(result_store, result.call_ref)
+        expected_status = _tool_status(result)
+        if (
+            artifact.run_id != run_id
+            or artifact.call_id != call_id
+            or artifact.tool_name != tool_name
+            or artifact.definition_sha256 != result.definition_sha256
+            or artifact.arguments_sha256 != _json_sha256(arguments)
+        ):
+            raise ValueError("tool_execution_readback_identity_mismatch")
+        if result.error is None:
+            if (
+                result.output_ref != result.call_ref
+                or artifact.status != expected_status
+                or artifact.result_sha256 != result.result_sha256
+            ):
+                raise ValueError("tool_execution_output_ref_mismatch")
+            return result.model_copy(update={"result": artifact.result})
+        if (
+            result.output_ref is not None
+            or artifact.status != expected_status
+            or artifact.error_type != result.error_type
+            or artifact.result is not None
+        ):
+            raise ValueError("tool_execution_refusal_readback_mismatch")
+    except Exception as exc:
+        return result.model_copy(
+            update={
+                "error": "Tool execution artifact could not be verified.",
+                "error_type": "artifact_readback_failed",
+                "error_details": {"exception_type": type(exc).__name__},
+                "result": None,
+                "result_status": "unavailable",
+                "output_ref": None,
+            }
+        )
+    return result
+
+
 async def _execute_tool_call(
     *,
     tool_registry: ToolRegistry,
@@ -475,44 +528,14 @@ async def _execute_tool_call(
         call_id=execution_id,
         expected_definition_sha256=expected_definition_sha256,
     )
-    if result_store is None or result.call_ref is None:
-        return result
-    try:
-        artifact = load_tool_execution_artifact(result_store, result.call_ref)
-        if (
-            artifact.run_id != run_id
-            or artifact.call_id != execution_id
-            or artifact.tool_name != tool_call.name
-            or artifact.definition_sha256 != result.definition_sha256
-            or artifact.arguments_sha256 != _json_sha256(tool_call.arguments)
-        ):
-            raise ValueError("tool_execution_readback_identity_mismatch")
-        if result.error is None:
-            if (
-                result.output_ref != result.call_ref
-                or artifact.status not in {"completed", "empty"}
-                or artifact.result_sha256 != result.result_sha256
-            ):
-                raise ValueError("tool_execution_output_ref_mismatch")
-            return result.model_copy(update={"result": artifact.result})
-        if (
-            result.output_ref is not None
-            or artifact.error_type != result.error_type
-            or artifact.result is not None
-        ):
-            raise ValueError("tool_execution_refusal_readback_mismatch")
-    except Exception as exc:
-        return result.model_copy(
-            update={
-                "error": "Tool execution artifact could not be verified.",
-                "error_type": "artifact_readback_failed",
-                "error_details": {"exception_type": type(exc).__name__},
-                "result": None,
-                "result_status": "unavailable",
-                "output_ref": None,
-            }
-        )
-    return result
+    return _readback_tool_execution_result(
+        result,
+        result_store=result_store,
+        run_id=run_id,
+        call_id=execution_id,
+        tool_name=tool_call.name,
+        arguments=tool_call.arguments,
+    )
 
 
 def _build_initial_messages(system: str, user: str) -> list[dict[str, Any]]:
@@ -934,13 +957,22 @@ async def run_tool_loop(
         identity_issues = _tool_call_identity_issues(parsed_calls)
         if identity_issues:
             for call_index, tc in enumerate(parsed_calls):
+                call_id = f"{iteration + 1}:invalid-tool-call-{call_index + 1}"
                 refusal = tool_registry.record_refusal(
                     tc.name,
                     tc.arguments,
                     error_type="invalid_call_identity",
                     result_store=result_store,
                     run_id=run_id,
-                    call_id=f"{iteration + 1}:invalid-tool-call-{call_index + 1}",
+                    call_id=call_id,
+                )
+                refusal = _readback_tool_execution_result(
+                    refusal,
+                    result_store=result_store,
+                    run_id=run_id,
+                    call_id=call_id,
+                    tool_name=tc.name,
+                    arguments=tc.arguments,
                 )
                 all_tool_calls.append(
                     refusal.model_copy(
@@ -1052,7 +1084,18 @@ async def run_tool_loop(
             }
 
             for tc in layer:
-                result = immediate_results.get(tc.id) or executed_by_id.get(tc.id)
+                result = immediate_results.get(tc.id)
+                if result is not None:
+                    result = _readback_tool_execution_result(
+                        result,
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
+                        tool_name=tc.name,
+                        arguments=tc.arguments,
+                    )
+                else:
+                    result = executed_by_id.get(tc.id)
                 if result is None:
                     result = tool_registry.record_refusal(
                         tc.name,
@@ -1061,6 +1104,14 @@ async def run_tool_loop(
                         result_store=result_store,
                         run_id=run_id,
                         call_id=f"{iteration + 1}:{tc.id}",
+                    )
+                    result = _readback_tool_execution_result(
+                        result,
+                        result_store=result_store,
+                        run_id=run_id,
+                        call_id=f"{iteration + 1}:{tc.id}",
+                        tool_name=tc.name,
+                        arguments=tc.arguments,
                     )
                 all_tool_calls.append(result)
 

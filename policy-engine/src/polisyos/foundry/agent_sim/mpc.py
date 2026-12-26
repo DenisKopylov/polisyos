@@ -218,10 +218,12 @@ def build_joint_program_effect_candidate(
 class HybridActionDecision(NamedTuple):
     """Measured per-agent planning signal and the resulting action choice.
 
-    ``signal`` is ``None`` when the planner has no usable measurement. The
-    availability and selection flags are arrays so callers can retain them in
-    JAX-compatible traces. This local planning signal is not a world-model
-    uncertainty estimate, calibration result, or authorization for a policy.
+    ``signal`` is ``None`` when the provider supplies no value. A non-finite
+    numeric value is retained for diagnostics while ``signal_available`` is
+    false and MPC remains unselected. The availability and selection flags are
+    arrays so callers can retain them in JAX-compatible traces. This local
+    planning signal is not a world-model uncertainty estimate, calibration
+    result, or authorization for a policy.
     """
 
     action: jax.Array

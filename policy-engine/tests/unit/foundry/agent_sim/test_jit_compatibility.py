@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
 
 import jax
 import jax.numpy as jnp
@@ -164,28 +163,95 @@ def test_joint_uncertainty_candidate_refuses_missing_source_samples(tmp_path: Pa
         build_joint_program_effect_candidate(handoff, store, composer)
 
 
-def test_hybrid_planner_consumes_joint_candidate_as_local_signal(tmp_path: Path) -> None:
-    store, handoff, composer = _joint_candidate_inputs(tmp_path, (0.0, 4.0))
-    candidate = build_joint_program_effect_candidate(handoff, store, composer)
+def test_hybrid_planner_consumes_joint_candidate_as_local_signal(
+    simple_state,
+    tmp_path: Path,
+) -> None:
+    aligned_dir = tmp_path / "aligned"
+    opposed_dir = tmp_path / "opposed"
+    aligned_dir.mkdir()
+    opposed_dir.mkdir()
+    aligned_store, aligned_handoff, composer = _joint_candidate_inputs(aligned_dir, (0.0, 4.0))
+    opposed_store, opposed_handoff, opposed_composer = _joint_candidate_inputs(
+        opposed_dir, (4.0, 0.0)
+    )
+    candidate = build_joint_program_effect_candidate(aligned_handoff, aligned_store, composer)
+    control_candidate = build_joint_program_effect_candidate(
+        opposed_handoff,
+        opposed_store,
+        opposed_composer,
+    )
+    obs_dim = build_temporal_observations(simple_state, horizon=2).shape[-1]
+    actor_critic = ActorCritic(
+        obs_dim=obs_dim,
+        action_dim=1,
+        hidden_dims=[8],
+        key=jax.random.PRNGKey(10),
+    )
+    mpc_planner = MPCPlanner(
+        simulator=PureExecutor([_NoOpMechanism()]),
+        horizon=2,
+        n_samples=2,
+    )
     planner = HybridPlanner(
-        actor_critic=cast("ActorCritic", object()),
-        mpc_planner=cast("MPCPlanner", object()),
+        actor_critic=actor_critic,
+        mpc_planner=mpc_planner,
         mpc_threshold=1.0,
         joint_candidate_provider=lambda _state, _agent_idx: candidate,
     )
+    control_planner = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=mpc_planner,
+        mpc_threshold=1.0,
+        joint_candidate_provider=lambda _state, _agent_idx: control_candidate,
+    )
+    decision = planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(11))
+    control_decision = control_planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(11))
 
-    assert planner._resolve_signal(None, 0) == 8.0
+    assert candidate.status == "limited_candidate"
+    assert control_candidate.status == "limited_candidate"
+    assert "joint_uncertainty_record_missing" in candidate.limitation_codes
+    assert candidate.source_samples[0] == control_candidate.source_samples[0]
+    assert tuple(sorted(candidate.source_samples[1])) == tuple(
+        sorted(control_candidate.source_samples[1])
+    )
+    assert candidate.joint_effect_spread == 8.0
+    assert control_candidate.joint_effect_spread == 0.0
+    assert decision.signal is not None
+    assert float(decision.signal) == candidate.joint_effect_spread == 8.0
+    assert bool(decision.signal_available)
+    assert bool(decision.mpc_selected)
+    assert control_decision.signal is not None
+    assert float(control_decision.signal) == control_candidate.joint_effect_spread == 0.0
+    assert bool(control_decision.signal_available)
+    assert not bool(control_decision.mpc_selected)
 
 
-def test_hybrid_planner_keeps_unknown_joint_candidate_unavailable() -> None:
+def test_hybrid_planner_keeps_unknown_joint_candidate_unavailable(simple_state) -> None:
+    obs_dim = build_temporal_observations(simple_state, horizon=2).shape[-1]
+    actor_critic = ActorCritic(
+        obs_dim=obs_dim,
+        action_dim=1,
+        hidden_dims=[8],
+        key=jax.random.PRNGKey(12),
+    )
     planner = HybridPlanner(
-        actor_critic=cast("ActorCritic", object()),
-        mpc_planner=cast("MPCPlanner", object()),
+        actor_critic=actor_critic,
+        mpc_planner=MPCPlanner(simulator=PureExecutor([_NoOpMechanism()]), horizon=2, n_samples=2),
         mpc_threshold=-1.0,
         joint_candidate_provider=lambda _state, _agent_idx: None,
     )
+    expected_action, _ = actor_critic(
+        build_temporal_observations(simple_state, horizon=2)[:1],
+        deterministic=True,
+    )
 
-    assert planner._resolve_signal(None, 0) is None
+    decision = planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(13))
+
+    assert decision.signal is None
+    assert not bool(decision.signal_available)
+    assert not bool(decision.mpc_selected)
+    assert jnp.array_equal(decision.action, expected_action.squeeze(0))
 
 
 def test_graph_aware_executor_run_is_jit_safe(simple_state) -> None:
@@ -269,6 +335,38 @@ def test_hybrid_planner_preserves_unknown_signal_and_uses_base_action(simple_sta
     decision = planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(8))
 
     assert decision.signal is None
+    assert not bool(decision.signal_available)
+    assert not bool(decision.mpc_selected)
+    assert jnp.array_equal(decision.action, expected_action.squeeze(0))
+
+
+@pytest.mark.parametrize("invalid_signal", (float("nan"), float("inf"), float("-inf")))
+def test_hybrid_planner_keeps_nonfinite_signal_unavailable_and_uses_base_action(
+    simple_state,
+    invalid_signal: float,
+) -> None:
+    obs_dim = build_temporal_observations(simple_state, horizon=2).shape[-1]
+    actor_critic = ActorCritic(
+        obs_dim=obs_dim,
+        action_dim=1,
+        hidden_dims=[8],
+        key=jax.random.PRNGKey(14),
+    )
+    planner = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=MPCPlanner(simulator=PureExecutor([_NoOpMechanism()]), horizon=2, n_samples=2),
+        mpc_threshold=-1.0,
+        mpc_signal_provider=lambda _state, _agent_idx: invalid_signal,
+    )
+    expected_action, _ = actor_critic(
+        build_temporal_observations(simple_state, horizon=2)[:1],
+        deterministic=True,
+    )
+
+    decision = planner.get_action_decision(simple_state, 0, jax.random.PRNGKey(15))
+
+    assert decision.signal is not None
+    assert not bool(jnp.isfinite(decision.signal))
     assert not bool(decision.signal_available)
     assert not bool(decision.mpc_selected)
     assert jnp.array_equal(decision.action, expected_action.squeeze(0))

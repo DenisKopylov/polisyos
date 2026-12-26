@@ -35,6 +35,7 @@ from polisyos.runtime.quality.sealed_diagnosis import (
     diagnose,
     read_diagnosis_assessment,
     read_diagnosis_design,
+    read_diagnosis_holdout,
 )
 from polisyos.runtime.quality.study_protocol import (
     StudyExposure,
@@ -57,6 +58,10 @@ _VERSION = "1.0"
 _OWNER = ProducerInfo(component="polisyos.runtime.quality.confirmatory_feedback", version=_VERSION)
 _CONTEXT = "runtime.quality.confirmatory_observation_context"
 _RESULT = "runtime.quality.confirmatory_feedback"
+_RESULT_VERSION = "1.1"
+_RESULT_OWNER = ProducerInfo(
+    component="polisyos.runtime.quality.confirmatory_feedback", version=_RESULT_VERSION
+)
 _Name = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S(?:.*\S)?$")]
 _VerifierState = Literal["recomputed", "independently_reconciled", "not_established"]
 
@@ -164,6 +169,31 @@ class ConfirmatoryDiagnosisCalibration(_Model):
     authority_purpose: Literal["local_diagnosis_validation"] = "local_diagnosis_validation"
 
 
+class _ConfirmatoryDenominatorAccounting(_Model):
+    """Keep classifier development, measured study, and blind validation counts distinct."""
+
+    design_ref: ArtifactRef
+    registration_ref: ArtifactRef
+    outcome_ref: ArtifactRef | None = None
+    assessment_ref: ArtifactRef
+    holdout_evaluation_ref: ArtifactRef
+    holdout_corpus_ref: ArtifactRef
+    monitoring_case_id: _Name
+    development_roster_established: Annotated[bool, Field(strict=True)]
+    development_declared_case_count: Annotated[int, Field(strict=True, ge=0)]
+    monitoring_intended_unit_count: Annotated[int, Field(strict=True, ge=0)]
+    monitoring_observed_unit_count: Annotated[int, Field(strict=True, ge=0)]
+    holdout_case_count: Annotated[int, Field(strict=True, gt=0)]
+    development_case_overlap: Annotated[bool, Field(strict=True)]
+    holdout_case_overlap: Annotated[bool, Field(strict=True)]
+
+    @model_validator(mode="after")
+    def _monitoring_roster_is_bounded(self) -> Self:
+        if self.monitoring_observed_unit_count > self.monitoring_intended_unit_count:
+            raise ValueError("confirmatory_monitoring_denominator_exceeds_registered_roster")
+        return self
+
+
 class _StoredFeedback(DiagnosisFinding):
     request: ConfirmatoryFeedbackRequest
     policy_ref: ArtifactRef
@@ -178,6 +208,7 @@ class _StoredFeedback(DiagnosisFinding):
     comparison_verdict: MonitoringVerdict | None = None
     causal_basis: ConfirmatoryCausalBasis
     as2: ConfirmatoryDiagnosisCalibration
+    denominator_accounting: _ConfirmatoryDenominatorAccounting | None = None
     activation_packet: ConfirmatoryActivationPacket
     rule_version: Literal["o1.evidence_contrast.v1"] = _RULE
     posterior_disposition: Literal["withheld"] = "withheld"
@@ -220,28 +251,46 @@ def _edges(**selected: ArtifactRef | None) -> list[InputRef]:
 
 
 def _persist(
-    store: FileSystemCAS, record: _Model, kind: str, *, inputs: list[InputRef]
+    store: FileSystemCAS,
+    record: _Model,
+    kind: str,
+    *,
+    inputs: list[InputRef],
+    version: str = _VERSION,
+    producer: ProducerInfo = _OWNER,
 ) -> ArtifactRef:
     return store.put_json(
         record.model_dump(mode="json", exclude_none=True),
         PutOptions(
             kind=kind,
             media_type="application/json",
-            schema=SchemaInfo(name=kind, version=_VERSION),
-            producer=_OWNER,
+            schema=SchemaInfo(name=kind, version=version),
+            producer=producer,
             inputs=inputs,
         ),
         return_selected_profile=True,
     )
 
 
-def _load[T: _Model](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: type[T]) -> T:
+def _load[T: _Model](
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    kind: str,
+    model: type[T],
+    *,
+    schemas: tuple[tuple[str, ProducerInfo], ...] = ((_VERSION, _OWNER),),
+) -> T:
     _identity(ref)
     manifest = store.get_manifest(ref)
     if (
         ref.kind != kind
-        or manifest.artifact_schema != SchemaInfo(name=kind, version=_VERSION)
-        or manifest.producer != _OWNER
+        or (
+            manifest.artifact_schema,
+            manifest.producer,
+        )
+        not in tuple(
+            (SchemaInfo(name=kind, version=version), producer) for version, producer in schemas
+        )
         or not store.verify(ref).ok
     ):
         raise ValueError("confirmatory_artifact_unverified")
@@ -324,6 +373,15 @@ def _mix(scope: Iterable[tuple[str, str]]) -> str | None:
         for (group, arm), count in sorted(counts.items())
     ]
     return content_hash(to_canonical_bytes(shares))
+
+
+def _case_membership_overlaps(
+    case_id: str,
+    development_case_ids: Iterable[str],
+    holdout_case_ids: Iterable[str],
+) -> tuple[bool, bool]:
+    """Reconcile one monitoring identity with each independently declared case set."""
+    return case_id in set(development_case_ids), case_id in set(holdout_case_ids)
 
 
 def _scope_measurement(actual: StudyOutcome, study: StudyProtocolRead, window: StudyWindow) -> bool:
@@ -450,6 +508,27 @@ def _candidate(
     )
     if measurement is not None and not _scope_measurement(measurement, study, registered_window):
         measurement = None
+    # Compare the study's registered case identity with the exact AS2 rosters.
+    # The opaque finding ID below binds this observation to its event artifact;
+    # it is not a substitute for the institutional case identity.
+    monitoring_case_id = study.registration.case_id
+    finding_case_id = "o1-" + content_hash(str(request.outcome_event_ref.artifact_id))[:24]
+    # read_diagnosis_design parses the exact stored JSON payload, so Pydantic's
+    # fields_set distinguishes a declared empty roster from an absent legacy key.
+    development_roster_established = "development_case_ids" in design.model_fields_set
+    holdout = read_diagnosis_holdout(store, assessment.evaluation_ref, trust=trust.holdout)
+    if (
+        not _same(holdout.design_ref, assessment.design_ref)
+        or not _same(holdout.evaluation_ref, assessment.evaluation_ref)
+        or not _same(holdout.corpus_ref, assessment.corpus_ref)
+        or len(holdout.findings) != assessment.denominator
+    ):
+        raise ValueError("confirmatory_denominator_sources_disagree")
+    development_case_overlap, holdout_case_overlap = _case_membership_overlaps(
+        monitoring_case_id,
+        design.development_case_ids,
+        (finding.case_id for finding in holdout.findings),
+    )
     context = _context(
         store,
         request,
@@ -490,9 +569,12 @@ def _candidate(
         and window.observed_denominator == window.intended_denominator == fact.denominator
         and fact.value == window.mean_difference
         and delivered is not None
+        and development_roster_established
+        and not development_case_overlap
+        and not holdout_case_overlap
     )
     features = DiagnosisFeatures(
-        case_id="o1-" + content_hash(str(request.outcome_event_ref.artifact_id))[:24],
+        case_id=finding_case_id,
         predicted=forecast_value,
         realized=fact.value if fact is not None else None,
         observed_count=fact.denominator if fact is not None else 0,
@@ -539,10 +621,16 @@ def _candidate(
         failures.add("as2_selected_rule_not_qualified")
     if not cutoff_established:
         failures.add("o1_forecast_exposure_or_window_chronology_unestablished")
+    if not development_roster_established:
+        failures.add("o1_diagnosis_development_case_denominator_unestablished")
     if outcome is None:
         failures.add("o1_qualified_institutional_outcome_unavailable")
     if intake.transition_status != "reconciled":
         failures.add("o1_source_cut_incomplete")
+    if development_case_overlap:
+        failures.add("o1_monitoring_case_reused_for_diagnosis_development")
+    if holdout_case_overlap:
+        failures.add("o1_monitoring_case_reused_for_diagnosis_holdout")
     if finding.contributors:
         failures.add("w5_k03_competing_mechanism_contributors")
     if finding.classification != "prediction_error":
@@ -577,6 +665,22 @@ def _candidate(
             mean_loss=assessment.mean_loss,
             baseline_loss=assessment.baseline_loss,
             qualified=assessment.qualified,
+        ),
+        denominator_accounting=_ConfirmatoryDenominatorAccounting(
+            design_ref=assessment.design_ref,
+            registration_ref=study.registration_ref,
+            outcome_ref=window.outcome_ref,
+            assessment_ref=request.assessment_ref,
+            holdout_evaluation_ref=assessment.evaluation_ref,
+            holdout_corpus_ref=assessment.corpus_ref,
+            monitoring_case_id=monitoring_case_id,
+            development_roster_established=development_roster_established,
+            development_declared_case_count=len(design.development_case_ids),
+            monitoring_intended_unit_count=window.intended_denominator,
+            monitoring_observed_unit_count=window.observed_denominator,
+            holdout_case_count=assessment.denominator,
+            development_case_overlap=development_case_overlap,
+            holdout_case_overlap=holdout_case_overlap,
         ),
         causal_basis=ConfirmatoryCausalBasis(
             intervention_version="recomputed" if cutoff_established else "not_established",
@@ -620,6 +724,7 @@ def _candidate(
 
 def _result_edges(record: _StoredFeedback) -> list[InputRef]:
     request = record.request
+    accounting = record.denominator_accounting
     return _edges(
         protocol=request.protocol_ref,
         event_intake=request.event_intake_ref,
@@ -628,6 +733,11 @@ def _result_edges(record: _StoredFeedback) -> list[InputRef]:
         assessment=request.assessment_ref,
         context=request.context_ref,
         world=request.world_ref,
+        diagnosis_design=accounting.design_ref if accounting is not None else None,
+        study_registration=accounting.registration_ref if accounting is not None else None,
+        study_measurement=accounting.outcome_ref if accounting is not None else None,
+        diagnosis_evaluation=accounting.holdout_evaluation_ref if accounting is not None else None,
+        diagnosis_holdout=accounting.holdout_corpus_ref if accounting is not None else None,
     )
 
 
@@ -640,17 +750,69 @@ def execute_confirmatory_feedback(
         ConfirmatoryFeedbackRequest.model_validate(request),
         ConfirmatoryFeedbackTrust.model_validate(trust),
     )
-    return _persist(store, record, _RESULT, inputs=_result_edges(record))
+    return _persist(
+        store,
+        record,
+        _RESULT,
+        inputs=_result_edges(record),
+        version=_RESULT_VERSION,
+        producer=_RESULT_OWNER,
+    )
 
 
 def read_confirmatory_feedback(
     store: FileSystemCAS, ref: ArtifactRef, *, trust: ConfirmatoryFeedbackTrust
 ) -> ConfirmatoryFeedbackRead:
     """Recompute the O1 diagnosis from its selected, revalidated inputs."""
-    record = _load(store, ref, _RESULT, _StoredFeedback)
+    record = _load(
+        store,
+        ref,
+        _RESULT,
+        _StoredFeedback,
+        schemas=((_VERSION, _OWNER), (_RESULT_VERSION, _RESULT_OWNER)),
+    )
     if list(store.get_manifest(ref).inputs) != _result_edges(record):
         raise ValueError("confirmatory_result_lineage_mismatch")
     fresh = _candidate(store, record.request, ConfirmatoryFeedbackTrust.model_validate(trust))
-    if fresh.model_dump(mode="json") != record.model_dump(mode="json"):
+    result_version = store.get_manifest(ref).artifact_schema.version
+    historical = result_version == _VERSION
+    fresh_payload = fresh.model_dump(mode="json")
+    stored_payload = record.model_dump(mode="json")
+    if historical:
+        for payload in (fresh_payload, stored_payload):
+            payload.pop("denominator_accounting", None)
+            # The original schema predates the case-identity gate. Recompute
+            # these four derivations below instead of rejecting an old result
+            # solely because the stronger current gate now withholds it.
+            payload.pop("classification", None)
+            payload.pop("limitations", None)
+            payload["causal_basis"].pop("identified_comparison", None)
+            payload["activation_packet"].pop("reasons", None)
+    if fresh_payload != stored_payload:
         raise ValueError("confirmatory_recomputed_diagnosis_mismatch")
-    return ConfirmatoryFeedbackRead(**record.model_dump(mode="python"), result_ref=ref)
+    # Revalidate legacy records without rewriting them. The fresh projection
+    # exposes current denominator counts and case-separation results, and marks
+    # that this projection was not part of the original CAS payload.
+    if historical:
+        limitations = tuple(
+            sorted(
+                {
+                    *fresh.limitations,
+                    "historical_confirmatory_denominator_accounting_recomputed",
+                    "historical_confirmatory_result_revalidated_under_current_case_separation",
+                }
+            )
+        )
+        fresh = fresh.model_copy(
+            update={
+                "limitations": limitations,
+                "activation_packet": fresh.activation_packet.model_copy(
+                    update={"reasons": limitations}
+                ),
+            }
+        )
+    projected = fresh if historical else record
+    return ConfirmatoryFeedbackRead(
+        **projected.model_dump(mode="python"),
+        result_ref=ref,
+    )

@@ -79,6 +79,7 @@ def make_open_diagnosis_assessment(
         maximum_risk=(1, 5),
         abstention_loss=(1, 2),
         look_limit=1,
+        development_case_ids=(),
     )
     design_ref = persist_diagnosis_design(store, design)
     trust = DiagnosisHoldoutTrust(

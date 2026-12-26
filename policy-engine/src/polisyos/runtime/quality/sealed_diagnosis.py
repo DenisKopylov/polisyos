@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 _VERSION = "1.0"
 _OWNER = ProducerInfo(component="polisyos.runtime.quality.sealed_diagnosis", version=_VERSION)
 _DESIGN = "runtime.quality.diagnosis_design"
+_DESIGN_VERSION = "1.1"
+_DESIGN_OWNER = ProducerInfo(
+    component="polisyos.runtime.quality.sealed_diagnosis", version=_DESIGN_VERSION
+)
 _CORPUS = "runtime.quality.diagnosis_blinded_corpus"
 _ORACLE = "runtime.quality.diagnosis_sealed_oracle"
 _HOLDOUT = "runtime.quality.diagnosis_holdout"
@@ -309,27 +313,49 @@ def _edges(**selected: ArtifactRef) -> list[InputRef]:
     return [input_ref_from_artifact_ref(ref, role=role) for role, ref in selected.items()]
 
 
-def _put(store: FileSystemCAS, model: BaseModel, kind: str, **selected: ArtifactRef) -> ArtifactRef:
+def _put(
+    store: FileSystemCAS,
+    model: BaseModel,
+    kind: str,
+    *,
+    omit_unset_fields: tuple[str, ...] = (),
+    schema_version: str = _VERSION,
+    producer: ProducerInfo = _OWNER,
+    **selected: ArtifactRef,
+) -> ArtifactRef:
+    payload = model.model_dump(mode="json", exclude_none=True)
+    for field_name in omit_unset_fields:
+        if field_name not in model.model_fields_set:
+            payload.pop(field_name, None)
     return store.put_json(
-        model.model_dump(mode="json", exclude_none=True),
+        payload,
         PutOptions(
             kind=kind,
             media_type="application/json",
-            schema=SchemaInfo(name=kind, version=_VERSION),
-            producer=_OWNER,
+            schema=SchemaInfo(name=kind, version=schema_version),
+            producer=producer,
             inputs=_edges(**selected),
         ),
         return_selected_profile=True,
     )
 
 
-def _read[T: _Model](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: type[T]) -> T:
+def _read[T: _Model](
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    kind: str,
+    model: type[T],
+    *,
+    schemas: tuple[tuple[str, ProducerInfo], ...] = ((_VERSION, _OWNER),),
+) -> T:
     _edges(selected=ref)
     manifest = store.get_manifest(ref)
     if (
         ref.kind != kind
-        or manifest.artifact_schema != SchemaInfo(name=kind, version=_VERSION)
-        or manifest.producer != _OWNER
+        or (manifest.artifact_schema, manifest.producer)
+        not in tuple(
+            (SchemaInfo(name=kind, version=version), producer) for version, producer in schemas
+        )
         or not store.verify(ref).ok
     ):
         raise ValueError("diagnosis_artifact_unverified")
@@ -357,12 +383,32 @@ def _verify_signature(store: FileSystemCAS, ref: ArtifactRef, trust: DiagnosisHo
 
 def persist_diagnosis_design(store: FileSystemCAS, design: DiagnosisDesign) -> ArtifactRef:
     """Persist one previously selected, externally pinned design."""
-    return _put(store, design, _DESIGN)
+    roster_declared = "development_case_ids" in design.model_fields_set
+    return _put(
+        store,
+        design,
+        _DESIGN,
+        omit_unset_fields=("development_case_ids",),
+        schema_version=_DESIGN_VERSION if roster_declared else _VERSION,
+        producer=_DESIGN_OWNER if roster_declared else _OWNER,
+    )
 
 
 def read_diagnosis_design(store: FileSystemCAS, ref: ArtifactRef) -> DiagnosisDesign:
     """Reopen the exact predeclared rule and its local operating point."""
-    design = _read(store, ref, _DESIGN, DiagnosisDesign)
+    design = _read(
+        store,
+        ref,
+        _DESIGN,
+        DiagnosisDesign,
+        schemas=((_VERSION, _OWNER), (_DESIGN_VERSION, _DESIGN_OWNER)),
+    )
+    schema_version = store.get_manifest(ref).artifact_schema.version
+    roster_declared = "development_case_ids" in design.model_fields_set
+    if (schema_version == _VERSION and roster_declared) or (
+        schema_version == _DESIGN_VERSION and not roster_declared
+    ):
+        raise ValueError("diagnosis_design_version_roster_mismatch")
     _verify_lineage(store, ref)
     return design
 

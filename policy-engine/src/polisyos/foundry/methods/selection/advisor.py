@@ -3826,10 +3826,16 @@ def _apply_truthfulness_overlay(
         effective_tier = parse_truthfulness_tier("unverified")
         if effective_tier is None:  # pragma: no cover - enum contract invariant
             raise ValueError("truthfulness_unverified_tier_unavailable")
-        truthfulness_notes = (
-            "Runtime reported a truthfulness tier, but its evidence reference is not reopened; "
-            "the advisor keeps the method unverified."
-        )
+        if record.truthfulness_evidence_ref is None:
+            truthfulness_notes = (
+                "Runtime reported a truthfulness tier without an evidence reference. "
+                "The advisor keeps the method unverified."
+            )
+        else:
+            truthfulness_notes = (
+                "Runtime reported a truthfulness tier with an evidence reference that this "
+                "advisor does not reopen. The method remains unverified."
+            )
     else:
         truthfulness_notes = entry.truthfulness_notes
     truthfulness_scope = record.truthfulness_scope or entry.truthfulness_scope

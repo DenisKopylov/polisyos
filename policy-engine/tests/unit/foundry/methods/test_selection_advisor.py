@@ -1502,7 +1502,93 @@ def test_unresolved_runtime_reference_cannot_raise_catalog_truthfulness_depth() 
     assert result.payload[0]["truthfulness_status"] == "runtime_only"
     assert result.payload[0]["truthfulness_tier"] == "unverified"
     assert result.payload[0]["truthfulness_depth_score"] == 0
-    assert "not reopened" in result.payload[0]["truthfulness_notes"]
+    assert "does not reopen" in result.payload[0]["truthfulness_notes"]
+
+
+def test_runtime_report_without_evidence_ref_is_distinguished_from_unopened_ref() -> None:
+    method_fqn = "policy.runtime.unverified@1.0.0"
+    snapshot = MethodCatalogSnapshot(
+        snapshot_id="snapshot",
+        entries=[
+            _entry(
+                method_fqn,
+                family="policy.runtime",
+                variant="unverified",
+                truthfulness_tier="unverified",
+                declared_truthfulness_tier=None,
+            )
+        ],
+    )
+    history = SelectionHistoryStore()
+    history.record(
+        MethodExecutionRecord(
+            method_fqn=method_fqn,
+            timestamp=time.time(),
+            latency_ms=25.0,
+            success=True,
+            runtime_truthfulness_tier="exact",
+            truthfulness_scope="posterior",
+            truthfulness_status="runtime_only",
+        )
+    )
+
+    result = advise_methods(
+        snapshot,
+        MethodAdvisorQuery(
+            criteria=MethodSelectionCriteria(preferred_family="policy.runtime"),
+            limit=1,
+        ),
+        history=history,
+    )
+
+    assert result.payload[0]["runtime_truthfulness_tier"] == "exact"
+    assert result.payload[0]["truthfulness_evidence_ref"] is None
+    assert result.payload[0]["truthfulness_tier"] == "unverified"
+    assert "without an evidence reference" in result.payload[0]["truthfulness_notes"]
+
+
+def test_runtime_history_from_another_method_version_is_not_applied() -> None:
+    method_fqn = "policy.runtime.unverified@1.0.0"
+    snapshot = MethodCatalogSnapshot(
+        snapshot_id="snapshot",
+        entries=[
+            _entry(
+                method_fqn,
+                family="policy.runtime",
+                variant="unverified",
+                truthfulness_tier="unverified",
+                declared_truthfulness_tier=None,
+            )
+        ],
+    )
+    history = SelectionHistoryStore()
+    history.record(
+        MethodExecutionRecord(
+            method_fqn="policy.runtime.unverified@1.0.1",
+            timestamp=time.time(),
+            latency_ms=25.0,
+            success=True,
+            runtime_truthfulness_tier="exact",
+            truthfulness_scope="posterior",
+            truthfulness_status="runtime_only",
+            truthfulness_evidence_ref="cas://unopened/claimed-exactness",
+        )
+    )
+
+    result = advise_methods(
+        snapshot,
+        MethodAdvisorQuery(
+            criteria=MethodSelectionCriteria(preferred_family="policy.runtime"),
+            limit=1,
+        ),
+        history=history,
+    )
+
+    assert result.payload[0]["fqn"] == method_fqn
+    assert result.payload[0]["runtime_truthfulness_tier"] is None
+    assert result.payload[0]["truthfulness_evidence_ref"] is None
+    assert result.payload[0]["truthfulness_tier"] == "unverified"
+    assert result.payload[0]["truthfulness_depth_score"] == 0
 
 
 def test_method_advisor_keeps_declared_hmc_and_nuts_tiers_as_candidate_signals() -> None:

@@ -71,4 +71,5 @@ def test_real_dispatch_history_cannot_promote_without_catalog_confirmation() -> 
     assert result.payload[0]["truthfulness_evidence_ref"] is None
     assert result.payload[0]["truthfulness_tier"] == "unverified"
     assert result.payload[0]["truthfulness_depth_score"] == 0
-    assert "not reopened" in result.payload[0]["truthfulness_notes"]
+    assert "without an evidence reference" in result.payload[0]["truthfulness_notes"]
+    assert "does not reopen" not in result.payload[0]["truthfulness_notes"]

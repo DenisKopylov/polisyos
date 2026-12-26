@@ -41,6 +41,7 @@ from polisyos.runtime.http.services.control.nl_pipeline import (
     _build_source_bound_data_needs,
     _preflight_design_problem_model,
     _production_materialization_failure,
+    _provider_quality_lane_kind,
     _resolve_request_text_span_selections,
     _resolve_selected_materialization_ref,
     _runtime_quality_candidate_inputs_match,
@@ -63,6 +64,10 @@ from polisyos.runtime.quality.diagnostic_events import DIAGNOSTIC_EVENT_ARTIFACT
 from polisyos.runtime.quality.scorecard import _phase_barrier_gates
 from polisyos.scientist.agent.protocols import DataNeedSpec, ProblemFrame
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse, GatewayToolCall
+from polisyos.scientist.orchestration.llm.provider_quality import (
+    ProviderModelQualityObservation,
+    build_provider_model_quality_ledger,
+)
 from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
 from polisyos.scientist.validation.policy_grounding import build_policy_grounding_matrix_report
 from tests._helpers.runtime_http import _DeterministicSpanSupportClient
@@ -128,6 +133,38 @@ def test_nl_model_variant_selector_excludes_incomplete_bundles_and_keeps_explici
     }
     assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=False) is None
     assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=True) is mock_fallback
+
+
+@pytest.mark.parametrize(
+    ("simulation_mode", "expected_lane", "expected_simulated", "expected_quarantined"),
+    [("0", "quarantined_live", 0, 1), ("1", "simulated", 1, 0)],
+)
+def test_nl_provider_ledger_uses_canonical_simulation_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    simulation_mode: str,
+    expected_lane: str,
+    expected_simulated: int,
+    expected_quarantined: int,
+) -> None:
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", simulation_mode)
+    lane_kind = _provider_quality_lane_kind()
+    assert lane_kind == expected_lane
+
+    ledger = build_provider_model_quality_ledger(
+        [
+            ProviderModelQualityObservation(
+                lane_id="selected-nl-variant",
+                lane_kind=lane_kind,
+                provider="fixture-provider",
+                model_id="fixture-model",
+                model_fingerprint="fixture-profile",
+                scenario_pack_id="runtime_nl_pipeline",
+            )
+        ]
+    )
+
+    assert ledger.summary["simulated_observations"] == expected_simulated
+    assert ledger.summary["quarantined_live_observations"] == expected_quarantined
 
 
 def test_production_nl_pipeline_refuses_empty_model_set_before_work() -> None:

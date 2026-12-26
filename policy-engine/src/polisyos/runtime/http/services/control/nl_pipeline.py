@@ -777,6 +777,11 @@ def _selected_gateway_config(
     )
 
 
+def _provider_quality_lane_kind() -> Literal["simulated", "quarantined_live"]:
+    """Classify provider evidence with the gateway's canonical mode parser."""
+    return "simulated" if is_llm_simulation_mode_enabled() else "quarantined_live"
+
+
 def _selected_source_collection_ref_from_trace(
     trace: object,
     *,
@@ -13400,9 +13405,7 @@ class NaturalLanguageRunMixin:
                         provider_observations.append(
                             {
                                 "lane_id": str(variant.get("model_variant_id") or model_id),
-                                "lane_kind": "simulated"
-                                if os.getenv("POLISYOS_LLM_SIMULATION_MODE")
-                                else "quarantined_live",
+                                "lane_kind": _provider_quality_lane_kind(),
                                 "provider": provider,
                                 "model_id": model_id,
                                 "model_fingerprint": _runtime_quality_payload_sha256(

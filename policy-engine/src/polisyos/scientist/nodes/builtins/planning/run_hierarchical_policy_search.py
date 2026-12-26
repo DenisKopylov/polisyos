@@ -954,9 +954,13 @@ class RunHierarchicalPolicySearchNode:
         champion = selected_champion or candidate
 
         champion_capacity = assess_period_capacity(champion)
+        # An unscored search has no replacement for the selected launch input.
+        # Re-encoding even an unchanged proposal can select a new schema/profile
+        # and invalidate the immutable basis of the next checkpoint.
+        preserve_input = selected_champion is None and INPUT_TRINITY_BUNDLE_REF in state.inputs
         champion_trinity_ref = (
             _persist_trinity_bundle(ctx, champion.trinity_bundle, state=state)
-            if champion_capacity.refusal_code is None
+            if champion_capacity.refusal_code is None and not preserve_input
             else None
         )
         frontier_ref = _persist_frontier_report(
@@ -987,7 +991,7 @@ class RunHierarchicalPolicySearchNode:
         ).state
         new_state.params["policy_candidate_schema"] = champion
         new_state.params["policy_search_result"] = {
-            **search_result.model_dump(mode="json"),
+            **_journal_search_result(search_result),
             **({"transfer_limitation": transfer_limitation} if transfer_limitation else {}),
             "champion_candidate_id": (
                 None if selected_champion is None else selected_champion.candidate_id
@@ -1002,7 +1006,7 @@ class RunHierarchicalPolicySearchNode:
             ),
             **(
                 {"execution_refusal": champion_capacity.refusal_code}
-                if champion_trinity_ref is None
+                if champion_capacity.refusal_code is not None
                 else {}
             ),
             "completed_ex_ante_candidate_comparison": (
@@ -1031,7 +1035,9 @@ class RunHierarchicalPolicySearchNode:
                 )
             ]
         )
-        if champion_trinity_ref is None:
+        if champion_capacity.refusal_code is not None or (
+            champion_trinity_ref is None and not preserve_input
+        ):
             return NodeOutcome(
                 status="fail",
                 state=new_state,
@@ -1402,6 +1408,20 @@ def _evaluate_candidate_payload(
         simulation_outcome = RunSimulationNode(
             return_selected_profile=capture_stress_execution
         ).execute(ctx, candidate_state)
+    except ValueError as exc:
+        # A trial cannot borrow the inputs of a completed evaluation. Keep the
+        # refusal local to this trial so separately selected scores can still be
+        # reopened and revalidated by their owner at final emission.
+        if (
+            capture_stress_execution
+            or candidate.trinity_bundle.model_spec.model_input_port_declaration_ref is None
+            or exc.args != ("foundry_input_bindings_semantic_manifest_required",)
+        ):
+            raise
+        return _rejected_stage_b_result(
+            candidate,
+            blocked_reason="foundry_input_bindings_semantic_manifest_required",
+        )
     finally:
         if manifest is not None:
             manifest.environment_manifest_ref = environment_ref
@@ -1553,6 +1573,18 @@ def _candidate_source_ref(value: Any) -> ArtifactRef | None:
         return ArtifactRef.model_validate(value)
     except (TypeError, ValueError):
         return None
+
+
+def _journal_search_result(result: HierarchicalSearchResult) -> dict[str, Any]:
+    """Represent the optimizer's empty minimum as an absent score in workflow state."""
+    payload = result.model_dump(mode="json")
+    for record in payload.get("state", {}).get("parameter_search_results", {}).values():
+        objective = record["best_objective"]
+        if objective == math.inf and record["best_candidate"] is None:
+            record["best_objective"] = None
+        elif objective is not None and not math.isfinite(objective):
+            raise ValueError("non_finite_search_objective")
+    return payload
 
 
 def _select_champion_candidate(

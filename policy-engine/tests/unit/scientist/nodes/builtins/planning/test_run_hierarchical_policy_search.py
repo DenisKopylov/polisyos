@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
 from decimal import Decimal
@@ -64,6 +65,7 @@ from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search i
     RunHierarchicalPolicySearchNode,
     _evaluate_candidate_payload,
     _iter_candidate_records,
+    _journal_search_result,
     _persist_frontier_report,
     _persist_trinity_bundle,
     _resolve_search_candidate,
@@ -296,6 +298,17 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
 
     assert coordinator is not None
     assert result.state.parameter_search_results
+    payload = json.loads(json.dumps(_journal_search_result(result), allow_nan=False))
+    assert all(
+        record["best_objective"] is None
+        for record in payload["state"]["parameter_search_results"].values()
+    )
+    first = next(iter(result.state.parameter_search_results.values()))
+    assert first.best_objective == math.inf
+    first.best_candidate = {"candidate": "invalid"}
+    with pytest.raises(ValueError, match="non_finite_search_objective"):
+        _journal_search_result(result)
+    first.best_candidate = None
     assert all(
         search_result.telemetry["parameterless_candidate"] is True
         for search_result in result.state.parameter_search_results.values()
@@ -415,6 +428,13 @@ def test_no_registry_hierarchy_persists_candidates_without_global_frontier_claim
         ),
         model_dump=lambda mode="json": {"status": "candidate_only"},
     )
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+
+    original = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(execution_context.store), candidate.trinity_bundle
+    )
+    minimal_state.inputs["trinity_bundle_ref"] = original
 
     with (
         patch(
@@ -432,8 +452,10 @@ def test_no_registry_hierarchy_persists_candidates_without_global_frontier_claim
     ):
         outcome = RunHierarchicalPolicySearchNode().execute(execution_context, minimal_state)
 
-    assert outcome.status == "ok"
+    assert outcome.status == "ok", outcome.error
     assert outcome.state.params["policy_search_result"]["champion_status"] == "not_established"
+    assert outcome.state.inputs["trinity_bundle_ref"] == original
+    assert "execution_refusal" not in outcome.state.params["policy_search_result"]
     report_ref = outcome.state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF]
     fresh_store = FileSystemCAS(execution_context.store.root)
     assert fresh_store is not execution_context.store

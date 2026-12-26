@@ -7,6 +7,7 @@ import pytest
 
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.canon.canon_json import CanonSpec
+from polisyos.core.contracts import GraphIdentificationOutcome
 from polisyos.core.contracts.execution_plan import (
     ExecutionPlan,
     IterationState,
@@ -20,7 +21,11 @@ from polisyos.core.contracts.execution_plan import (
     PreflightReport,
     ReproducibilityManifest,
 )
-from polisyos.core.contracts.scientist import DiscoveryTaskProfileRef, GraphHypothesisSetRef
+from polisyos.core.contracts.scientist import (
+    DiscoveryTaskProfileRef,
+    GraphHypothesisRef,
+    GraphHypothesisSetRef,
+)
 from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
 
 
@@ -209,6 +214,47 @@ def test_execution_plan_graph_hypothesis_binding_is_versioned_and_optional() -> 
         graph_identification_status="not_established",
     )
     assert PreflightReport.model_validate(bound_report.model_dump(mode="json")) == bound_report
+
+    candidate_ref = GraphHypothesisRef(
+        artifact_id="sha256:" + "e" * 64,
+        manifest_profile_sha256="sha256:" + "f" * 64,
+    )
+    candidate_outcome = GraphIdentificationOutcome(
+        graph_hypothesis_ref=candidate_ref,
+        hypothesis_id="hypothesis-one",
+        identification_algorithm_version="causal_engine_identification_projection_v2",
+        identification_status="identified",
+        identifiability_score=1.0,
+    )
+    candidate_report = PreflightReport(
+        schema_version="1.4",
+        discovery_task_profile_ref=task_profile_ref,
+        graph_hypothesis_set_ref=hypothesis_set_ref,
+        graph_identification_status="all_retained_candidates_identified",
+        graph_identification_scope="retained_candidate_hypotheses_only",
+        graph_identification_outcomes=[candidate_outcome],
+        ready_to_run=True,
+    )
+    assert PreflightReport.model_validate(candidate_report.model_dump(mode="json")) == (
+        candidate_report
+    )
+    with pytest.raises(
+        ValueError,
+        match="preflight_limited_graph_identification_cannot_be_ready",
+    ):
+        PreflightReport(
+            schema_version="1.4",
+            discovery_task_profile_ref=task_profile_ref,
+            graph_hypothesis_set_ref=hypothesis_set_ref,
+            graph_identification_status="no_retained_candidate_fully_identified",
+            graph_identification_scope="retained_candidate_hypotheses_only",
+            graph_identification_outcomes=[
+                candidate_outcome.model_copy(
+                    update={"identification_status": "hedge_found", "identifiability_score": 0.0}
+                )
+            ],
+            ready_to_run=True,
+        )
 
 
 def test_compiler_method_metadata_is_v14_and_legacy_defaults_keep_wire_shape() -> None:

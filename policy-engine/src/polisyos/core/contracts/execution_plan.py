@@ -15,7 +15,11 @@ from polisyos.core.contracts.method_input import (
     MethodInputPortSource,
     validate_method_input_port_name,
 )
-from polisyos.core.contracts.scientist import DiscoveryTaskProfileRef, GraphHypothesisSetRef
+from polisyos.core.contracts.scientist import (
+    DiscoveryTaskProfileRef,
+    GraphHypothesisRef,
+    GraphHypothesisSetRef,
+)
 from polisyos.ir.analytics import (
     TruthfulnessTier,
     parse_truthfulness_scope,
@@ -905,6 +909,21 @@ class PreflightDiagnostic(BaseModel):
     data: dict[str, Any] = Field(default_factory=dict)
 
 
+class GraphIdentificationOutcome(BaseModel):
+    """Candidate-scoped identification result for one persisted graph hypothesis."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    graph_hypothesis_ref: GraphHypothesisRef
+    hypothesis_id: StrictStr = Field(min_length=1)
+    identification_algorithm_version: StrictStr = Field(min_length=1)
+    identification_status: StrictStr = Field(min_length=1)
+    identifiability_score: float = Field(ge=0.0, le=1.0)
+    reasons: list[StrictStr] = Field(default_factory=list)
+    warnings: list[StrictStr] = Field(default_factory=list)
+    blocking_certificates: list[StrictStr] = Field(default_factory=list)
+
+
 class PreflightReport(BaseModel):
     """Readiness diagnostics indicating whether a plan can execute or must be replanned."""
 
@@ -925,9 +944,25 @@ class PreflightReport(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
-    graph_identification_status: Literal["not_established"] | None = Field(
+    graph_identification_status: (
+        Literal[
+            "not_established",
+            "all_retained_candidates_identified",
+            "partially_identified_candidate_set",
+            "no_retained_candidate_fully_identified",
+        ]
+        | None
+    ) = Field(
         default=None,
         exclude_if=lambda value: value is None,
+    )
+    graph_identification_scope: Literal["retained_candidate_hypotheses_only"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    graph_identification_outcomes: list[GraphIdentificationOutcome] = Field(
+        default_factory=list,
+        exclude_if=lambda value: not value,
     )
     normalized_method_dependencies: NormalizedMethodDependencies | None = Field(
         default=None,
@@ -947,10 +982,11 @@ class PreflightReport(BaseModel):
             "1.1",
             "1.2",
             "1.3",
+            "1.4",
         }:
             raise ValueError("preflight_normalized_dependencies_require_schema_1_1")
         if self.method_precondition_outcomes:
-            if self.schema_version not in {"1.2", "1.3"}:
+            if self.schema_version not in {"1.2", "1.3", "1.4"}:
                 raise ValueError("preflight_method_precondition_outcomes_require_schema_1_2")
             if any(item.status != "unknown" for item in self.method_precondition_outcomes):
                 raise ValueError("preflight_resolved_precondition_requires_cas_verifier")
@@ -966,21 +1002,60 @@ class PreflightReport(BaseModel):
             self.discovery_task_profile_ref is not None
             or self.graph_hypothesis_set_ref is not None
             or self.graph_identification_status is not None
+            or self.graph_identification_scope is not None
+            or bool(self.graph_identification_outcomes)
         )
         if graph_hypothesis_binding_present:
-            if self.schema_version != "1.3":
-                raise ValueError("preflight_graph_hypothesis_refs_require_schema_1_3")
-            if (
-                self.discovery_task_profile_ref is None
-                or self.graph_hypothesis_set_ref is None
-                or self.graph_identification_status != "not_established"
-            ):
+            if self.discovery_task_profile_ref is None or self.graph_hypothesis_set_ref is None:
                 raise ValueError("preflight_graph_hypothesis_binding_incomplete")
             if (
                 self.discovery_task_profile_ref.manifest_profile_sha256 is None
                 or self.graph_hypothesis_set_ref.manifest_profile_sha256 is None
             ):
                 raise ValueError("preflight_graph_hypothesis_refs_require_exact_profiles")
+            if self.schema_version == "1.3":
+                if (
+                    self.graph_identification_status != "not_established"
+                    or self.graph_identification_scope is not None
+                    or self.graph_identification_outcomes
+                ):
+                    raise ValueError("preflight_graph_hypothesis_legacy_scope_invalid")
+                return self
+            if self.schema_version != "1.4":
+                raise ValueError("preflight_graph_hypothesis_results_require_schema_1_4")
+            if (
+                self.graph_identification_scope != "retained_candidate_hypotheses_only"
+                or not self.graph_identification_outcomes
+            ):
+                raise ValueError("preflight_graph_identification_scope_or_outcomes_missing")
+            refs = [item.graph_hypothesis_ref for item in self.graph_identification_outcomes]
+            if any(item.manifest_profile_sha256 is None for item in refs):
+                raise ValueError("preflight_graph_identification_hypothesis_profile_missing")
+            if len({item.hypothesis_id for item in self.graph_identification_outcomes}) != len(
+                self.graph_identification_outcomes
+            ):
+                raise ValueError("preflight_graph_identification_hypothesis_ids_not_unique")
+            if len({(str(item.artifact_id), item.manifest_profile_sha256) for item in refs}) != len(
+                refs
+            ):
+                raise ValueError("preflight_graph_identification_refs_not_unique")
+            identified_count = sum(
+                item.identification_status == "identified"
+                for item in self.graph_identification_outcomes
+            )
+            expected_status = (
+                "all_retained_candidates_identified"
+                if identified_count == len(self.graph_identification_outcomes)
+                else "partially_identified_candidate_set"
+                if identified_count
+                else "no_retained_candidate_fully_identified"
+            )
+            if self.graph_identification_status != expected_status:
+                raise ValueError("preflight_graph_identification_aggregate_status_mismatch")
+            if expected_status != "all_retained_candidates_identified" and self.ready_to_run:
+                raise ValueError("preflight_limited_graph_identification_cannot_be_ready")
+        elif self.schema_version == "1.4":
+            raise ValueError("preflight_graph_identification_binding_missing")
         return self
 
 
@@ -1073,6 +1148,7 @@ __all__ = [
     "ExecutionPlanRef",
     "ExpectedOutputSpec",
     "GovernanceConstraint",
+    "GraphIdentificationOutcome",
     "IterationLifecycleState",
     "IterationState",
     "IterationStateRef",

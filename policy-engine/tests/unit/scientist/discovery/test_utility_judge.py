@@ -31,7 +31,14 @@ from polisyos.ir.analytics.causal_graph import (
     GraphType,
     graph_projection_disposition,
 )
-from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
+from polisyos.ir.analytics.causal_queries import (
+    CausalContrastSpec,
+    CausalQuery,
+    CausalRegime,
+    InterventionSpec,
+    InterventionType,
+    QueryType,
+)
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.negative_certificate import BlockingType, NegativeCertificate
 from polisyos.ir.analytics.transportability import (
@@ -305,6 +312,112 @@ def test_identified_graph_outranks_unresolved_pag_with_fresh_limited_report(tmp_
     fresh_score = next(score for score in fresh_report.scores if score.hypothesis_id == "ambiguous")
     assert fresh_score.identification_status == "unsupported_graph_profile"
     assert "identifiability:unsupported:graph_projection_unavailable" in fresh_score.reasons
+
+
+def test_conditional_interventional_projection_passes_conditions_to_idc(monkeypatch) -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="conditional",
+        graph=_dag_graph(),
+        method=DiscoveryMethod.DAGMA,
+        algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+    )
+    query = _query().model_copy(update={"condition": {"Z": 0.0}})
+    original_identify = CausalEngine.identify
+    observed_conditions: list[frozenset[str]] = []
+
+    def capture_conditions(engine, *args, **kwargs):
+        observed_conditions.append(kwargs["conditions"])
+        return original_identify(engine, *args, **kwargs)
+
+    monkeypatch.setattr(CausalEngine, "identify", capture_conditions)
+
+    projection = utility_module.identify_hypothesis_identification_status(hypothesis, query)
+
+    assert observed_conditions == [frozenset({"Z"})]
+    assert projection.identification_status == "identified"
+    assert projection.identifiability_score == 1.0
+
+
+@pytest.mark.parametrize(
+    ("query_type", "query_options"),
+    [
+        (
+            QueryType.COUNTERFACTUAL,
+            {"condition": {"Z": 0.0}},
+        ),
+        (
+            QueryType.ATTRIBUTION,
+            {
+                "contrast": CausalContrastSpec(
+                    target=InterventionSpec(value=1.0),
+                    comparator=CausalRegime(kind="observational"),
+                ),
+            },
+        ),
+        (
+            QueryType.SOFT_INTERVENTION,
+            {"intervention_spec": InterventionSpec(type=InterventionType.SHIFTED, shift=0.25)},
+        ),
+    ],
+)
+def test_non_interventional_query_types_do_not_inherit_pairwise_id(
+    monkeypatch,
+    query_type: QueryType,
+    query_options: dict[str, object],
+) -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id=f"unsupported-{query_type.value}",
+        graph=_dag_graph(),
+        method=DiscoveryMethod.DAGMA,
+        algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+    )
+    query = CausalQuery(
+        query_type=query_type,
+        treatment_variable="X",
+        treatment_value=1.0,
+        outcome_variable="Y",
+        **query_options,
+    )
+
+    def ordinary_id_must_not_run(*args, **kwargs):
+        raise AssertionError("non-interventional query reached ordinary identification")
+
+    monkeypatch.setattr(CausalEngine, "identify", ordinary_id_must_not_run)
+
+    projection = utility_module.identify_hypothesis_identification_status(hypothesis, query)
+
+    assert projection.identification_status == "unsupported_query_semantics"
+    assert projection.identifiability_score == 0.0
+    assert projection.blocking_certificates == (
+        f"identifiability:unsupported_query_type:{query_type.value}",
+    )
+
+
+def test_non_atomic_intervention_does_not_inherit_atomic_id(monkeypatch) -> None:
+    hypothesis = _hypothesis(
+        hypothesis_id="shifted-intervention",
+        graph=_dag_graph(),
+        method=DiscoveryMethod.DAGMA,
+        algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+    )
+    query = CausalQuery(
+        query_type=QueryType.INTERVENTIONAL,
+        treatment_variable="X",
+        treatment_value=1.0,
+        outcome_variable="Y",
+        intervention_spec=InterventionSpec(type=InterventionType.SHIFTED, shift=0.25),
+    )
+
+    def ordinary_id_must_not_run(*args, **kwargs):
+        raise AssertionError("non-atomic intervention reached atomic identification")
+
+    monkeypatch.setattr(CausalEngine, "identify", ordinary_id_must_not_run)
+
+    projection = utility_module.identify_hypothesis_identification_status(hypothesis, query)
+
+    assert projection.identification_status == "unsupported_intervention_semantics"
+    assert projection.identifiability_score == 0.0
+    assert projection.blocking_certificates == ("identifiability:unsupported_intervention:shifted",)
 
 
 def test_untyped_identification_error_keeps_generic_negative_certificate(monkeypatch) -> None:

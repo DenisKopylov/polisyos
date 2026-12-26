@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -16,6 +17,7 @@ from polisyos.core.components import Capability, ComponentId, ComponentKind, Com
 from polisyos.core.contracts.execution_plan import (
     ExecutionPlan,
     ExecutionPlanRef,
+    GraphIdentificationOutcome,
     MethodCatalogSnapshot,
     MethodCatalogSnapshotRef,
     PreflightDiagnostic,
@@ -50,6 +52,9 @@ from polisyos.scientist.orchestration.llm.cycle import (
     persist_preflight_report,
     preflight_execution_plan,
 )
+
+if TYPE_CHECKING:
+    from polisyos.scientist.methods.discovery.schema import GraphHypothesis
 
 _METADATA = ComponentMetadata(
     component_id=ComponentId.parse("scientist.node_run_preflight@1.0.0"),
@@ -168,27 +173,116 @@ class RunPreflightNode:
         report.plan_ref = plan_ref
         report.catalog_snapshot_ref = snapshot_ref
         if graph_hypothesis_binding is not None:
-            task_profile_ref, hypothesis_set_ref, hypothesis_count = graph_hypothesis_binding
+            from polisyos.scientist.methods.discovery.utility_judge import (
+                IDENTIFICATION_SOURCE_ALGORITHM_VERSION,
+                identify_hypothesis_identification_status,
+            )
+
+            (
+                task_profile_ref,
+                hypothesis_set_ref,
+                hypothesis_rows,
+                family_coverage,
+                skipped_families,
+            ) = graph_hypothesis_binding
+            identification_outcomes: list[GraphIdentificationOutcome] = []
+            for hypothesis_ref, hypothesis in hypothesis_rows:
+                try:
+                    projection = identify_hypothesis_identification_status(
+                        hypothesis,
+                        plan.causal_query,
+                    )
+                    outcome = GraphIdentificationOutcome(
+                        graph_hypothesis_ref=hypothesis_ref,
+                        hypothesis_id=hypothesis.hypothesis_id,
+                        identification_algorithm_version=IDENTIFICATION_SOURCE_ALGORITHM_VERSION,
+                        identification_status=projection.identification_status,
+                        identifiability_score=projection.identifiability_score,
+                        reasons=list(projection.reasons),
+                        warnings=list(projection.warnings),
+                        blocking_certificates=list(projection.blocking_certificates),
+                    )
+                except (RuntimeError, TypeError, ValueError):
+                    outcome = GraphIdentificationOutcome(
+                        graph_hypothesis_ref=hypothesis_ref,
+                        hypothesis_id=hypothesis.hypothesis_id,
+                        identification_algorithm_version=IDENTIFICATION_SOURCE_ALGORITHM_VERSION,
+                        identification_status="verification_error",
+                        identifiability_score=0.0,
+                        reasons=["identification:verification_error"],
+                        blocking_certificates=[
+                            "The persisted graph candidate could not be checked by the current "
+                            "identification projection."
+                        ],
+                    )
+                identification_outcomes.append(outcome)
+            identified_count = sum(
+                item.identification_status == "identified" for item in identification_outcomes
+            )
+            graph_identification_status = (
+                "all_retained_candidates_identified"
+                if identified_count == len(identification_outcomes)
+                else "partially_identified_candidate_set"
+                if identified_count
+                else "no_retained_candidate_fully_identified"
+            )
+            candidate_scope_diagnostic = PreflightDiagnostic(
+                code="execution_plan.graph_identification_candidate_scope",
+                severity="warning",
+                message=(
+                    "Identification results cover only the exact persisted candidate set. They "
+                    "do not establish set completeness or a common estimand across candidates."
+                ),
+                path=["graph_hypothesis_set_ref"],
+                data={
+                    "scope": "retained_candidate_hypotheses_only",
+                    "aggregate_status": graph_identification_status,
+                    "candidate_count": len(identification_outcomes),
+                    "identified_count": identified_count,
+                    "family_coverage": family_coverage,
+                    "skipped_families": skipped_families,
+                    "candidate_outcomes": [
+                        item.model_dump(mode="json") for item in identification_outcomes
+                    ],
+                },
+            )
+            diagnostics = [*report.diagnostics, candidate_scope_diagnostic]
+            candidate_set_identified = (
+                graph_identification_status == "all_retained_candidates_identified"
+            )
+            if not candidate_set_identified:
+                diagnostics.append(
+                    PreflightDiagnostic(
+                        code="execution_plan.graph_candidate_identification_limited",
+                        severity="error",
+                        message=(
+                            "At least one retained graph candidate is partial, blocked, or "
+                            "uncheckable. The plan is not ready under this candidate set."
+                        ),
+                        path=["graph_hypothesis_set_ref"],
+                        data={
+                            "aggregate_status": graph_identification_status,
+                            "identified_count": identified_count,
+                            "candidate_count": len(identification_outcomes),
+                            "limited_candidate_ids": [
+                                item.hypothesis_id
+                                for item in identification_outcomes
+                                if item.identification_status != "identified"
+                            ],
+                        },
+                    )
+                )
             report = PreflightReport.model_validate(
                 {
                     **report.model_dump(mode="python"),
-                    "schema_version": "1.3",
+                    "schema_version": "1.4",
                     "discovery_task_profile_ref": task_profile_ref,
                     "graph_hypothesis_set_ref": hypothesis_set_ref,
-                    "graph_identification_status": "not_established",
-                    "diagnostics": [
-                        *report.diagnostics,
-                        PreflightDiagnostic(
-                            code="execution_plan.graph_identification_not_established",
-                            severity="warning",
-                            message=(
-                                "The plan query matches the discovery profile, but this "
-                                "preflight does not bind a per-graph identification proof trace"
-                            ),
-                            path=["graph_hypothesis_set_ref"],
-                            data={"graph_hypothesis_count": hypothesis_count},
-                        ),
-                    ],
+                    "graph_identification_status": graph_identification_status,
+                    "graph_identification_scope": "retained_candidate_hypotheses_only",
+                    "graph_identification_outcomes": identification_outcomes,
+                    "ready_to_run": report.ready_to_run and candidate_set_identified,
+                    "diagnostics": diagnostics,
                 }
             )
         report_inputs = [
@@ -196,7 +290,7 @@ class RunPreflightNode:
             input_ref_from_artifact_ref(snapshot_ref, role="method_catalog_snapshot"),
         ]
         if graph_hypothesis_binding is not None:
-            task_profile_ref, hypothesis_set_ref, _ = graph_hypothesis_binding
+            task_profile_ref, hypothesis_set_ref, hypothesis_rows, _, _ = graph_hypothesis_binding
             report_inputs.extend(
                 [
                     input_ref_from_artifact_ref(
@@ -207,6 +301,10 @@ class RunPreflightNode:
                         hypothesis_set_ref,
                         role="graph_hypothesis_set",
                     ),
+                    *[
+                        input_ref_from_artifact_ref(hypothesis_ref, role="graph_hypothesis")
+                        for hypothesis_ref, _ in hypothesis_rows
+                    ],
                 ]
             )
         if registry_bundle_ref is not None:
@@ -267,7 +365,16 @@ def _resolve_preflight_graph_hypothesis_binding(
     plan_query: CausalQuery | None,
     task_profile_ref: DiscoveryTaskProfileRef | None,
     hypothesis_set_ref: GraphHypothesisSetRef | None,
-) -> tuple[DiscoveryTaskProfileRef, GraphHypothesisSetRef, int] | None:
+) -> (
+    tuple[
+        DiscoveryTaskProfileRef,
+        GraphHypothesisSetRef,
+        list[tuple[GraphHypothesisRef, GraphHypothesis]],
+        dict[str, int],
+        list[str],
+    ]
+    | None
+):
     """Verify a plan's graph candidates share one exact persisted causal-query profile."""
     if task_profile_ref is None and hypothesis_set_ref is None:
         return None
@@ -335,7 +442,10 @@ def _resolve_preflight_graph_hypothesis_binding(
     if not hypothesis_set.graph_hypothesis_refs:
         raise ValueError("preflight_graph_hypothesis_set_empty")
 
+    from polisyos.scientist.methods.discovery.schema import GraphHypothesis
+
     hypothesis_ids: set[str] = set()
+    hypothesis_rows: list[tuple[GraphHypothesisRef, GraphHypothesis]] = []
     for hypothesis_ref in hypothesis_set.graph_hypothesis_refs:
         exact_hypothesis_ref, _ = _require_exact_discovery_artifact_ref(
             store,
@@ -351,6 +461,7 @@ def _resolve_preflight_graph_hypothesis_binding(
         if hypothesis.hypothesis_id in hypothesis_ids:
             raise ValueError("preflight_graph_hypothesis_id_duplicate")
         hypothesis_ids.add(hypothesis.hypothesis_id)
+        hypothesis_rows.append((exact_hypothesis_ref, hypothesis))
 
     declared_count = hypothesis_set.metadata.get("n_hypotheses")
     if declared_count is not None and (
@@ -358,7 +469,13 @@ def _resolve_preflight_graph_hypothesis_binding(
     ):
         raise ValueError("preflight_graph_hypothesis_count_mismatch")
 
-    return exact_task_profile_ref, exact_hypothesis_set_ref, len(hypothesis_ids)
+    return (
+        exact_task_profile_ref,
+        exact_hypothesis_set_ref,
+        hypothesis_rows,
+        dict(hypothesis_set.family_coverage),
+        sorted(hypothesis_set.skipped_families),
+    )
 
 
 def _require_exact_discovery_artifact_ref(

@@ -507,6 +507,10 @@ def test_pag_identification_limit_survives_discovery_cas_and_strict_gate(
                 edge_selection_frequency={"X->Y": 1.0},
                 mean_edge_stability=1.0,
                 completed_resamples=5,
+                requested_resamples=5,
+                run_resamples=5,
+                unusable_resamples=0,
+                unusable_reasons={},
             )
         ],
     )
@@ -1504,6 +1508,10 @@ def test_identification_source_is_recomputed_before_prior_support(
                 edge_selection_frequency={"X->Y": 1.0},
                 mean_edge_stability=1.0,
                 completed_resamples=3,
+                requested_resamples=3,
+                run_resamples=3,
+                unusable_resamples=0,
+                unusable_reasons={},
             )
         ],
     )
@@ -1844,6 +1852,10 @@ def test_graph_derived_ci_scope_survives_prior_cas_and_need_projection(
                 edge_selection_frequency={"X->Y": 1.0},
                 mean_edge_stability=1.0,
                 completed_resamples=3,
+                requested_resamples=3,
+                run_resamples=3,
+                unusable_resamples=0,
+                unusable_reasons={},
             )
         ],
     )

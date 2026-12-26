@@ -290,12 +290,20 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
     )
 
 
-def _persist_graph_hypothesis_context(store, *, task_id: str, run_id: str, treatment: str):
-    """Persist one query profile and one explicitly linked discovery candidate."""
+def _persist_graph_hypothesis_context(
+    store,
+    *,
+    task_id: str,
+    run_id: str,
+    treatment: str,
+    include_nonidentified_candidate: bool = False,
+):
+    """Persist an exact query profile with one or two linked graph candidates."""
     from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
     from polisyos.ir.analytics.causal_graph import (
         CausalEdge,
         CausalGraphModel,
+        EdgeMark,
         GraphProjectionStatus,
         GraphType,
         graph_projection_disposition,
@@ -334,26 +342,65 @@ def _persist_graph_hypothesis_context(store, *, task_id: str, run_id: str, treat
         edges=[CausalEdge(src=treatment, dst="Y", combined_confidence=0.8)],
         discovery_method="test_discovery",
     )
-    hypothesis_ref = persist_graph_hypothesis(
-        store,
-        GraphHypothesis(
-            hypothesis_id=f"hypothesis-{task_id}",
-            algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
-            method=DiscoveryMethod.GES,
-            graph=graph,
-            projection_disposition=graph_projection_disposition(
-                graph,
-                graph,
-                status=GraphProjectionStatus.IDENTITY,
-            ),
-        ),
-    )
+    candidate_graphs = [(f"hypothesis-{task_id}", graph)]
+    if include_nonidentified_candidate:
+        candidate_graphs.append(
+            (
+                f"hypothesis-{task_id}-confounded",
+                CausalGraphModel(
+                    graph_type=GraphType.ADMG,
+                    nodes=[treatment, "Y"],
+                    edges=[
+                        CausalEdge(src=treatment, dst="Y", combined_confidence=0.8),
+                        CausalEdge(
+                            src=treatment,
+                            dst="Y",
+                            mark_src=EdgeMark.ARROW,
+                            mark_dst=EdgeMark.ARROW,
+                        ),
+                    ],
+                    discovery_method="test_confounded_discovery",
+                ),
+            )
+        )
+    hypothesis_refs = []
+    for hypothesis_id, candidate_graph in candidate_graphs:
+        hypothesis_refs.append(
+            persist_graph_hypothesis(
+                store,
+                GraphHypothesis(
+                    hypothesis_id=hypothesis_id,
+                    algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+                    method=DiscoveryMethod.GES,
+                    graph=candidate_graph,
+                    projection_disposition=graph_projection_disposition(
+                        candidate_graph,
+                        (candidate_graph if candidate_graph.graph_type is GraphType.DAG else None),
+                        status=(
+                            GraphProjectionStatus.IDENTITY
+                            if candidate_graph.graph_type is GraphType.DAG
+                            else GraphProjectionStatus.UNAVAILABLE
+                        ),
+                        reason_code=(
+                            None
+                            if candidate_graph.graph_type is GraphType.DAG
+                            else "test_candidate_has_no_admitted_dag_projection"
+                        ),
+                    ),
+                ),
+            )
+        )
     hypothesis_set_ref = persist_graph_hypothesis_set(
         store,
         GraphHypothesisSet(
-            graph_hypothesis_refs=[hypothesis_ref],
-            ranking_order=[f"hypothesis-{task_id}"],
-            metadata={"run_id": run_id, "task_id": task_id, "n_hypotheses": 1},
+            graph_hypothesis_refs=hypothesis_refs,
+            ranking_order=[hypothesis_id for hypothesis_id, _ in candidate_graphs],
+            family_coverage={DiscoveryAlgorithmFamily.SCORE_BASED.value: len(hypothesis_refs)},
+            metadata={
+                "run_id": run_id,
+                "task_id": task_id,
+                "n_hypotheses": len(hypothesis_refs),
+            },
         ),
         inputs=[input_ref_from_artifact_ref(task_profile_ref, role="discovery_task_profile")],
     )
@@ -400,7 +447,7 @@ def _persist_graph_bound_plan(
     return bound_state, plan_ref
 
 
-def test_preflight_preserves_exact_graph_set_and_query_profile_without_claiming_identification(
+def test_preflight_preserves_exact_graph_set_and_reports_candidate_scoped_identification(
     execution_context,
     minimal_state,
 ):
@@ -429,13 +476,16 @@ def test_preflight_preserves_exact_graph_set_and_query_profile_without_claiming_
     report_ref = outcome.state.preflight_report_ref
     assert report_ref is not None
     report = validate_core_model_json_artifact(PreflightReport, execution_context.store, report_ref)
-    assert report.schema_version == "1.3"
+    assert report.schema_version == "1.4"
     assert report.plan_ref == plan_ref
     assert report.discovery_task_profile_ref == task_profile_ref
     assert report.graph_hypothesis_set_ref == hypothesis_set_ref
-    assert report.graph_identification_status == "not_established"
+    assert report.graph_identification_status == "all_retained_candidates_identified"
+    assert report.graph_identification_scope == "retained_candidate_hypotheses_only"
+    assert len(report.graph_identification_outcomes) == 1
+    assert report.graph_identification_outcomes[0].identification_status == "identified"
     assert any(
-        diagnostic.code == "execution_plan.graph_identification_not_established"
+        diagnostic.code == "execution_plan.graph_identification_candidate_scope"
         and diagnostic.severity == "warning"
         for diagnostic in report.diagnostics
     )
@@ -456,12 +506,86 @@ def test_preflight_preserves_exact_graph_set_and_query_profile_without_claiming_
             hypothesis_set_ref,
             role="graph_hypothesis_set",
         ),
+        "graph_hypothesis": input_ref_from_artifact_ref(
+            report.graph_identification_outcomes[0].graph_hypothesis_ref,
+            role="graph_hypothesis",
+        ),
         "registry_bundle": input_ref_from_artifact_ref(
             registry_ref,
             role="registry_bundle",
         ),
     }
     assert {item.role: item for item in report_manifest.inputs} == expected_inputs
+
+
+def test_preflight_blocks_a_mixed_identification_result_across_retained_candidates(
+    execution_context,
+    minimal_state,
+):
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+    from polisyos.core.contracts.execution_plan import PreflightReport
+    from polisyos.core.contracts.runtime import PreflightDiagnosticView
+    from polisyos.scientist.methods.discovery.output import load_graph_hypothesis_set
+
+    state = _prepare_state(execution_context, minimal_state)
+    task_profile_ref, hypothesis_set_ref = _persist_graph_hypothesis_context(
+        execution_context.store,
+        task_id="preflight-mixed-graphs",
+        run_id=state.run_id,
+        treatment="T",
+        include_nonidentified_candidate=True,
+    )
+    state, _ = _persist_graph_bound_plan(
+        execution_context,
+        state,
+        task_profile_ref=task_profile_ref,
+        hypothesis_set_ref=hypothesis_set_ref,
+    )
+
+    outcome = RunPreflightNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "node.invalid_state"
+    report_ref = outcome.state.preflight_report_ref
+    assert report_ref is not None
+    report = validate_core_model_json_artifact(PreflightReport, execution_context.store, report_ref)
+    assert report.ready_to_run is False
+    assert report.graph_identification_status == "partially_identified_candidate_set"
+    assert report.graph_identification_scope == "retained_candidate_hypotheses_only"
+    assert len(report.graph_identification_outcomes) == 2
+    hypothesis_set = load_graph_hypothesis_set(execution_context.store, hypothesis_set_ref)
+    assert [item.graph_hypothesis_ref for item in report.graph_identification_outcomes] == (
+        hypothesis_set.graph_hypothesis_refs
+    )
+    report_manifest = execution_context.store.get_manifest(report_ref)
+    graph_inputs = [item for item in report_manifest.inputs if item.role == "graph_hypothesis"]
+    assert graph_inputs == [
+        input_ref_from_artifact_ref(item.graph_hypothesis_ref, role="graph_hypothesis")
+        for item in report.graph_identification_outcomes
+    ]
+    statuses = {item.identification_status for item in report.graph_identification_outcomes}
+    assert "identified" in statuses
+    assert any(status != "identified" for status in statuses)
+    scope_diagnostic = next(
+        item
+        for item in report.diagnostics
+        if item.code == "execution_plan.graph_identification_candidate_scope"
+    )
+    assert scope_diagnostic.data["candidate_count"] == 2
+    assert len(scope_diagnostic.data["candidate_outcomes"]) == 2
+    consumer_diagnostic = PreflightDiagnosticView.model_validate(
+        scope_diagnostic.model_dump(mode="json")
+    )
+    assert len(consumer_diagnostic.data["candidate_outcomes"]) == 2
+    limited_diagnostic = next(
+        item
+        for item in report.diagnostics
+        if item.code == "execution_plan.graph_candidate_identification_limited"
+    )
+    assert limited_diagnostic.severity == "error"
+    assert len(limited_diagnostic.data["limited_candidate_ids"]) == 1
 
 
 def test_preflight_refuses_graph_set_bound_to_another_query_profile(

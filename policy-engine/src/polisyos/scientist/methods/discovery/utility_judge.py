@@ -22,7 +22,7 @@ from polisyos.foundry.methods.causal import (
 )
 from polisyos.ir import AlgebraicAssumptionStatus, AlgebraicFalsificationScope
 from polisyos.ir.analytics.causal import CausalEffectReport, EstimationStatus
-from polisyos.ir.analytics.causal_queries import CausalQuery
+from polisyos.ir.analytics.causal_queries import CausalQuery, InterventionType, QueryType
 from polisyos.ir.analytics.negative_certificate import NegativeCertificate
 from polisyos.ir.analytics.transportability import (
     SelectionDiagram,
@@ -46,7 +46,7 @@ from polisyos.scientist.methods.search.artifact_minimality import (
 DOWNSTREAM_UTILITY_REPORT_SCHEMA_NAME = (
     "polisyos.scientist.methods.discovery.DownstreamUtilityReport"
 )
-IDENTIFICATION_SOURCE_ALGORITHM_VERSION = "causal_engine_identification_projection_v1"
+IDENTIFICATION_SOURCE_ALGORITHM_VERSION = "causal_engine_identification_projection_v2"
 DOWNSTREAM_UTILITY_REPORT_SCHEMA_VERSION: Literal["1.2"] = "1.2"
 _DOWNSTREAM_UTILITY_REPORT_LEGACY_SCHEMA_VERSION = "1.1"
 
@@ -725,6 +725,25 @@ def _score_identifiability(
     warnings: list[str] = []
     reasons: list[str] = []
     blocking: list[str] = []
+    if causal_query.query_type is not QueryType.INTERVENTIONAL:
+        reason = f"identifiability:unsupported_query_type:{causal_query.query_type.value}"
+        return (
+            0.0,
+            "unsupported_query_semantics",
+            [reason],
+            ["The current graph projection only checks interventional queries."],
+            [reason],
+        )
+    intervention_spec = causal_query.intervention_spec
+    if intervention_spec is not None and intervention_spec.type is not InterventionType.ATOMIC:
+        reason = f"identifiability:unsupported_intervention:{intervention_spec.type.value}"
+        return (
+            0.0,
+            "unsupported_intervention_semantics",
+            [reason],
+            ["The current graph projection only checks atomic interventions."],
+            [reason],
+        )
     graph = hypothesis.graph_for_analysis()
     if graph is None:
         reason = "identifiability:unsupported:graph_projection_unavailable"
@@ -745,6 +764,7 @@ def _score_identifiability(
         treatment=causal_query.treatment_variable,
         outcome=causal_query.outcome_variable,
         graph=graph,
+        conditions=frozenset(causal_query.condition),
     )
     if isinstance(result, NegativeCertificate):
         blocking.append(result.blocking_description)

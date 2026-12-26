@@ -43,6 +43,20 @@ BLOCKED_IMPORT_PREFIXES = (
 )
 
 
+@dataclass(frozen=True)
+class _RuntimeImportAnalysis:
+    """Keep both runtime boundary checks on one selected source snapshot."""
+
+    data_forge_violations: tuple[str, ...]
+    dynamic_violations: tuple[str, ...]
+
+
+@pytest.fixture(scope="module")
+def runtime_import_analysis() -> _RuntimeImportAnalysis:
+    """Scan each selected runtime source once with its real package context."""
+    return _runtime_import_analysis(RUNTIME_ROOT)
+
+
 def test_read_api_surface_registry_is_runtime_safe() -> None:
     assert read_api.available_surfaces() == (
         "academic",
@@ -123,7 +137,9 @@ def test_explicit_surface_load_keeps_legacy_packages_out_of_runtime() -> None:
     assert json.loads(result.stdout) == []
 
 
-def test_legal_read_api_searches_graph_without_legacy_lex_imports(tmp_path: Path) -> None:
+def test_legal_read_api_refuses_unverified_graph_without_legacy_lex_imports(
+    tmp_path: Path,
+) -> None:
     import duckdb
 
     db_path = tmp_path / "lex_knowledge_graph.duckdb"
@@ -175,11 +191,19 @@ def test_legal_read_api_searches_graph_without_legacy_lex_imports(tmp_path: Path
         import sys
         from polisyos.data_forge.read_api.legal import search_legal_knowledge_graph
 
-        results = search_legal_knowledge_graph(
-            output_dir={str(tmp_path)!r},
-            query="procurement",
-            top_k=5,
-        )
+        try:
+            search_legal_knowledge_graph(
+                output_dir={str(tmp_path)!r},
+                query="procurement",
+                top_k=5,
+            )
+        except Exception as error:
+            refusal = getattr(error, "refusal", None)
+            refusal_payload = refusal.to_payload() if refusal is not None else None
+            error_type = f"{{type(error).__module__}}.{{type(error).__name__}}"
+        else:
+            refusal_payload = None
+            error_type = None
         blocked = sorted(
             name
             for name in sys.modules
@@ -189,47 +213,82 @@ def test_legal_read_api_searches_graph_without_legacy_lex_imports(tmp_path: Path
                 "polisyos.lex",
             ))
         )
-        payload = {{
-            "blocked": blocked,
-            "results": [
-                {{
-                    "fact_id": item.fact_id,
-                    "subject_name": item.subject_name,
-                    "object_name": item.object_name,
-                    "confidence": item.confidence,
-                    "doc_name": item.doc_name,
-                    "provision_citation": item.provision_citation,
-                }}
-                for item in results
-            ],
+        expected_refusal = {{
+            "code": "legal_source_relation_verification_not_established",
+            "status": "verification_missing",
         }}
+        payload = {{"blocked": blocked, "error_type": error_type, "refusal": refusal_payload}}
         print(json.dumps(payload, sort_keys=True))
-        raise SystemExit(1 if blocked else 0)
+        raise SystemExit(1 if blocked or refusal_payload != expected_refusal else 0)
     """
     result = _run_python(script)
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["blocked"] == []
-    assert payload["results"] == [
-        {
-            "fact_id": "fact::1",
-            "subject_name": "municipality",
-            "object_name": "procurement",
-            "confidence": 0.91,
-            "doc_name": "Public Procurement Act",
-            "provision_citation": "Article 1",
-        }
-    ]
+    assert payload["error_type"] == (
+        "polisyos.data_forge._legal_readiness.LegalSourceRelationVerificationMissingError"
+    )
+    assert payload["refusal"] == {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing",
+    }
+    from polisyos.data_forge import _legal_readiness
+    from polisyos.data_forge.domains.legal import contracts as legal_contracts
+    from polisyos.data_forge.domains.legal import source_relation
+    from polisyos.data_forge.read_api import legal
+
+    assert legal_contracts.LexError is _legal_readiness.LexError
+    assert legal_contracts.LexNotReadyError is _legal_readiness.LexNotReadyError
+    assert source_relation.LexNotReadyError is _legal_readiness.LexNotReadyError
+    assert (
+        source_relation.LegalSourceRelationVerificationMissingError
+        is _legal_readiness.LegalSourceRelationVerificationMissingError
+    )
+    assert legal.LegalSourceRelationVerificationMissingError is (
+        _legal_readiness.LegalSourceRelationVerificationMissingError
+    )
 
 
-def test_runtime_consumers_do_not_import_data_forge_internals_directly() -> None:
-    violations = _data_forge_import_violations(RUNTIME_ROOT)
+def test_runtime_consumers_do_not_import_data_forge_internals_directly(
+    runtime_import_analysis: _RuntimeImportAnalysis,
+) -> None:
+    violations = runtime_import_analysis.data_forge_violations
 
-    assert violations == [], (
+    assert violations == (), (
         "runtime packages must depend on polisyos.data_forge.read_api.* rather than "
         "Data Forge domain/kernel internals:\n" + "\n".join(violations)
     )
+
+
+def test_runtime_import_analysis_uses_actual_file_context_and_keeps_route_control(
+    tmp_path: Path,
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    blocked = runtime_root / "blocked.py"
+    blocked.write_text(
+        'import importlib\nmodule = importlib.import_module("polisyos.data_forge.kernel.snapshot")\n',
+        encoding="utf-8",
+    )
+    allowed = runtime_root / "allowed.py"
+    allowed.write_text(
+        'import importlib\nmodule = importlib.import_module("polisyos.data_forge.read_api.legal")\n',
+        encoding="utf-8",
+    )
+
+    analysis = _runtime_import_analysis(runtime_root)
+
+    assert analysis.data_forge_violations == ()
+    assert len(analysis.dynamic_violations) == 1
+    assert analysis.dynamic_violations[0].endswith(":2: polisyos.data_forge.kernel.snapshot")
+    test_runtime_consumers_do_not_import_data_forge_internals_directly(analysis)
+    with pytest.raises(AssertionError, match=r"polisyos\.data_forge\.kernel\.snapshot"):
+        test_runtime_sources_do_not_reference_blocked_read_internals_dynamically(analysis)
+    blocked.unlink()
+    clean = _runtime_import_analysis(runtime_root)
+    test_runtime_consumers_do_not_import_data_forge_internals_directly(clean)
+    test_runtime_sources_do_not_reference_blocked_read_internals_dynamically(clean)
 
 
 def test_runtime_import_gate_rejects_internal_bypass_and_accepts_public_facade(
@@ -319,10 +378,12 @@ def test_runtime_consumers_do_not_import_legacy_read_facades_directly() -> None:
     )
 
 
-def test_runtime_sources_do_not_reference_blocked_read_internals_dynamically() -> None:
-    violations = _runtime_dynamic_import_violations(RUNTIME_ROOT)
+def test_runtime_sources_do_not_reference_blocked_read_internals_dynamically(
+    runtime_import_analysis: _RuntimeImportAnalysis,
+) -> None:
+    violations = runtime_import_analysis.dynamic_violations
 
-    assert violations == [], (
+    assert violations == (), (
         "runtime dynamic import targets must satisfy the import contracts and exact "
         "public facade routes; provenance strings alone are not imports:\n" + "\n".join(violations)
     )
@@ -1280,9 +1341,85 @@ def _data_forge_import_violations(root: Path) -> list[str]:
                     violations.append(f"{relative_path}:{node.lineno}: {module_name}")
         violations.extend(
             f"{relative_path}:{line}: unsupported Data Forge access path {route}"
-            for line, route in _data_forge_alias_access_violations(tree)
+            for line, route in _data_forge_alias_access_violations(
+                tree,
+                source_path=path,
+                relative_path=relative_path,
+            )
         )
     return sorted(set(violations))
+
+
+def _runtime_import_analysis(root: Path) -> _RuntimeImportAnalysis:
+    """Prove both runtime import boundaries against one exact selected source set."""
+    paths = tuple(sorted(item for item in root.rglob("*.py") if "__pycache__" not in item.parts))
+    is_runtime_root = root.resolve() == RUNTIME_ROOT.resolve()
+    source_paths = (
+        tuple(preflight._dynamic_source_paths("src", repo_root=REPO_ROOT))
+        if (is_runtime_root)
+        else paths
+    )
+    source_repo_root = REPO_ROOT if is_runtime_root else root.parent
+    source_context = preflight._dynamic_read_source_context(
+        source_paths,
+        tree_cache_limit=16,
+        repo_root=source_repo_root,
+    )
+    source_bindings = preflight._DynamicImportSourceBindings(
+        source_paths,
+        source_context=source_context,
+    )
+    data_forge_violations: list[str] = []
+    dynamic_violations: list[str] = []
+
+    for path in paths:
+        member = source_context.member_for_path(path)
+        if member is None:
+            raise AssertionError(f"selected runtime source missing from pinned context: {path}")
+        path = member.path
+        relative_path = member.relative_path
+        tree = source_context.tree_for(member)
+        scanner = preflight._DynamicImportSourceScanner(
+            path,
+            relative_path=relative_path,
+            source_bindings=source_bindings,
+            source_context=source_context,
+        )
+        scan_error: preflight.DynamicImportCollectionError | None = None
+        try:
+            _, sink_sites = scanner.scan_with_sites(tree)
+        except preflight.DynamicImportCollectionError as error:
+            scan_error = error
+            sink_sites = tuple(scanner.sink_sites)
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Import | ast.ImportFrom):
+                continue
+            for module_name in _import_names(node):
+                if _data_forge_route_is_forbidden(module_name):
+                    data_forge_violations.append(f"{relative_path}:{node.lineno}: {module_name}")
+        data_forge_violations.extend(
+            f"{relative_path}:{line}: unsupported Data Forge access path {route}"
+            for line, route in _data_forge_alias_access_violations(
+                tree,
+                sink_sites=sink_sites,
+                source_path=path,
+                relative_path=relative_path,
+            )
+        )
+        dynamic_violations.extend(
+            _runtime_dynamic_import_violations_for_tree(
+                path,
+                tree,
+                sink_sites=sink_sites,
+                scan_error=scan_error,
+            )
+        )
+
+    return _RuntimeImportAnalysis(
+        data_forge_violations=tuple(sorted(set(data_forge_violations))),
+        dynamic_violations=tuple(sorted(set(dynamic_violations))),
+    )
 
 
 def _dynamic_import_sites(
@@ -1303,6 +1440,8 @@ def _data_forge_alias_origins(
     tree: ast.Module,
     *,
     sink_sites: Sequence[preflight._DynamicImportSite] | None = None,
+    source_path: Path | None = None,
+    relative_path: str = "tests/unit/data_forge/phase6-fixture.py",
 ) -> tuple[dict[str, str], set[str]]:
     origins: dict[str, str] = {}
     tainted: set[str] = set()
@@ -1325,7 +1464,15 @@ def _data_forge_alias_origins(
     assignments = [node for node in ast.walk(tree) if isinstance(node, ast.Assign | ast.AnnAssign)]
     site_call_names = {
         id(site.node): site.call_name
-        for site in (sink_sites if sink_sites is not None else _dynamic_import_sites(tree))
+        for site in (
+            sink_sites
+            if sink_sites is not None
+            else _dynamic_import_sites(
+                tree,
+                source_path=source_path,
+                relative_path=relative_path,
+            )
+        )
     }
     string_constants = _module_string_constants(tree)
     for _ in range(len(assignments) + 1):
@@ -1438,9 +1585,20 @@ def _expression_is_data_forge_derived(
     )
 
 
-def _data_forge_alias_access_violations(tree: ast.Module) -> list[tuple[int, str]]:
+def _data_forge_alias_access_violations(
+    tree: ast.Module,
+    *,
+    sink_sites: Sequence[preflight._DynamicImportSite] | None = None,
+    source_path: Path | None = None,
+    relative_path: str = "tests/unit/data_forge/phase6-fixture.py",
+) -> list[tuple[int, str]]:
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    origins, _ = _data_forge_alias_origins(tree)
+    origins, _ = _data_forge_alias_origins(
+        tree,
+        sink_sites=sink_sites,
+        source_path=source_path,
+        relative_path=relative_path,
+    )
     violations: list[tuple[int, str]] = []
     for use in ast.walk(tree):
         if (
@@ -2525,74 +2683,99 @@ def _runtime_dynamic_import_violations(root: Path) -> list[str]:
         except ValueError:
             relative_path = path.as_posix()
         scanner = preflight._DynamicImportSourceScanner(path, relative_path=relative_path)
+        scan_error: preflight.DynamicImportCollectionError | None = None
         try:
             _, sink_sites = scanner.scan_with_sites(tree)
         except preflight.DynamicImportCollectionError as error:
-            violations.append(
-                f"{relative_path}: unresolved dynamic-import capability source "
-                f"({type(error).__name__}: {error})"
+            scan_error = error
+            sink_sites = tuple(scanner.sink_sites)
+        violations.extend(
+            _runtime_dynamic_import_violations_for_tree(
+                path,
+                tree,
+                sink_sites=sink_sites,
+                scan_error=scan_error,
             )
-            continue
-
-        origins, tainted = _data_forge_alias_origins(tree, sink_sites=sink_sites)
-        targets = _literal_dynamic_import_targets(tree, sink_sites=sink_sites)
-        abstract_targets, abstract_unresolved = _static_dynamic_import_targets(
-            tree,
-            module_name=_source_module_name(path),
-            sink_sites=sink_sites,
         )
-        targets.extend(abstract_targets)
-        for line, module_name in targets:
-            if _data_forge_dynamic_route_is_forbidden(module_name) or (
-                _lex_knowledge_route_is_forbidden(module_name)
-            ):
-                line_suffix = f":{line}" if line else ""
-                violations.append(f"{relative_path}{line_suffix}: {module_name}")
-
-        unresolved_data_forge_lines = {
-            site.node.lineno
-            for site in sink_sites
-            if _dynamic_import_target(site.node) is not None
-            and _expression_is_data_forge_derived(
-                _dynamic_import_target(site.node), origins, tainted
-            )
-        }
-        forbidden_target_lines = {
-            line
-            for line, module_name in targets
-            if _data_forge_dynamic_route_is_forbidden(module_name)
-            or _lex_knowledge_route_is_forbidden(module_name)
-        }
-        unresolved_by_line: dict[int, set[str]] = {}
-        for line, reason in abstract_unresolved:
-            unresolved_by_line.setdefault(line, set()).add(reason)
-        for line, reasons in sorted(unresolved_by_line.items()):
-            if line in forbidden_target_lines:
-                continue
-            reason_text = ";".join(sorted(reasons))
-            if any(reason.startswith("data_forge_route:") for reason in reasons) or (
-                line in unresolved_data_forge_lines
-            ):
-                violations.append(
-                    f"{relative_path}:{line}: unresolved Data Forge-derived dynamic target ({reason_text})"
-                )
-            else:
-                violations.append(
-                    f"{relative_path}:{line}: unresolved dynamic import target ({reason_text})"
-                )
-
-        for site in sink_sites:
-            node = site.node
-            target = _dynamic_import_target(node)
-            if target is None:
-                continue
-            if not any(
-                line == node.lineno for line, _ in abstract_unresolved
-            ) and _expression_is_data_forge_derived(target, origins, tainted):
-                violations.append(
-                    f"{relative_path}:{node.lineno}: unresolved Data Forge-derived dynamic target"
-                )
     return sorted(set(violations))
+
+
+def _runtime_dynamic_import_violations_for_tree(
+    path: Path,
+    tree: ast.Module,
+    *,
+    sink_sites: Sequence[preflight._DynamicImportSite],
+    scan_error: preflight.DynamicImportCollectionError | None = None,
+) -> list[str]:
+    """Apply the route and uncertainty checks to one real selected source file."""
+    try:
+        relative_path = path.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        relative_path = path.as_posix()
+    if scan_error is not None:
+        return [
+            f"{relative_path}: unresolved dynamic-import capability source "
+            f"({type(scan_error).__name__}: {scan_error})"
+        ]
+
+    violations: list[str] = []
+    origins, tainted = _data_forge_alias_origins(tree, sink_sites=sink_sites)
+    targets = _literal_dynamic_import_targets(tree, sink_sites=sink_sites)
+    abstract_targets, abstract_unresolved = _static_dynamic_import_targets(
+        tree,
+        module_name=_source_module_name(path),
+        sink_sites=sink_sites,
+    )
+    targets.extend(abstract_targets)
+    for line, module_name in targets:
+        if _data_forge_dynamic_route_is_forbidden(module_name) or (
+            _lex_knowledge_route_is_forbidden(module_name)
+        ):
+            line_suffix = f":{line}" if line else ""
+            violations.append(f"{relative_path}{line_suffix}: {module_name}")
+
+    unresolved_data_forge_lines = {
+        site.node.lineno
+        for site in sink_sites
+        if _dynamic_import_target(site.node) is not None
+        and _expression_is_data_forge_derived(_dynamic_import_target(site.node), origins, tainted)
+    }
+    forbidden_target_lines = {
+        line
+        for line, module_name in targets
+        if _data_forge_dynamic_route_is_forbidden(module_name)
+        or _lex_knowledge_route_is_forbidden(module_name)
+    }
+    unresolved_by_line: dict[int, set[str]] = {}
+    for line, reason in abstract_unresolved:
+        unresolved_by_line.setdefault(line, set()).add(reason)
+    for line, reasons in sorted(unresolved_by_line.items()):
+        if line in forbidden_target_lines:
+            continue
+        reason_text = ";".join(sorted(reasons))
+        if any(reason.startswith("data_forge_route:") for reason in reasons) or (
+            line in unresolved_data_forge_lines
+        ):
+            violations.append(
+                f"{relative_path}:{line}: unresolved Data Forge-derived dynamic target ({reason_text})"
+            )
+        else:
+            violations.append(
+                f"{relative_path}:{line}: unresolved dynamic import target ({reason_text})"
+            )
+
+    for site in sink_sites:
+        node = site.node
+        target = _dynamic_import_target(node)
+        if target is None:
+            continue
+        if not any(line == node.lineno for line, _ in abstract_unresolved) and (
+            _expression_is_data_forge_derived(target, origins, tainted)
+        ):
+            violations.append(
+                f"{relative_path}:{node.lineno}: unresolved Data Forge-derived dynamic target"
+            )
+    return violations
 
 
 def _source_module_name(path: Path) -> str | None:

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex
 
+from polisyos.data_forge._legal_readiness import require_legal_source_relation_verification
 from polisyos.ir.api import lazy_dir, resolve_lazy_export
 
 from ._lazy import LEGAL_EXPORTS as _EXPORTS
@@ -208,9 +209,6 @@ if TYPE_CHECKING:
     from polisyos.data_forge.domains.legal.source_relation import (
         read_legal_source_relation as read_legal_source_relation,
     )
-    from polisyos.data_forge.domains.legal.source_relation import (
-        require_legal_source_relation_verification as require_legal_source_relation_verification,
-    )
     from polisyos.data_forge.kernel.embeddings import (
         EmbeddingGenerationRef as EmbeddingGenerationRef,
     )
@@ -300,10 +298,6 @@ def search_legal_knowledge_graph(
     top_k: int,
 ) -> list[LegalKnowledgeGraphFact]:
     """Search a published Legal knowledge graph without importing legacy Lex facades."""
-
-    from polisyos.data_forge.domains.legal.source_relation import (
-        require_legal_source_relation_verification,
-    )
 
     require_legal_source_relation_verification()
 

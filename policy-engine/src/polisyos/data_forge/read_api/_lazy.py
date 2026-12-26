@@ -390,47 +390,47 @@ ACADEMIC_EXPORTS: dict[str, tuple[str, str]] = {
 
 LEGAL_EXPORTS: dict[str, tuple[str, str]] = {
     "CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION",
     ),
     "LEGAL_SOURCE_RELATION_REFUSAL": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LEGAL_SOURCE_RELATION_REFUSAL",
     ),
     "LEGAL_SOURCE_RELATION_REFUSAL_CODE": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LEGAL_SOURCE_RELATION_REFUSAL_CODE",
     ),
     "LegalCandidateTrustTier": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalCandidateTrustTier",
     ),
     "LegalSourceRelationDisposition": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalSourceRelationDisposition",
     ),
     "LegalSourceRelationRefusal": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalSourceRelationRefusal",
     ),
     "LegalSourceRelationRefusalCode": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalSourceRelationRefusalCode",
     ),
     "LegalSourceRelationStatus": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalSourceRelationStatus",
     ),
     "LegalSourceRelationVerificationMissingError": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "LegalSourceRelationVerificationMissingError",
     ),
     "current_legal_source_relation_disposition": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "current_legal_source_relation_disposition",
     ),
     "require_legal_source_relation_verification": (
-        "polisyos.data_forge.domains.legal.source_relation",
+        "polisyos.data_forge._legal_readiness",
         "require_legal_source_relation_verification",
     ),
     "LegalCitationTarget": (

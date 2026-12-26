@@ -831,6 +831,22 @@ def _document_presentation(document: BureaucraticDocument) -> dict[str, str]:
     }
 
 
+def _document_time_metadata(document: BureaucraticDocument) -> dict[str, str]:
+    """Expose document and requested scope times without implying verification."""
+    metadata = {
+        "document-timestamp": document.render_timestamp.isoformat(),
+    }
+    for field in ("valid_at", "tx_at"):
+        value = getattr(document.temporal_scope, field, None)
+        name = field.replace("_", "-")
+        metadata[f"temporal-scope-{name}-status"] = (
+            "requested" if value is not None else "not_established"
+        )
+        if value is not None:
+            metadata[f"temporal-scope-{name}"] = value.isoformat()
+    return metadata
+
+
 def _format_origin_share(value: float, language: str) -> str:
     formatted = f"{value:.2%}"
     if _presentation_language(language) in {"uk", "ru"}:
@@ -877,6 +893,7 @@ def render_document_html(document: BureaucraticDocument) -> str:
         "watermark": document.watermark,
         "canon-read-status": document.metadata.get("canon_read_status", "not_evaluated"),
     }
+    metadata.update(_document_time_metadata(document))
     if presentation["profile_raw"]:
         field = "sha256" if presentation["profile_status"] == "reported" else "raw"
         metadata[f"source-manifest-profile-{field}"] = presentation["profile_raw"]

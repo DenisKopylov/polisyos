@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from zipfile import ZipFile
 
 import pytest
+from defusedxml import ElementTree
 from polisyos_tests_runtime_http_conftest import (
     _record_fixture_owner,
     _runtime_api_request,
@@ -22,6 +26,7 @@ from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.runtime import ApiMeta, BureaucraticRenderRequest
 from polisyos.runtime.http.services import bureaucratic_rendering
+from polisyos.runtime.http.services.bureaucratic_docx import render_editable_policy_draft_docx
 
 
 def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
@@ -363,6 +368,94 @@ def test_bureaucratic_render_projects_statuses_diagnostics_and_missing_dates(tmp
     assert "Ефективний розмір вибірки не підтверджено." in html
     assert "partner_specific_warning" in html
     assert ">current<" not in html and ">latest<" not in html
+
+
+def test_bureaucratic_html_and_docx_preserve_requested_time_scope(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    packet = store.put_json(
+        {
+            "run_id": "render-time-parity",
+            "diagnostics_summary": {"contract_warnings": ["effective_sample_size_not_established"]},
+        },
+        PutOptions(kind="test.decision_packet", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    service = bureaucratic_rendering.BureaucraticRenderingService(store=store)
+    valid_at = datetime(2026, 2, 11, 12, 0, tzinfo=UTC)
+    tx_at = datetime(2026, 2, 11, 12, 5, tzinfo=UTC)
+
+    def render(temporal_scope):
+        return service.render_document(
+            packet.artifact_id,
+            BureaucraticRenderRequest(
+                genre="expert_vysnovok",
+                manifest_profile_sha256=packet.manifest_profile_sha256,
+                temporal_scope=temporal_scope,
+            ),
+        )
+
+    def docx_properties(document):
+        result = render_editable_policy_draft_docx(document)
+        content = base64.b64decode(result.content_base64, validate=True)
+        with ZipFile(BytesIO(content)) as archive:
+            properties = ElementTree.fromstring(archive.read("docProps/custom.xml"))
+            body = ElementTree.fromstring(archive.read("word/document.xml"))
+        return (
+            {
+                node.attrib["name"]: (node[0].text or "")
+                for node in properties
+                if "name" in node.attrib and len(node) == 1
+            },
+            " ".join(node.text or "" for node in body.iter() if node.tag.endswith("}t")),
+        )
+
+    document = render({"valid_at": valid_at, "tx_at": tx_at})
+    html = bureaucratic_rendering.render_document_html(document)
+    properties, docx_text = docx_properties(document)
+    document_timestamp = document.render_timestamp.isoformat()
+    assert f'name="polisyos:document-timestamp" content="{document_timestamp}"' in html
+    assert properties["PolicyOSDocumentTimestamp"] == document_timestamp
+    assert f'name="polisyos:packet-hash" content="{document.packet_hash}"' in html
+    assert (
+        f'name="polisyos:source-manifest-profile-sha256" content="{packet.manifest_profile_sha256}"'
+    ) in html
+    assert properties["PolicyOSSourcePacketSha256"] == "sha256:" + document.packet_hash
+    assert properties["PolicyOSSourceManifestProfileRaw"] == packet.manifest_profile_sha256
+    for field, value in (("valid-at", valid_at.isoformat()), ("tx-at", tx_at.isoformat())):
+        assert f'name="polisyos:temporal-scope-{field}-status" content="requested"' in html
+        assert f'name="polisyos:temporal-scope-{field}" content="{value}"' in html
+        property_name = "PolicyOSTemporalScope" + "".join(part.title() for part in field.split("-"))
+        assert properties[property_name + "Status"] == "requested"
+        assert properties[property_name] == value
+    assert "Обмеження розрахунку" in html
+    assert "effective_sample_size_not_established" in html
+    assert "Ефективний розмір вибірки не підтверджено." in html
+    assert "effective_sample_size_not_established" in docx_text
+    assert "Ефективний розмір вибірки не підтверджено." in docx_text
+    assert properties["PolicyOSDocumentTimeRole"] == "render_observed_at"
+    assert 'name="polisyos:render-timestamp-role" content="render_observed_at"' in html
+
+    transaction_only = render({"tx_at": tx_at})
+    tx_properties, _ = docx_properties(transaction_only)
+    assert tx_properties["PolicyOSTemporalScopeTxAt"] == tx_at.isoformat()
+    assert tx_properties["PolicyOSTemporalScopeValidAtStatus"] == "not_established"
+    assert "PolicyOSTemporalScopeValidAt" not in tx_properties
+    tx_html = bureaucratic_rendering.render_document_html(transaction_only)
+    assert 'name="polisyos:temporal-scope-valid-at-status" content="not_established"' in tx_html
+    assert 'name="polisyos:temporal-scope-valid-at"' not in tx_html
+
+    unscoped = render(None)
+    unscoped_html = bureaucratic_rendering.render_document_html(unscoped)
+    unscoped_properties, _ = docx_properties(unscoped)
+    for field in ("ValidAt", "TxAt"):
+        assert (
+            f'name="polisyos:temporal-scope-{field.replace("At", "-at").lower()}-status" '
+            'content="not_established"'
+        ) in unscoped_html
+        assert "PolicyOSTemporalScope" + field + "Status" in unscoped_properties
+        assert unscoped_properties["PolicyOSTemporalScope" + field + "Status"] == "not_established"
+        assert "PolicyOSTemporalScope" + field not in unscoped_properties
 
 
 def test_bureaucratic_quantity_localizes_display_without_changing_typed_value(tmp_path) -> None:

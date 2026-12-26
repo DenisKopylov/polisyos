@@ -19,6 +19,7 @@ from polisyos.core.contracts.bureaucratic import BureaucraticEditableDocx
 from polisyos.runtime.http.services.bureaucratic_rendering import (
     _block_origin_label,
     _document_presentation,
+    _document_time_metadata,
 )
 from polisyos.runtime.http.services.citation_language import read_declared_language
 
@@ -215,6 +216,13 @@ def _custom_properties(document: BureaucraticDocument, presentation: dict[str, s
         ),
         ("PolicyOSTemplateLocale", document.template.locale),
         ("PolicyOSJurisdiction", document.jurisdiction),
+        *(
+            (
+                "PolicyOS" + "".join(part[:1].upper() + part[1:] for part in key.split("-")),
+                value,
+            )
+            for key, value in _document_time_metadata(document).items()
+        ),
     )
     properties = "".join(
         f'<property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" '

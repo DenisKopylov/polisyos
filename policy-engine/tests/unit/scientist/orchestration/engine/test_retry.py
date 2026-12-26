@@ -754,6 +754,7 @@ class TestExecuteWithRetrySync:
     def test_engine_node_manifest_snapshot_preserves_typed_model_and_detaches_data(self):
         from types import SimpleNamespace
 
+        from polisyos.core.artifacts.environment import EnvironmentManifestRef
         from polisyos.core.artifacts.manifest import EnvInfo, GitInfo, ProducerInfo
         from polisyos.core.components.ids import ComponentId
 
@@ -774,6 +775,10 @@ class TestExecuteWithRetrySync:
                 platform="test",
                 deps_lock_hash="sha256:" + "0" * 64,
             ),
+            environment_manifest_ref=EnvironmentManifestRef(
+                artifact_id="sha256:" + "1" * 64,
+                manifest_profile_sha256="sha256:" + "2" * 64,
+            ),
             errors=[{"nested": {"events": []}}],
         )
         target = SimpleNamespace(run_manifest=manifest)
@@ -791,6 +796,8 @@ class TestExecuteWithRetrySync:
         assert type(snapshot.producer.component) is type(manifest.producer.component)
         assert type(snapshot.producer.git) is type(manifest.producer.git)
         assert type(snapshot.env) is type(manifest.env)
+        assert type(snapshot.environment_manifest_ref) is EnvironmentManifestRef
+        assert snapshot.environment_manifest_ref is not manifest.environment_manifest_ref
         assert snapshot == manifest
         assert snapshot.model_fields_set == manifest.model_fields_set
         snapshot.status = "snapshot-only"
@@ -798,6 +805,40 @@ class TestExecuteWithRetrySync:
 
         assert manifest.status == "running"
         assert manifest.errors == [{"nested": {"events": []}}]
+
+        snapshot.environment_manifest_ref.kind = "snapshot-only"
+        assert manifest.environment_manifest_ref.kind == "foundry.environment_manifest"
+
+    def test_engine_node_manifest_snapshot_rejects_environment_manifest_ref_subclasses(self):
+        from types import SimpleNamespace
+
+        from polisyos.core.artifacts.environment import EnvironmentManifestRef
+
+        class _UnknownEnvironmentManifestRef(EnvironmentManifestRef):
+            pass
+
+        manifest = RunManifest(
+            run_id="run",
+            registry_bundle=ArtifactRef(
+                artifact_id="sha256:" + "0" * 64,
+                kind="registry",
+                media_type="application/json",
+            ),
+            environment_manifest_ref=_UnknownEnvironmentManifestRef(
+                artifact_id="sha256:" + "1" * 64,
+                manifest_profile_sha256="sha256:" + "2" * 64,
+            ),
+        )
+        view = retry_module._EngineNodeRunView(
+            SimpleNamespace(run_manifest=manifest),
+            _token=retry_module._ENGINE_NODE_RUN_VIEW_TOKEN,
+        )
+
+        with pytest.raises(
+            TypeError,
+            match="run_manifest_snapshot_model_type_unsupported",
+        ):
+            _ = view.run_manifest
 
     def test_engine_node_manifest_snapshot_peels_bounded_exact_attempt_facades(self):
         from types import SimpleNamespace

@@ -391,6 +391,17 @@ def test_spatio_temporal_cancellation_cold_reads_old_and_corrected_time_grids(
     assert corrected_schedule["events"][-1] == {"event": "intervention_cancel", "time": 1.5}
     assert old_schedule["mid_period_cancellation"] == "applied"
     assert corrected_schedule["mid_period_cancellation"] == "applied"
+    assert (
+        old_schedule["event_order"]
+        == corrected_schedule["event_order"]
+        == [
+            "read_previous_state",
+            "update_state_from_spatial_lag",
+            "apply_active_intervention_interval",
+            "generate_outcome",
+            "record_period_observation",
+        ]
+    )
 
     old_exposure = np.asarray(old_sample.columns["treatment_exposure_fraction"]).reshape(8, 3)
     corrected_exposure = np.asarray(

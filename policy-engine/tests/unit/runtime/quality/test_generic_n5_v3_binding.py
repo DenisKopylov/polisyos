@@ -20,10 +20,16 @@ from polisyos.core.contracts import FoundryInputBindingsRef
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextOwnerError
 from polisyos.runtime.quality.generation_cycle import (
+    GenerationCycleError,
     GenerationCycleRun,
     JointSimulationPort,
     SimulationPortObservation,
+    _bind_generic_n5_request_to_result,
     _generic_n5_canonical_port_issue,
+    _joint_simulation_port_outcome,
+    _load_unsupported_coupling_result,
+    load_joint_simulation_result,
+    persist_joint_simulation_result,
 )
 from polisyos.runtime.quality.generic_simulation_admission import (
     _N5_EXECUTION_V3_SCHEMA,
@@ -44,13 +50,14 @@ from polisyos.runtime.quality.generic_simulation_admission import (
 from polisyos.runtime.quality.joint_simulation_horizon import (
     EnginePlan,
     HorizonSpec,
+    JointSimulationHorizonController,
     JointSimulationRequest,
     NCMConditionalComparatorProfile,
 )
 from polisyos.runtime.quality.model_input_successor_selection import (
     MODEL_INPUT_SUCCESSOR_SELECTION_KIND,
 )
-from tests.unit.runtime.quality.test_joint_simulation_horizon import _request
+from tests.unit.runtime.quality.test_joint_simulation_horizon import _coupling_graph, _request
 
 _PRE_GENERIC_SCHEMAS = tuple(
     f"policyos.runtime.generation_cycle_controller.v{version}" for version in range(1, 6)
@@ -60,6 +67,111 @@ _GENERIC_FIELDS = tuple(
     for field_name in SimulationPortObservation.model_fields
     if field_name.startswith("generic_")
 )
+
+
+def test_unsupported_coupling_result_reopens_only_for_its_exact_request(
+    tmp_path: Path,
+) -> None:
+    """Current readback carries the blocked coupling reason without claiming a run."""
+    request = _request().model_copy(update={"coupling_graph": _coupling_graph("shared_resource")})
+    produced = JointSimulationHorizonController().run(request)
+    produced = _bind_generic_n5_request_to_result(
+        produced, GenericCycleSimulationN5RequestBindingV2.from_request(request)
+    )
+    store = FileSystemCAS(tmp_path / "unsupported-coupling-n5")
+    result_ref = persist_joint_simulation_result(produced, store=store)
+
+    reopened = _load_unsupported_coupling_result(
+        result_ref,
+        store=store,
+        expected_request=request,
+        expected_receipt_payload_hash=produced.receipt.payload_hash,
+    )
+
+    status, blockers = _joint_simulation_port_outcome(reopened, request=request)
+    assert status == "simulation_blocked"
+    assert "n5_coupling_blocked" in blockers
+    assert "unsupported_coupling_class:shared_resource" in blockers
+    assert reopened.receipt.authoritative_for == ()
+    assert reopened.trajectories == ()
+
+    wrong_request = request.model_copy(update={"seed": request.seed + 1})
+    with pytest.raises(GenerationCycleError):
+        _load_unsupported_coupling_result(
+            result_ref,
+            store=store,
+            expected_request=wrong_request,
+            expected_receipt_payload_hash=produced.receipt.payload_hash,
+        )
+    with pytest.raises(GenerationCycleError):
+        _load_unsupported_coupling_result(
+            result_ref,
+            store=store,
+            expected_request=request,
+            expected_receipt_payload_hash="sha256:" + "0" * 64,
+        )
+
+    confirmed_request = _request().model_copy(
+        update={"horizon": HorizonSpec(start=0, end=0, step=1)}
+    )
+    confirmed = JointSimulationHorizonController().run(confirmed_request)
+    confirmed = _bind_generic_n5_request_to_result(
+        confirmed, GenericCycleSimulationN5RequestBindingV2.from_request(confirmed_request)
+    )
+    confirmed_ref = persist_joint_simulation_result(confirmed, store=store)
+    confirmed_readback = load_joint_simulation_result(
+        confirmed_ref,
+        store=store,
+        expected_world_model_record_content_hash=confirmed_request.world_model_record.content_hash,
+        expected_atom_ids=tuple(
+            atom.intervention_id for atom in confirmed_request.intervention_atoms
+        ),
+        expected_selected_outcomes=confirmed_request.selected_outcomes,
+        expected_receipt_payload_hash=confirmed.receipt.payload_hash,
+        expected_request=confirmed_request,
+    )
+    confirmed_status, _ = _joint_simulation_port_outcome(
+        confirmed_readback, request=confirmed_request
+    )
+    assert confirmed_status == "joint_simulated"
+    assert confirmed_readback.trajectories
+    with pytest.raises(GenerationCycleError):
+        _load_unsupported_coupling_result(
+            confirmed_ref,
+            store=store,
+            expected_request=confirmed_request,
+            expected_receipt_payload_hash=confirmed.receipt.payload_hash,
+        )
+
+
+def test_current_joint_receipt_rechecks_the_request_on_every_read(tmp_path: Path) -> None:
+    """Reuse one verification within a read, never the result or a changed request."""
+    from polisyos.runtime.quality import joint_simulation_horizon as horizon
+
+    request = _request().model_copy(update={"horizon": HorizonSpec(start=0, end=0, step=1)})
+    result = _bind_generic_n5_request_to_result(
+        JointSimulationHorizonController().run(request),
+        GenericCycleSimulationN5RequestBindingV2.from_request(request),
+    )
+    location = tmp_path / "current-simulation"
+    ref = persist_joint_simulation_result(result, store=FileSystemCAS(location))
+    reader = FileSystemCAS.open_existing_read_only(location)
+    with horizon._receipt_verification_operation(fresh=True):
+        first = load_joint_simulation_result(ref, store=reader, expected_request=request)
+        verified = horizon._RECEIPT_MEMO.get()
+        assert verified is not None and len(verified) == 1
+        second = load_joint_simulation_result(ref, store=reader, expected_request=request)
+        assert first is not second and first.receipt == second.receipt == result.receipt
+        assert first.trajectories and len(verified) == 1
+        for change in ({"seed": request.seed + 1}, {"replications": request.replications + 1}):
+            with pytest.raises(
+                ValueError, match="joint_simulation_result_execution_binding_invalid"
+            ):
+                load_joint_simulation_result(
+                    ref, store=reader, expected_request=request.model_copy(update=change)
+                )
+            assert len(verified) == 1
+    assert horizon._RECEIPT_MEMO.get() is not verified
 
 
 async def _prepare_generic_facade_owner_case(
@@ -432,7 +544,8 @@ def test_semantic_successor_port_seals_final_request_before_content_observation(
     monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
     monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
     with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
         with pytest.raises(_SelectedSealChecked):
             _run_activated_held_out_stock_scenario(
                 tmp_path, monkeypatch, gateway, methodology_v2=False

@@ -5978,6 +5978,7 @@ def _generic_cycle_simulation_projection(
         _generation_source_run_id,
         _joint_simulation_port_outcome,
         _load_candidate_interrupted_joint_simulation_result,
+        _load_unsupported_coupling_result,
         _value_outcome_variable,
         load_joint_simulation_result,
         resolve_generation_cycle_run_context_history,
@@ -7078,13 +7079,28 @@ def _generic_cycle_simulation_projection(
                                 or request_content_hash is None
                             ):
                                 raise
-                            resolved_result = _load_candidate_interrupted_joint_simulation_result(
-                                artifact_ref_for_manifest(result_manifest),
-                                store=store,
-                                expected_request=result_request,
-                                expected_receipt_payload_hash=simulation.simulation_ref or "",
-                                interruption="n5_physical_work_failed",
-                            )
+                            try:
+                                resolved_result = _load_unsupported_coupling_result(
+                                    artifact_ref_for_manifest(result_manifest),
+                                    store=store,
+                                    expected_request=result_request,
+                                    expected_receipt_payload_hash=simulation.simulation_ref or "",
+                                )
+                            except GenerationCycleError as unsupported_exc:
+                                if unsupported_exc.code != (
+                                    "joint_simulation_result_integrity_invalid"
+                                ):
+                                    raise
+                                resolved_result = (
+                                    _load_candidate_interrupted_joint_simulation_result(
+                                        artifact_ref_for_manifest(result_manifest),
+                                        store=store,
+                                        expected_request=result_request,
+                                        expected_receipt_payload_hash=simulation.simulation_ref
+                                        or "",
+                                        interruption="n5_physical_work_failed",
+                                    )
+                                )
                     if execution.status != "joint_simulated":
                         result_body_limitation_code = (
                             "generic_n5_result_body_execution_not_successful"

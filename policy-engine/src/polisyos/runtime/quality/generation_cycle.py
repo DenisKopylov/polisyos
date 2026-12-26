@@ -2032,7 +2032,9 @@ def _validate_loaded_joint_simulation_result(
     expected_atom_ids: Sequence[str] | None,
     expected_selected_outcomes: Sequence[str] | None,
     expected_candidate_interruption: Literal[
-        "n5_invocation_quota_exhausted", "n5_physical_work_failed"
+        "n5_invocation_quota_exhausted",
+        "n5_physical_work_failed",
+        "n5_unsupported_coupling_gated",
     ]
     | None = None,
 ) -> None:
@@ -2070,18 +2072,42 @@ def _validate_loaded_joint_simulation_result(
     if not result.selected_outcomes:
         _joint_simulation_result_integrity_error("selected_outcomes_missing")
     if expected_candidate_interruption is not None:
+        unsupported_coupling_gate = (
+            expected_candidate_interruption == "n5_unsupported_coupling_gated"
+        )
         if (
             result.trajectories
-            or result.receipt.calibration_status != "no_run"
+            or result.receipt.calibration_status
+            != ("unsupported_coupling_gated" if unsupported_coupling_gate else "no_run")
             or result.receipt.authoritative_for
-            or result.diagnostics.get("physical_work_interruption")
-            != expected_candidate_interruption
             or result.world_credal_state_before != result.world_credal_state_after
+            or (
+                unsupported_coupling_gate
+                and (
+                    result.diagnostics.get("coupling_gate_blocked") is not True
+                    or result.diagnostics.get("coupling_support_status") != "unsupported"
+                    or result.diagnostics.get("coupling_gate_disabled") is not False
+                    or result.diagnostics.get("engine_run_claimed") is not False
+                    or result.feedback_classification.support_status != "unsupported"
+                    or not result.feedback_classification.support_blockers
+                    or any(item.decision != "unsupported" for item in result.engine_decisions)
+                    or any(item.decision == "selected" for item in result.engine_decisions)
+                )
+            )
+            or (
+                not unsupported_coupling_gate
+                and result.diagnostics.get("physical_work_interruption")
+                != expected_candidate_interruption
+            )
         ):
             _joint_simulation_result_integrity_error(
-                "candidate_quota_interruption_invalid"
-                if expected_candidate_interruption == "n5_invocation_quota_exhausted"
-                else "candidate_physical_failure_invalid"
+                "candidate_unsupported_coupling_gate_invalid"
+                if unsupported_coupling_gate
+                else (
+                    "candidate_quota_interruption_invalid"
+                    if expected_candidate_interruption == "n5_invocation_quota_exhausted"
+                    else "candidate_physical_failure_invalid"
+                )
             )
     elif not result.trajectories:
         raise GenerationCycleError(
@@ -2090,6 +2116,17 @@ def _validate_loaded_joint_simulation_result(
         )
     if result.receipt.trajectory_count != len(result.trajectories):
         _joint_simulation_result_integrity_error("trajectory_count_mismatch")
+    if expected_candidate_interruption == "n5_unsupported_coupling_gated":
+        if (
+            result.marginal_effects
+            or result.interaction_terms
+            or result.higher_order_residuals
+            or result.higher_order_residual_sampling
+        ):
+            _joint_simulation_result_integrity_error(
+                "candidate_unsupported_coupling_gate_has_numerical_output"
+            )
+        return
     selected_decisions = tuple(
         decision for decision in result.engine_decisions if decision.decision == "selected"
     )
@@ -2233,7 +2270,11 @@ def _load_candidate_interrupted_joint_simulation_result(
     store: ArtifactReader,
     expected_request: JointSimulationRequest,
     expected_receipt_payload_hash: str,
-    interruption: Literal["n5_invocation_quota_exhausted", "n5_physical_work_failed"],
+    interruption: Literal[
+        "n5_invocation_quota_exhausted",
+        "n5_physical_work_failed",
+        "n5_unsupported_coupling_gated",
+    ],
 ) -> JointSimulationResult:
     """Reopen only a bound no-run diagnostic, never a numerical result."""
     from polisyos.runtime.quality.joint_simulation_horizon import _replication_seeds
@@ -2250,6 +2291,81 @@ def _load_candidate_interrupted_joint_simulation_result(
         expected_request=expected_request,
         expected_candidate_interruption=interruption,
     ) as (result, has_semantic_inputs):
+        unsupported_coupling_gate = interruption == "n5_unsupported_coupling_gated"
+        if unsupported_coupling_gate:
+            from polisyos.runtime.quality.generic_simulation_admission import (
+                _n5_typed_request_content_hash,
+            )
+
+            controller = JointSimulationHorizonController()
+            selected = controller._select_engine(expected_request)
+            from polisyos.runtime.quality.joint_simulation_horizon import (
+                _aggregate_no_run_coupling_support,
+            )
+
+            support = _aggregate_no_run_coupling_support(
+                request=expected_request,
+                decisions=selected.decisions,
+                gate_disabled=False,
+            )
+            classification = support.classification
+            feedback = result.feedback_classification
+            if (
+                has_semantic_inputs
+                or selected.decision.decision != "unsupported"
+                or result.engine_decisions != selected.decisions
+                or result.receipt.engine_kind != selected.decision.engine_kind
+                or support.support_status != "unsupported"
+                or not support.gate_blocked
+                or result.world_model_record_content_hash
+                != expected_request.world_model_record.content_hash
+                or result.world_model_record_ref != expected_request.world_model_record_ref
+                or result.horizon != expected_request.horizon
+                or result.diagnostics.get("generic_n5_request_content_hash")
+                != _n5_typed_request_content_hash(expected_request)
+                or result.diagnostics.get("comparator_refs")
+                != list(expected_request.comparator_refs)
+                or result.diagnostics.get("requested_replications") != expected_request.replications
+                or result.diagnostics.get("replication_seeds")
+                != list(_replication_seeds(expected_request))
+                or result.world_credal_state_before != expected_request.world_credal_state_before
+                or result.world_credal_state_after != expected_request.world_credal_state_before
+                or result.state_consumption is not None
+                or result.diagnostics.get("coupling_gate_blocked") is not True
+                or result.diagnostics.get("coupling_gate_disabled") is not False
+                or result.diagnostics.get("coupling_support_status") != support.support_status
+                or result.diagnostics.get("coupling_support_blockers") != list(support.blockers)
+                or result.diagnostics.get("engine_run_claimed") is not False
+                or feedback.numeric_interaction != "unsupported"
+                or feedback.numeric_interaction_basis != "not_established"
+                or feedback.support_status != support.support_status
+                or feedback.support_blockers != support.blockers
+                or feedback.coupling_classes != support.coupling_classes
+                or feedback.coupling_regime
+                != (classification.coupling_regime if classification is not None else None)
+                or feedback.coupling_gate_verdict
+                != (classification.composition_disposition if classification is not None else None)
+                or feedback.coupling_classification_ref
+                != (classification.classification_ref if classification is not None else None)
+                or feedback.engine_supported != support.engine_supported
+                or feedback.feedback
+                != (
+                    classification.feedback_intensity in {"weak", "medium", "high"}
+                    if classification is not None
+                    else False
+                )
+                or feedback.shared_resource != ("shared_resource" in support.coupling_classes)
+                or feedback.general_equilibrium != support.general_equilibrium
+                or result.physical_work_observations
+                or result.marginal_effects
+                or result.interaction_terms
+                or result.higher_order_residuals
+                or result.higher_order_residual_sampling
+            ):
+                _joint_simulation_result_integrity_error(
+                    "candidate_unsupported_coupling_gate_binding_invalid"
+                )
+            return result
         if (
             has_semantic_inputs
             or result.receipt.engine_kind != "ncm_parallel_worlds"
@@ -2272,6 +2388,23 @@ def _load_candidate_interrupted_joint_simulation_result(
         if interruption == "n5_physical_work_failed":
             _verify_failed_ncm_work(result, expected_request)
         return result
+
+
+def _load_unsupported_coupling_result(
+    ref: CASArtifactRef,
+    *,
+    store: ArtifactReader,
+    expected_request: JointSimulationRequest,
+    expected_receipt_payload_hash: str,
+) -> JointSimulationResult:
+    """Reopen a signed no-run result only when its exact request stays unsupported."""
+    return _load_candidate_interrupted_joint_simulation_result(
+        ref,
+        store=store,
+        expected_request=expected_request,
+        expected_receipt_payload_hash=expected_receipt_payload_hash,
+        interruption="n5_unsupported_coupling_gated",
+    )
 
 
 def _verify_failed_ncm_work(result: JointSimulationResult, request: JointSimulationRequest) -> None:
@@ -2337,7 +2470,9 @@ def _decode_joint_simulation_result(
     expected_receipt_payload_hash: str | None = None,
     expected_request: JointSimulationRequest | None = None,
     expected_candidate_interruption: Literal[
-        "n5_invocation_quota_exhausted", "n5_physical_work_failed"
+        "n5_invocation_quota_exhausted",
+        "n5_physical_work_failed",
+        "n5_unsupported_coupling_gated",
     ]
     | None = None,
 ) -> Iterator[tuple[JointSimulationResult, bool]]:

@@ -521,9 +521,15 @@ it("keeps an unbound run visible as a clearly non-authoritative candidate deck",
   const deck = JSON.parse(new TextDecoder().decode(await readBlob(blob)));
   expect(deck.source_basis).toMatchObject({
     displayCandidateProjection: true,
+    bindingStatus: candidatePaper.basis_binding?.binding_status ?? null,
+    decisionValidityStatus:
+      candidatePaper.basis_binding?.decision_validity_status ?? null,
+    claimCurrentness: candidatePaper.basis_binding?.claim_currentness ?? null,
     mayAuthorize: false,
     status: "not_established",
   });
+  expect(deck.source_basis).not.toHaveProperty("binding");
+  expect(deck.source_basis).not.toHaveProperty("projection");
   expect(deck.source_basis).not.toHaveProperty("claim_head_ref");
   expect(deck.source_basis).not.toHaveProperty("decision_packet_ref");
 });

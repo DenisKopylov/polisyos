@@ -1,3 +1,4 @@
+import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import type { RunDeckSnapshot } from "@/features/runs/domain/compare";
 import type { RunPaperStatusProjection } from "@/features/runs/domain/runPaperStatusProjection";
 import { AtlasBrand } from "@/shared/brand/AtlasBrand";
@@ -17,13 +18,13 @@ export type RunDeckSourceBasis = Readonly<
       mayAuthorize: false;
       projection: RunPaperStatusProjection;
       reportHref: string;
-      status: "current";
     }
   | {
-      bindingStatus: string | null;
-      claimCurrentness: string | null;
+      binding: Pick<
+        NonNullable<RunPaperPacket["basis_binding"]>,
+        "binding_status" | "claim_currentness" | "decision_validity_status"
+      > | null;
       displayCandidateProjection: boolean;
-      decisionValidityStatus: string | null;
       intendedAudiences: readonly string[] | null;
       mayAuthorize: false;
       projectionHash: string | null;
@@ -31,9 +32,16 @@ export type RunDeckSourceBasis = Readonly<
       reason: string;
       reportHref: string | null;
       runId: string;
-      status: "not_established";
+      projection: null;
     }
 >;
+
+/** A missing projection cannot inherit a current label from an inconsistent packet. */
+export function runDeckBasisLabel(
+  basis: RunDeckSourceBasis,
+): NonNullable<RunPaperPacket["basis_binding"]>["binding_status"] {
+  return basis.projection ? "current" : "not_established";
+}
 
 export type AtlasRunDeckCopy = {
   blockerState: string;
@@ -108,18 +116,10 @@ function DeckSlide({
   sourceBasis?: RunDeckSourceBasis;
   title: string;
 }) {
-  const projectionHash =
-    sourceBasis?.status === "current"
-      ? sourceBasis.projection.projectionHash
-      : (sourceBasis?.projectionHash ?? null);
-  const projectionRuleVersion =
-    sourceBasis?.status === "current"
-      ? sourceBasis.projection.projectionRuleVersion
-      : (sourceBasis?.projectionRuleVersion ?? null);
-  const intendedAudiences =
-    sourceBasis?.status === "current"
-      ? sourceBasis.projection.intendedAudiences
-      : (sourceBasis?.intendedAudiences ?? null);
+  const stamp = sourceBasis?.projection ? sourceBasis.projection : sourceBasis;
+  const projectionHash = stamp?.projectionHash ?? null;
+  const projectionRuleVersion = stamp?.projectionRuleVersion ?? null;
+  const intendedAudiences = stamp?.intendedAudiences ?? null;
   return (
     <section
       className="atlas-deck-slide"
@@ -142,11 +142,9 @@ function DeckSlide({
             sourceBasis.mayAuthorize,
           )}
           data-run-deck-source-basis-reason={
-            sourceBasis.status === "not_established"
-              ? sourceBasis.reason
-              : undefined
+            sourceBasis.projection === null ? sourceBasis.reason : undefined
           }
-          data-run-deck-source-basis-status={sourceBasis.status}
+          data-run-deck-source-basis-status={runDeckBasisLabel(sourceBasis)}
           data-testid="run-deck-source-basis"
         >
           <div>
@@ -164,12 +162,12 @@ function DeckSlide({
           <div>
             <dt>{copy.sourceBasisStatus}</dt>
             <dd>
-              {sourceBasis.status === "current"
+              {sourceBasis.projection !== null
                 ? copy.sourceBasisCurrent
                 : copy.sourceBasisNotEstablished}
             </dd>
           </div>
-          {sourceBasis.status === "not_established" ? (
+          {sourceBasis.projection === null ? (
             <div className="sm:col-span-2">
               <p className="font-semibold">{copy.sourceBasisLimitation}</p>
             </div>

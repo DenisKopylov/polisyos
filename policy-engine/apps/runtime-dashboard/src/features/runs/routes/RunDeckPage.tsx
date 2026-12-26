@@ -19,6 +19,7 @@ import { RunBreadcrumbs } from "@/features/runs/components/RunBreadcrumbs";
 import { epochSemanticsFromProjection } from "@/features/runs/components/EpochStalenessView";
 import {
   AtlasRunDeck,
+  runDeckBasisLabel,
   type AtlasRunDeckCopy,
   type AtlasRunDeckSlideId,
   type RunDeckSourceBasis,
@@ -59,7 +60,7 @@ type RunDeckBasisIssue =
 
 type RunDeckBasisNotEstablished = Extract<
   RunDeckSourceBasis,
-  { status: "not_established" }
+  { projection: null }
 >;
 
 function selectedArtifactRefIdentity(value: unknown): string | null {
@@ -106,12 +107,16 @@ function unavailableRunDeckBasis(
   packet?: RunPaperPacket,
   displayCandidateProjection = false,
 ): RunDeckBasisNotEstablished {
+  const binding = packet?.basis_binding;
   return {
-    bindingStatus: packet?.basis_binding?.binding_status ?? null,
-    claimCurrentness: packet?.basis_binding?.claim_currentness ?? null,
+    binding: binding
+      ? {
+          binding_status: binding.binding_status,
+          claim_currentness: binding.claim_currentness ?? null,
+          decision_validity_status: binding.decision_validity_status,
+        }
+      : null,
     displayCandidateProjection,
-    decisionValidityStatus:
-      packet?.basis_binding?.decision_validity_status ?? null,
     intendedAudiences: packet?.intended_audiences ?? null,
     mayAuthorize: false,
     projectionHash: packet?.projection_hash ?? null,
@@ -119,7 +124,7 @@ function unavailableRunDeckBasis(
     reason,
     reportHref: packet?.report_href ?? null,
     runId,
-    status: "not_established",
+    projection: null,
   };
 }
 
@@ -240,7 +245,20 @@ function resolveRunDeckSourceBasis(
     mayAuthorize: false,
     projection: buildRunPaperStatusProjection(packet),
     reportHref: packet.report_href,
-    status: "current",
+  };
+}
+
+/** Keep the deck export stable and never include an unverified artifact reference. */
+function exportRunDeckBasis(basis: RunDeckSourceBasis) {
+  const status = runDeckBasisLabel(basis);
+  if (basis.projection !== null) return { ...basis, status };
+  const { binding, projection, ...context } = basis;
+  return {
+    ...context,
+    bindingStatus: binding?.binding_status ?? null,
+    claimCurrentness: binding?.claim_currentness ?? null,
+    decisionValidityStatus: binding?.decision_validity_status ?? null,
+    status,
   };
 }
 
@@ -403,7 +421,7 @@ function RunDeckContent({ runId }: { runId: string }) {
   }
 
   if (
-    sourceBasis.status === "not_established" &&
+    sourceBasis.projection === null &&
     !sourceBasis.displayCandidateProjection
   ) {
     return <RunDeckBasisUnavailable basis={sourceBasis} />;
@@ -425,7 +443,7 @@ function RunDeckContent({ runId }: { runId: string }) {
               onClick={() =>
                 exportJson(`run-${runId}-deck.json`, {
                   ...deck,
-                  source_basis: sourceBasis,
+                  source_basis: exportRunDeckBasis(sourceBasis),
                 })
               }
               variant="ghost"
@@ -500,7 +518,7 @@ function RunDeckContent({ runId }: { runId: string }) {
         id="run-deck-root"
         ref={deckRef}
       >
-        {sourceBasis.status === "not_established" ? (
+        {sourceBasis.projection === null ? (
           <RunDeckBasisUnavailable basis={sourceBasis} />
         ) : null}
         <TimeSemanticsLabel
@@ -573,7 +591,7 @@ function RunDeckBasisUnavailable({
       className="space-y-4"
       data-run-deck-basis-may-authorize="false"
       data-run-deck-basis-reason={basis.reason}
-      data-run-deck-basis-status={basis.status}
+      data-run-deck-basis-status={runDeckBasisLabel(basis)}
       data-testid="run-deck-basis-unestablished"
     >
       {basis.displayCandidateProjection ? (
@@ -598,7 +616,8 @@ function RunDeckBasisUnavailable({
         <div>
           <dt>{t("pages.runs.report.paper.fields.binding")}</dt>
           <dd>
-            {basis.bindingStatus ?? t("epochChrome.status.not_established")}
+            {basis.binding?.binding_status ??
+              t("epochChrome.status.not_established")}
           </dd>
         </div>
         <div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -80,6 +81,21 @@ _INSTRUMENT_RULES: tuple[tuple[UniversalPolicyInstrumentType, tuple[str, ...]], 
     ("infrastructure", ("infrastructure", "construction")),
     ("information", ("information", "campaign")),
 )
+_INSTRUMENT_NEGATION_FILLERS = (
+    "a|an|the|any|to|use|using|adopt|adopting|provide|providing|offer|offering"
+)
+_INSTRUMENT_TERM_VALUES = {term: value for value, terms in _INSTRUMENT_RULES for term in terms} | {
+    "subsidies": "subsidy",
+    "loans": "credit",
+}
+_INSTRUMENT_TERMS = tuple(sorted(_INSTRUMENT_TERM_VALUES, key=len, reverse=True))
+_DIRECT_INSTRUMENT_NEGATION_RE = re.compile(
+    rf"(?<![a-z0-9_])(?P<negator>without|no|not|excluding|exclude|avoid|avoiding)\b"
+    rf"(?:\s+(?:{_INSTRUMENT_NEGATION_FILLERS}))*\s+"
+    rf"(?P<term>{'|'.join(re.escape(term) for term in _INSTRUMENT_TERMS)})"
+    r"(?![a-z0-9_])",
+    re.IGNORECASE | re.ASCII,
+)
 _DELIVERY_RULES: tuple[tuple[UniversalPolicyDeliveryChannel, tuple[str, ...]], ...] = (
     ("credit_registry", ("credit", "loan", "bank", "registry")),
     ("voucher", ("voucher",)),
@@ -115,6 +131,35 @@ class FacetDerivationResult:
 
     facets: UniversalPolicyFacets | None
     blockers: tuple[UniversalPolicyGrammarBlocker, ...] = ()
+
+
+def directly_negated_instrument_mentions(
+    normalized: NormalizedPolicyIntent,
+) -> tuple[dict[str, object], ...]:
+    """Find direct, source-local negation of an existing instrument selector.
+
+    The controlled grammar cannot bind a negative mention to an action component,
+    population, or period. Preserve the source span so its caller can refuse the
+    scalar projection without treating the term as a positive instrument.
+    """
+    mentions: list[dict[str, object]] = []
+    for source_index, source in enumerate(normalized.source_segments):
+        for match in _DIRECT_INSTRUMENT_NEGATION_RE.finditer(source):
+            term = match.group("term").lower()
+            value = _INSTRUMENT_TERM_VALUES[term]
+            mentions.append(
+                {
+                    "source_segment_index": source_index,
+                    "source_phrase": source[match.start() : match.end()],
+                    "source_span": [match.start(), match.end()],
+                    "negation": match.group("negator").casefold(),
+                    "matched_term": term,
+                    "facet_name": "instrument_type",
+                    "candidate_value": value,
+                    "rule_ref": _facet_selector_rule_ref("instrument_type", value),
+                }
+            )
+    return tuple(mentions)
 
 
 def derive_facets(

@@ -28,6 +28,7 @@ class NormalizedPolicyIntent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     _has_explicit_all_residents_phrase: bool = PrivateAttr(default=False)
     _has_explicit_all_residents_token: bool = PrivateAttr(default=False)
+    _source_segments: tuple[str, ...] = PrivateAttr(default=())
 
     intent_id: str = Field(min_length=1)
     tokens: tuple[str, ...] = Field(default=())
@@ -49,6 +50,11 @@ class NormalizedPolicyIntent(BaseModel):
     def has_explicit_all_residents_token(self) -> bool:
         """Return whether a source text part contained the canonical population token."""
         return self._has_explicit_all_residents_token
+
+    @property
+    def source_segments(self) -> tuple[str, ...]:
+        """Return original narrative parts without merging independent sources."""
+        return self._source_segments
 
     def has_any(self, *needles: str) -> bool:
         """Return whether any normalized token contains one of the provided needles."""
@@ -129,6 +135,7 @@ def normalize_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
         "all_residents" in _TOKEN_RE.findall(source.lower().replace("-", "_"))
         for source in phrase_sources
     )
+    normalized._source_segments = phrase_sources
     return normalized
 
 

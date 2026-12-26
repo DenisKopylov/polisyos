@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -706,6 +707,116 @@ def test_contextual_selector_ambiguity_preserves_singleton_with_declared_limitat
         assert fallback["matched_terms"] == ["employment"]
     else:
         assert {record["candidate_value"] for record in records} >= {"subsidy", "service"}
+
+
+@pytest.mark.parametrize(
+    ("suffix", "expected_status", "expected_instrument", "expected_source_phrase"),
+    [
+        ("", "compiled", "service", None),
+        (" without a subsidy", "blocked", None, "without a subsidy"),
+        (" WITHOUT A SUBSIDY", "blocked", None, "WITHOUT A SUBSIDY"),
+        (" not to use a subsidy", "blocked", None, "not to use a subsidy"),
+        (" without subsidies", "blocked", None, "without subsidies"),
+        (" no loans", "blocked", None, "no loans"),
+        (" with a subsidy but without a subsidy", "blocked", None, "without a subsidy"),
+        (" without hiding fiscal risk", "compiled", "service", None),
+        (" not only a subsidy", "compiled", "subsidy", None),
+        (" without a subsidİy", "compiled", "service", None),
+    ],
+)
+def test_direct_instrument_negation_refuses_before_obligation_generation(
+    suffix: str,
+    expected_status: str,
+    expected_instrument: str | None,
+    expected_source_phrase: str | None,
+) -> None:
+    from datetime import UTC, datetime
+
+    from polisyos.data_requirement import DataRequirementCompiler
+
+    text = f"Provide annual public service to urban low-income renters with budget funding{suffix}."
+    intent = PolicyGrammarIntent(intent_id="source_negation", text=text)
+    case = _compile(intent)
+
+    assert case.status == expected_status
+    if expected_instrument is None:
+        assert case.facets is None and case.components == ()
+        assert case.source_intent_sha256 is not None
+        assert (
+            case.source_intent_sha256
+            == "sha256:"
+            + hashlib.sha256(
+                json.dumps(
+                    intent.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+        )
+        changed_intent = intent.model_copy(update={"text": f"{text} no loans."})
+        changed_case = _compile(changed_intent)
+        assert changed_case.source_intent_sha256 != case.source_intent_sha256
+        blocker = next(
+            item
+            for item in case.blockers
+            if item.code == "policy_grammar_negated_instrument_binding_not_established"
+        )
+        mention = blocker.details["source_mentions"][0]
+        assert mention["source_phrase"] == expected_source_phrase
+        start, end = mention["source_span"]
+        assert text[start:end] == expected_source_phrase
+        assert mention["candidate_value"] == (
+            "credit" if expected_source_phrase == "no loans" else "subsidy"
+        )
+        assert blocker.details["semantic_scope_provenance"] == "not_established"
+        assert blocker.details["negative_constraint_binding"] == "not_established"
+
+        basis = DataRequirementCompiler().compile_obligation_basis(
+            intent=intent,
+            authority_profile=_authority(),
+            concept_spine_refs=_refs(),
+            run_id="source_negation",
+            generated_at=datetime(2026, 12, 26, tzinfo=UTC),
+            intent_text=text,
+        )
+        assert basis.case.status == "blocked"
+        assert basis.case.source_intent_sha256 == case.source_intent_sha256
+        assert basis.facets is None and basis.obligation_graph is None
+    else:
+        assert case.facets is not None
+        assert case.facets.instrument_type.value == expected_instrument
+
+
+def test_direct_instrument_negation_uses_token_boundaries() -> None:
+    from polisyos.policy_grammar._impl.facets import directly_negated_instrument_mentions
+    from polisyos.policy_grammar._impl.normalizer import normalize_intent
+
+    direct = normalize_intent(
+        PolicyGrammarIntent(intent_id="direct_negation", text="WITHOUT A SUBSIDY")
+    )
+    compound_word = normalize_intent(
+        PolicyGrammarIntent(intent_id="compound_word", text="without a subsidyholder")
+    )
+
+    assert directly_negated_instrument_mentions(direct)[0]["source_phrase"] == "WITHOUT A SUBSIDY"
+    assert directly_negated_instrument_mentions(compound_word) == ()
+
+
+def test_direct_instrument_negation_does_not_cross_source_segments() -> None:
+    from polisyos.policy_grammar._impl.facets import directly_negated_instrument_mentions
+    from polisyos.policy_grammar._impl.normalizer import normalize_intent
+
+    intent = PolicyGrammarIntent(
+        intent_id="separate_sources",
+        text="without",
+        problem_frame=ProblemFrame(
+            problem_id="separate_context",
+            domain=ProblemDomain.CUSTOM,
+            narrative="a subsidy",
+        ),
+    )
+    normalized = normalize_intent(intent)
+
+    assert normalized.source_segments == ("without", "a subsidy")
+    assert directly_negated_instrument_mentions(normalized) == ()
 
 
 @pytest.mark.parametrize("details", [{}, {"semantic_scope_provenance": "not_established"}])

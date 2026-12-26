@@ -10,7 +10,7 @@ from polisyos.core import artifacts, contracts
 
 from .artifacts import persist_universal_policy_design_case
 from .authority import bind_authority_profile, status_for_authority_profile
-from .facets import FACET_NAMES, derive_facets
+from .facets import FACET_NAMES, derive_facets, directly_negated_instrument_mentions
 from .normalizer import normalise_component_intent, normalize_intent
 
 if TYPE_CHECKING:
@@ -40,6 +40,16 @@ class PolicyGrammarCompiler:
         concept_spine_refs: PolicyGrammarConceptSpineRefs,
     ) -> UniversalPolicyDesignCase:
         """Compile intent, authority profile, and concept-spine refs into W6.A facets."""
+        source_normalized = normalize_intent(intent)
+        negated_instruments = directly_negated_instrument_mentions(source_normalized)
+        if negated_instruments:
+            return self._compile_unresolved_instrument_negation(
+                intent=intent,
+                authority_profile=authority_profile,
+                concept_spine_refs=concept_spine_refs,
+                source_contract_refs=source_normalized.source_contract_refs,
+                mentions=negated_instruments,
+            )
         if intent.policy_spec is not None and len(intent.policy_spec.interventions) != 1:
             return self._compile_components(
                 intent=intent,
@@ -49,7 +59,7 @@ class PolicyGrammarCompiler:
         normalized = (
             normalise_component_intent(intent, intervention=intent.policy_spec.interventions[0])
             if intent.policy_spec is not None
-            else normalize_intent(intent)
+            else source_normalized
         )
         envelope = bind_authority_profile(authority_profile)
         derivation = derive_facets(
@@ -121,6 +131,76 @@ class PolicyGrammarCompiler:
             reuse_classification="build_new",
             reuse_evidence=normalized.source_contract_refs,
             **source_fields,
+        )
+
+    def _compile_unresolved_instrument_negation(
+        self,
+        *,
+        intent: PolicyGrammarIntent,
+        authority_profile: UniversalAuthorityProfile,
+        concept_spine_refs: PolicyGrammarConceptSpineRefs,
+        source_contract_refs: tuple[str, ...],
+        mentions: tuple[dict[str, object], ...],
+    ) -> UniversalPolicyDesignCase:
+        """Refuse an unbound negative instrument before deriving any candidate facets."""
+        blocker = UniversalPolicyGrammarBlocker(
+            code="policy_grammar_negated_instrument_binding_not_established",
+            message=(
+                "An explicitly negated instrument cannot be bound to an action component, "
+                "population, and period by the current W6.A grammar. No candidate facets "
+                "were emitted."
+            ),
+            facet_name="instrument_type",
+            pattern_refs=("P02", "P10", "P15"),
+            missing_capability_label="bridge_missing",
+            details={
+                "semantic_scope_provenance": "not_established",
+                "negative_constraint_binding": "not_established",
+                "source_mentions": [dict(mention) for mention in mentions],
+            },
+        )
+        blockers = (blocker,)
+        envelope = bind_authority_profile(authority_profile)
+        status = status_for_authority_profile(
+            authority_profile,
+            blocked=True,
+            has_candidate=intent.candidate is not None,
+        )
+        case_id, source_intent_sha256 = _extended_case_identity(
+            intent=intent,
+            authority_profile=authority_profile,
+            concept_spine_refs=concept_spine_refs,
+            blockers=blockers,
+        )
+        return UniversalPolicyDesignCase(
+            schema_version="policyos.universal_policy_design_case.v2",
+            case_id=case_id,
+            intent_id=intent.intent_id,
+            status=status,
+            authority_profile=authority_profile,
+            authority_envelope=envelope,
+            concept_spine_ref=concept_spine_refs.concept_spine_ref,
+            jurisdiction_spine_ref=concept_spine_refs.jurisdiction_spine_ref,
+            facets=None,
+            components=(),
+            source_intent_sha256=source_intent_sha256,
+            blockers=blockers,
+            audit_surface=UniversalPolicyDesignCaseAuditSurface(
+                case_id=case_id,
+                status=status,
+                authoritative_for=envelope.authoritative_for,
+                may_not_use_for=envelope.may_not_use_for,
+                blocker_codes=(blocker.code,),
+                consumer_components=(
+                    "obligation_graph",
+                    "claim_decomposition",
+                    "requirement_compilers",
+                ),
+                capability_reality_label="implemented",
+            ),
+            capability_reality_label="implemented",
+            reuse_classification="extend_existing",
+            reuse_evidence=source_contract_refs,
         )
 
     def _compile_components(

@@ -30,10 +30,13 @@ from polisyos.foundry.execute.api import execute as execute_foundry
 from polisyos.foundry.execute.executor import load_state_snapshot
 from polisyos.ir.governance import InterventionSpec
 from polisyos.ir.kernel import MoneyValue
+from polisyos.ir.linker import LinkIssueCode, LinkReport
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.policy_design import (
     BudgetAllocationEntry,
     BudgetPeriodCapacity,
+    FallbackVariant,
+    HarmEnvelope,
     PolicyCandidateSchema,
     load_policy_candidate_schema,
     persist_policy_candidate_schema,
@@ -67,6 +70,58 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
         candidate_id="candidate_tax_cut",
         metadata={"fixture_id": "persisted-policy-candidate-foundry-integration"},
     )
+    no_action_bundle = authored_bundle.model_copy(
+        update={"policy_spec": authored_bundle.policy_spec.model_copy(update={"interventions": []})}
+    )
+    candidate = PolicyCandidateSchema.model_validate(
+        {
+            **candidate.model_dump(mode="python"),
+            "schema_version": "1.1",
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="tax_cut_week_0",
+                    intervention_id="tax_cut",
+                    amount=MoneyValue(
+                        amount=Decimal("4"),
+                        currency="USD",
+                        nominal_year=2026,
+                    ),
+                    cost_category="administration",
+                    party_ref="treasury",
+                    source_ref=registry.bundle_ref,
+                    period_unit="week",
+                    period_start=0,
+                    period_count=1,
+                )
+            ],
+            "period_capacity_schedule": [
+                BudgetPeriodCapacity(
+                    capacity_id="treasury_week_0",
+                    party_ref="treasury",
+                    period_unit="week",
+                    period_index=0,
+                    amount=MoneyValue(
+                        amount=Decimal("10"),
+                        currency="USD",
+                        nominal_year=2026,
+                    ),
+                )
+            ],
+            "fallback_variants": [
+                FallbackVariant(
+                    variant_id="fallback_no_action",
+                    trinity_bundle=no_action_bundle,
+                    notes=["Use the no-action baseline when the measure is not selected."],
+                )
+            ],
+            "expected_harm_envelope": HarmEnvelope(
+                max_expected_harm_score=0.2,
+                at_risk_groups=["small_retailers"],
+                rollback_triggers=["unexpected income loss"],
+            ),
+            "implementation_notes": ["Validate capacity before the first scheduled week."],
+        }
+    )
     candidate_ref = persist_policy_candidate_schema(
         store,
         candidate,
@@ -84,7 +139,12 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
     )
 
     loaded_candidate = load_policy_candidate_schema(store, candidate_ref)
+    assert loaded_candidate == candidate
     assert loaded_candidate.candidate_hash() == candidate.candidate_hash()
+    assert loaded_candidate.budget_allocation[0].period_count == 1
+    assert loaded_candidate.period_capacity_schedule[0].amount.amount == Decimal("10")
+    assert loaded_candidate.fallback_variants[0].variant_id == "fallback_no_action"
+    assert loaded_candidate.expected_harm_envelope.at_risk_groups == ["small_retailers"]
     assert loaded_candidate.trinity_bundle.policy_spec.policy_id == "demo_policy"
     trinity_ref = persist_policy_candidate_trinity_bundle(store, candidate_ref)
     assert trinity_ref.kind == TrinityBundle.ARTIFACT_KIND
@@ -127,16 +187,18 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
         store,
         executed.simulation_result_ref,
     )
+    assert simulation.exec_plan_ref == compiled.exec_plan_ref
     assert simulation.state_snapshot_ref is not None
     world = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
     assert float(world.government_balance) == pytest.approx(20.0)
+    consumer_candidate = load_policy_candidate_schema(
+        FileSystemCAS(tmp_path / "cas"), candidate_ref
+    )
+    assert consumer_candidate == candidate
 
     # Keep the data, registry, horizon, and input bindings fixed while removing
     # the candidate action. The ordinary compiler and Foundry executor must
     # return a different world outcome for this semantic removal control.
-    no_action_bundle = authored_bundle.model_copy(
-        update={"policy_spec": authored_bundle.policy_spec.model_copy(update={"interventions": []})}
-    )
     no_action_candidate = PolicyCandidateSchema.from_trinity_bundle(
         no_action_bundle,
         candidate_id="candidate_no_action",
@@ -193,12 +255,80 @@ def test_persisted_policy_candidate_compiles_and_changes_the_world(tmp_path: Pat
         store,
         no_action_executed.simulation_result_ref,
     )
+    assert no_action_simulation.exec_plan_ref == no_action_compiled.exec_plan_ref
     assert no_action_simulation.state_snapshot_ref is not None
     no_action_world = load_state_snapshot(
         store,
         snapshot_ref=no_action_simulation.state_snapshot_ref,
     )
     assert float(no_action_world.government_balance) != float(world.government_balance)
+
+    unsupported_bundle = authored_bundle.model_copy(
+        update={
+            "policy_spec": authored_bundle.policy_spec.model_copy(
+                update={
+                    "interventions": [
+                        authored_bundle.policy_spec.interventions[0].model_copy(
+                            update={"kind": "unknown_mechanism"}
+                        )
+                    ],
+                    "mechanism_bindings": [],
+                }
+            )
+        }
+    )
+    unsupported_candidate = PolicyCandidateSchema.from_trinity_bundle(
+        unsupported_bundle,
+        candidate_id="candidate_unknown_mechanism",
+    )
+    unsupported_candidate_ref = persist_policy_candidate_schema(
+        store,
+        unsupported_candidate,
+        inputs=[
+            input_ref_from_artifact_ref(
+                bindings.data_snapshot_ref,
+                role="world_model_data_snapshot",
+            ),
+            input_ref_from_artifact_ref(
+                registry.bundle_ref,
+                role="world_model_registry",
+            ),
+        ],
+        return_selected_profile=True,
+    )
+    unsupported_trinity_ref = persist_policy_candidate_trinity_bundle(
+        store,
+        unsupported_candidate_ref,
+    )
+    unsupported_compiled = compile_foundry(
+        store,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=unsupported_trinity_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            compile_config=FoundryCompileConfig(
+                jit=False,
+                estimate_n_agents=2,
+                estimate_time_steps=1,
+            ),
+            return_selected_profile=True,
+        ),
+    )
+    assert not unsupported_compiled.ok
+    assert unsupported_compiled.exec_plan_ref is None
+    unsupported_link_ref = next(
+        item.ref for item in unsupported_compiled.derived_refs if item.role == "link_report"
+    )
+    unsupported_link_report = validate_core_model_json_artifact(
+        LinkReport,
+        FileSystemCAS(tmp_path / "cas"),
+        unsupported_link_ref,
+    )
+    assert any(
+        issue.code is LinkIssueCode.UNKNOWN_MECHANISM
+        and issue.ids.get("intervention_id") == "tax_cut"
+        for issue in unsupported_link_report.issues
+    )
 
     missing_candidate_ref = ArtifactRef.model_validate(
         {

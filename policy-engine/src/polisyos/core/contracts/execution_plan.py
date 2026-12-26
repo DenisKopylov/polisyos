@@ -15,6 +15,7 @@ from polisyos.core.contracts.method_input import (
     MethodInputPortSource,
     validate_method_input_port_name,
 )
+from polisyos.core.contracts.scientist import DiscoveryTaskProfileRef, GraphHypothesisSetRef
 from polisyos.ir.analytics import (
     TruthfulnessTier,
     parse_truthfulness_scope,
@@ -22,6 +23,7 @@ from polisyos.ir.analytics import (
     parse_truthfulness_tier,
     reconcile_truthfulness_tiers,
 )
+from polisyos.ir.analytics.causal_queries import CausalQuery
 
 DiagnosticSeverity = Literal["info", "warning", "error", "blocker"]
 EvaluatorVerdict = Literal[
@@ -486,13 +488,32 @@ class ExpectedOutputSpec(BaseModel):
 class ExecutionPlan(BaseModel):
     """First-class planning artifact for unified LLM execution loops."""
 
-    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3", "1.4")
+    SUPPORTED_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = (
+        "1.0",
+        "1.1",
+        "1.2",
+        "1.3",
+        "1.4",
+        "1.5",
+    )
 
     model_config = ConfigDict(extra="forbid")
 
     schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
     plan_id: str = Field(..., min_length=1, max_length=128)
     run_id: str | None = Field(default=None, max_length=128)
+    discovery_task_profile_ref: DiscoveryTaskProfileRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    causal_query: CausalQuery | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    graph_hypothesis_set_ref: GraphHypothesisSetRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     iteration: int = Field(default=1, ge=1, le=1000)
     data_needs: list[PlanDataNeed] = Field(default_factory=list)
     method_dag: list[MethodDagNode] = Field(default_factory=list)
@@ -521,9 +542,9 @@ class ExecutionPlan(BaseModel):
             raise ValueError("execution_plan_method_node_ids_not_unique")
         if any(
             node.state_writes is not None for node in self.method_dag
-        ) and self.schema_version not in {"1.1", "1.2", "1.3", "1.4"}:
+        ) and self.schema_version not in {"1.1", "1.2", "1.3", "1.4", "1.5"}:
             raise ValueError("execution_plan_state_writes_version_mismatch")
-        if self.composition_groups and self.schema_version not in {"1.3", "1.4"}:
+        if self.composition_groups and self.schema_version not in {"1.3", "1.4", "1.5"}:
             raise ValueError("execution_plan_composition_groups_version_mismatch")
         compiler_fields_present = any(
             node.execution_strategy is not None
@@ -533,15 +554,36 @@ class ExecutionPlan(BaseModel):
             or bool(node.skip_if_failed)
             for node in self.method_dag
         )
-        if compiler_fields_present and self.schema_version != "1.4":
+        if compiler_fields_present and self.schema_version not in {"1.4", "1.5"}:
             raise ValueError("execution_plan_compiler_fields_version_mismatch")
+        graph_hypothesis_binding_present = (
+            self.discovery_task_profile_ref is not None
+            or self.causal_query is not None
+            or self.graph_hypothesis_set_ref is not None
+        )
+        if graph_hypothesis_binding_present:
+            if self.schema_version != "1.5":
+                raise ValueError("execution_plan_graph_hypothesis_refs_version_mismatch")
+            if (
+                self.discovery_task_profile_ref is None
+                or self.causal_query is None
+                or self.graph_hypothesis_set_ref is None
+            ):
+                raise ValueError("execution_plan_graph_hypothesis_binding_incomplete")
+            if self.run_id is None or not self.run_id.strip():
+                raise ValueError("execution_plan_graph_hypothesis_binding_requires_run_id")
+            if (
+                self.discovery_task_profile_ref.manifest_profile_sha256 is None
+                or self.graph_hypothesis_set_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("execution_plan_graph_hypothesis_refs_require_exact_profiles")
         for node in self.method_dag:
             supplied = "input_ports" in node.model_fields_set
             if supplied and node.input_ports is None:
                 raise ValueError("execution_plan_input_ports_explicit_null")
             if node.input_ports is None:
                 continue
-            if self.schema_version not in {"1.2", "1.3", "1.4"}:
+            if self.schema_version not in {"1.2", "1.3", "1.4", "1.5"}:
                 raise ValueError("execution_plan_input_ports_version_mismatch")
             reads = tuple(node.reads_slots)
             if (
@@ -875,6 +917,18 @@ class PreflightReport(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
     )
+    discovery_task_profile_ref: DiscoveryTaskProfileRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    graph_hypothesis_set_ref: GraphHypothesisSetRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    graph_identification_status: Literal["not_established"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     normalized_method_dependencies: NormalizedMethodDependencies | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
@@ -892,10 +946,11 @@ class PreflightReport(BaseModel):
         if self.normalized_method_dependencies is not None and self.schema_version not in {
             "1.1",
             "1.2",
+            "1.3",
         }:
             raise ValueError("preflight_normalized_dependencies_require_schema_1_1")
         if self.method_precondition_outcomes:
-            if self.schema_version != "1.2":
+            if self.schema_version not in {"1.2", "1.3"}:
                 raise ValueError("preflight_method_precondition_outcomes_require_schema_1_2")
             if any(item.status != "unknown" for item in self.method_precondition_outcomes):
                 raise ValueError("preflight_resolved_precondition_requires_cas_verifier")
@@ -907,6 +962,25 @@ class PreflightReport(BaseModel):
             ]
             if len(keys) != len(set(keys)):
                 raise ValueError("preflight_method_precondition_outcomes_not_unique")
+        graph_hypothesis_binding_present = (
+            self.discovery_task_profile_ref is not None
+            or self.graph_hypothesis_set_ref is not None
+            or self.graph_identification_status is not None
+        )
+        if graph_hypothesis_binding_present:
+            if self.schema_version != "1.3":
+                raise ValueError("preflight_graph_hypothesis_refs_require_schema_1_3")
+            if (
+                self.discovery_task_profile_ref is None
+                or self.graph_hypothesis_set_ref is None
+                or self.graph_identification_status != "not_established"
+            ):
+                raise ValueError("preflight_graph_hypothesis_binding_incomplete")
+            if (
+                self.discovery_task_profile_ref.manifest_profile_sha256 is None
+                or self.graph_hypothesis_set_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("preflight_graph_hypothesis_refs_require_exact_profiles")
         return self
 
 

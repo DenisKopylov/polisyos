@@ -35,6 +35,13 @@ def test_preflight_success(execution_context, minimal_state):
     assert outcome.status in ("ok", "fail")
     assert ARTIFACT_PREFLIGHT_REPORT_REF in outcome.state.artifacts_index
     assert outcome.state.params.get("preflight_ready") is not None
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.contracts.execution_plan import PreflightReport
+
+    report_ref = outcome.state.artifacts_index[ARTIFACT_PREFLIGHT_REPORT_REF]
+    report = validate_core_model_json_artifact(PreflightReport, execution_context.store, report_ref)
+    assert report.graph_identification_status is None
+    assert "graph_hypothesis_set_ref" not in report.model_dump(mode="json")
 
 
 def test_preflight_missing_binds(execution_context, minimal_state):
@@ -281,3 +288,300 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
         diagnostic.code == "method_plan.skip_if_failed_target_invalid"
         for diagnostic in invalid_skip_report.diagnostics
     )
+
+
+def _persist_graph_hypothesis_context(store, *, task_id: str, run_id: str, treatment: str):
+    """Persist one query profile and one explicitly linked discovery candidate."""
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+    from polisyos.ir.analytics.causal_graph import (
+        CausalEdge,
+        CausalGraphModel,
+        GraphProjectionStatus,
+        GraphType,
+        graph_projection_disposition,
+    )
+    from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
+    from polisyos.scientist.methods.discovery.output import (
+        DiscoveryTaskProfile,
+        GraphHypothesisSet,
+        persist_discovery_task_profile,
+        persist_graph_hypothesis_set,
+    )
+    from polisyos.scientist.methods.discovery.schema import (
+        DiscoveryAlgorithmFamily,
+        DiscoveryMethod,
+        GraphHypothesis,
+        persist_graph_hypothesis,
+    )
+
+    task_profile_ref = persist_discovery_task_profile(
+        store,
+        DiscoveryTaskProfile(
+            task_id=task_id,
+            run_id=run_id,
+            variable_names=[treatment, "Y"],
+            causal_query=CausalQuery(
+                query_type=QueryType.INTERVENTIONAL,
+                treatment_variable=treatment,
+                treatment_value=1.0,
+                outcome_variable="Y",
+            ),
+        ),
+    )
+    graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=[treatment, "Y"],
+        edges=[CausalEdge(src=treatment, dst="Y", combined_confidence=0.8)],
+        discovery_method="test_discovery",
+    )
+    hypothesis_ref = persist_graph_hypothesis(
+        store,
+        GraphHypothesis(
+            hypothesis_id=f"hypothesis-{task_id}",
+            algorithm_family=DiscoveryAlgorithmFamily.SCORE_BASED,
+            method=DiscoveryMethod.GES,
+            graph=graph,
+            projection_disposition=graph_projection_disposition(
+                graph,
+                graph,
+                status=GraphProjectionStatus.IDENTITY,
+            ),
+        ),
+    )
+    hypothesis_set_ref = persist_graph_hypothesis_set(
+        store,
+        GraphHypothesisSet(
+            graph_hypothesis_refs=[hypothesis_ref],
+            ranking_order=[f"hypothesis-{task_id}"],
+            metadata={"run_id": run_id, "task_id": task_id, "n_hypotheses": 1},
+        ),
+        inputs=[input_ref_from_artifact_ref(task_profile_ref, role="discovery_task_profile")],
+    )
+    return task_profile_ref, hypothesis_set_ref
+
+
+def _persist_graph_bound_plan(
+    execution_context,
+    state,
+    *,
+    task_profile_ref,
+    hypothesis_set_ref,
+    causal_query_override=None,
+):
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+    from polisyos.core.contracts.execution_plan import ExecutionPlan
+    from polisyos.scientist.methods.discovery.output import load_discovery_task_profile
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_EXECUTION_PLAN_REF,
+        INPUT_EXECUTION_PLAN_REF,
+    )
+    from polisyos.scientist.orchestration.llm.cycle import persist_execution_plan
+
+    task_profile = load_discovery_task_profile(execution_context.store, task_profile_ref)
+    plan = ExecutionPlan(
+        plan_id="graph-hypothesis-preflight-plan",
+        run_id=state.run_id,
+        schema_version="1.5",
+        discovery_task_profile_ref=task_profile_ref,
+        causal_query=causal_query_override or task_profile.causal_query,
+        graph_hypothesis_set_ref=hypothesis_set_ref,
+    )
+    plan_ref = persist_execution_plan(
+        execution_context.store,
+        plan,
+        inputs=[
+            input_ref_from_artifact_ref(task_profile_ref, role="discovery_task_profile"),
+            input_ref_from_artifact_ref(hypothesis_set_ref, role="graph_hypothesis_set"),
+        ],
+    )
+    bound_state = state.model_copy(deep=True)
+    bound_state.artifacts_index[ARTIFACT_EXECUTION_PLAN_REF] = plan_ref
+    bound_state.inputs[INPUT_EXECUTION_PLAN_REF] = plan_ref
+    return bound_state, plan_ref
+
+
+def test_preflight_preserves_exact_graph_set_and_query_profile_without_claiming_identification(
+    execution_context,
+    minimal_state,
+):
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
+    from polisyos.core.contracts.execution_plan import PreflightReport
+    from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF
+
+    state = _prepare_state(execution_context, minimal_state)
+    task_profile_ref, hypothesis_set_ref = _persist_graph_hypothesis_context(
+        execution_context.store,
+        task_id="preflight-task-a",
+        run_id=state.run_id,
+        treatment="T",
+    )
+    state, plan_ref = _persist_graph_bound_plan(
+        execution_context,
+        state,
+        task_profile_ref=task_profile_ref,
+        hypothesis_set_ref=hypothesis_set_ref,
+    )
+
+    outcome = RunPreflightNode().execute(execution_context, state)
+
+    assert outcome.status == "ok", outcome.error
+    report_ref = outcome.state.preflight_report_ref
+    assert report_ref is not None
+    report = validate_core_model_json_artifact(PreflightReport, execution_context.store, report_ref)
+    assert report.schema_version == "1.3"
+    assert report.plan_ref == plan_ref
+    assert report.discovery_task_profile_ref == task_profile_ref
+    assert report.graph_hypothesis_set_ref == hypothesis_set_ref
+    assert report.graph_identification_status == "not_established"
+    assert any(
+        diagnostic.code == "execution_plan.graph_identification_not_established"
+        and diagnostic.severity == "warning"
+        for diagnostic in report.diagnostics
+    )
+    report_manifest = execution_context.store.get_manifest(report_ref)
+    registry_ref = report.registry_bundle_ref
+    assert registry_ref is not None
+    expected_inputs = {
+        "execution_plan": input_ref_from_artifact_ref(plan_ref, role="execution_plan"),
+        "method_catalog_snapshot": input_ref_from_artifact_ref(
+            outcome.state.artifacts_index[ARTIFACT_METHOD_CATALOG_SNAPSHOT_REF],
+            role="method_catalog_snapshot",
+        ),
+        "discovery_task_profile": input_ref_from_artifact_ref(
+            task_profile_ref,
+            role="discovery_task_profile",
+        ),
+        "graph_hypothesis_set": input_ref_from_artifact_ref(
+            hypothesis_set_ref,
+            role="graph_hypothesis_set",
+        ),
+        "registry_bundle": input_ref_from_artifact_ref(
+            registry_ref,
+            role="registry_bundle",
+        ),
+    }
+    assert {item.role: item for item in report_manifest.inputs} == expected_inputs
+
+
+def test_preflight_refuses_graph_set_bound_to_another_query_profile(
+    execution_context,
+    minimal_state,
+):
+    state = _prepare_state(execution_context, minimal_state)
+    task_profile_ref, hypothesis_set_ref = _persist_graph_hypothesis_context(
+        execution_context.store,
+        task_id="preflight-task-source",
+        run_id=state.run_id,
+        treatment="T",
+    )
+    wrong_task_profile_ref, _ = _persist_graph_hypothesis_context(
+        execution_context.store,
+        task_id="preflight-task-other",
+        run_id=state.run_id,
+        treatment="X",
+    )
+    state, _ = _persist_graph_bound_plan(
+        execution_context,
+        state,
+        task_profile_ref=wrong_task_profile_ref,
+        hypothesis_set_ref=hypothesis_set_ref,
+    )
+
+    outcome = RunPreflightNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "node.invalid_state"
+    assert "preflight_graph_hypothesis_set_task_profile_mismatch" in outcome.error.message
+    assert task_profile_ref != wrong_task_profile_ref
+
+
+def test_preflight_refuses_a_plan_query_that_differs_from_its_discovery_profile(
+    execution_context,
+    minimal_state,
+):
+    from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
+
+    state = _prepare_state(execution_context, minimal_state)
+    task_profile_ref, hypothesis_set_ref = _persist_graph_hypothesis_context(
+        execution_context.store,
+        task_id="preflight-query-task",
+        run_id=state.run_id,
+        treatment="T",
+    )
+    state, _ = _persist_graph_bound_plan(
+        execution_context,
+        state,
+        task_profile_ref=task_profile_ref,
+        hypothesis_set_ref=hypothesis_set_ref,
+        causal_query_override=CausalQuery(
+            query_type=QueryType.INTERVENTIONAL,
+            treatment_variable="X",
+            treatment_value=1.0,
+            outcome_variable="Y",
+        ),
+    )
+
+    outcome = RunPreflightNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "node.invalid_state"
+    assert "preflight_graph_hypothesis_query_mismatch" in outcome.error.message
+
+
+def test_preflight_refuses_wrong_resource_kind_with_matching_ref_and_schema(execution_context):
+    from polisyos.core.artifacts import PutOptions, artifact_ref_for_manifest
+    from polisyos.core.artifacts.manifest import SchemaInfo, input_ref_from_artifact_ref
+    from polisyos.core.contracts.scientist import GraphHypothesisSetRef
+    from polisyos.ir.model_layer.canon import CanonSpec
+    from polisyos.scientist.methods.discovery.output import (
+        GRAPH_HYPOTHESIS_SET_SCHEMA_NAME,
+        load_discovery_task_profile,
+        load_graph_hypothesis_set,
+    )
+    from polisyos.scientist.nodes.builtins.planning.run_preflight import (
+        _resolve_preflight_graph_hypothesis_binding,
+    )
+
+    store = execution_context.store
+    task_profile_ref, hypothesis_set_ref = _persist_graph_hypothesis_context(
+        store,
+        task_id="preflight-wrong-resource-kind",
+        run_id="preflight-wrong-resource-kind-run",
+        treatment="T",
+    )
+    hypothesis_set = load_graph_hypothesis_set(store, hypothesis_set_ref)
+    wrong_resource_ref = store.put_json(
+        hypothesis_set,
+        PutOptions(
+            kind="scientist.other_resource",
+            media_type="application/json",
+            schema=SchemaInfo(name=GRAPH_HYPOTHESIS_SET_SCHEMA_NAME, version="1.0"),
+            inputs=[input_ref_from_artifact_ref(task_profile_ref, role="discovery_task_profile")],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    wrong_manifest = store.get_manifest(wrong_resource_ref)
+    wrong_hypothesis_set_ref = GraphHypothesisSetRef.model_validate(
+        artifact_ref_for_manifest(wrong_manifest).model_dump(mode="python")
+    )
+    assert wrong_hypothesis_set_ref.kind == wrong_manifest.kind == "scientist.other_resource"
+    assert wrong_hypothesis_set_ref.media_type == wrong_manifest.media_type == "application/json"
+    assert wrong_manifest.artifact_schema == SchemaInfo(
+        name=GRAPH_HYPOTHESIS_SET_SCHEMA_NAME,
+        version="1.0",
+    )
+    assert store.get_manifest(wrong_hypothesis_set_ref) == wrong_manifest
+
+    task_profile = load_discovery_task_profile(store, task_profile_ref)
+    with pytest.raises(ValueError, match="preflight_graph_hypothesis_set_type_mismatch"):
+        _resolve_preflight_graph_hypothesis_binding(
+            store,
+            plan_run_id=task_profile.run_id,
+            plan_query=task_profile.causal_query,
+            task_profile_ref=task_profile_ref,
+            hypothesis_set_ref=wrong_hypothesis_set_ref,
+        )

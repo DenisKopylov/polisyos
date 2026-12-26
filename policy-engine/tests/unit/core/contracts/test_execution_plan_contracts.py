@@ -20,6 +20,8 @@ from polisyos.core.contracts.execution_plan import (
     PreflightReport,
     ReproducibilityManifest,
 )
+from polisyos.core.contracts.scientist import DiscoveryTaskProfileRef, GraphHypothesisSetRef
+from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
 
 
 def test_execution_plan_stable_hash_is_deterministic() -> None:
@@ -76,13 +78,137 @@ def test_execution_plan_legacy_input_port_wire_omits_new_field() -> None:
         ],
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
     )
-
     assert plan.model_dump(mode="json")["schema_version"] == "1.0"
     assert "input_ports" not in plan.model_dump(mode="json")["method_dag"][0]
     assert (
         hashlib.sha256(to_canonical_bytes(plan, CanonSpec(forbid_floats=False))).hexdigest()
         == "d9e8c2f93073f5bcd3828f59890a1661c4d5b4cc6931fde39da32bf35435cec1"
     )
+
+
+def test_execution_plan_graph_hypothesis_binding_is_versioned_and_optional() -> None:
+    task_profile_ref = DiscoveryTaskProfileRef(
+        artifact_id="sha256:" + "a" * 64,
+        manifest_profile_sha256="sha256:" + "b" * 64,
+    )
+    hypothesis_set_ref = GraphHypothesisSetRef(
+        artifact_id="sha256:" + "c" * 64,
+        manifest_profile_sha256="sha256:" + "d" * 64,
+    )
+    causal_query = CausalQuery(
+        query_type=QueryType.INTERVENTIONAL,
+        treatment_variable="T",
+        treatment_value=1.0,
+        outcome_variable="Y",
+    )
+
+    legacy = ExecutionPlan(plan_id="legacy-without-graphs", schema_version="1.4")
+    legacy_payload = legacy.model_dump(mode="json")
+    assert "discovery_task_profile_ref" not in legacy_payload
+    assert "causal_query" not in legacy_payload
+    assert "graph_hypothesis_set_ref" not in legacy_payload
+    assert set(ExecutionPlan.model_json_schema()["required"]).isdisjoint(
+        {"discovery_task_profile_ref", "causal_query", "graph_hypothesis_set_ref"}
+    )
+
+    plan = ExecutionPlan(
+        plan_id="graph-bound-v15",
+        run_id="run-graph-bound",
+        schema_version="1.5",
+        discovery_task_profile_ref=task_profile_ref,
+        causal_query=causal_query,
+        graph_hypothesis_set_ref=hypothesis_set_ref,
+        method_dag=[
+            MethodDagNode(
+                node_id="causal-method",
+                method_fqn="causal.estimate@1.0.0",
+                execution_strategy="custom",
+                is_nuisance=True,
+                dataset_ref="sha256:" + "e" * 64,
+                reads_slots=["period_flow"],
+                writes_slots=["effect"],
+                state_writes=[],
+                input_ports={
+                    "period_flow": {
+                        "source_kind": "registry_slot",
+                        "slot_id": "ledger.flow",
+                    }
+                },
+            )
+        ],
+    )
+    assert ExecutionPlan.model_validate(plan.model_dump(mode="json")) == plan
+
+    for field_name in ("discovery_task_profile_ref", "graph_hypothesis_set_ref"):
+        with pytest.raises(ValueError, match="execution_plan_graph_hypothesis_binding_incomplete"):
+            ExecutionPlan(
+                plan_id=f"missing-{field_name}",
+                schema_version="1.5",
+                **{
+                    field_name: task_profile_ref
+                    if field_name == "discovery_task_profile_ref"
+                    else hypothesis_set_ref
+                },
+            )
+
+    with pytest.raises(
+        ValueError,
+        match="execution_plan_graph_hypothesis_refs_version_mismatch",
+    ):
+        ExecutionPlan(
+            plan_id="graphs-on-old-version",
+            schema_version="1.4",
+            discovery_task_profile_ref=task_profile_ref,
+            graph_hypothesis_set_ref=hypothesis_set_ref,
+        )
+
+    with pytest.raises(
+        ValueError,
+        match="execution_plan_graph_hypothesis_refs_require_exact_profiles",
+    ):
+        ExecutionPlan(
+            plan_id="unbound-graph-profile",
+            run_id="run-graph-bound",
+            schema_version="1.5",
+            discovery_task_profile_ref=task_profile_ref.model_copy(
+                update={"manifest_profile_sha256": None}
+            ),
+            causal_query=causal_query,
+            graph_hypothesis_set_ref=hypothesis_set_ref,
+        )
+
+    with pytest.raises(
+        ValueError,
+        match="execution_plan_graph_hypothesis_binding_incomplete",
+    ):
+        ExecutionPlan(
+            plan_id="graph-bound-without-query",
+            run_id="run-graph-bound",
+            schema_version="1.5",
+            discovery_task_profile_ref=task_profile_ref,
+            graph_hypothesis_set_ref=hypothesis_set_ref,
+        )
+
+    legacy_report = PreflightReport(schema_version="1.2")
+    legacy_report_payload = legacy_report.model_dump(mode="json")
+    assert "discovery_task_profile_ref" not in legacy_report_payload
+    assert "graph_hypothesis_set_ref" not in legacy_report_payload
+    assert "graph_identification_status" not in legacy_report_payload
+    report_schema = PreflightReport.model_json_schema()
+    assert set(report_schema.get("required", [])).isdisjoint(
+        {
+            "discovery_task_profile_ref",
+            "graph_hypothesis_set_ref",
+            "graph_identification_status",
+        }
+    )
+    bound_report = PreflightReport(
+        schema_version="1.3",
+        discovery_task_profile_ref=task_profile_ref,
+        graph_hypothesis_set_ref=hypothesis_set_ref,
+        graph_identification_status="not_established",
+    )
+    assert PreflightReport.model_validate(bound_report.model_dump(mode="json")) == bound_report
 
 
 def test_compiler_method_metadata_is_v14_and_legacy_defaults_keep_wire_shape() -> None:

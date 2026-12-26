@@ -484,7 +484,11 @@ class _RestrictedExecutionIdentityOwner:
                 MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME,
                 {MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION},
             ),
-            "scientist.execution_plan": (ExecutionPlan, "polisyos.core.ExecutionPlan", {"1.0"}),
+            "scientist.execution_plan": (
+                ExecutionPlan,
+                "polisyos.core.ExecutionPlan",
+                {"1.0", "1.5"},
+            ),
             "compiler.link_report": (LinkReport, "polisyos.ir.LinkReport", {"1.0"}),
             "fabric.registered_sql_admission_binding": (
                 RegisteredSQLAdmissionBinding,

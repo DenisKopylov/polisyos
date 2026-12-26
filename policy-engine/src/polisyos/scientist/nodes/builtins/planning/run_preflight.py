@@ -18,8 +18,16 @@ from polisyos.core.contracts.execution_plan import (
     ExecutionPlanRef,
     MethodCatalogSnapshot,
     MethodCatalogSnapshotRef,
+    PreflightDiagnostic,
+    PreflightReport,
+)
+from polisyos.core.contracts.scientist import (
+    DiscoveryTaskProfileRef,
+    GraphHypothesisRef,
+    GraphHypothesisSetRef,
 )
 from polisyos.core.registry import RegistryBundleContent
+from polisyos.ir.analytics.causal_queries import CausalQuery
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXECUTION_PLAN_REF,
@@ -123,6 +131,13 @@ class RunPreflightNode:
             snapshot_payload = load_core_json_artifact(ctx.store, snapshot_ref)
             plan = ExecutionPlan.model_validate(plan_payload)
             snapshot = MethodCatalogSnapshot.model_validate(snapshot_payload)
+            graph_hypothesis_binding = _resolve_preflight_graph_hypothesis_binding(
+                ctx.store,
+                plan_run_id=plan.run_id,
+                plan_query=plan.causal_query,
+                task_profile_ref=plan.discovery_task_profile_ref,
+                hypothesis_set_ref=plan.graph_hypothesis_set_ref,
+            )
             candidate_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
             if candidate_ref is not None:
                 candidate_ref = _validate_preflight_candidate_binding(
@@ -152,10 +167,48 @@ class RunPreflightNode:
         )
         report.plan_ref = plan_ref
         report.catalog_snapshot_ref = snapshot_ref
+        if graph_hypothesis_binding is not None:
+            task_profile_ref, hypothesis_set_ref, hypothesis_count = graph_hypothesis_binding
+            report = PreflightReport.model_validate(
+                {
+                    **report.model_dump(mode="python"),
+                    "schema_version": "1.3",
+                    "discovery_task_profile_ref": task_profile_ref,
+                    "graph_hypothesis_set_ref": hypothesis_set_ref,
+                    "graph_identification_status": "not_established",
+                    "diagnostics": [
+                        *report.diagnostics,
+                        PreflightDiagnostic(
+                            code="execution_plan.graph_identification_not_established",
+                            severity="warning",
+                            message=(
+                                "The plan query matches the discovery profile, but this "
+                                "preflight does not bind a per-graph identification proof trace"
+                            ),
+                            path=["graph_hypothesis_set_ref"],
+                            data={"graph_hypothesis_count": hypothesis_count},
+                        ),
+                    ],
+                }
+            )
         report_inputs = [
             input_ref_from_artifact_ref(plan_ref, role="execution_plan"),
             input_ref_from_artifact_ref(snapshot_ref, role="method_catalog_snapshot"),
         ]
+        if graph_hypothesis_binding is not None:
+            task_profile_ref, hypothesis_set_ref, _ = graph_hypothesis_binding
+            report_inputs.extend(
+                [
+                    input_ref_from_artifact_ref(
+                        task_profile_ref,
+                        role="discovery_task_profile",
+                    ),
+                    input_ref_from_artifact_ref(
+                        hypothesis_set_ref,
+                        role="graph_hypothesis_set",
+                    ),
+                ]
+            )
         if registry_bundle_ref is not None:
             report_inputs.append(
                 input_ref_from_artifact_ref(registry_bundle_ref, role="registry_bundle")
@@ -205,6 +258,146 @@ def _resolve_execution_plan_ref(state: ExperimentState) -> ArtifactRef | None:
     if from_input is not None:
         return from_input
     return state.artifacts_index.get(ARTIFACT_EXECUTION_PLAN_REF)
+
+
+def _resolve_preflight_graph_hypothesis_binding(
+    store,
+    *,
+    plan_run_id: str | None,
+    plan_query: CausalQuery | None,
+    task_profile_ref: DiscoveryTaskProfileRef | None,
+    hypothesis_set_ref: GraphHypothesisSetRef | None,
+) -> tuple[DiscoveryTaskProfileRef, GraphHypothesisSetRef, int] | None:
+    """Verify a plan's graph candidates share one exact persisted causal-query profile."""
+    if task_profile_ref is None and hypothesis_set_ref is None:
+        return None
+    if task_profile_ref is None or hypothesis_set_ref is None:
+        raise ValueError("preflight_graph_hypothesis_binding_incomplete")
+
+    from polisyos.scientist.methods.discovery.output import (
+        DISCOVERY_TASK_PROFILE_SCHEMA_NAME,
+        GRAPH_HYPOTHESIS_SET_SCHEMA_NAME,
+        load_discovery_task_profile,
+        load_graph_hypothesis_set,
+    )
+    from polisyos.scientist.methods.discovery.schema import (
+        GRAPH_HYPOTHESIS_SCHEMA_NAME,
+        GRAPH_HYPOTHESIS_SCHEMA_VERSION,
+        load_graph_hypothesis,
+    )
+
+    exact_task_profile_ref, _ = _require_exact_discovery_artifact_ref(
+        store,
+        ref=task_profile_ref,
+        ref_type=DiscoveryTaskProfileRef,
+        expected_kind="scientist.discovery_task_profile",
+        expected_media_type="application/json",
+        schema_name=DISCOVERY_TASK_PROFILE_SCHEMA_NAME,
+        schema_version="1.0",
+        error_code="preflight_task_profile",
+    )
+    exact_hypothesis_set_ref, hypothesis_set_manifest = _require_exact_discovery_artifact_ref(
+        store,
+        ref=hypothesis_set_ref,
+        ref_type=GraphHypothesisSetRef,
+        expected_kind="scientist.graph_hypothesis_set",
+        expected_media_type="application/json",
+        schema_name=GRAPH_HYPOTHESIS_SET_SCHEMA_NAME,
+        schema_version="1.0",
+        error_code="preflight_graph_hypothesis_set",
+    )
+
+    task_profile_edges = [
+        item for item in hypothesis_set_manifest.inputs if item.role == "discovery_task_profile"
+    ]
+    if (
+        len(task_profile_edges) != 1
+        or task_profile_edges[0].artifact_id != exact_task_profile_ref.artifact_id
+        or task_profile_edges[0].manifest_profile_sha256
+        != exact_task_profile_ref.manifest_profile_sha256
+    ):
+        raise ValueError("preflight_graph_hypothesis_set_task_profile_mismatch")
+
+    task_profile = load_discovery_task_profile(store, exact_task_profile_ref)
+    if task_profile.causal_query is None:
+        raise ValueError("preflight_graph_hypothesis_task_profile_query_missing")
+    if plan_query is None or plan_query != task_profile.causal_query:
+        raise ValueError("preflight_graph_hypothesis_query_mismatch")
+    if plan_run_id != task_profile.run_id:
+        raise ValueError("preflight_graph_hypothesis_plan_run_mismatch")
+    hypothesis_set = load_graph_hypothesis_set(store, exact_hypothesis_set_ref)
+    declared_run_id = hypothesis_set.metadata.get("run_id")
+    declared_task_id = hypothesis_set.metadata.get("task_id")
+    if (declared_run_id is not None and declared_run_id != task_profile.run_id) or (
+        declared_task_id is not None and declared_task_id != task_profile.task_id
+    ):
+        raise ValueError("preflight_graph_hypothesis_task_profile_identity_mismatch")
+    if not hypothesis_set.graph_hypothesis_refs:
+        raise ValueError("preflight_graph_hypothesis_set_empty")
+
+    hypothesis_ids: set[str] = set()
+    for hypothesis_ref in hypothesis_set.graph_hypothesis_refs:
+        exact_hypothesis_ref, _ = _require_exact_discovery_artifact_ref(
+            store,
+            ref=hypothesis_ref,
+            ref_type=GraphHypothesisRef,
+            expected_kind="scientist.graph_hypothesis",
+            expected_media_type="application/json",
+            schema_name=GRAPH_HYPOTHESIS_SCHEMA_NAME,
+            schema_version=GRAPH_HYPOTHESIS_SCHEMA_VERSION,
+            error_code="preflight_graph_hypothesis",
+        )
+        hypothesis = load_graph_hypothesis(store, exact_hypothesis_ref)
+        if hypothesis.hypothesis_id in hypothesis_ids:
+            raise ValueError("preflight_graph_hypothesis_id_duplicate")
+        hypothesis_ids.add(hypothesis.hypothesis_id)
+
+    declared_count = hypothesis_set.metadata.get("n_hypotheses")
+    if declared_count is not None and (
+        type(declared_count) is not int or declared_count != len(hypothesis_ids)
+    ):
+        raise ValueError("preflight_graph_hypothesis_count_mismatch")
+
+    return exact_task_profile_ref, exact_hypothesis_set_ref, len(hypothesis_ids)
+
+
+def _require_exact_discovery_artifact_ref(
+    store,
+    *,
+    ref: ArtifactRef,
+    ref_type: type[ArtifactRef],
+    expected_kind: str,
+    expected_media_type: str,
+    schema_name: str,
+    schema_version: str,
+    error_code: str,
+) -> tuple[ArtifactRef, object]:
+    """Require a discovered artifact's canonical resource type and exact CAS profile."""
+    if ref.kind != expected_kind or ref.media_type != expected_media_type:
+        raise ValueError(f"{error_code}_type_mismatch")
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError(f"{error_code}_profile_missing")
+    manifest = store.get_manifest(ref)
+    if manifest.kind != expected_kind or manifest.media_type != expected_media_type:
+        raise ValueError(f"{error_code}_type_mismatch")
+    exact_ref = ref_type.model_validate(
+        artifact_ref_for_manifest(manifest).model_dump(mode="python")
+    )
+    if (
+        exact_ref.artifact_id != ref.artifact_id
+        or exact_ref.kind != ref.kind
+        or exact_ref.media_type != ref.media_type
+        or exact_ref.manifest_profile_sha256 != ref.manifest_profile_sha256
+    ):
+        raise ValueError(f"{error_code}_profile_mismatch")
+    declared_schema = manifest.artifact_schema
+    if (
+        declared_schema is None
+        or declared_schema.name != schema_name
+        or declared_schema.version != schema_version
+    ):
+        raise ValueError(f"{error_code}_schema_mismatch")
+    return exact_ref, manifest
 
 
 def _resolve_preflight_registry(

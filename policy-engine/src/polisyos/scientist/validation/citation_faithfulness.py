@@ -889,9 +889,10 @@ def _classify_citation(
             reason_codes=["claim_direction_mismatch"],
         )
 
-    if _direction_is_uncertain_span(claim, evidence_text) and _lexical_claim_overlap(
-        _claim_text(claim), evidence_text
-    ) >= 0.22:
+    if (
+        _direction_is_uncertain_span(claim, evidence_text)
+        and _lexical_claim_overlap(_claim_text(claim), evidence_text) >= 0.22
+    ):
         return _citation_result(
             citation_ref=citation_ref,
             evidence_ref=_evidence_ref(evidence),
@@ -1193,8 +1194,7 @@ def _looks_contradictory(claim_text: str, evidence_text: str) -> bool:
         "negative" in evidence_asserted,
     )
     claim_neutral = bool(
-        claim_tokens.intersection(_NEUTRAL_EFFECT_CUES)
-        or "no effect" in claim_text.casefold()
+        claim_tokens.intersection(_NEUTRAL_EFFECT_CUES) or "no effect" in claim_text.casefold()
     )
     evidence_neutral = bool(
         evidence_tokens.intersection(_NEUTRAL_EFFECT_CUES)
@@ -1305,14 +1305,24 @@ def _direction_is_uncertain_span(claim: Mapping[str, Any], evidence_text: str) -
 def _effect_cue_signals(text: str) -> tuple[set[str], set[str], set[str]]:
     """Return affirmed, negated, and uncertain directional cue families."""
 
-    normalized = re.sub(r"\b([a-z]+)n['’]t\b", r"\1 not", text.casefold())
+    normalized = re.sub(r"\b([a-z]+)n['\u2019]t\b", r"\1 not", text.casefold())
     tokens = re.findall(r"[a-z0-9]+", normalized)
     affirmed: set[str] = set()
     negated: set[str] = set()
     uncertain: set[str] = set()
     uncertainty_cues = {
-        "could", "likely", "may", "might", "perhaps", "possibly", "potential",
-        "potentially", "uncertain", "uncertainty", "unclear", "unlikely",
+        "could",
+        "likely",
+        "may",
+        "might",
+        "perhaps",
+        "possibly",
+        "potential",
+        "potentially",
+        "uncertain",
+        "uncertainty",
+        "unclear",
+        "unlikely",
     }
     for index, token in enumerate(tokens):
         if token in _POSITIVE_EFFECT_CUES:

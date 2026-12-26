@@ -107,6 +107,7 @@ def _compile_rollout(
     baseline: TemporalPolicyBaselineRead,
     identifier: str,
     *,
+    first_start: int = 0,
     second_start: int,
     last_channel: str,
     stop_after_pilot: bool = False,
@@ -118,7 +119,7 @@ def _compile_rollout(
     ir = ensure_ir_artifact_store(store)
     template = load_trinity_bundle_artifact(ir, graph.ir_ref)
     actions = (
-        ("a", "priority", 0, "counter", ".125"),
+        ("a", "priority", first_start, "counter", ".125"),
         ("b", "standard", second_start, "counter", ".25"),
         ("c", "residents", 2, last_channel, ".375"),
     )
@@ -535,6 +536,14 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
     adapted, adapted_source = _compile_rollout(
         store, baseline, "adapted", second_start=1, last_channel="remote"
     )
+    reversed_order, _ = _compile_rollout(
+        store,
+        baseline,
+        "reversed_order",
+        first_start=1,
+        second_start=0,
+        last_channel="counter",
+    )
     stopped, _ = _compile_rollout(
         store,
         baseline,
@@ -578,6 +587,45 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
     _assert_four_week_capacity(store, baseline, history, observer, trust, mass)
     trust_path = tmp_path / "trust.json"
     trust_path.write_text(trust.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    order_comparison_request = PolicyTrajectoryRequest(
+        history_ref=history_ref,
+        as_of=_EARLY,
+        alternatives=(staged, reversed_order),
+        initial_id=staged.id,
+    )
+    order_comparison = _cli(
+        tmp_path, store, trust_path, order_comparison_request, "action-order-comparison"
+    )
+    forward, reverse = order_comparison.plans
+    assert forward.total_available_slots == reverse.total_available_slots == 51
+    assert forward.incurred_cost_minor == reverse.incurred_cost_minor
+    assert forward.calendar[0].started_actions == ("a",)
+    assert forward.calendar[1].started_actions == ("b",)
+    assert reverse.calendar[0].started_actions == ("b",)
+    assert reverse.calendar[1].started_actions == ("a",)
+    assert len(forward.calendar[0].delivery) == 1
+    assert forward.calendar[0].delivery[0].cohort_id == "a"
+    assert forward.calendar[0].delivery[0].people == 8
+    assert len(reverse.calendar[0].delivery) == 1
+    assert reverse.calendar[0].delivery[0].cohort_id == "b"
+    assert reverse.calendar[0].delivery[0].people == 6
+    assert forward.plan_status == "feasible"
+    assert forward.timely_access_by_group == {
+        "priority": (8, 8),
+        "standard": (6, 6),
+        "residents": (7, 7),
+    }
+    assert reverse.plan_status == "infeasible"
+    assert reverse.limitations == ("waiting_or_access_limit_exceeded",)
+    assert reverse.timely_access_by_group == {
+        "priority": (0, 8),
+        "standard": (6, 6),
+        "residents": (7, 7),
+    }
+    assert (
+        _cli(tmp_path, store, trust_path, order_comparison.result_ref, "fresh-order-comparison")
+        == order_comparison
+    )
     opening = PolicyTrajectoryRequest(
         history_ref=history_ref,
         as_of=_EARLY,

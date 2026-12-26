@@ -569,6 +569,8 @@ def _build_control_nl_producer_budget_reconciler(
 
 _SCIENTIST_RUNTIME_ONLY_STATE_KEYS = frozenset({"job_id", "tenant_id", "cell_id"})
 _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY = "_registered_sql_model_input_selection"
+_CANDIDATE_VECTOR_INPUT = "candidate_entity_vector_inputs"
+_CANDIDATE_VECTOR_INPUT_STATE_KEY = "_candidate_entity_vector_input_selection"
 _EXECUTION_INTENT_BINDING_SCHEMA = "polisyos.runtime.control_execution_intent.v2"
 _NL_AUTHORIZATION_RECEIPT_KEY = "nl_authorization_receipt"
 _NL_REQUEST_SNAPSHOT_KEY = "nl_request_snapshot"
@@ -1464,7 +1466,7 @@ class _RuntimeOriginCapturingFoundryPort:
         run_id: str,
         attempt: int,
         lease_owner: str,
-        registered_sql_input: RegisteredSQLGraphInput | None = None,
+        selected_graph_input: RegisteredSQLGraphInput | CandidateVectorGraphInput | None = None,
     ) -> None:
         if not job_id or not run_id or type(attempt) is not int or attempt < 1 or not lease_owner:
             raise ValueError("runtime_graph_producer_scope_not_established")
@@ -1473,8 +1475,8 @@ class _RuntimeOriginCapturingFoundryPort:
         self._run_id = run_id
         self._attempt = attempt
         self._lease_owner = lease_owner
-        self._registered_sql_input = registered_sql_input
-        self.registered_sql_result_captured = False
+        self._selected_graph_input = selected_graph_input
+        self.selected_graph_result_captured = False
         self._emissions: list[tuple[ArtifactRef, ArtifactRef, ArtifactRef]] = []
         self._diagnostics: list[_RuntimeGraphProducerEmission] = []
         self._inventory_truncated = False
@@ -1482,8 +1484,8 @@ class _RuntimeOriginCapturingFoundryPort:
     def compile(self, store: ArtifactStore, request: CompileRequest) -> CompileResult:
         """Forward compilation to the server-selected Foundry port."""
         result = self._delegate.compile(store, request)
-        if self._registered_sql_input is not None:
-            self._registered_sql_input.capture_compiled(request, result)
+        if self._selected_graph_input is not None:
+            self._selected_graph_input.capture_compiled(request, result)
         return result
 
     def execute(
@@ -1494,24 +1496,40 @@ class _RuntimeOriginCapturingFoundryPort:
         derived_tenant_context: ArtifactTenantContextInfo | None = None,
     ) -> ExecuteResult:
         """Capture actual ExecuteResult refs without retaining payloads or arrays."""
-        if self._registered_sql_input is not None:
+        selected_step = None
+        if self._selected_graph_input is not None:
             from polisyos.core.artifacts.protocol import matches_runtime_protocol
+
+            from .registered_sql_graph_input import CandidateVectorGraphInput
 
             selected_store = _configured_core_read_owner(store)
             if not matches_runtime_protocol(selected_store, CoreJSONArtifactStore):
                 raise ValueError("registered_sql_graph_input_store_not_established")
-            request = self._registered_sql_input.prepare_execution(
+            request = self._selected_graph_input.prepare_execution(
                 selected_store, request, derived_tenant_context=derived_tenant_context
             )
-        if derived_tenant_context is None:
+            if isinstance(self._selected_graph_input, CandidateVectorGraphInput):
+                selected_step = self._selected_graph_input.selected_step()
+        if selected_step is not None:
+            from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
+
+            if not isinstance(self._delegate, DefaultFoundryPort):
+                raise ValueError("candidate_vector_dispatch_port_not_supported")
+            result = self._delegate.execute(
+                store,
+                request,
+                derived_tenant_context=derived_tenant_context,
+                selected_step=selected_step,
+            )
+        elif derived_tenant_context is None:
             result = self._delegate.execute(store, request)
         else:
             result = self._delegate.execute(
                 store, request, derived_tenant_context=derived_tenant_context
             )
         self._capture_execute_result(result)
-        if self._registered_sql_input is not None:
-            self.registered_sql_result_captured = (
+        if self._selected_graph_input is not None:
+            self.selected_graph_result_captured = (
                 result.ok
                 and result.simulation_result_ref is not None
                 and result.method_execution_bundle_ref is not None
@@ -2328,7 +2346,7 @@ if TYPE_CHECKING:
     from ..framing_proposal_store import FramingProposalStore
     from ..scenario_heads import ScenarioHeadStore
     from .capability_discovery import CapabilityDiscoveryService
-    from .registered_sql_graph_input import RegisteredSQLGraphInput
+    from .registered_sql_graph_input import CandidateVectorGraphInput, RegisteredSQLGraphInput
 
     class _HumanDecisionSignedArtifactStore(Protocol):
         def get_manifest_bytes(
@@ -20569,6 +20587,51 @@ class ControlPlaneService(
             workflow_data_source
         )
         selected_sql_input = request.registered_sql_model_input
+        selected_vectors = None
+        if {_CANDIDATE_VECTOR_INPUT_STATE_KEY, _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY}.intersection(
+            request.params
+        ):
+            raise unprocessable_entity(
+                "Internal graph selection fields are not workflow parameters.",
+                code="workflow_internal_graph_input_parameter",
+            )
+        if _CANDIDATE_VECTOR_INPUT in request.params:
+            from .registered_sql_graph_input import CandidateVectorSelection
+
+            if (
+                ds_key != "data_snapshot_ref"
+                or any(
+                    key in request.params
+                    and (type(request.params[key]) is not int or request.params[key] != 1)
+                    for key in ("simulation_horizon", "horizon", "n_periods")
+                )
+                or ds_ref.manifest_profile_sha256 is None
+                or selected_sql_input is not None
+                or request.mode != "workflow"
+                or policy.effective_profile not in {"dev", "research"}
+                or request.params.get("control_plane_transition") != "legacy_shadow"
+                or request.params.get("backtest_native_forecast_request_ref") is not None
+                or request.production_case_intake_ref is not None
+                or request.params.get("production_case_intake_ref") is not None
+                or stress_selection is not None
+                or not isinstance(request.trinity_bundle_ref, ArtifactRef)
+                or request.trinity_bundle_ref.manifest_profile_sha256 is None
+                or request.registry_bundle_ref is None
+                or request.registry_bundle_ref.manifest_profile_sha256 is None
+            ):
+                raise unprocessable_entity(
+                    "Vector declarations require a selected candidate workflow.",
+                    code="candidate_vector_workflow_profile_not_supported",
+                )
+            try:
+                selected_vectors = CandidateVectorSelection.model_validate_json(
+                    json.dumps(request.params[_CANDIDATE_VECTOR_INPUT], allow_nan=False)
+                )
+            except (TypeError, ValueError) as exc:
+                raise unprocessable_entity(
+                    "The candidate vector declarations are invalid.",
+                    code="candidate_vector_selection_invalid",
+                ) from exc
         if selected_sql_input is not None and (
             ds_key != "registered_sql_admission_ref"
             or request.mode != "workflow"
@@ -20614,6 +20677,11 @@ class ControlPlaneService(
             "inputs": inputs,
             "params": dict(request.params),
         }
+        if selected_vectors is not None:
+            state_payload["params"].pop(_CANDIDATE_VECTOR_INPUT)
+            state_payload[_CANDIDATE_VECTOR_INPUT_STATE_KEY] = selected_vectors.model_dump(
+                mode="json"
+            )
         if selected_sql_input is not None:
             state_payload[_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY] = selected_sql_input.model_dump(
                 mode="json"
@@ -21309,15 +21377,20 @@ class ControlPlaneService(
             ),
         }
 
-    def _bind_registered_sql_graph_input(
+    def _bind_selected_graph_input(
         self,
         *,
         job: ControlJobRecord,
         inputs: Mapping[str, Any],
         raw_selection: object,
-    ) -> RegisteredSQLGraphInput:
+        vector: bool = False,
+    ) -> RegisteredSQLGraphInput | CandidateVectorGraphInput:
         """Bind the candidate input to the authenticated creation scope and live lease."""
-        from .registered_sql_graph_input import RegisteredSQLGraphInput
+        from .registered_sql_graph_input import (
+            CandidateVectorGraphInput,
+            CandidateVectorSelection,
+            RegisteredSQLGraphInput,
+        )
 
         original = self._control_store.current_execution_job_admission()
         scope = original.scope
@@ -21332,6 +21405,30 @@ class ControlPlaneService(
             or not cell_id
         ):
             raise ValueError("registered_sql_graph_input_worker_scope_not_established")
+        if vector:
+            selected = DataSnapshotRef.model_validate(inputs["data_snapshot_ref"])
+            if (
+                selected.manifest_profile_sha256 is None
+                or "registered_sql_admission_ref" in inputs
+                or "input_bindings_ref" in inputs
+            ):
+                raise ValueError("candidate_vector_snapshot_not_established")
+
+            def current_vector_snapshot() -> DataSnapshotRef:
+                if not original.same_execution_identity(
+                    self._control_store.current_execution_job_admission()
+                ):
+                    raise ControlJobLeaseLostError("candidate_vector_worker_scope_changed")
+                return selected
+
+            return CandidateVectorGraphInput(
+                selection=CandidateVectorSelection.model_validate_json(
+                    json.dumps(raw_selection, allow_nan=False)
+                ),
+                current_snapshot=current_vector_snapshot,
+                tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+                run_id=str(job.run_id),
+            )
         admission_ref = ArtifactRef.model_validate(inputs["registered_sql_admission_ref"])
 
         def current_snapshot() -> DataSnapshotRef:
@@ -21373,14 +21470,21 @@ class ControlPlaneService(
         # identifiers and receives tenant/cell scope from the installed context.
         for key in _SCIENTIST_RUNTIME_ONLY_STATE_KEYS:
             execution_payload.pop(key, None)
-        registered_sql_input = None
-        if _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
-            raw_selection = execution_payload.pop(_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY)
+        selected_graph_input = None
+        vector = _CANDIDATE_VECTOR_INPUT_STATE_KEY in execution_payload
+        if vector or _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
+            if vector and _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
+                raise ValueError("workflow_graph_input_selection_ambiguous")
+            raw_selection = execution_payload.pop(
+                _CANDIDATE_VECTOR_INPUT_STATE_KEY
+                if vector
+                else _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY
+            )
             raw_inputs = execution_payload.get("inputs")
             if job is None or not isinstance(raw_inputs, Mapping):
                 raise ValueError("registered_sql_graph_input_worker_scope_not_established")
-            registered_sql_input = self._bind_registered_sql_graph_input(
-                job=job, inputs=raw_inputs, raw_selection=raw_selection
+            selected_graph_input = self._bind_selected_graph_input(
+                job=job, inputs=raw_inputs, raw_selection=raw_selection, vector=vector
             )
         raw_context = execution_payload.pop(
             _EVALUATION_SAFETY_EXECUTION_CONTEXT_KEY,
@@ -21404,12 +21508,12 @@ class ControlPlaneService(
                 run_id=str(job.run_id),
                 attempt=job.attempt,
                 lease_owner=job.lease_owner,
-                registered_sql_input=registered_sql_input,
+                selected_graph_input=selected_graph_input,
             )
         protected_promotion = None
         if (
             job is not None
-            and registered_sql_input is None
+            and selected_graph_input is None
             and stress_selection is None
             and self._protected_promotion_runtime is not None
         ):
@@ -21460,10 +21564,10 @@ class ControlPlaneService(
             if not isinstance(final_state, dict):
                 raise TypeError("legacy_scientist_workflow_final_state_not_mapping")
             graph_output_refs = _scientist_graph_output_refs(final_state)
-            if registered_sql_input is not None and (
+            if selected_graph_input is not None and (
                 job is None
                 or foundry_capture is None
-                or not foundry_capture.registered_sql_result_captured
+                or not foundry_capture.selected_graph_result_captured
                 or self._selected_graph_source_refs(
                     graph_output_refs,
                     job=job,
@@ -21471,7 +21575,11 @@ class ControlPlaneService(
                 )
                 is None
             ):
-                raise ValueError("registered_sql_graph_input_numerical_result_not_established")
+                raise ValueError(
+                    "candidate_vector_numerical_result_not_established"
+                    if vector
+                    else "registered_sql_graph_input_numerical_result_not_established"
+                )
         except Exception as exc:
             if foundry_capture is None:
                 raise

@@ -915,9 +915,9 @@ def _unconsumed_observational_http_field_cases() -> tuple[tuple[str, object, str
                         "candidate_ref": _selected_ref(
                             "core.stress_candidate", "3", "4"
                         ).model_dump(mode="json"),
-                        "plan_ref": _selected_ref(
-                            "core.stress_plan", "5", "6"
-                        ).model_dump(mode="json"),
+                        "plan_ref": _selected_ref("core.stress_plan", "5", "6").model_dump(
+                            mode="json"
+                        ),
                         "metric_id": "metric:test",
                         "unit": "count",
                         "rule_spec": "maximize count",
@@ -4741,6 +4741,7 @@ def _exercise_two_real_completed_ex_ante_sources_and_fresh_planner(
                 artifact_store=store,
                 scenario_values=scenario,
                 prepare_only=True,
+                canonical_compile=True,
             )
         completed = launch_completed_ex_ante_source(service, prepared, principal)
         launch = completed["launch"]
@@ -4801,12 +4802,20 @@ def _exercise_two_real_completed_ex_ante_sources_and_fresh_planner(
         == planner.job_id
     )
     planner_job = service._control_store.get_job(planner.job_id)
-    assert planner_job is not None and planner_job.state == "completed", planner_job
+    assert planner_job is not None
+    failure = planner_job.progress.get("failure") or {}
+    assert planner_job.state == "completed", (failure.get("code"), failure.get("message"))
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         state_ref = service._legacy_scientist_final_state_ref(job=planner_job)
         assert state_ref is not None
         state = validate_core_model_json_artifact(ExperimentState, store, state_ref)
-    comparison = state.params["policy_search_result"]["completed_ex_ante_candidate_comparison"]
+    search = state.params["policy_search_result"]
+    # The planner did not receive a fresh input manifest for its own trial.
+    # Only separately completed evaluations are eligible for this comparison.
+    assert search["champion_status"] == "not_established"
+    assert search["champion_candidate_hash"] is None
+    assert "foundry_input_bindings_semantic_manifest_required" in json.dumps(search)
+    comparison = search["completed_ex_ante_candidate_comparison"]
     assert comparison["status"] == "complete", comparison
     assert comparison["authority_status"] == "candidate_only"
     assert comparison["revalidation_required"] is True
@@ -5169,6 +5178,60 @@ def c48_authorized_comparison_runtime_api_env(c48_isolated_runtime_api_env: dict
             "comparison_policy": policy,
             "comparison_cell": cell,
         }
+
+
+def test_selected_vector_worker_refuses_an_incomplete_port_set(
+    runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid snapshot alone cannot replace an omitted selected scenario port."""
+    from _helpers.completed_ex_ante_runtime import selected_ex_ante_request
+    from _helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+    from unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics import (
+        _exercise_public_execute_method_metric_source,
+    )
+
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.http.execution_policy import RuntimePrincipal
+    from polisyos.runtime.http.security import build_fixture_identity_claims
+
+    service = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(service)
+    principal = RuntimePrincipal.from_user_claims(build_fixture_identity_claims())
+    with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+        prepared = _exercise_public_execute_method_metric_source(
+            tmp_path,
+            monkeypatch,
+            artifact_store=service._artifact_store,
+            scenario_values=(12.0, 20.0, 44.0),
+            prepare_only=True,
+            canonical_compile=True,
+        )
+        request = selected_ex_ante_request(prepared)
+        ports = request.params["candidate_entity_vector_inputs"]["by_port"]
+        assert set(ports) == {"baseline", "scenario"}
+        del ports["scenario"]
+        launch = service.launch_workflow_run(request, principal=principal)
+    assert (
+        dispatch_one_control_job(
+            store=service._control_store,
+            handler=service._process_control_job,
+            expected_job_id=launch.job_id,
+        )
+        == launch.job_id
+    )
+    job = service._control_store.get_job(launch.job_id)
+    assert job is not None and job.state == "failed", job
+    assert job.method_execution_selection is None
+    assert job.progress["failure"]["message"] == "candidate_vector_numerical_result_not_established"
+    with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+        assert (
+            service.get_method_execution_selection(
+                run_id=launch.run_id,
+                tenant_id=principal.tenant_id,
+                cell_id=principal.cell_id,
+            )
+            is None
+        )
 
 
 def test_two_real_completed_ex_ante_sources_produce_fresh_candidate_comparison(

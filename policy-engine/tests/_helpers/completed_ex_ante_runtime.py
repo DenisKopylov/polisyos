@@ -39,11 +39,12 @@ def launch_completed_workflow(
     return launch, job
 
 
-def launch_completed_ex_ante_source(
-    service: Any, prepared: dict[str, Any], principal: RuntimePrincipal
-) -> dict[str, Any]:
-    """Execute prepared inputs through real Runtime, compiler and projection owners."""
+def selected_ex_ante_request(prepared: dict[str, Any]) -> WorkflowRunRequest:
+    """Prepare the selected request without executing or forging a result."""
+    from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+
     plan = ExecutionPlan(
+        schema_version="1.2",
         plan_id="completed_ex_ante_comparison",
         run_id="pending",
         method_dag=[
@@ -55,32 +56,42 @@ def launch_completed_ex_ante_source(
                 params={"poverty_line": None},
                 reads_slots=["baseline", "scenario"],
                 writes_slots=["result"],
+                input_ports={
+                    role: RegistrySlotInputPortSource(source_kind="registry_slot", slot_id=role)
+                    for role in ("baseline", "scenario")
+                },
             )
         ],
     )
-    launch, job = launch_completed_workflow(
-        service,
-        WorkflowRunRequest(
-            data_source={
-                "data_snapshot_ref": prepared["data_snapshot_ref"].model_dump(mode="json")
-            },
-            trinity_bundle_ref=prepared["trinity_ref"],
-            registry_bundle_ref=prepared["registry_ref"],
-            params={
-                "control_plane_transition": "legacy_shadow",
-                "capture_method_metric_environment": True,
-                "method_metric_bindings": [
-                    {
-                        "objective_id": "objective_ex_ante_mean_change",
-                        "node_id": "ex_ante_node",
-                        "output_slot_id": "result",
-                    }
-                ],
-                "execution_plan": plan.model_dump(mode="json"),
-            },
-        ),
-        principal,
+    return WorkflowRunRequest(
+        data_source={"data_snapshot_ref": prepared["data_snapshot_ref"].model_dump(mode="json")},
+        trinity_bundle_ref=prepared["trinity_ref"],
+        registry_bundle_ref=prepared["registry_ref"],
+        params={
+            "control_plane_transition": "legacy_shadow",
+            "capture_method_metric_environment": True,
+            **(
+                {"candidate_entity_vector_inputs": prepared["candidate_entity_vector_inputs"]}
+                if prepared.get("candidate_entity_vector_inputs") is not None
+                else {}
+            ),
+            "method_metric_bindings": [
+                {
+                    "objective_id": "objective_ex_ante_mean_change",
+                    "node_id": "ex_ante_node",
+                    "output_slot_id": "result",
+                }
+            ],
+            "execution_plan": plan.model_dump(mode="json"),
+        },
     )
+
+
+def launch_completed_ex_ante_source(
+    service: Any, prepared: dict[str, Any], principal: RuntimePrincipal
+) -> dict[str, Any]:
+    """Execute prepared inputs through real Runtime, compiler and projection owners."""
+    launch, job = launch_completed_workflow(service, selected_ex_ante_request(prepared), principal)
     with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
         selected = service.get_method_execution_selection(
             run_id=launch.run_id, tenant_id=principal.tenant_id, cell_id=principal.cell_id
@@ -88,7 +99,11 @@ def launch_completed_ex_ante_source(
         score = service.read_current_completed_ex_ante_candidate_score(
             run_id=launch.run_id, tenant_id=principal.tenant_id, cell_id=principal.cell_id
         )
-    assert isinstance(selected, GraphMethodExecutionSelection), selected
+    assert isinstance(selected, GraphMethodExecutionSelection), (
+        selected,
+        job.progress.get("phase"),
+        job.progress.get("quality_scorecard", {}).get("quality_status"),
+    )
     assert selected.metric_verification_status == "verified", selected
     assert selected.source_candidate_ref == prepared["candidate_ref"]
     assert score.status == "selected", score.limitations

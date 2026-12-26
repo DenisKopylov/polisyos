@@ -31,6 +31,7 @@ from polisyos.scientist.orchestration.engine.context import FoundryPort
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
+    from polisyos.core.contracts import ProgramGraphInputInvocation, SemanticHorizonStepContext
 
 
 class FoundryBridgeSecurityError(PolicyOSError):
@@ -70,6 +71,7 @@ class DefaultFoundryPort(FoundryPort):
         request: ExecuteRequest,
         *,
         derived_tenant_context: ArtifactTenantContextInfo | None = None,
+        selected_step: tuple[ProgramGraphInputInvocation, SemanticHorizonStepContext] | None = None,
     ) -> ExecuteResult:
         """Execute a lowered program through Foundry and attach TEE/SBOM derived artifacts."""
         attestation: AttestationResult | None = None
@@ -80,7 +82,18 @@ class DefaultFoundryPort(FoundryPort):
             )
 
         with _tee_env_scope(attestation):
-            if derived_tenant_context is None:
+            if selected_step is not None:
+                from polisyos.foundry.execute.api import execute_semantic_horizon_step
+
+                invocation, step = selected_step
+                result = execute_semantic_horizon_step(
+                    store,
+                    request,
+                    expected_invocation=invocation,
+                    step=step,
+                    derived_tenant_context=derived_tenant_context,
+                )
+            elif derived_tenant_context is None:
                 result = execute_foundry(store, request)
             else:
                 result = execute_foundry(

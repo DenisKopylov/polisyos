@@ -1454,6 +1454,17 @@ def _exercise_public_execute_method_metric_source(
         return {
             "store": store,
             "data_snapshot_ref": data_snapshot_ref,
+            "candidate_entity_vector_inputs": (
+                {
+                    "schema_version": "1.0",
+                    "by_port": {
+                        key: value.model_dump(mode="json")
+                        for key, value in selected_vector_inputs.source_meanings
+                    },
+                }
+                if selected_vector_inputs is not None
+                else None
+            ),
             "registered_sql_admission_ref": registered_sql_admission_ref,
             "registry_ref": registry.bundle_ref,
             "trinity_ref": trinity_ref,

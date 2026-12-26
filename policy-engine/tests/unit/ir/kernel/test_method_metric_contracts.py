@@ -27,12 +27,13 @@ from polisyos.ir.kernel.method_metrics import (
     apply_registered_direct_output_law,
     apply_registered_ex_ante_mean_change_law,
     apply_registered_method_metric_unit_adapter,
+    registered_method_metric_input_unit_contract,
     registered_method_metric_law_metadata,
     registered_method_metric_law_metadata_for,
     registered_method_metric_semantics_match,
     resolve_registered_method_metric_unit_adapter,
 )
-from polisyos.ir.kernel.units import CountUnit, GenericUnit, RateUnit
+from polisyos.ir.kernel.units import CountUnit, GenericUnit, MoneyUnit, RateUnit
 
 
 def _semantic_contract(*, input_roles=()):
@@ -416,9 +417,9 @@ def test_exact_binary64_integer_remains_projectable() -> None:
     assert projected.value == float(2**53)
 
 
-def _ex_ante_semantics() -> MethodMetricSemanticContract:
+def _ex_ante_semantics(*, quantity_kind: str = "value") -> MethodMetricSemanticContract:
     return MethodMetricSemanticContract(
-        quantity_kind="value",
+        quantity_kind=quantity_kind,
         quantity_role="scenario_delta",
         population_id="captured_model_input_rows",
         axes=("n_agents",),
@@ -572,6 +573,7 @@ def _ex_ante_law(
     prestate_sha256: str = "b" * 64,
     semantics: MethodMetricSemanticContract | None = None,
     output_path: tuple[str, ...] = ("mean_change",),
+    target_unit: GenericUnit | MoneyUnit | None = None,
 ):
     default_context, default_inputs = _ex_ante_execution_context()
     identity = _ex_ante_method_identity()
@@ -588,7 +590,7 @@ def _ex_ante_law(
         expected_method_build_digest=identity["method_build_digest"],
         expected_output_slot_id="result",
         expected_output_value_path=output_path,
-        target_unit=GenericUnit(label="value"),
+        target_unit=target_unit or GenericUnit(label="value"),
     )
 
 
@@ -611,6 +613,98 @@ def test_registered_ex_ante_semantics_are_exact_and_method_scoped() -> None:
         kernel_facade.apply_registered_ex_ante_mean_change_law
         is apply_registered_ex_ante_mean_change_law
     )
+
+
+def test_ex_ante_usd_profile_binds_both_inputs_and_keeps_identity_only() -> None:
+    money_semantics = _ex_ante_semantics(quantity_kind="money")
+    generic_semantics = _ex_ante_semantics()
+    expected_usd = MethodMetricSourceUnit(dimension="currency", symbol="USD", scale=1)
+    contract = registered_method_metric_input_unit_contract(
+        METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID, money_semantics
+    )
+    assert contract == (
+        ("baseline", "baseline", expected_usd),
+        ("scenario", "scenario", expected_usd),
+    )
+
+    usd_to_usd = resolve_registered_method_metric_unit_adapter(
+        expected_usd,
+        MoneyUnit(currency="USD"),
+        law_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        semantics=money_semantics,
+    )
+    assert usd_to_usd.operation == "identity"
+
+    # Existing generic value admission remains pinned to amount → generic value.
+    old_generic = resolve_registered_method_metric_unit_adapter(
+        MethodMetricSourceUnit(dimension="value", symbol="amount", scale=1),
+        GenericUnit(label="value"),
+        law_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        semantics=generic_semantics,
+    )
+    assert old_generic.operation == "identity"
+
+    for source, target, semantics in (
+        (expected_usd, GenericUnit(label="value"), generic_semantics),
+        (expected_usd, GenericUnit(label="value"), money_semantics),
+        (
+            MethodMetricSourceUnit(dimension="value", symbol="amount", scale=1),
+            MoneyUnit(currency="USD"),
+            money_semantics,
+        ),
+        (
+            MethodMetricSourceUnit(dimension="currency", symbol="EUR", scale=1),
+            MoneyUnit(currency="USD"),
+            money_semantics,
+        ),
+        (expected_usd, MoneyUnit(currency="UAH"), money_semantics),
+        (expected_usd, MoneyUnit(currency="USD", nominal_year=2024), money_semantics),
+    ):
+        refused = resolve_registered_method_metric_unit_adapter(
+            source,
+            target,
+            law_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+            semantics=semantics,
+        )
+        assert refused.operation == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("scenario_currency", "target_unit", "expected_status"),
+    [
+        pytest.param("USD", MoneyUnit(currency="USD"), "available", id="same-usd"),
+        pytest.param("EUR", MoneyUnit(currency="USD"), "unavailable", id="mixed-inputs"),
+        pytest.param("USD", GenericUnit(label="value"), "unavailable", id="generic-target"),
+        pytest.param("USD", MoneyUnit(currency="UAH"), "unavailable", id="other-currency"),
+    ],
+)
+def test_ex_ante_usd_law_reconciles_captured_units_and_target(
+    scenario_currency: str,
+    target_unit: GenericUnit | MoneyUnit,
+    expected_status: str,
+) -> None:
+    context, inputs = _ex_ante_execution_context()
+    usd = MethodMetricSourceUnit(dimension="currency", symbol="USD", scale=1)
+    scenario = MethodMetricSourceUnit(dimension="currency", symbol=scenario_currency, scale=1)
+    currency_inputs = (
+        inputs[0].model_copy(update={"unit": usd}),
+        inputs[1].model_copy(update={"unit": scenario}),
+    )
+    result = _ex_ante_law(
+        1.0,
+        context=context,
+        inputs=currency_inputs,
+        semantics=_ex_ante_semantics(quantity_kind="money"),
+        target_unit=target_unit,
+    )
+
+    assert result.status == expected_status
+    if expected_status == "available":
+        assert result.value == 1.0
+        assert result.limitation is None
+    else:
+        assert result.value is None
+        assert result.limitation == "ex_ante_scenario_delta_unit_or_quantity_role_not_established"
 
 
 @pytest.mark.parametrize(

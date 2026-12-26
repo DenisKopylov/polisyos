@@ -1,10 +1,24 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from io import BytesIO
 
 import numpy as np
 import pytest
+
+from polisyos.foundry.methods.base import Unit
+from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+
+
+class _SelectedUSDEntityVectorEstimator(ExAnteSimulationEstimator):
+    signature = replace(
+        ExAnteSimulationEstimator.signature,
+        input_slots=frozenset(
+            replace(slot, unit=Unit("currency", "USD"))
+            for slot in ExAnteSimulationEstimator.signature.input_slots
+        ),
+    )
 
 
 def _put_selected(store, payload, *, kind, schema_name, schema_version, inputs=None):
@@ -31,7 +45,6 @@ def test_selected_intervention_output_is_captured_as_method_scenario(
 ):
     """Distinguish exact executed inputs from a separately admissible metric."""
     from contextlib import ExitStack
-    from dataclasses import replace
     from types import SimpleNamespace
 
     from pydantic import ValidationError
@@ -68,8 +81,6 @@ def test_selected_intervention_output_is_captured_as_method_scenario(
     from polisyos.foundry.compile.api import compile as compile_foundry
     from polisyos.foundry.data_plane import build_input_bindings
     from polisyos.foundry.execute.api import execute as execute_foundry
-    from polisyos.foundry.methods.base import Unit
-    from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
     from polisyos.foundry.methods.selection.registry import registry_scope
     from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, PolicySpec
     from polisyos.ir.governance.problem_frame import ObjectiveSpec, ProblemDomain, ProblemFrame
@@ -116,24 +127,13 @@ def test_selected_intervention_output_is_captured_as_method_scenario(
     request.addfinalizer(registry_stack.close)
 
     store = FileSystemCAS(tmp_path / "cas")
-    signature = replace(
-        ExAnteSimulationEstimator.signature,
-        input_slots=frozenset(
-            replace(slot, unit=Unit("currency", "USD"))
-            for slot in ExAnteSimulationEstimator.signature.input_slots
-        ),
-    )
-    state_vector_method = type(
-        "SelectedUSDEntityVectorEstimator",
-        (ExAnteSimulationEstimator,),
-        {"__module__": __name__, "signature": signature},
-    )
-    method_registry.register(state_vector_method, override=True)
+    signature = _SelectedUSDEntityVectorEstimator.signature
+    method_registry.register(_SelectedUSDEntityVectorEstimator, override=True)
     method_node_id = "ex_ante_node"
     metric_id = "candidate_model_input_mean_change"
     objective_id = "candidate_model_input_objective"
     semantics = MethodMetricSemanticContract(
-        quantity_kind="value",
+        quantity_kind="money",
         quantity_role="scenario_delta",
         population_id="captured_model_input_rows",
         axes=("n_agents",),
@@ -152,8 +152,8 @@ def test_selected_intervention_output_is_captured_as_method_scenario(
             **DEFAULT_METRIC_REGISTRY.metrics,
             metric_id: MetricSpec(
                 metric_id=metric_id,
-                unit_id="value",
-                description="Candidate-only model-input mean scenario delta.",
+                unit_id="usd",
+                description="Candidate-only USD mean scenario delta over captured model inputs.",
                 method_semantics=semantics,
             ),
         },
@@ -770,21 +770,93 @@ def test_selected_intervention_output_is_captured_as_method_scenario(
         )
 
         if require_metric:
-            admission = prepare_method_metric_projection_admission(
-                store,
-                source_tuple=_MethodMetricSourceTuple(
-                    job_id=f"{case_id}_job",
-                    run_id=case_id,
-                    attempt=1,
-                    method_result_ref=None,
-                    simulation_result_ref=execute_result.simulation_result_ref,
-                    method_execution_bundle_ref=execute_result.method_execution_bundle_ref,
-                    method_metric_binding_set_ref=binding_ref,
-                ),
-            )
-            assert admission.status == "verified", admission.limitations
-            assert admission.admission is not None
-            assert admission.admission.source_candidate_ref == candidate_ref
+            with tenant_scope(None, tenant_id=fabric_fixture.TENANT, cell_id=fabric_fixture.CELL):
+                admission = prepare_method_metric_projection_admission(
+                    store,
+                    source_tuple=_MethodMetricSourceTuple(
+                        job_id=f"{case_id}_job",
+                        run_id=case_id,
+                        attempt=1,
+                        method_result_ref=None,
+                        simulation_result_ref=execute_result.simulation_result_ref,
+                        method_execution_bundle_ref=execute_result.method_execution_bundle_ref,
+                        method_metric_binding_set_ref=binding_ref,
+                    ),
+                )
+                assert admission.status == "verified", admission.limitations
+                assert admission.admission is not None
+                assert admission.admission.source_candidate_ref == candidate_ref
+                if case_id == "v5_tax_quarter" and not deactivate:
+                    from polisyos.core.contracts.fabric import DataSnapshot
+                    from polisyos.core.contracts.foundry import StateDelta
+                    from polisyos.foundry.execute.api import (
+                        ExecutionSourceBoundedReadRefusal,
+                        _selected_ref_from_edge,
+                        admit_execution_source_bounded,
+                    )
+                    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+                        _BoundedExecutionSourceReader,
+                        _ProjectionReadBudget,
+                    )
+
+                    snapshot = validate_core_model_json_artifact(
+                        DataSnapshot, store, data_snapshot_ref
+                    )
+                    table = snapshot.data_ref
+                    assert table.media_type == "application/vnd.apache.arrow.stream"
+                    budget = _ProjectionReadBudget()
+                    reader = _BoundedExecutionSourceReader(store, budget)
+                    view = reader.semantic_input_reader()
+                    with pytest.raises(
+                        ValueError, match="bounded_artifact_profile_not_established"
+                    ):
+                        view.get_bytes(table)
+                    view.get_bytes(data_snapshot_ref)
+                    before = budget.observed_bytes
+                    assert view.get_bytes(table) == store.get_bytes(table)
+                    assert budget.observed_bytes - before >= len(store.get_bytes(table)) > 0
+                    # No second reader may inherit the first reader's parent selection.
+                    with pytest.raises(
+                        ValueError, match="bounded_artifact_profile_not_established"
+                    ):
+                        reader.semantic_input_reader().get_bytes(table)
+
+                    delta_ref = _selected_ref_from_edge(
+                        store,
+                        execute_result.simulation_result_ref,
+                        "state_delta",
+                        expected_kind=StateDelta.ARTIFACT_KIND,
+                    )
+                    delta = validate_core_model_json_artifact(StateDelta, store, delta_ref)
+                    patches = [op.value_ref for op in delta.ops if op.value_ref is not None]
+                    assert len(patches) == 2
+                    # A measured table is not a grant to read any state modification.
+                    with pytest.raises(
+                        ValueError, match="bounded_artifact_profile_not_established"
+                    ):
+                        view.get_bytes(patches[0])
+                    view.get_bytes(delta_ref)
+                    for patch in patches:
+                        before = budget.observed_bytes
+                        assert view.get_bytes(patch) == store.get_bytes(patch)
+                        assert budget.observed_bytes - before >= len(store.get_bytes(patch)) > 0
+
+                    class CutAfterInputReplay(_BoundedExecutionSourceReader):
+                        visits = 0
+
+                        def semantic_input_reader(self):
+                            self.visits += 1
+                            if self.visits == 2:
+                                budget.max_bytes = budget.observed_bytes + 1
+                            return super().semantic_input_reader()
+
+                    limited = CutAfterInputReplay(store, budget)
+                    with pytest.raises(ExecutionSourceBoundedReadRefusal):
+                        admit_execution_source_bounded(
+                            store, execute_result.simulation_result_ref, reader=limited
+                        )
+                    assert limited.visits == 2
+                    assert 0 < budget.observed_bytes <= budget.max_bytes
         return (
             method_output.value,
             verified_inputs,

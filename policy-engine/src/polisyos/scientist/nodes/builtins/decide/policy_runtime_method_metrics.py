@@ -2178,6 +2178,46 @@ class _BudgetedSemanticMemberAttempt:
             self._account(refused=refused)
 
 
+_MEASURED_TABLE_SCHEMA = SchemaInfo(name="polisyos.fabric.fetch_payload.v1", version="1.0.0")
+
+
+def _is_measured_table(ref: ArtifactRef) -> bool:
+    return (
+        ref.kind == "fabric.fetch_payload"
+        and ref.media_type == "application/vnd.apache.arrow.stream"
+    )
+
+
+def _measurement_table_from_parent(manifest: ArtifactManifest, value: Any) -> ArtifactRef | None:
+    """Identify the binary payload only on a complete typed measurement snapshot."""
+    from polisyos.core.contracts.fabric import (
+        DataSnapshot,
+        DataSnapshotOwnerBound,
+        MeasurementRootDataSnapshotLineage,
+        data_snapshot_manifest_inputs_match,
+    )
+
+    if not (
+        isinstance(value, DataSnapshot)
+        and type(value.source_lineage) is MeasurementRootDataSnapshotLineage
+        and _is_measured_table(value.data_ref)
+    ):
+        return None
+    if (
+        manifest.kind != DataSnapshot.ARTIFACT_KIND
+        or manifest.artifact_schema
+        != SchemaInfo(
+            name=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_NAME,
+            version=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_VERSION,
+        )
+        or not data_snapshot_manifest_inputs_match(
+            value, manifest.inputs, schema_version=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_VERSION
+        )
+    ):
+        raise ValueError("semantic_bounded_measurement_parent_mismatch")
+    return value.data_ref
+
+
 class _BoundedSemanticInputView:
     """Supply Core's read-only surface using genuine receipts and one shared budget.
 
@@ -2187,7 +2227,8 @@ class _BoundedSemanticInputView:
 
     This supported profile limits every semantic/registry JSON artifact to
     4 MiB, depth 32, 100,000 lexical elements and a 512 KiB manifest; state NPZ
-    members, selected method values and definition evidence are limited to 16 MiB.
+    members, patch tensors, measured Arrow tables, method values and definition evidence
+    are limited to 16 MiB.
     These local limits also compose with the
     shared aggregate budget and do not guarantee replay of larger artifacts.
     """
@@ -2441,6 +2482,31 @@ class _BoundedSemanticInputView:
             value = validate_core_model_bounded_read(StateSnapshot, bounded)
             child = self._reader._state_blob_from_parent(ref, bounded.manifest, value)
             self._selected_blobs[artifact_ref_identity_key(child)] = child
+        elif ref.kind == "foundry.state_delta":
+            from polisyos.core.contracts.foundry import StateDelta
+
+            delta = validate_core_model_bounded_read(StateDelta, bounded)
+            # Equal updates can reuse a payload. Reconcile the whole sequence
+            # before selecting any tensor, including repeated occurrences.
+            patches = [op.value_ref for op in delta.ops if op.value_ref is not None]
+            if [edge for edge in bounded.manifest.inputs if edge.role == "patch_value"] != [
+                input_ref_from_artifact_ref(patch, role="patch_value") for patch in patches
+            ] or any(
+                patch.kind != "foundry.patch_value"
+                or patch.media_type != "application/x-npy"
+                or patch.manifest_profile_sha256 is None
+                for patch in patches
+            ):
+                raise ValueError("semantic_bounded_patch_value_inventory_mismatch")
+            for patch in patches:
+                self._selected_blobs[artifact_ref_identity_key(patch)] = patch
+        elif ref.kind == "fabric.data_snapshot":
+            from polisyos.core.contracts.fabric import DataSnapshot
+
+            snapshot = validate_core_model_bounded_read(DataSnapshot, bounded)
+            measured_child = _measurement_table_from_parent(bounded.manifest, snapshot)
+            if measured_child is not None:
+                self._register_selected_blob(bounded.manifest, "fetched_payload", measured_child)
         elif ref.kind == "catalog.variable_semantic_definition":
             from polisyos.core.contracts import VariableSemanticDefinition
 
@@ -2495,10 +2561,13 @@ class _BoundedSemanticInputView:
             raise ValueError("semantic_bounded_state_blob_parent_required")
         selected = self._manifest(ref)
         manifest = selected.manifest
+        measured_table = _is_measured_table(child)
+        expected_schema = _MEASURED_TABLE_SCHEMA if measured_table else None
         if (
             manifest.kind != child.kind
             or manifest.media_type != child.media_type
-            or manifest.artifact_schema is not None
+            or manifest.artifact_schema != expected_schema
+            or ((measured_table or child.kind == "foundry.patch_value") and manifest.inputs)
             or manifest.canon is not None
         ):
             raise ValueError("semantic_bounded_state_blob_profile_invalid")
@@ -2563,6 +2632,9 @@ class _BoundedExecutionSourceReader:
         self._store = store
         self._read_budget = read_budget
         self.last_source_identity: str | None = None
+        self._measured_tables: dict[
+            tuple[tuple[str, str, str, str | None], str, str, str | None], ArtifactRef
+        ] = {}
         self._method_values: dict[
             tuple[tuple[str, str, str, str | None], str, str, str | None], ArtifactRef
         ] = {}
@@ -2703,6 +2775,11 @@ class _BoundedExecutionSourceReader:
         if remaining < 1:
             self._raise_budget_refusal(observed_bytes=0)
         limit = min(self._read_budget.max_manifest_bytes, remaining)
+        measured_table = self._measured_tables.get(key)
+        if measured_table is not None:
+            return self._read_bound_blob_manifest(
+                edge, measured_table, max_manifest_bytes=limit, measured_table=True
+            )
         if method_value is not None:
             return self._read_bound_blob_manifest(
                 edge, method_value, max_manifest_bytes=limit, method_value=True
@@ -2741,15 +2818,18 @@ class _BoundedExecutionSourceReader:
         *,
         max_manifest_bytes: int,
         method_value: bool = False,
+        measured_table: bool = False,
     ) -> tuple[ArtifactRef, ArtifactManifest, int]:
         """Read the exact binary child of a validated snapshot or method input."""
-        kind, media = (
-            ("foundry.selected_method_input_value", "application/x-npy")
-            if method_value
-            else ("foundry.state_blob", "application/x-npz")
-        )
+        if measured_table:
+            kind, media = "fabric.fetch_payload", "application/vnd.apache.arrow.stream"
+        elif method_value:
+            kind, media = "foundry.selected_method_input_value", "application/x-npy"
+        else:
+            kind, media = "foundry.state_blob", "application/x-npz"
         if (
-            (not method_value and edge.role != "state_blob")
+            (measured_table and (method_value or edge.role != "fetched_payload"))
+            or (not measured_table and not method_value and edge.role != "state_blob")
             or edge != input_ref_from_artifact_ref(selected_ref, role=edge.role)
             or selected_ref.kind != kind
             or selected_ref.media_type != media
@@ -2790,7 +2870,8 @@ class _BoundedExecutionSourceReader:
             or manifest.artifact_id != selected_ref.artifact_id
             or manifest.kind != kind
             or manifest.media_type != media
-            or manifest.artifact_schema is not None
+            or manifest.artifact_schema != (_MEASURED_TABLE_SCHEMA if measured_table else None)
+            or (measured_table and manifest.inputs)
             or manifest.canon is not None
             or artifact_manifest_profile_sha256(manifest) != selected_ref.manifest_profile_sha256
         ):
@@ -2917,6 +2998,17 @@ class _BoundedExecutionSourceReader:
             raise ValueError("method_metric_execution_source_typed_model_invalid") from exc
         if not isinstance(value, model):
             raise TypeError("method_metric_execution_source_typed_model_contract_mismatch")
+        if ref.kind == "fabric.data_snapshot":
+            child = _measurement_table_from_parent(manifest, value)
+            if child is not None:
+                self._measured_tables[
+                    (
+                        artifact_ref_identity_key(ref),
+                        str(child.artifact_id),
+                        "fetched_payload",
+                        child.manifest_profile_sha256,
+                    )
+                ] = child
         return manifest, value, manifest_transfer_bytes, payload_bytes
 
     def _account_read(self, observed_bytes: int) -> None:

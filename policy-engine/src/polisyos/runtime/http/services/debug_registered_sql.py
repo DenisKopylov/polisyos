@@ -642,7 +642,7 @@ def _read_registered_graph_occurrences(
         or bindings.resolved_binding_manifest_ref is None
         or len(bindings.rules) != 1
         or graph.schema_version != "0.3"
-        or bundle.schema_version != "1.3"
+        or bundle.schema_version not in {"1.3", "1.4"}
         or not _same(bundle.method_metric_binding_set_ref, selection.method_metric_binding_set_ref)
     ):
         raise ValueError("registered_sql_graph_source_profile_not_supported")

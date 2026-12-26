@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from .base import KernelModel
-from .units import GenericUnit, RateUnit, UnitSpecType
+from .units import GenericUnit, MoneyUnit, RateUnit, UnitSpecType
 
 METHOD_METRIC_DIRECT_OUTPUT_LAW_ID = "policyos.ir.method_metric.direct_output.v1"
 METHOD_METRIC_DIRECT_OUTPUT_LAW_VERSION = "1.0"
@@ -488,7 +488,7 @@ def _is_exact_ex_ante_mean_change_semantics(
         sorted((item.role_id, item.method_input_slot_id) for item in semantics.input_roles)
     )
     return (
-        semantics.quantity_kind == "value"
+        semantics.quantity_kind in {"value", "money"}
         and semantics.quantity_role == "scenario_delta"
         and semantics.population_id == "captured_model_input_rows"
         and semantics.axes == ("n_agents",)
@@ -516,11 +516,12 @@ def registered_method_metric_input_unit_contract(
         or not _is_exact_ex_ante_mean_change_semantics(semantics)
     ):
         return None
-    expected_unit = MethodMetricSourceUnit(
-        dimension="value",
-        symbol="amount",
-        scale=1,
-    )
+    expected_unit = {
+        "value": MethodMetricSourceUnit(dimension="value", symbol="amount", scale=1),
+        "money": MethodMetricSourceUnit(dimension="currency", symbol="USD", scale=1),
+    }.get(semantics.quantity_kind)
+    if expected_unit is None:
+        return None
     return tuple(
         (
             item.role_id,
@@ -623,6 +624,7 @@ def resolve_registered_method_metric_unit_adapter(
         law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
         and semantics is not None
         and _is_exact_ex_ante_mean_change_semantics(semantics)
+        and semantics.quantity_kind == "value"
         and source.dimension == "value"
         and source.symbol == "amount"
         and source.scale == 1
@@ -631,6 +633,22 @@ def resolve_registered_method_metric_unit_adapter(
     ):
         # The registered producer subtracts two values with the same input ABI
         # unit. This is an exact identity for the scenario-delta role only.
+        factor, operation = Fraction(1), "identity"
+    elif (
+        law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
+        and semantics is not None
+        and _is_exact_ex_ante_mean_change_semantics(semantics)
+        and semantics.quantity_kind == "money"
+        and source.dimension == "currency"
+        and source.symbol == "USD"
+        and source.scale == 1
+        and isinstance(target, MoneyUnit)
+        and target.currency == "USD"
+        and target.nominal_year is None
+        and target.price_base is None
+    ):
+        # This profile is a strict same-currency identity. It does not imply
+        # inflation adjustment, a price base, or conversion from another unit.
         factor, operation = Fraction(1), "identity"
     elif (
         isinstance(target, RateUnit)
@@ -942,8 +960,20 @@ def apply_registered_ex_ante_mean_change_law(
         set(expected_input_units) != {"baseline", "scenario"}
         or baseline.unit != expected_input_units.get("baseline")
         or scenario.unit != expected_input_units.get("scenario")
-        or not isinstance(target_unit, GenericUnit)
-        or target_unit.label != "value"
+        or not (
+            (
+                semantics.quantity_kind == "value"
+                and isinstance(target_unit, GenericUnit)
+                and target_unit.label == "value"
+            )
+            or (
+                semantics.quantity_kind == "money"
+                and isinstance(target_unit, MoneyUnit)
+                and target_unit.currency == "USD"
+                and target_unit.nominal_year is None
+                and target_unit.price_base is None
+            )
+        )
     ):
         return _ex_ante_unavailable(
             "ex_ante_scenario_delta_unit_or_quantity_role_not_established",

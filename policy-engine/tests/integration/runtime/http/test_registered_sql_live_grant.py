@@ -897,8 +897,10 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
     from polisyos.core.contracts.decision_validity import RegisteredSQLAdmissionBinding
     from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
     from polisyos.core.contracts.foundry import (
+        ExecPlan,
         FoundryExecutionInputBasis,
         MethodExecutionBundle,
+        ProgramGraph,
         SimulationResult,
     )
     from polisyos.core.contracts.method_input import (
@@ -911,6 +913,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
     from polisyos.foundry.data_plane.bindings import load_input_bindings
     from polisyos.foundry.data_plane.method_output_values import read_selected_method_output_value
     from polisyos.foundry.data_plane.selected_tensors import selected_tensor_value_sha256
+    from polisyos.foundry.execute.api import _require_sequential_dataflow_schedule
     from polisyos.foundry.execute.executor import load_state_snapshot
     from polisyos.foundry.methods.registry import MethodRegistry
     from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
@@ -1213,6 +1216,21 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             executed = validate_core_model_json_artifact(
                 MethodExecutionBundle, store, selected.method_execution_bundle_ref
             )
+            assert executed.schema_version == "1.4"
+            (schedule,) = executed.runtime_schedules
+            selected_plan = validate_core_model_json_artifact(ExecPlan, store, basis.exec_plan_ref)
+            selected_graph = validate_core_model_json_artifact(
+                ProgramGraph, store, basis.program_graph_ref
+            )
+            _require_sequential_dataflow_schedule(executed, selected_plan, selected_graph)
+            # This still names every attempted occurrence exactly once. Only the
+            # selected plan tells us that the recorded order is impossible.
+            reordered = executed.model_dump(mode="python")
+            reordered["runtime_schedules"][0]["waves"] = tuple(reversed(schedule.waves))
+            with pytest.raises(ValueError, match="dataflow_schedule_not_established"):
+                _require_sequential_dataflow_schedule(
+                    MethodExecutionBundle.model_validate(reordered), selected_plan, selected_graph
+                )
             assert {
                 (row.producer_node_id, row.consumer_node_id)
                 for row in executed.method_output_consumptions or ()

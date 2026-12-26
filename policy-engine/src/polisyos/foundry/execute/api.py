@@ -930,10 +930,6 @@ def _admit_execution_source(
     ):
         raise ValueError("execution_source_feedback_basis_profile_mismatch")
     semantic_step = basis.semantic_horizon_step
-    if basis.actuation_selection_ref is not None and read_session is not None:
-        raise ExecutionSourceAdmissionRefusal(
-            "execution_source_actuation_bounded_replay_not_established"
-        )
     bounded_horizon = semantic_step is not None and read_session is not None
     if semantic_step is not None and (
         not allow_semantic_horizon_step
@@ -1068,12 +1064,7 @@ def _admit_execution_source(
             "actuation_selection",
             basis.actuation_selection_ref,
             expected_kind=basis.actuation_selection_ref.kind,
-        )
-        actuation = resolve_program_graph_actuation(
-            store,
-            program_ref=basis.program_graph_ref,
-            exec_plan_ref=basis.exec_plan_ref,
-            actuation_selection_ref=basis.actuation_selection_ref,
+            read_session=read_session,
         )
     if _execution_ref_key(graph.ir_ref) != _execution_ref_key(basis.trinity_bundle_ref):
         raise ValueError("execution_source_basis_trinity_differs_from_program_graph")
@@ -1148,6 +1139,35 @@ def _admit_execution_source(
     )
     require_resolved_input_binding_manifest_edge(bindings, binding_manifest)
     semantic_view = None
+    # A measured state input has no SQL carrier or selected method tensors.
+    # Reconstruct its complete resolved manifest (including retained rules)
+    # and the step's resulting state on the same bounded reader.
+    bounded_measured_state = (
+        read_session is not None
+        and basis.schema_version in {"1.0", "1.4"}
+        and basis.execution_mode == "single_step"
+        and basis.effective_step == 0
+        and semantic_step is None
+        and not has_method_output_sources
+        and bindings.schema_version == "1.2"
+        and basis.registered_sql_admission_ref is None
+        and bindings.registered_sql_admission_ref is None
+        and bindings.resolved_binding_manifest_ref is not None
+    )
+    if basis.actuation_selection_ref is not None:
+        if read_session is not None and not bounded_measured_state:
+            raise ExecutionSourceAdmissionRefusal(
+                "execution_source_actuation_bounded_replay_not_established"
+            )
+        with (
+            nullcontext(store) if read_session is None else read_session.semantic_input_view()
+        ) as selection_store:
+            actuation = resolve_program_graph_actuation(
+                selection_store,
+                program_ref=basis.program_graph_ref,
+                exec_plan_ref=basis.exec_plan_ref,
+                actuation_selection_ref=basis.actuation_selection_ref,
+            )
     if read_session is not None:
         if bounded_horizon and (
             bindings.schema_version != "1.5"
@@ -1158,10 +1178,14 @@ def _admit_execution_source(
             raise ExecutionSourceAdmissionRefusal(
                 "execution_source_semantic_bounded_replay_not_established"
             )
-        supports_bounded_semantic_replay = bounded_horizon or (
-            bindings.schema_version == "1.3"
-            and bindings.registered_sql_admission_ref is not None
-            and bindings.resolved_binding_manifest_ref is not None
+        supports_bounded_semantic_replay = (
+            bounded_horizon
+            or bounded_measured_state
+            or (
+                bindings.schema_version == "1.3"
+                and bindings.registered_sql_admission_ref is not None
+                and bindings.resolved_binding_manifest_ref is not None
+            )
         )
         if has_method_output_sources and not supports_bounded_semantic_replay:
             raise ExecutionSourceAdmissionRefusal(
@@ -1210,7 +1234,12 @@ def _admit_execution_source(
                         replay_store, simulation_result_ref=simulation_result_ref, basis=basis
                     )
                     _reconcile_method_output_transfers(
-                        replay_store, bundle_ref=bundle_ref, bundle=bundle, basis=basis, graph=graph
+                        replay_store,
+                        bundle_ref=bundle_ref,
+                        bundle=bundle,
+                        basis=basis,
+                        graph=graph,
+                        plan=exec_plan,
                     )
             historical_projection_notes = {
                 "semantic_input_limitation:method_historical_abi_completeness_not_established",
@@ -1374,6 +1403,13 @@ def _admit_execution_source(
             DataSnapshot,
             basis.data_snapshot_ref,
         )
+    if bounded_measured_state:
+        from polisyos.core.contracts.fabric import MeasurementRootDataSnapshotLineage
+
+        if type(data_snapshot.source_lineage) is not MeasurementRootDataSnapshotLineage:
+            raise ExecutionSourceAdmissionRefusal(
+                "execution_source_semantic_bounded_replay_not_established"
+            )
     semantic_owner_lineage = _verify_execution_data_snapshot_edges(
         store,
         basis.data_snapshot_ref,
@@ -1495,14 +1531,18 @@ def _admit_execution_source(
                 "actuation_selection",
                 basis.actuation_selection_ref,
                 expected_kind=basis.actuation_selection_ref.kind,
+                read_session=read_session,
             )
-        _reconcile_program_graph_actuation_execution(
-            store,
-            simulation_result_ref=simulation_result_ref,
-            basis=basis,
-            graph=graph,
-            actuation=actuation,
-        )
+        with (
+            nullcontext(store) if read_session is None else read_session.semantic_input_view()
+        ) as execution_store:
+            _reconcile_program_graph_actuation_execution(
+                execution_store,
+                simulation_result_ref=simulation_result_ref,
+                basis=basis,
+                graph=graph,
+                actuation=actuation,
+            )
     model_state_profile = _is_model_state_snapshot_manifest(
         _selected_manifest(store, basis.base_state_snapshot_ref, read_session=read_session)
     )
@@ -1510,7 +1550,7 @@ def _admit_execution_source(
         raise ExecutionSourceAdmissionRefusal(
             "execution_source_model_state_bounded_replay_not_established"
         )
-    if semantic_step is not None and read_session is not None:
+    if (semantic_step is not None or bounded_measured_state) and read_session is not None:
         # The selected base state, delta and poststate share the same transfer
         # budget as input replay. Never reopen them on the unrestricted store.
         with read_session.semantic_input_view() as poststate_store:
@@ -1787,7 +1827,7 @@ def _load_execution_method_bundle(
 
 
 def _reconcile_program_graph_actuation_execution(
-    store: ArtifactStore,
+    store: _ProfiledExecutionReader,
     *,
     simulation_result_ref: SimulationResultRef,
     basis: FoundryExecutionInputBasis,
@@ -1840,6 +1880,38 @@ def _reconcile_program_graph_actuation_execution(
             raise ValueError("execution_source_actuation_occurrence_status_mismatch")
 
 
+def _require_sequential_dataflow_schedule(
+    bundle: MethodExecutionBundle, plan: ExecPlan, graph: ProgramGraph
+) -> None:
+    """Establish every sequential method wave against the selected compiler order."""
+    nodes = {node.node_id: node for node in graph.nodes}
+    if (
+        len(bundle.runtime_schedules) != 1
+        or len(nodes) != len(graph.nodes)
+        or len(plan.order) != len(nodes)
+        or set(plan.order) != set(nodes)
+    ):
+        raise ValueError("execution_source_method_dataflow_schedule_not_established")
+    (schedule,) = bundle.runtime_schedules
+    methods = [
+        (index, node_id)
+        for index, node_id in enumerate(plan.order)
+        if nodes[node_id].node_kind == "method"
+    ]
+    attempted = [row for row in bundle.occurrences if row.node_kind == "method"]
+    if (
+        schedule.mode != "sequential"
+        or schedule.completion != "completed"
+        or [(row.plan_index, row.node_id) for row in attempted] != methods
+        or any(
+            row.status != "succeeded" or row.invocation_id != schedule.invocation_id
+            for row in attempted
+        )
+        or schedule.waves != tuple((row.occurrence_id,) for row in attempted)
+    ):
+        raise ValueError("execution_source_method_dataflow_schedule_not_established")
+
+
 def _reconcile_method_output_transfers(
     store: _ProfiledExecutionReader,
     *,
@@ -1847,6 +1919,7 @@ def _reconcile_method_output_transfers(
     bundle: MethodExecutionBundle,
     basis: FoundryExecutionInputBasis,
     graph: ProgramGraph,
+    plan: ExecPlan | None = None,
 ) -> None:
     """Replay every actual dataflow edge and selected output from stored bytes."""
     from polisyos.foundry.data_plane.method_output_values import (
@@ -1878,7 +1951,11 @@ def _reconcile_method_output_transfers(
         if rows or typed_returns or bundle.schema_version == "1.3":
             raise ValueError("execution_source_method_dataflow_not_declared")
         return
-    if bundle.schema_version != "1.3":
+    if bundle.schema_version == "1.4":
+        if plan is None:
+            plan = _read_typed_model(ExecPlan, store, basis.exec_plan_ref, read_session=None)
+        _require_sequential_dataflow_schedule(bundle, plan, graph)
+    elif bundle.schema_version != "1.3":
         raise ValueError("execution_source_method_dataflow_bundle_profile_required")
     nodes = {node.node_id: node for node in graph.nodes}
     participants = {node_id for node_id, _name in internal_sources} | {
@@ -2681,6 +2758,7 @@ def execute_semantic_horizon_step(
     expected_invocation: ProgramGraphInputInvocation,
     step: SemanticHorizonStepContext,
     observer: ProgramGraphExecutionObserver | None = None,
+    derived_tenant_context: ArtifactTenantContextInfo | None = None,
 ) -> ExecuteResult:
     """Execute one selected step from the opening binding or exact prior result."""
     if type(expected_invocation) is not ProgramGraphInputInvocation:
@@ -2699,6 +2777,7 @@ def execute_semantic_horizon_step(
         request,
         semantic_horizon_step=step,
         expected_invocation=expected_invocation,
+        derived_tenant_context=derived_tenant_context,
         program_graph_observer=observer,
     )
 

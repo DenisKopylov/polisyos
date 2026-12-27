@@ -13,9 +13,21 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import ArtifactRef, PutOptions, input_ref_from_artifact_ref
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    PutOptions,
+    SchemaInfo,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+)
 from polisyos.core.canon import CanonSpec
+from polisyos.core.compiler import CompileReport
+from polisyos.core.contracts import CompileRequest
+from polisyos.foundry.compile.api import compile as compile_foundry
 from polisyos.foundry.execute import admit_execution_source, load_state_snapshot
+from polisyos.ir.governance import ConstraintSpec
+from polisyos.ir.trinity import load_trinity_bundle_artifact, persist_trinity_bundle_artifact
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     read_candidate_mechanism_registry,
@@ -34,7 +46,10 @@ from polisyos.runtime.quality.design_search_portfolio import (
     read_design_search_portfolio,
 )
 from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
-from polisyos.runtime.quality.world_model_record import load_world_model_record
+from polisyos.runtime.quality.world_model_record import (
+    load_world_model_record,
+    world_model_artifact_views,
+)
 from polisyos.scientist.policy_design import FiniteProgramBudget, read_measured_decision
 from tests._helpers.candidate_mechanism_registry import build_candidate_mechanism_case
 from tests._helpers.design_search_portfolio import (
@@ -318,6 +333,16 @@ def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(
         label for label, candidate_id in case.ids.items() if candidate_id == tested_candidate_id
     )
     assert tested_label not in exact_winners
+    tested_trial = next(row for row in limited.trials if row.candidate_id == tested_candidate_id)
+    _, exact_points = _independent_frontier(minimize_burden=True)
+    assert exact_points[tested_label][FLOOR] == 0
+    assert tested_trial.status == "infeasible"
+    assert tested_trial.model_values == {"controlled": exact_points[tested_label]}
+    assert set(limited.native_result_refs[tested_candidate_id]) == {"controlled"}
+    assert any(
+        verdict.status == "violated"
+        for verdict in limited.checked_constraints[tested_candidate_id]["controlled"]
+    )
     expected_unassessed = tuple(
         sorted(
             candidate_id
@@ -326,6 +351,7 @@ def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(
         )
     )
     assert limited.frontier_exactness == "observed_subset_only"
+    assert limited.coverage == "open_selected_finite_space"
     assert limited.frontier_ids == ()
     assert limited.unassessed_candidate_ids == expected_unassessed
     unassessed_winners = {case.ids[label] for label in exact_winners} & set(expected_unassessed)
@@ -364,6 +390,268 @@ def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(
     excluded["unassessed_candidate_ids"] = []
     with pytest.raises(ValueError, match="design_search_frontier_scope_mismatch"):
         DesignSearchRead.model_validate(excluded)
+
+
+def test_unlowered_governance_constraint_remains_limited_after_fresh_read(
+    tmp_path: Path,
+) -> None:
+    case = build_design_search_case(tmp_path)
+    candidate_id = case.ids["single_high_subsidy"]
+    selected = read_candidate_mechanism_registry(
+        case.store, case.request.registry_ref, trust=case.trust
+    )
+    candidate = next(row for row in selected.candidates if row.candidate_id == candidate_id)
+    target_program = next(row for row in case.request.programs if row.candidate_id == candidate_id)
+    compile_ref = target_program.compile_reports["controlled"]
+    original_report = CompileReport.model_validate(load_core_json_artifact(case.store, compile_ref))
+    assert original_report.ok and original_report.policy_ref is not None
+
+    original_bundle = load_trinity_bundle_artifact(
+        ensure_ir_artifact_store(case.store), original_report.policy_ref
+    )
+    assert original_bundle.policy_spec == candidate.policy
+    unlowered_id = "wartime_budget_feasibility"
+    updated_frame = original_bundle.problem_frame.model_copy(
+        update={
+            "soft_constraints": [
+                ConstraintSpec(
+                    constraint_id=unlowered_id,
+                    constraint_type="soft",
+                    value="review_required",
+                    penalty_weight=Decimal("1"),
+                )
+            ]
+        }
+    )
+    unlowered_bundle = original_bundle.model_copy(update={"problem_frame": updated_frame})
+    unlowered_policy_ref = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(case.store), unlowered_bundle
+    )
+    world = load_world_model_record(case.store, case.request.world_ref)
+    views = world_model_artifact_views(world)
+    compiled = compile_foundry(
+        case.store,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=ArtifactRef.model_validate(unlowered_policy_ref.model_dump()),
+            registry_bundle_ref=views.registry_bundle_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert compiled.ok and compiled.compile_report_ref is not None
+    noted_report = CompileReport.model_validate(
+        load_core_json_artifact(case.store, compiled.compile_report_ref)
+    )
+    assert (
+        f"governance_constraint_not_lowered:{unlowered_id}" in noted_report.semantic_closure_notes
+    )
+
+    budget = FiniteProgramBudget(joint_trials=1, work_units=1)
+
+    def _request(compile_report: ArtifactRef) -> DesignSearchRequest:
+        programs = tuple(
+            row.model_copy(
+                update={
+                    "compile_reports": {
+                        **row.compile_reports,
+                        "controlled": compile_report,
+                    },
+                    "approximation": 1000.0,
+                }
+            )
+            if row.candidate_id == candidate_id
+            else row
+            for row in case.request.programs
+        )
+        return case.request.model_copy(
+            update={
+                "programs": programs,
+                "budget": budget,
+                "strategy": "approximation_first",
+            }
+        )
+
+    noted_ref = execute_design_search_portfolio(
+        case.store, _request(compiled.compile_report_ref), trust=case.trust
+    )
+    noted = read_design_search_portfolio(case.store, noted_ref, trust=case.trust)
+    noted_trial = next(row for row in noted.trials if row.candidate_id == candidate_id)
+    assert noted_trial.status == "limited"
+    assert f"controlled:governance_constraint_not_lowered:{unlowered_id}" in noted_trial.reasons
+    assert noted.semantic_limitations == {candidate_id: {"controlled": (unlowered_id,)}}
+    assert candidate_id in noted.unassessed_candidate_ids
+    assert candidate_id not in noted.frontier_ids and candidate_id not in noted.value_sets
+    assert noted.coverage == "open_selected_finite_space"
+
+    clean_ref = execute_design_search_portfolio(case.store, _request(compile_ref), trust=case.trust)
+    clean = read_design_search_portfolio(case.store, clean_ref, trust=case.trust)
+    clean_trial = next(row for row in clean.trials if row.candidate_id == candidate_id)
+    assert clean_trial.status == "feasible"
+    assert clean.semantic_limitations == {}
+    assert candidate_id in clean.frontier_ids
+
+    current_trial_ref = noted_trial.joint_result_ref
+    assert current_trial_ref is not None
+    current_manifest = case.store.get_manifest(current_trial_ref)
+    legacy_payload = load_core_json_artifact(case.store, current_trial_ref)
+    assert isinstance(legacy_payload, dict)
+    for attempt in legacy_payload["attempts"]:
+        assert isinstance(attempt, dict)
+        attempt.pop("semantic_limitations")
+    legacy_trial_ref = case.store.put_json(
+        legacy_payload,
+        PutOptions(
+            kind=current_manifest.kind,
+            media_type=current_manifest.media_type,
+            schema=current_manifest.artifact_schema.model_copy(update={"version": "1.1"}),
+            producer=current_manifest.producer,
+            inputs=current_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    legacy_trials = tuple(
+        row.model_copy(update={"joint_result_ref": legacy_trial_ref})
+        if row.candidate_id == candidate_id
+        else row
+        for row in noted.run.trials
+    )
+    legacy_record = _PortfolioRecord(
+        request=noted.request,
+        run=noted.run.model_copy(update={"trials": legacy_trials}),
+    )
+    legacy_search_ref = _put(case.store, legacy_record, _portfolio_inputs(legacy_record))
+    with pytest.raises(
+        ValueError,
+        match="design_search_joint_trial_semantic_limitations_mismatch",
+    ):
+        read_design_search_portfolio(case.store, legacy_search_ref, trust=case.trust)
+
+    foreign_candidate_id = case.ids["tax_only"]
+    foreign_program = next(
+        row for row in case.request.programs if row.candidate_id == foreign_candidate_id
+    )
+    foreign_compile_ref = foreign_program.compile_reports["controlled"]
+    foreign_compile_report = CompileReport.model_validate(
+        load_core_json_artifact(case.store, foreign_compile_ref)
+    )
+    assert foreign_compile_report.policy_ref is not None
+    assert foreign_compile_report.registry_bundle_ref is not None
+    assert original_report.policy_ref != foreign_compile_report.policy_ref
+    foreign_manifest = case.store.get_manifest(foreign_compile_ref)
+    foreign_failure = CompileReport(
+        ok=False,
+        policy_ref=foreign_compile_report.policy_ref,
+        registry_bundle_ref=foreign_compile_report.registry_bundle_ref,
+        semantic_closure_notes=[f"governance_constraint_not_lowered:{unlowered_id}"],
+    )
+    foreign_failure_ref = case.store.put_json(
+        foreign_failure.model_dump(mode="json"),
+        PutOptions(
+            kind=foreign_manifest.kind,
+            media_type=foreign_manifest.media_type,
+            schema=SchemaInfo(
+                name="polisyos.core.CompileReport", version=foreign_failure.schema_version
+            ),
+            producer=foreign_manifest.producer,
+            inputs=[
+                input_ref_from_artifact_ref(foreign_compile_report.policy_ref, role="ir"),
+                input_ref_from_artifact_ref(
+                    foreign_compile_report.registry_bundle_ref, role="registry_bundle"
+                ),
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    unbound_ref = execute_design_search_portfolio(
+        case.store, _request(foreign_failure_ref), trust=case.trust
+    )
+    unbound = read_design_search_portfolio(case.store, unbound_ref, trust=case.trust)
+    unbound_trial = next(row for row in unbound.trials if row.candidate_id == candidate_id)
+    assert unbound_trial.status == "limited"
+    assert "controlled:compile_missing_or_refused" in unbound_trial.reasons
+    assert not any(
+        "governance_constraint_not_lowered:" in reason for reason in unbound_trial.reasons
+    )
+    assert unbound.semantic_limitations == {}
+    assert candidate_id in unbound.unassessed_candidate_ids
+    assert unbound.coverage == "open_selected_finite_space"
+
+    mismatched_edge_failure = foreign_failure.model_copy(
+        update={"policy_ref": original_report.policy_ref}
+    )
+    mismatched_edge_ref = case.store.put_json(
+        mismatched_edge_failure.model_dump(mode="json"),
+        PutOptions(
+            kind=foreign_manifest.kind,
+            media_type=foreign_manifest.media_type,
+            schema=SchemaInfo(
+                name="polisyos.core.CompileReport",
+                version=mismatched_edge_failure.schema_version,
+            ),
+            producer=foreign_manifest.producer,
+            inputs=[
+                input_ref_from_artifact_ref(foreign_compile_report.policy_ref, role="ir"),
+                input_ref_from_artifact_ref(
+                    foreign_compile_report.registry_bundle_ref, role="registry_bundle"
+                ),
+            ],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    prepared_without_bound_edges = _compile_input(
+        case.store,
+        candidate=candidate,
+        case_id=original_bundle.problem_frame.problem_id,
+        report_ref=mismatched_edge_ref,
+        world=world,
+        seed=case.request.seed,
+    )
+    assert prepared_without_bound_edges is not None
+    assert prepared_without_bound_edges.request is None
+    assert prepared_without_bound_edges.semantic_limitations == ()
+    # Same failed report with the selected candidate, exact edges and an actual
+    # declared constraint. A blanket removal of all failure notes must fail.
+    assert noted_report.policy_ref is not None
+    assert noted_report.registry_bundle_ref is not None
+    for marker, expected in ((unlowered_id, (unlowered_id,)), ("other_scope", ())):
+        scoped = CompileReport(
+            ok=False,
+            policy_ref=noted_report.policy_ref,
+            registry_bundle_ref=noted_report.registry_bundle_ref,
+            semantic_closure_notes=[f"governance_constraint_not_lowered:{marker}"],
+        )
+        scoped_ref = case.store.put_json(
+            scoped.model_dump(mode="json"),
+            PutOptions(
+                kind=foreign_manifest.kind,
+                media_type=foreign_manifest.media_type,
+                schema=SchemaInfo(
+                    name="polisyos.core.CompileReport", version=scoped.schema_version
+                ),
+                producer=foreign_manifest.producer,
+                inputs=[
+                    input_ref_from_artifact_ref(noted_report.policy_ref, role="ir"),
+                    input_ref_from_artifact_ref(
+                        noted_report.registry_bundle_ref, role="registry_bundle"
+                    ),
+                ],
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        prepared = _compile_input(
+            case.store,
+            candidate=candidate,
+            case_id=original_bundle.problem_frame.problem_id,
+            report_ref=scoped_ref,
+            world=world,
+            seed=case.request.seed,
+        )
+        assert prepared is not None and prepared.request is None
+        assert prepared.semantic_limitations == expected
 
 
 def test_candidate_action_binding_is_rechecked_for_each_target_world(

@@ -171,6 +171,7 @@ class _ModelAttempt(_Record):
     model_id: _ID
     result_ref: SimulationResultRef | None = None
     composition_ref: ArtifactRef | None = None
+    semantic_limitations: tuple[_Text, ...] = ()
     failure: (
         Literal["compile_missing", "native_execution_refused", "temporal_horizon_unsupported"]
         | None
@@ -182,6 +183,8 @@ class _ModelAttempt(_Record):
             self.composition_ref is not None and self.result_ref is None
         ):
             raise ValueError("design_search_model_attempt_terminal_ambiguous")
+        if self.semantic_limitations != tuple(sorted(set(self.semantic_limitations))):
+            raise ValueError("design_search_semantic_limitations_not_canonical")
         return self
 
 
@@ -189,7 +192,7 @@ class _JointTrial(_Record):
     ARTIFACT_KIND: ClassVar[str] = _TRIAL_KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchJointTrial"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
 
     registry_ref: ArtifactRef
     decision_ref: MeasuredDecisionResultRef
@@ -232,6 +235,42 @@ class _LegacyJointTrial(_Record):
     attempts: tuple[_LegacyModelAttempt, ...]
 
 
+class _Legacy11ModelAttempt(_Record):
+    """Read selected v1.1 native attempts before semantic limitations were retained."""
+
+    model_id: _ID
+    result_ref: SimulationResultRef | None = None
+    composition_ref: ArtifactRef | None = None
+    failure: (
+        Literal["compile_missing", "native_execution_refused", "temporal_horizon_unsupported"]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _exclusive_result(self) -> Self:
+        if (self.result_ref is None) == (self.failure is None) or (
+            self.composition_ref is not None and self.result_ref is None
+        ):
+            raise ValueError("design_search_model_attempt_terminal_ambiguous")
+        return self
+
+
+class _Legacy11JointTrial(_Record):
+    """Retain read compatibility for persisted v1.1 one-step portfolio trials."""
+
+    ARTIFACT_KIND: ClassVar[str] = _TRIAL_KIND
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchJointTrial"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+
+    registry_ref: ArtifactRef
+    decision_ref: MeasuredDecisionResultRef
+    candidate_id: _ID
+    worlds: dict[str, ArtifactRef]
+    compile_reports: dict[str, ArtifactRef]
+    attempts: tuple[_Legacy11ModelAttempt, ...]
+
+
 class _PortfolioRecord(_Record):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
@@ -263,6 +302,12 @@ class DesignSearchRead(_Record):
         description=(
             "Requested programs with an open or limited trial, or an exclusion whose source "
             "has not been verified by this reader."
+        )
+    )
+    semantic_limitations: dict[str, dict[str, tuple[str, ...]]] = Field(
+        description=(
+            "Exact compiler governance constraint IDs that were not lowered for a selected "
+            "candidate and world. Their presence limits the trial without proving infeasibility."
         )
     )
     dominated_by: dict[str, tuple[str, ...]]
@@ -328,7 +373,31 @@ class DesignSearchRead(_Record):
             or self.frontier_exactness != expected_exactness
         ):
             raise ValueError("design_search_frontier_scope_mismatch")
+        expected_limitations: dict[str, dict[str, tuple[str, ...]]] = {}
+        for trial in self.trials:
+            by_model: dict[str, tuple[str, ...]] = {}
+            for model_id in self.model_ids:
+                marker = f"{model_id}:governance_constraint_not_lowered:"
+                ids = tuple(
+                    sorted(
+                        reason[len(marker) :]
+                        for reason in trial.reasons
+                        if reason.startswith(marker) and len(reason) > len(marker)
+                    )
+                )
+                if ids:
+                    by_model[model_id] = ids
+            if by_model:
+                expected_limitations[trial.candidate_id] = by_model
+        if self.semantic_limitations != expected_limitations:
+            raise ValueError("design_search_semantic_limitations_scope_mismatch")
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedCompile:
+    request: ExecuteRequest | None
+    semantic_limitations: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +408,7 @@ class _PreparedPortfolio:
     registry_exclusions: tuple[CandidateMechanismExclusion, ...]
     required_bounds: dict[str, ConstraintSpec]
     attached_bounds: dict[str, ConstraintSpec]
-    planned: dict[str, dict[str, ExecuteRequest]]
+    planned: dict[str, dict[str, _PreparedCompile]]
     single_step_unsupported: frozenset[str]
 
 
@@ -430,6 +499,12 @@ def _load_joint_trial(store: FileSystemCAS, ref: ArtifactRef) -> _JointTrial:
     ):
         legacy = _LegacyJointTrial.model_validate(load_core_json_artifact(store, ref))
         return _JointTrial.model_validate(legacy.model_dump(mode="python"))
+    if manifest.artifact_schema == SchemaInfo(
+        name=_JointTrial.ARTIFACT_SCHEMA_NAME,
+        version=_Legacy11JointTrial.ARTIFACT_SCHEMA_VERSION,
+    ):
+        legacy = _Legacy11JointTrial.model_validate(load_core_json_artifact(store, ref))
+        return _JointTrial.model_validate(legacy.model_dump(mode="python"))
     return validate_core_model_json_artifact(_JointTrial, store, ref)
 
 
@@ -502,7 +577,7 @@ def _compile_input(
     report_ref: ArtifactRef,
     world: WorldModelRecord,
     seed: int,
-) -> ExecuteRequest | None:
+) -> _PreparedCompile | None:
     if report_ref.kind != "compiler.compile_report":
         raise ValueError("design_search_wrong_compile_artifact_kind")
     manifest = store.get_manifest(report_ref)
@@ -515,8 +590,24 @@ def _compile_input(
     views = world_model_artifact_views(world)
     registry = load_registry_bundle_content(store, views.registry_bundle_ref)
     _verify_candidate_action_world_binding(candidate, world, registry)
+    report_inputs_match = _compile_report_input_edges_match(manifest.inputs, report)
     if not report.ok:
-        return None
+        semantic_limitations = (
+            _compile_semantic_limitations(report.semantic_closure_notes)
+            if report_inputs_match
+            and _failed_compile_report_matches_selected_scope(
+                store,
+                report,
+                candidate=candidate,
+                case_id=case_id,
+                expected_registry_ref=views.registry_bundle_ref,
+                expected_model_spec_ref=views.model_spec_ref,
+            )
+            else ()
+        )
+        return _PreparedCompile(request=None, semantic_limitations=semantic_limitations)
+    if not report_inputs_match:
+        raise ValueError("design_search_compile_selected_inputs_mismatch")
     policy_ref, registry_ref, graph_ref, plan_ref, lowered_ref = (
         report.policy_ref,
         report.registry_bundle_ref,
@@ -532,17 +623,11 @@ def _compile_input(
         or lowered_ref is None
     ):
         raise ValueError("design_search_compiler_output_incomplete")
-    for name, ref in (
-        ("ir", policy_ref),
-        ("registry_bundle", registry_ref),
-        ("program_graph", graph_ref),
-        ("exec_plan", plan_ref),
-        ("lowered_ir", lowered_ref),
+    if any(
+        ref.manifest_profile_sha256 is None
+        for ref in (policy_ref, registry_ref, graph_ref, plan_ref, lowered_ref)
     ):
-        if ref.manifest_profile_sha256 is None or [
-            edge for edge in manifest.inputs if edge.role == name
-        ] != [input_ref_from_artifact_ref(ref, role=name)]:
-            raise ValueError("design_search_compile_selected_inputs_mismatch")
+        raise ValueError("design_search_compile_selected_inputs_mismatch")
     if artifact_ref_identity_key(registry_ref) != artifact_ref_identity_key(
         views.registry_bundle_ref
     ):
@@ -562,15 +647,91 @@ def _compile_input(
         != artifact_ref_identity_key(lowered_ref)
     ):
         raise ValueError("design_search_compilation_does_not_execute_selected_candidate")
-    return ExecuteRequest(
-        exec_plan_ref=ExecPlanRef.model_validate(plan_ref.model_dump()),
-        registry_bundle_ref=views.registry_bundle_ref,
-        input_bindings_ref=FoundryInputBindingsRef.model_validate(
-            views.input_bindings_ref.model_dump()
+    semantic_limitations = _compile_semantic_limitations(report.semantic_closure_notes)
+    if not set(semantic_limitations).issubset(
+        row.constraint_id for row in bundle.problem_frame.soft_constraints
+    ):
+        raise ValueError("design_search_compile_unbound_constraint_note")
+    return _PreparedCompile(
+        request=ExecuteRequest(
+            exec_plan_ref=ExecPlanRef.model_validate(plan_ref.model_dump()),
+            registry_bundle_ref=views.registry_bundle_ref,
+            input_bindings_ref=FoundryInputBindingsRef.model_validate(
+                views.input_bindings_ref.model_dump()
+            ),
+            exec_config=FoundryExecConfig(seed=seed, max_steps=1),
+            return_selected_profile=True,
         ),
-        exec_config=FoundryExecConfig(seed=seed, max_steps=1),
-        return_selected_profile=True,
+        semantic_limitations=semantic_limitations,
     )
+
+
+def _compile_report_input_edges_match(inputs: list[InputRef], report: CompileReport) -> bool:
+    """Return whether every available report reference has its exact persisted input edge."""
+    for role, ref in (
+        ("ir", report.policy_ref),
+        ("registry_bundle", report.registry_bundle_ref),
+        ("link_report", report.link_report_ref),
+        ("lowered_ir", report.lowered_ir_ref),
+        ("program_graph", report.program_graph_ref),
+        ("exec_plan", report.exec_plan_ref),
+        ("slot_layout", report.slot_layout_ref),
+        ("treasury_plan", report.treasury_plan_ref),
+    ):
+        if ref is None:
+            continue
+        expected = input_ref_from_artifact_ref(ref, role=role)
+        if [edge for edge in inputs if edge.role == role] != [expected]:
+            return False
+    return True
+
+
+def _failed_compile_report_matches_selected_scope(
+    store: FileSystemCAS,
+    report: CompileReport,
+    *,
+    candidate: CandidateMechanism,
+    case_id: str,
+    expected_registry_ref: ArtifactRef,
+    expected_model_spec_ref: ArtifactRef,
+) -> bool:
+    """Require exact candidate and world bindings before exposing failed-report notes."""
+    policy_ref = report.policy_ref
+    registry_ref = report.registry_bundle_ref
+    if (
+        policy_ref is None
+        or registry_ref is None
+        or policy_ref.manifest_profile_sha256 is None
+        or registry_ref.manifest_profile_sha256 is None
+    ):
+        return False
+    if artifact_ref_identity_key(registry_ref) != artifact_ref_identity_key(expected_registry_ref):
+        return False
+    try:
+        bundle = load_trinity_bundle_artifact(ensure_ir_artifact_store(store), policy_ref)
+        model = ModelSpec.model_validate(load_core_json_artifact(store, expected_model_spec_ref))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        bundle.problem_frame.problem_id == case_id
+        and set(_compile_semantic_limitations(report.semantic_closure_notes)).issubset(
+            row.constraint_id for row in bundle.problem_frame.soft_constraints
+        )
+        and bundle.model_spec == model
+        and bundle.policy_spec.model_dump(mode="json") == candidate.policy.model_dump(mode="json")
+    )
+
+
+def _compile_semantic_limitations(notes: list[str]) -> tuple[str, ...]:
+    prefix = "governance_constraint_not_lowered:"
+    identifiers = set()
+    for note in notes:
+        if note.startswith(prefix):
+            constraint_id = note[len(prefix) :]
+            if not constraint_id:
+                raise ValueError("design_search_compiler_governance_constraint_id_missing")
+            identifiers.add(constraint_id)
+    return tuple(sorted(identifiers))
 
 
 def _strategy_family(candidate: CandidateMechanism, *, rule_version: str) -> str:
@@ -676,9 +837,9 @@ def _prepare(
         candidate = native[program.candidate_id]
         if not _supports_single_native_step(tuple(action.schedule for action in candidate.actions)):
             single_step_unsupported.add(program.candidate_id)
-        plans = {}
+        plans: dict[str, _PreparedCompile] = {}
         for model_id, report_ref in program.compile_reports.items():
-            planned_request = _compile_input(
+            planned_compile = _compile_input(
                 store,
                 candidate=candidate,
                 case_id=decision.case_id,
@@ -686,8 +847,8 @@ def _prepare(
                 world=worlds[model_id],
                 seed=request.seed,
             )
-            if planned_request is not None:
-                plans[model_id] = planned_request
+            if planned_compile is not None:
+                plans[model_id] = planned_compile
         planned[program.candidate_id] = plans
         affected = {
             action.target_population_type
@@ -699,7 +860,7 @@ def _prepare(
                 candidate_id=program.candidate_id,
                 mechanism_id=_strategy_family(candidate, rule_version=registry.rule_version),
                 cheap_score=program.approximation,
-                effort_limit=max(1, len(plans)),
+                effort_limit=max(1, sum(plan.request is not None for plan in plans.values())),
                 protected_exposures=tuple(sorted(affected)),
             )
         )
@@ -799,7 +960,21 @@ def _read_trial(
     model_plans = prepared.planned[program.candidate_id]
     for attempt in trial.attempts:
         model = attempt.model_id
-        expected = model_plans.get(model)
+        expected_compile = model_plans.get(model)
+        expected = (
+            expected_compile.request
+            if expected_compile is not None and expected_compile.request is not None
+            else None
+        )
+        semantic_limitations = (
+            expected_compile.semantic_limitations if expected_compile is not None else ()
+        )
+        if attempt.semantic_limitations != semantic_limitations:
+            raise ValueError("design_search_joint_trial_semantic_limitations_mismatch")
+        reasons.extend(
+            f"{model}:governance_constraint_not_lowered:{constraint_id}"
+            for constraint_id in semantic_limitations
+        )
         if attempt.failure == "compile_missing" and expected is None:
             reasons.append(f"{model}:compile_missing_or_refused")
             continue
@@ -881,29 +1056,55 @@ def execute_design_search_portfolio(
         plans = prepared.planned[candidate.candidate_id]
         attempts = []
         for model in prepared.worlds:
-            if model not in plans:
-                attempts.append(_ModelAttempt(model_id=model, failure="compile_missing"))
+            prepared_compile = plans.get(model)
+            if prepared_compile is None or prepared_compile.request is None:
+                attempts.append(
+                    _ModelAttempt(
+                        model_id=model,
+                        failure="compile_missing",
+                        semantic_limitations=(
+                            prepared_compile.semantic_limitations if prepared_compile else ()
+                        ),
+                    )
+                )
                 continue
             if candidate.candidate_id in prepared.single_step_unsupported:
                 attempts.append(
-                    _ModelAttempt(model_id=model, failure="temporal_horizon_unsupported")
+                    _ModelAttempt(
+                        model_id=model,
+                        failure="temporal_horizon_unsupported",
+                        semantic_limitations=prepared_compile.semantic_limitations,
+                    )
                 )
                 continue
             try:
                 native, composition_ref = execute_composed_program(
-                    store, plans[model], candidate_ref=candidate.candidate_id
+                    store, prepared_compile.request, candidate_ref=candidate.candidate_id
                 )
             except ValueError:
-                attempts.append(_ModelAttempt(model_id=model, failure="native_execution_refused"))
+                attempts.append(
+                    _ModelAttempt(
+                        model_id=model,
+                        failure="native_execution_refused",
+                        semantic_limitations=prepared_compile.semantic_limitations,
+                    )
+                )
                 continue
             if not native.ok or native.simulation_result_ref is None:
-                attempts.append(_ModelAttempt(model_id=model, failure="native_execution_refused"))
+                attempts.append(
+                    _ModelAttempt(
+                        model_id=model,
+                        failure="native_execution_refused",
+                        semantic_limitations=prepared_compile.semantic_limitations,
+                    )
+                )
                 continue
             attempts.append(
                 _ModelAttempt(
                     model_id=model,
                     result_ref=native.simulation_result_ref,
                     composition_ref=composition_ref,
+                    semantic_limitations=prepared_compile.semantic_limitations,
                 )
             )
         trial = _JointTrial(
@@ -1074,6 +1275,15 @@ def read_design_search_portfolio(
             "observed_subset_only" if unassessed_candidate_ids else "exact_for_requested_programs"
         ),
         unassessed_candidate_ids=unassessed_candidate_ids,
+        semantic_limitations={
+            candidate_id: {
+                attempt.model_id: attempt.semantic_limitations
+                for attempt in attempts
+                if attempt.semantic_limitations
+            }
+            for candidate_id, attempts in attempted.items()
+            if any(attempt.semantic_limitations for attempt in attempts)
+        },
         dominated_by=dominated,
         value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
         coverage="open_selected_finite_space"

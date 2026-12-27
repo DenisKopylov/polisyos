@@ -297,6 +297,7 @@ class DesignSearchRead(_Record):
 
     search_ref: ArtifactRef
     rule_version: _PortfolioVersion
+    protected_cohort_scope: Literal["not_applicable", "selected_scenario", "historical_unbound"]
     measurement_counts: _PortfolioCounts = Field(
         description="Threshold hits and selected population per candidate, model and metric.",
     )
@@ -363,7 +364,7 @@ class DesignSearchRead(_Record):
 
     def require_current_comparison(self) -> None:
         """Require a reissued comparison before reusing a rounded historical frontier."""
-        if self.rule_version != _VERSION:
+        if self.rule_version != _VERSION or self.protected_cohort_scope == "historical_unbound":
             raise ValueError("design_search_historical_portfolio_requires_reissue")
 
     @field_validator("value_sets", mode="before")
@@ -460,6 +461,7 @@ class _PreparedPortfolio:
     programs: tuple[FiniteProgramCandidate, ...]
     decision: MeasuredDecisionResult
     registry_exclusions: tuple[CandidateMechanismExclusion, ...]
+    protected_cohort_scope: Literal["not_applicable", "selected_scenario", "historical_unbound"]
     model_projection: ExploratoryProgramProjection | None
     required_bounds: dict[str, ConstraintSpec]
     attached_bounds: dict[str, ConstraintSpec]
@@ -893,6 +895,31 @@ def _prepare(
             if slot is None or slot.unit != source.slot_unit:
                 raise ValueError("design_search_world_metric_slot_unit_mismatch")
 
+    # A numeric row index has no identity outside a selected native world.
+    # Only the independently reopened local constraint can fix its cohort.
+    cohort_scope: Literal["not_applicable", "selected_scenario", "historical_unbound"] = (
+        "not_applicable"
+    )
+    if rules is not None and rules.protected_groups:
+        if not rules.scenario_world_refs:
+            cohort_scope = "historical_unbound"
+        else:
+            if {artifact_ref_identity_key(ref) for ref in request.model_worlds.values()} != {
+                artifact_ref_identity_key(ref) for ref in rules.scenario_world_refs
+            }:
+                raise ValueError("design_search_protected_group_world_mismatch")
+            metrics = {item.metric_id: item for item in request.metrics}
+            for key, selected in rules.scenario_group_metrics.items():
+                metric = metrics[required[key].slot_id or ""]
+                if (
+                    tuple(sorted(metric.population_positions)) != selected.population_positions
+                    or metric.slot_id != selected.slot_id
+                    or (Decimal(str(metric.threshold)) if metric.threshold is not None else None)
+                    != selected.threshold
+                ):
+                    raise ValueError("design_search_protected_group_scope_mismatch")
+            cohort_scope = "selected_scenario"
+
     native = {item.candidate_id: item for item in registry.candidates}
     program_by_id = {row.candidate_id: row for row in request.programs}
     if set(program_by_id) != native.keys():
@@ -938,6 +965,7 @@ def _prepare(
         programs=tuple(programs),
         decision=decision,
         registry_exclusions=registry.excluded,
+        protected_cohort_scope=cohort_scope,
         model_projection=registry.model_projection,
         required_bounds=required,
         attached_bounds=attached,
@@ -1147,6 +1175,8 @@ def execute_design_search_portfolio(
 ) -> ArtifactRef:
     """Run a budgeted search through the selected candidate's native Foundry program."""
     prepared = _prepare(store, request, trust)
+    if prepared.protected_cohort_scope == "historical_unbound":
+        raise ValueError("design_search_protected_group_unbound")
     by_id = {program.candidate_id: program for program in request.programs}
 
     def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
@@ -1391,6 +1421,7 @@ def read_design_search_portfolio(
     return DesignSearchRead(
         search_ref=ref,
         rule_version=record.rule_version,
+        protected_cohort_scope=prepared.protected_cohort_scope,
         measurement_counts=counts,
         request=request,
         axes=request.axes,
@@ -1416,6 +1447,7 @@ def read_design_search_portfolio(
         value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
         coverage="open_selected_finite_space"
         if prepared.registry_exclusions
+        or prepared.protected_cohort_scope == "historical_unbound"
         or prepared.model_projection is not None
         or any(row.status in {"open", "limited", "excluded"} for row in trials)
         else "complete_selected_finite_space",

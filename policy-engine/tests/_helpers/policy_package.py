@@ -190,7 +190,7 @@ def _programs(
         metric: _measurement(store, metric, baseline.measurement_version)
         for metric in (ACCESS, BURDEN, FLOOR)
     }
-    decision = _decision(case, definitions)
+    decision = _decision(case, definitions, scenario_worlds=(world_ref,))
     binding = world.slot_binding("agents.income")
     assert binding is not None
     metrics = tuple(

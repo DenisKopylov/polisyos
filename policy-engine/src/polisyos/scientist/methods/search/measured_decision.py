@@ -15,6 +15,7 @@ from polisyos.core.artifacts import (
     ProducerInfo,
     PutOptions,
     SchemaInfo,
+    artifact_ref_identity_key,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
@@ -99,13 +100,32 @@ class MeasuredDecisionRevisionRef(SelectedArtifactRef):
     media_type: Literal["application/json"] = "application/json"
 
 
+class ProtectedScenarioMetric(_Record):
+    """Fix one protected measurement on specific ordered simulation snapshots.
+
+    Empty positions explicitly select the entire native vector. A threshold
+    counts values at or above it, while None measures the native mean.
+    """
+
+    slot_id: _Nonempty
+    population_positions: tuple[Annotated[int, Field(ge=0, strict=True)], ...]
+    threshold: Annotated[Decimal, Field(allow_inf_nan=False)] | None
+
+    @model_validator(mode="after")
+    def _require_canonical_positions(self) -> Self:
+        if tuple(sorted(set(self.population_positions))) != self.population_positions:
+            raise ValueError("measured_decision_scenario_positions_invalid")
+        return self
+
+
 class MeasuredDecisionRule(_Record):
     """Locally selected rule and its non-compensable group or legal constraints."""
 
     ARTIFACT_KIND: ClassVar[str] = _RULE_KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.MeasuredDecisionRule"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1")
 
     case_id: _Nonempty
     revision: _Nonempty
@@ -114,11 +134,35 @@ class MeasuredDecisionRule(_Record):
     constraints: tuple[ConstraintSpec, ...] = Field(min_length=1)
     measurement_definitions: dict[_Nonempty, VariableRepresentationRef]
     protected_groups: dict[str, str] = Field(default_factory=dict)
+    # Simulation coordinates are part of the selected local rule. A position
+    # is meaningful only inside the exact finite worlds cited here. It is not
+    # an identity or an authenticated map to a real population.
+    scenario_group_metrics: dict[_Nonempty, ProtectedScenarioMetric] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+    scenario_world_refs: tuple[SelectedArtifactRef, ...] = Field(
+        default=(), max_length=8, exclude_if=lambda value: not value
+    )
     authority_purpose: Literal["local_scenario_constraint"] = "local_scenario_constraint"
+
+    @property
+    def selected_schema_version(self) -> str:
+        """Identify rules that select explicit simulation cohorts."""
+        return "1.1" if self.scenario_world_refs else "1.0"
 
     @model_validator(mode="after")
     def _validate_hard_rule(self) -> Self:
         ids = {item.constraint_id for item in self.constraints}
+        if (
+            bool(self.scenario_group_metrics) != bool(self.scenario_world_refs)
+            or (
+                self.scenario_world_refs
+                and self.scenario_group_metrics.keys() != self.protected_groups.keys()
+            )
+            or len({artifact_ref_identity_key(ref) for ref in self.scenario_world_refs})
+            != len(self.scenario_world_refs)
+        ):
+            raise ValueError("measured_decision_scenario_group_selection_invalid")
         if (
             len(ids) != len(self.constraints)
             or not self.protected_groups.keys() <= ids
@@ -341,6 +385,10 @@ def _rule_inputs(rule: MeasuredDecisionRule) -> list[InputRef]:
     return [
         input_ref_from_artifact_ref(rule.source_ref, role="local_rule_source"),
         *(
+            input_ref_from_artifact_ref(ref, role=f"scenario_world.{index}")
+            for index, ref in enumerate(rule.scenario_world_refs)
+        ),
+        *(
             input_ref_from_artifact_ref(ref, role=f"condition_measure.{metric}")
             for metric, ref in sorted(rule.measurement_definitions.items())
         ),
@@ -348,6 +396,9 @@ def _rule_inputs(rule: MeasuredDecisionRule) -> list[InputRef]:
 
 
 def _verify_rule_source(store: ArtifactStore, rule: MeasuredDecisionRule) -> None:
+    for world in rule.scenario_world_refs:
+        if not store.verify(world).ok:
+            raise ValueError("measured_decision_scenario_world_unverified")
     source = load_trinity_bundle_artifact(
         ensure_ir_artifact_store(store),
         rule.source_ref,
@@ -384,7 +435,9 @@ def persist_measured_decision_rule(
             PutOptions(
                 kind=rule.ARTIFACT_KIND,
                 media_type=rule.ARTIFACT_MEDIA_TYPE,
-                schema=SchemaInfo(name=rule.ARTIFACT_SCHEMA_NAME, version="1.0"),
+                schema=SchemaInfo(
+                    name=rule.ARTIFACT_SCHEMA_NAME, version=rule.selected_schema_version
+                ),
                 producer=_PRODUCER,
                 inputs=_rule_inputs(rule),
             ),
@@ -400,6 +453,10 @@ def _read_rule(
     if ref is None:
         return None
     rule = validate_core_model_json_artifact(MeasuredDecisionRule, store, ref)
+    if store.get_manifest(ref).artifact_schema != SchemaInfo(
+        name=rule.ARTIFACT_SCHEMA_NAME, version=rule.selected_schema_version
+    ):
+        raise ValueError("measured_decision_scenario_rule_schema_mismatch")
     _verify_owner(store, ref, _rule_inputs(rule))
     _verify_rule_source(store, rule)
     return rule

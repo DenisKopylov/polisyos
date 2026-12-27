@@ -71,6 +71,7 @@ from polisyos.scientist.methods.backtesting.windowed_measurement import (
     materialize_windowed_rate,
     persist_windowed_measurement_events,
 )
+from polisyos.scientist.methods.search.measured_decision import ProtectedScenarioMetric
 from polisyos.scientist.policy_design import (
     CurrentPolicyTrust,
     FiniteProgramAxis,
@@ -296,7 +297,10 @@ def _historical_rates(
 
 
 def _decision(
-    case: CandidateMechanismCase, definitions: dict[str, VariableRepresentationRef]
+    case: CandidateMechanismCase,
+    definitions: dict[str, VariableRepresentationRef],
+    *,
+    scenario_worlds: tuple[ArtifactRef, ...] = (),
 ) -> MeasuredDecisionResultRef:
     store = case.store
     floor = ConstraintSpec(
@@ -321,6 +325,16 @@ def _decision(
             constraints=(floor,),
             measurement_definitions=definitions,
             protected_groups={floor.constraint_id: "resident"},
+            scenario_group_metrics={
+                floor.constraint_id: ProtectedScenarioMetric(
+                    slot_id="agents.income", population_positions=(0,), threshold=Decimal("9.6")
+                )
+            }
+            if scenario_worlds
+            else {},
+            scenario_world_refs=tuple(
+                SelectedArtifactRef.model_validate(ref.model_dump()) for ref in scenario_worlds
+            ),
         ),
     )
     return materialize_measured_decision(
@@ -448,10 +462,10 @@ def build_design_search_case(
         metric: _measurement(store, metric, baseline.measurement_version)
         for metric in (ACCESS, BURDEN, FLOOR)
     }
-    decision = _decision(case, definitions)
     model_worlds = {"controlled": world_ref}
     if include_rival:
         model_worlds["rival"] = _rival_world(root / "rival", store, (world_ref, registry_ref))
+    decision = _decision(case, definitions, scenario_worlds=tuple(model_worlds.values()))
     model_views = {
         label: world_model_artifact_views(load_world_model_record(store, ref))
         for label, ref in model_worlds.items()

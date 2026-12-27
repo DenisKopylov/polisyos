@@ -36,6 +36,7 @@ from polisyos.runtime.quality.world_model_record import (
     load_world_model_record,
     world_model_artifact_views,
 )
+from polisyos.scientist.methods.search.measured_decision import ProtectedScenarioMetric
 from polisyos.scientist.policy_design import (
     FiniteProgramAxis,
     FiniteProgramBudget,
@@ -118,6 +119,14 @@ def _count_boundary_case(root: Path) -> tuple[DesignSearchCase, str]:
             constraints=(bound,),
             measurement_definitions=definitions,
             protected_groups={bound.constraint_id: "resident"},
+            scenario_group_metrics={
+                bound.constraint_id: ProtectedScenarioMetric(
+                    slot_id="agents.income", population_positions=(), threshold=Decimal("10.8")
+                )
+            },
+            scenario_world_refs=(
+                SelectedArtifactRef.model_validate(baseline.request.world_ref.model_dump()),
+            ),
         ),
     )
     selection = prior.selection.model_copy(update={"frame_ref": frame_ref, "rule_ref": rule_ref})

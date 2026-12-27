@@ -839,6 +839,26 @@ def test_missing_held_world_completion_cannot_promote_partial_point(tmp_path: Pa
     assert full_trials[rare].status == "infeasible"
     assert set(complete.native_result_refs[rare]) == {"controlled", "rival"}
 
+    reduced = case.request.model_copy(
+        update={
+            "model_worlds": {"controlled": case.request.model_worlds["controlled"]},
+            "programs": tuple(
+                row.model_copy(
+                    update={
+                        "compile_reports": {
+                            key: value
+                            for key, value in row.compile_reports.items()
+                            if key == "controlled"
+                        }
+                    }
+                )
+                for row in case.request.programs
+            ),
+        }
+    )
+    with pytest.raises(ValueError, match="design_search_protected_group_world_mismatch"):
+        execute_design_search_portfolio(case.store, reduced, trust=case.trust)
+
     # Reissue a CAS portfolio record whose request maps the same two model IDs
     # to the other selected worlds and matching compile reports. Its retained
     # trials still carry the original world map and must fail on cold readback.

@@ -1050,7 +1050,10 @@ def _arm_reading(
     nodes = ()
     counts: dict[str, tuple[int, int]] = {}
     limits = []
-    if basis.search_rule == "policyos.runtime.design_search_portfolio.v1":
+    if (
+        basis.search_rule == "policyos.runtime.design_search_portfolio.v1"
+        or basis.prepared.protected_cohort_scope == "historical_unbound"
+    ):
         limits.append("design_search_historical_portfolio_requires_reissue")
     if missing:
         limits.append("mandatory_execution_prerequisites_unselected")

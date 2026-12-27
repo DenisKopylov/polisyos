@@ -348,7 +348,9 @@ async def _run_local_swarm_reflexion_case(
                 swarm_enabled=True,
                 reflexion_enabled=True,
                 max_reflexion_iterations=2,
-                max_swarm_budget_usd=Decimal("0.01"),
+                # Local proxy only: three searches, then up to two rounds
+                # of three drafts, three reviews and one evaluation each.
+                max_swarm_budget_usd=Decimal("0.009") + 2 * Decimal("0.016"),
                 memory_index_path=cas_root / "memory_index.txt",
             )
         )
@@ -370,8 +372,18 @@ async def _run_local_swarm_reflexion_case(
         )
         citation_count = len(result.draft.citations)
         supervisor_trace = dict(result.traces.get("supervisor") or {})
-        passed = citation_count > 0 and all(
-            key in supervisor_trace for key in ("search", "drafting", "critique", "evaluation")
+        reservations = result.traces["worker_reservations"]
+        events = reservations["events"]
+        held = sum((Decimal(row["bound_usd"]) for row in events if row["admitted"]), Decimal(0))
+        passed = (
+            citation_count > 0
+            and all(
+                key in supervisor_trace for key in ("search", "drafting", "critique", "evaluation")
+            )
+            and all(event["admitted"] for event in events)
+            and held == Decimal(reservations["reserved_usd"])
+            and held + Decimal(reservations["remaining_usd"]) == Decimal("0.041")
+            and held == Decimal("0.009") + len(supervisor_trace["evaluation"]) * Decimal("0.016")
         )
         return AgentEvalCaseResult(
             suite="swarm",
@@ -379,6 +391,7 @@ async def _run_local_swarm_reflexion_case(
             passed=passed,
             metrics={
                 "verdict": result.result["verdict"],
+                "worker_reservations": reservations,
                 "citation_count": citation_count,
                 "issue_count": result.result["issue_count"],
                 "has_memory_index_ref": "memory_index_ref" in result.traces,

@@ -94,6 +94,11 @@ class ScientistAgentFabricConfig:
     tool_discovery_max_tools: int = 12
     memory_index_path: Path = Path(".polisyos/scientist/reflexion_memory_index.txt")
 
+    def __post_init__(self) -> None:
+        cap = self.max_swarm_budget_usd
+        if not isinstance(cap, Decimal) or not cap.is_finite() or cap < 0:
+            raise ValueError("invalid_swarm_budget")
+
     @classmethod
     def from_env(cls) -> ScientistAgentFabricConfig:
         return cls(
@@ -227,6 +232,14 @@ class _ScopedDrafter:
         )
 
 
+class _SupervisedRunFailure(ValueError):
+    """Report held reservations through the existing structured variant failure."""
+
+    def __init__(self, reason: str, reservations: dict[str, Any]) -> None:
+        super().__init__(reason)
+        self.failure = {"reason": reason, "worker_reservations": reservations}
+
+
 class ScientistAgentFabric:
     """Single entrypoint for web grounding, swarm, and Reflexion orchestration."""
 
@@ -265,11 +278,19 @@ class ScientistAgentFabric:
             validated = WebEvidenceBundle.model_validate(state.web_bundle.model_dump(mode="python"))
             request = replace(request, drafter=_ScopedDrafter(request.drafter, validated))
         hint_lines = self._collect_memory_hints(state)
-        draft, trinity_bundle, critique, scorecard = await self._run_draft_cycle(
-            request=request,
-            state=state,
-            hint_lines=hint_lines,
-        )
+        try:
+            draft, trinity_bundle, critique, scorecard = await self._run_draft_cycle(
+                request=request,
+                state=state,
+                hint_lines=hint_lines,
+            )
+        except ValueError as exc:
+            snapshot = state.supervisor.reservation_snapshot() if state.supervisor else None
+            if snapshot is None or not str(exc).startswith("supervised_"):
+                raise
+            raise _SupervisedRunFailure(str(exc), snapshot) from exc
+        if state.supervisor is not None:
+            state.traces["worker_reservations"] = state.supervisor.reservation_snapshot()
 
         self._persist_reflexion_memory(
             request=request,
@@ -638,6 +659,7 @@ class ScientistAgentFabric:
                 traces=state.traces,
                 iteration=iteration,
                 reflexion=state.reflexion,
+                run_id=f"{request.run_id}.{request.variant_id}.evaluation.{iteration + 1}",
             )
             should_stop, stop_reason = state.reflexion.should_stop_optimization(scorecard)
             state.traces.setdefault("reflexion", []).append(
@@ -732,6 +754,7 @@ class ScientistAgentFabric:
         return ScientistSupervisorAgent(
             build_worker_tool_registry(handlers),
             config=self._supervisor_config(),
+            share_worker_budget=True,
         )
 
     async def _draft_policy(
@@ -754,15 +777,17 @@ class ScientistAgentFabric:
                 prior_drafts=prior_drafts or None,
             )
 
-        local_supervisor = self._make_supervisor(
-            {
-                "drafter_worker": build_drafter_worker_handler(
-                    request.drafter,
-                    problem_frame=problem_frame,
-                    data_context=data_context,
-                    prior_drafts=prior_drafts or [],
-                )
-            }
+        local_supervisor = supervisor.with_worker_registry(
+            build_worker_tool_registry(
+                {
+                    "drafter_worker": build_drafter_worker_handler(
+                        request.drafter,
+                        problem_frame=problem_frame,
+                        data_context=data_context,
+                        prior_drafts=prior_drafts or [],
+                    )
+                }
+            )
         )
         require_citations = bool(problem_frame.context.get("web_evidence")) and not isinstance(
             request.drafter, _ScopedDrafter
@@ -814,14 +839,16 @@ class ScientistAgentFabric:
         if supervisor is None:
             return await request.critic.critique(trinity_bundle, problem_frame)
 
-        local_supervisor = self._make_supervisor(
-            {
-                "critic_worker": build_critic_worker_handler(
-                    request.critic,
-                    problem_frame=problem_frame,
-                    trinity_bundle=trinity_bundle,
-                )
-            }
+        local_supervisor = supervisor.with_worker_registry(
+            build_worker_tool_registry(
+                {
+                    "critic_worker": build_critic_worker_handler(
+                        request.critic,
+                        problem_frame=problem_frame,
+                        trinity_bundle=trinity_bundle,
+                    )
+                }
+            )
         )
         envelopes = [
             build_sectioned_worker_envelopes(
@@ -866,6 +893,7 @@ class ScientistAgentFabric:
         traces: dict[str, Any],
         iteration: int,
         reflexion: ReflexionOrchestrator,
+        run_id: str | None = None,
     ) -> ReflexionScorecard:
         payload = {
             "objective": objective,
@@ -896,11 +924,14 @@ class ScientistAgentFabric:
                 budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.001")),
                 shared_input_payload=payload,
             )[0].model_copy(update={"task_id": f"reflexion_eval_{iteration + 1}"}),
+            run_id=run_id,
         )
         traces.setdefault("supervisor", {})["evaluation"] = traces.setdefault("supervisor", {}).get(
             "evaluation",
             [],
         ) + [worker_result.model_dump(mode="json")]
+        if worker_result.error_type == "worker_skipped":
+            raise ValueError("supervised_evaluation_skipped")
         score_payload = worker_result.output_data.get("scorecard")
         if isinstance(score_payload, dict):
             return ReflexionScorecard.model_validate(score_payload)

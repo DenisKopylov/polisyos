@@ -63,7 +63,10 @@ async def _fake_fetch_open_page(
 
 
 @pytest.mark.asyncio
-async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(monkeypatch, tmp_path):
+@pytest.mark.parametrize("limit", ["0.01", "0.044"])
+async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(
+    monkeypatch, tmp_path, limit
+):
     monkeypatch.setattr(
         "polisyos.scholar.search.service.fetch_open_page",
         _fake_fetch_open_page,
@@ -84,12 +87,12 @@ async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(monkeypa
             swarm_enabled=True,
             reflexion_enabled=True,
             max_reflexion_iterations=2,
-            max_swarm_budget_usd=Decimal("0.01"),
+            max_swarm_budget_usd=Decimal(limit),
             memory_index_path=tmp_path / "memory_index.txt",
         )
     )
 
-    result = await fabric.run(
+    operation = fabric.run(
         ScientistAgentFabricRequest(
             run_id="R_test",
             variant_id="variant_1",
@@ -107,6 +110,26 @@ async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(monkeypa
         )
     )
 
+    if limit == "0.01":
+        with pytest.raises(ValueError, match="supervised_drafting_skipped") as failed:
+            await operation
+        refused = failed.value.failure["worker_reservations"]
+        assert Decimal(refused["reserved_usd"]) == Decimal("0.009")
+        assert {event["worker"] for event in refused["events"] if event["admitted"]} == {
+            "scholar_search_worker"
+        }
+        assert not (tmp_path / "memory_index.txt").exists()
+        return
+
+    result = await operation
+    events = result.traces["worker_reservations"]["events"]
+    assert all(event["admitted"] for event in events)
+    assert {event["worker"] for event in events} == {
+        "scholar_search_worker",
+        "drafter_worker",
+        "critic_worker",
+        "reflexion_evaluator_worker",
+    }
     assert result.result["verdict"] in {"APPROVE", "NEEDS_REVISION"}
     assert "web_evidence" in result.traces
     assert "supervisor" in result.traces
@@ -385,3 +408,121 @@ async def test_supervised_draft_refuses_a_different_problem_without_retry():
             hint_lines=[],
         )
     assert attempt.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cap", "failed_stage", "counts"),
+    [
+        ("0", "drafting", (0, 0)),
+        ("0.004", "critique", (1, 0)),
+        ("0.005", "evaluation", (1, 1)),
+        ("0.006", None, (1, 1)),
+    ],
+)
+async def test_swarm_reserves_across_stages_and_never_spends_zero_balance(
+    tmp_path,
+    cap,
+    failed_stage,
+    counts,
+):
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+
+    drafter, critic = MockDrafterAgent(), MockCriticAgent()
+    drafter.draft_policy = AsyncMock(wraps=drafter.draft_policy)
+    critic.critique = AsyncMock(wraps=critic.critique)
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            enabled=True,
+            swarm_enabled=True,
+            drafter_self_moa_replicas=1,
+            critic_vote_workers=1,
+            max_swarm_budget_usd=Decimal(cap),
+            memory_index_path=tmp_path / "memory.json",
+        )
+    )
+    request = ScientistAgentFabricRequest(
+        run_id="budget",
+        variant_id="candidate",
+        model_name=None,
+        llm_client=None,
+        problem_frame=create_mock_problem_frame(),
+        data_context={},
+        drafter=drafter,
+        formalizer=MockFormalizerAgent(),
+        critic=critic,
+        artifact_store=FileSystemCAS(tmp_path / "cas"),
+        max_iterations=1,
+    )
+    if failed_stage:
+        with pytest.raises(ValueError, match=f"^supervised_{failed_stage}_skipped$") as failure:
+            await fabric.run(request)
+        snapshot = failure.value.failure["worker_reservations"]
+        assert snapshot["events"][-1]["reason"] == "limit"
+        assert snapshot["events"][-1]["admitted"] is False
+    else:
+        response = await fabric.run(request)
+        snapshot = response.traces["worker_reservations"]
+        assert Decimal(snapshot["remaining_usd"]) == 0
+        assert [row["worker"] for row in snapshot["events"]] == [
+            "drafter_worker",
+            "critic_worker",
+            "reflexion_evaluator_worker",
+        ]
+    assert (drafter.draft_policy.await_count, critic.critique.await_count) == counts
+    held = sum(
+        (Decimal(event["bound_usd"]) for event in snapshot["events"] if event["admitted"]),
+        Decimal(0),
+    )
+    assert held == Decimal(snapshot["reserved_usd"]) <= Decimal(cap)
+    assert Decimal(snapshot["remaining_usd"]) + held == Decimal(cap)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_worker_groups_cannot_both_reserve_the_last_attempt():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+    attempt = AsyncMock(return_value=create_mock_draft(problem_frame_ref=frame.frame_id))
+    request = SimpleNamespace(
+        run_id="run",
+        variant_id="variant",
+        model_name=None,
+        drafter=SimpleNamespace(draft_policy=attempt),
+    )
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            drafter_self_moa_replicas=1, max_swarm_budget_usd=Decimal("0.003")
+        )
+    )
+    parent = fabric._make_supervisor({})
+
+    async def submit(index):
+        return await fabric._draft_policy(
+            request=request,
+            supervisor=parent,
+            problem_frame=frame,
+            traces={},
+            data_context={},
+            hint_lines=[],
+            iteration=index,
+        )
+
+    outcomes = await asyncio.gather(submit(0), submit(1), return_exceptions=True)
+    assert attempt.await_count == 1
+    assert [str(r) for r in outcomes if isinstance(r, Exception)] == ["supervised_drafting_skipped"]
+    assert len([r for r in outcomes if hasattr(r, "draft_id")]) == 1
+
+
+@pytest.mark.parametrize("amount", ["NaN", "Infinity", "-Infinity", "-0.0001"])
+def test_invalid_execution_budget_is_rejected_before_grounding(monkeypatch, amount):
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_MAX_BUDGET_USD", amount)
+    with pytest.raises(ValueError, match="invalid_swarm_budget"):
+        ScientistAgentFabricConfig.from_env()

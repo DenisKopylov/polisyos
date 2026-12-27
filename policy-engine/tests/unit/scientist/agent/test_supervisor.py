@@ -428,3 +428,87 @@ async def test_supervisor_worker_result_assertion_is_not_swallowed(
         isinstance(exc, AssertionError) and str(exc) == "worker result validation invariant failed"
         for exc in exc_info.value.exceptions
     )
+
+
+@pytest.mark.asyncio
+async def test_shared_worker_reservations_survive_failure_and_require_a_bound() -> None:
+    issued: list[str] = []
+
+    async def fail_after_issue(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        issued.append(task.task_id)
+        raise RuntimeError("no provider receipt")
+
+    registry = build_worker_tool_registry({"probe": fail_after_issue})
+    route = ScientistSupervisorAgent(
+        registry,
+        config=ScientistSupervisorConfig(
+            max_total_budget_usd=Decimal("0.012"),
+            default_worker_budget_usd=Decimal("0.001"),
+        ),
+        share_worker_budget=True,
+    )
+    missing = WorkerTaskEnvelope(task_id="no_price", worker_name="probe", objective="missing")
+    priced = WorkerTaskEnvelope(
+        task_id="sent",
+        worker_name="probe",
+        objective="known",
+        budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.012")),
+    )
+    no_bound = await route.delegate_worker(missing, run_id="first")
+    assert no_bound.error_type == "worker_skipped"
+    group = await route.with_worker_registry(registry).run(
+        [priced], objective="consume balance", run_id="second"
+    )
+    assert group.status == "fail"
+    assert group.total_cost_usd == 0
+    held = route.reservation_snapshot()
+    assert held is not None and Decimal(held["reserved_usd"]) == Decimal("0.012")
+    held["events"].clear()
+    later = await route.delegate_worker(
+        priced.model_copy(update={"task_id": "retry"}), run_id="third"
+    )
+    assert later.error_type == "worker_skipped"
+    assert issued == ["sent"]
+    trace = route.reservation_snapshot()
+    assert trace is not None
+    assert [event["reason"] for event in trace["events"]] == [
+        "missing_cost_bound",
+        "reserved",
+        "limit",
+    ]
+    assert [event["run_id"] for event in trace["events"]] == ["first", "second", "third"]
+
+
+@pytest.mark.asyncio
+async def test_worker_cancellation_does_not_renew_the_shared_allowance() -> None:
+    issued = asyncio.Event()
+    attempts = []
+
+    async def slow(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        attempts.append(task.task_id)
+        issued.set()
+        await asyncio.Event().wait()
+        raise AssertionError("cancelled worker cannot complete")
+
+    route = ScientistSupervisorAgent(
+        build_worker_tool_registry({"probe": slow}),
+        config=ScientistSupervisorConfig(max_total_budget_usd=Decimal("0.003")),
+        share_worker_budget=True,
+    )
+    task = WorkerTaskEnvelope(
+        task_id="started",
+        worker_name="probe",
+        objective="bounded",
+        budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.003")),
+    )
+    pending = asyncio.create_task(route.delegate_worker(task, run_id="initial"))
+    await asyncio.wait_for(issued.wait(), timeout=3)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    result = await asyncio.wait_for(
+        route.delegate_worker(task.model_copy(update={"task_id": "retry"}), run_id="retry"),
+        timeout=3,
+    )
+    assert result.error_type == "worker_skipped"
+    assert attempts == ["started"]

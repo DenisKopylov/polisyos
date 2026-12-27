@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import StrEnum
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -24,6 +25,7 @@ from polisyos.scientist.agent.workers import (
     build_self_moa_worker_envelopes,
 )
 from polisyos.scientist.evidence.provenance.run_dag import RunProvenanceDAG
+from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.errors import CycleDetectedError
 from polisyos.scientist.orchestration.engine.topo import topo_sort_tiers
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation
@@ -101,6 +103,49 @@ class SupervisorRunResult(BaseModel):
     provenance: dict[str, Any] = Field(default_factory=dict)
 
 
+class _WorkerReservations:
+    """Hold declared worker bounds for a single fabric execution.
+
+    Worker-reported costs are not billing receipts. Retain reservations even
+    after failure or cancellation, and keep them separate from actual spend.
+    """
+
+    def __init__(self, limit: Decimal) -> None:
+        self._lock = Lock()
+        self._budget = BudgetState(limits={"workers": BudgetLimit(key="workers", max_usd=limit)})
+        self._events: list[dict[str, Any]] = []
+
+    def reserve(self, envelope: WorkerTaskEnvelope, run_id: str) -> bool:
+        amount = envelope.budget_hints.max_cost_usd
+        with self._lock:
+            if amount is None or not amount.is_finite() or amount < 0:
+                reason = "missing_cost_bound"
+            elif self._budget.reserve("workers", amount):
+                reason = "reserved"
+            else:
+                reason = "limit"
+            self._events.append(
+                {
+                    "run_id": run_id,
+                    "task_id": envelope.task_id,
+                    "worker": envelope.worker_name,
+                    "bound_usd": str(amount) if amount is not None else None,
+                    "admitted": reason == "reserved",
+                    "reason": reason,
+                }
+            )
+            return reason == "reserved"
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "limit_usd": str(self._budget.limits["workers"].max_usd),
+                "reserved_usd": str(self._budget.reserved.get("workers", Decimal("0"))),
+                "remaining_usd": str(self._budget.remaining("workers")),
+                "events": [dict(event) for event in self._events],
+            }
+
+
 class ScientistSupervisorAgent:
     """Supervisor that delegates worker envelopes through `ToolRegistry` tools."""
 
@@ -109,9 +154,25 @@ class ScientistSupervisorAgent:
         worker_registry: ToolRegistry,
         *,
         config: ScientistSupervisorConfig | None = None,
+        share_worker_budget: bool = False,
     ) -> None:
         self._worker_registry = worker_registry
         self._config = config or ScientistSupervisorConfig()
+        # A standalone supervisor historically treats zero as no local cap.
+        # Fabric explicitly scopes a finite cap, where zero means exhausted.
+        self._reservations = (
+            _WorkerReservations(self._config.max_total_budget_usd) if share_worker_budget else None
+        )
+
+    def with_worker_registry(self, registry: ToolRegistry) -> ScientistSupervisorAgent:
+        """Bind the next stage without resetting the execution's reservations."""
+        child = ScientistSupervisorAgent(registry, config=self._config)
+        child._reservations = self._reservations
+        return child
+
+    def reservation_snapshot(self) -> dict[str, Any] | None:
+        """Return a detached audit of worker admission, not provider spend."""
+        return self._reservations.snapshot() if self._reservations is not None else None
 
     async def run(
         self,
@@ -136,6 +197,16 @@ class ScientistSupervisorAgent:
             mode=mode,
             self_moa_replicas=self_moa_replicas,
         )
+        if self._reservations is not None:
+            admitted = []
+            for envelope in planned:
+                if self._reservations.reserve(envelope, active_run_id):
+                    admitted.append(envelope)
+                else:
+                    skipped.append(envelope.task_id)
+            if len(admitted) != len(planned):
+                warnings.append("worker_reservation_refused")
+            planned = admitted
         worker_results = await self._execute_envelopes(planned, dag)
         result = self._synthesize_results(
             run_id=active_run_id,
@@ -158,8 +229,21 @@ class ScientistSupervisorAgent:
         envelope: WorkerTaskEnvelope,
         *,
         provenance_dag: RunProvenanceDAG | None = None,
+        run_id: str | None = None,
     ) -> WorkerTaskResult:
         """Invoke a single worker tool from one `WorkerTaskEnvelope`."""
+        if self._reservations is not None and not self._reservations.reserve(
+            envelope, run_id or envelope.task_id
+        ):
+            return WorkerTaskResult(
+                task_id=envelope.task_id,
+                worker_name=envelope.worker_name,
+                success=False,
+                error="worker reservation refused",
+                error_type="worker_skipped",
+                section_id=envelope.section_id,
+                vote_group_id=envelope.vote_group_id,
+            )
         results = await self._execute_envelopes([envelope], provenance_dag)
         if results:
             return results[0]
@@ -236,7 +320,8 @@ class ScientistSupervisorAgent:
                 else self._config.default_worker_budget_usd
             )
             if (
-                self._config.max_total_budget_usd > 0
+                self._reservations is None
+                and self._config.max_total_budget_usd > 0
                 and task_cost is not None
                 and reserved_cost + task_cost > self._config.max_total_budget_usd
             ):

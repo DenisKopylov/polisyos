@@ -14,9 +14,8 @@ from typing import TYPE_CHECKING
 
 from polisyos.foundry.methods.base import DimVar, MethodSignature, SlotSpec, SlotType, Unit
 from polisyos.foundry.methods.types.units import Units
-from polisyos.ir.kernel import GenericUnit, MoneyUnit, SlotScope, SlotValueType
+from polisyos.ir.kernel import GenericUnit, MoneyUnit, RateUnit, SlotScope, SlotValueType
 from polisyos.ir.kernel import SlotSpec as RegistrySlotSpec
-from polisyos.ir.kernel.units import RateUnit
 
 if TYPE_CHECKING:
     from polisyos.core.registry import RegistryBundleContent

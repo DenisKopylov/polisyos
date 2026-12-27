@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, localcontext
+from pathlib import Path
 
 import pytest
 
@@ -1019,6 +1020,66 @@ def test_programme_period_capacity_can_separately_bound_fiscal_transfers() -> No
     assert vector.metadata["period_capacity_peak_load"] == "30"
     assert vector.metadata["period_capacity_peak_limit"] == "25"
     assert vector.feasible is False
+
+
+def test_three_costs_must_fit_both_the_selected_week_and_the_year(tmp_path: Path) -> None:
+    """Reopen the same three commitments under a shared weekly and annual ceiling."""
+    store = FileSystemCAS(tmp_path / "plans")
+    bundle = _bundle()
+    annual = bundle.problem_frame.hard_constraints[0].model_copy(
+        update={"value": MoneyValue(amount=Decimal("250"), currency="USD", nominal_year=2026)}
+    )
+    frame = bundle.problem_frame.model_copy(update={"hard_constraints": [annual]})
+    bundle = bundle.model_copy(update={"problem_frame": frame})
+    capacities = [_period_cap(f"week_{i}", "84", index=i) for i in range(4)]
+    # A spare allocation for another party must not cover the Treasury peak.
+    capacities.append(_period_cap("district_week", "84", index=0, party_ref="district"))
+
+    def evaluate(
+        amounts: tuple[str, str, str], starts: tuple[int, int, int]
+    ) -> PolicyEvaluationVector:
+        candidate = PolicyCandidateSchema(
+            schema_version="1.1",
+            candidate_id="shared_weekly_cap",
+            trinity_bundle=bundle,
+            target_population=TargetPopulationSpec(
+                population_id="three_groups", description="Three delivery commitments"
+            ),
+            budget_allocation=[
+                _period_cost(f"group_{i}", amount, start=period, count=1)
+                for i, (amount, period) in enumerate(zip(amounts, starts, strict=True))
+            ],
+            period_capacity_schedule=capacities,
+        )
+        ref = persist_policy_candidate_schema(store, candidate)
+        restored = load_policy_candidate_schema(
+            FileSystemCAS.open_existing_read_only(store.root), ref
+        )
+        assert restored.candidate_hash() == candidate.candidate_hash()
+        return ObjectiveStack().evaluate(
+            PolicyEvaluationBundle(
+                candidate=restored,
+                simulation_metrics={"policy_value": 8.0},
+                uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+            )
+        )
+
+    simultaneous = (0, 0, 0)
+    assert evaluate(("28", "28", "28"), simultaneous).feasible
+    amounts = ("28", "28", "28.000000000000000001")
+    overloaded = evaluate(amounts, simultaneous)
+    shifted = evaluate(amounts, (0, 0, 1))
+    assert overloaded.metadata["budget_ratio"] == shifted.metadata["budget_ratio"]
+    assert overloaded.metadata["period_capacity_peak_load"] == "84.000000000000000001"
+    assert not overloaded.feasible and shifted.feasible
+    assert "program_period_capacity_constraint" in overloaded.blocking_reasons
+
+    # Three individually valid weeks can still violate the annual constraint.
+    assert evaluate(("84", "84", "82"), (0, 1, 2)).feasible
+    with pytest.raises(
+        ValueError, match=r"budget allocation exceeds ProblemFrame budget envelope: 252 > 250"
+    ):
+        evaluate(("84", "84", "84"), (0, 1, 2))
 
 
 def test_overlapping_recurring_costs_can_exceed_weekly_capacity_without_exceeding_total_cap() -> (

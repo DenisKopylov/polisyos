@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -36,6 +37,7 @@ from polisyos.core.contracts import (
     ValueOuterSet,
     VariableRepresentationRef,
 )
+from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry.execute import (
     admit_execution_source,
     get_state_path,
@@ -78,6 +80,7 @@ from polisyos.scientist.policy_design import (
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.contracts import StateSnapshotRef
+    from polisyos.core.registry import RegistryBundleContent
     from polisyos.ir.governance import ConstraintSpec
     from polisyos.pdc import WorldModelRecord
     from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredDecisionResult
@@ -250,6 +253,18 @@ class DesignSearchRead(_Record):
     trials: tuple[FiniteProgramTrial, ...]
     candidate_exclusions: tuple[CandidateMechanismExclusion, ...]
     frontier_ids: tuple[str, ...]
+    frontier_exactness: Literal["exact_for_requested_programs", "observed_subset_only"] = Field(
+        description=(
+            "Whether the frontier covers every program in the request or only the completed "
+            "trials. Registry-level exclusions remain represented by coverage and reasons."
+        )
+    )
+    unassessed_candidate_ids: tuple[str, ...] = Field(
+        description=(
+            "Requested programs with an open or limited trial, or an exclusion whose source "
+            "has not been verified by this reader."
+        )
+    )
     dominated_by: dict[str, tuple[str, ...]]
     value_sets: dict[str, ValueOuterSet]
     coverage: Literal["complete_selected_finite_space", "open_selected_finite_space"]
@@ -289,6 +304,31 @@ class DesignSearchRead(_Record):
             else payload
             for key, payload in value.items()
         }
+
+    @model_validator(mode="after")
+    def _frontier_scope_matches_trials(self) -> Self:
+        requested_ids = tuple(sorted(program.candidate_id for program in self.request.programs))
+        trial_ids = tuple(sorted(row.candidate_id for row in self.trials))
+        if trial_ids != requested_ids:
+            raise ValueError("design_search_frontier_trial_denominator_mismatch")
+        if self.trials != self.run.trials:
+            raise ValueError("design_search_frontier_run_trial_mismatch")
+        expected_unassessed = tuple(
+            sorted(
+                row.candidate_id
+                for row in self.trials
+                if row.status in {"open", "limited", "excluded"}
+            )
+        )
+        expected_exactness = (
+            "observed_subset_only" if expected_unassessed else "exact_for_requested_programs"
+        )
+        if (
+            self.unassessed_candidate_ids != expected_unassessed
+            or self.frontier_exactness != expected_exactness
+        ):
+            raise ValueError("design_search_frontier_scope_mismatch")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,6 +461,39 @@ def _scope_keys(world: WorldModelRecord) -> tuple[str, str, str, str]:
     )
 
 
+def _verify_candidate_action_world_binding(
+    candidate: CandidateMechanism,
+    world: WorldModelRecord,
+    registry: RegistryBundleContent,
+) -> None:
+    """Reconcile candidate action claims with the exact world registry before compile use."""
+    active_operators = Counter(
+        action.kind for action in candidate.policy.interventions if action.enabled
+    )
+    recorded_operators = Counter(action.operator for action in candidate.actions)
+    if active_operators != recorded_operators:
+        raise ValueError("design_search_candidate_action_denominator_mismatch")
+
+    registered_slot_ids = set(registry.slot_registry.slots)
+    for action in candidate.actions:
+        mechanism_id = action.direct_change.get("registered_mechanism")
+        mechanism = registry.mechanism_registry.mechanisms.get(action.operator)
+        if mechanism_id != action.operator or mechanism is None:
+            raise ValueError("design_search_candidate_mechanism_registration_mismatch")
+        reads_slots = tuple(sorted(mechanism.reads_slots))
+        writes_slots = tuple(sorted(mechanism.writes_slots))
+        if action.reads_slots != reads_slots or action.writes_slots != writes_slots:
+            raise ValueError("design_search_candidate_mechanism_io_mismatch")
+        if not set(reads_slots).union(writes_slots) <= registered_slot_ids:
+            raise ValueError("design_search_candidate_registry_slot_unresolved")
+        if (
+            action.target_slot not in mechanism.writes_slots
+            or action.target_slot not in registered_slot_ids
+            or world.slot_binding(action.target_slot) is None
+        ):
+            raise ValueError("design_search_candidate_target_slot_unresolved")
+
+
 def _compile_input(
     store: FileSystemCAS,
     *,
@@ -439,6 +512,9 @@ def _compile_input(
         name="polisyos.core.CompileReport", version=report.schema_version
     ):
         raise ValueError("design_search_unverified_compile_report")
+    views = world_model_artifact_views(world)
+    registry = load_registry_bundle_content(store, views.registry_bundle_ref)
+    _verify_candidate_action_world_binding(candidate, world, registry)
     if not report.ok:
         return None
     policy_ref, registry_ref, graph_ref, plan_ref, lowered_ref = (
@@ -456,7 +532,6 @@ def _compile_input(
         or lowered_ref is None
     ):
         raise ValueError("design_search_compiler_output_incomplete")
-    views = world_model_artifact_views(world)
     for name, ref in (
         ("ir", policy_ref),
         ("registry_bundle", registry_ref),
@@ -498,11 +573,18 @@ def _compile_input(
     )
 
 
-def _strategy_family(candidate: CandidateMechanism) -> str:
+def _strategy_family(candidate: CandidateMechanism, *, rule_version: str) -> str:
     actions = []
     for action in candidate.actions:
         structure = action.model_dump(mode="json", exclude={"direct_change"})
-        structure["mechanism_bindings"] = action.direct_change.get("mechanism_bindings", [])
+        if rule_version == "n4.bounded_mechanism_identity.v2":
+            # Preserve family IDs emitted by the previous candidate identity rule.
+            structure["mechanism_bindings"] = action.direct_change.get("mechanism_bindings", [])
+        elif rule_version == "n4.bounded_mechanism_identity.v3":
+            structure["registered_mechanism"] = action.direct_change.get("registered_mechanism")
+            structure["parameters"] = action.direct_change.get("parameters", {})
+        else:
+            raise ValueError("design_search_candidate_rule_version_unsupported")
         actions.append(structure)
     return gy_content_hash({"actions": actions, "composition": candidate.policy.composition})
 
@@ -615,7 +697,7 @@ def _prepare(
         programs.append(
             FiniteProgramCandidate(
                 candidate_id=program.candidate_id,
-                mechanism_id=_strategy_family(candidate),
+                mechanism_id=_strategy_family(candidate, rule_version=registry.rule_version),
                 cheap_score=program.approximation,
                 effort_limit=max(1, len(plans)),
                 protected_exposures=tuple(sorted(affected)),
@@ -976,6 +1058,9 @@ def read_design_search_portfolio(
         if row.joint_result_ref is not None
     }
     actual_work_units = sum(row.work_units for row in trials)
+    unassessed_candidate_ids = tuple(
+        sorted(row.candidate_id for row in trials if row.status in {"open", "limited", "excluded"})
+    )
     tariff = request.local_tariff_per_work_unit
     return DesignSearchRead(
         search_ref=ref,
@@ -985,10 +1070,15 @@ def read_design_search_portfolio(
         trials=trials,
         candidate_exclusions=prepared.registry_exclusions,
         frontier_ids=frontier,
+        frontier_exactness=(
+            "observed_subset_only" if unassessed_candidate_ids else "exact_for_requested_programs"
+        ),
+        unassessed_candidate_ids=unassessed_candidate_ids,
         dominated_by=dominated,
         value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
         coverage="open_selected_finite_space"
-        if prepared.registry_exclusions or any(row.status in {"open", "limited"} for row in trials)
+        if prepared.registry_exclusions
+        or any(row.status in {"open", "limited", "excluded"} for row in trials)
         else "complete_selected_finite_space",
         temporal_scope="single_native_step_only",
         actual_work_units=actual_work_units,

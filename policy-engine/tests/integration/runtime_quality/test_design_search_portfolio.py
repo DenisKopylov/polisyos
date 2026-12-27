@@ -7,6 +7,7 @@ import subprocess
 import sys
 from decimal import Decimal
 from fractions import Fraction
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,18 +16,26 @@ from pydantic import ValidationError
 from polisyos.core.artifacts import ArtifactRef, PutOptions, input_ref_from_artifact_ref
 from polisyos.core.canon import CanonSpec
 from polisyos.foundry.execute import admit_execution_source, load_state_snapshot
+from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality.candidate_mechanism_registry import (
+    read_candidate_mechanism_registry,
+)
 from polisyos.runtime.quality.design_axes.executed_composition import read_executed_composition
 from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchRead,
     DesignSearchRequest,
+    _compile_input,
     _portfolio_inputs,
     _PortfolioRecord,
     _put,
+    _strategy_family,
     execute_design_search_portfolio,
     read_design_search_portfolio,
 )
-from polisyos.scientist.policy_design import FiniteProgramBudget
+from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
+from polisyos.runtime.quality.world_model_record import load_world_model_record
+from polisyos.scientist.policy_design import FiniteProgramBudget, read_measured_decision
 from tests._helpers.candidate_mechanism_registry import build_candidate_mechanism_case
 from tests._helpers.design_search_portfolio import (
     ACCESS,
@@ -286,6 +295,210 @@ def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_pa
             execute_design_search_portfolio(case.store, invalid, trust=case.trust)
     with pytest.raises(ValidationError, match="extra_forbidden"):
         DesignSearchRequest.model_validate({**case.request.model_dump(), "weights": {ACCESS: 1}})
+
+
+def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(
+    tmp_path: Path,
+) -> None:
+    case = build_design_search_case(tmp_path)
+    limited_request = case.request.model_copy(
+        update={
+            "budget": FiniteProgramBudget(joint_trials=1, work_units=1),
+            "strategy": "approximation_first",
+        }
+    )
+    assert limited_request.programs == case.request.programs
+    limited_ref = execute_design_search_portfolio(case.store, limited_request, trust=case.trust)
+    limited = read_design_search_portfolio(case.store, limited_ref, trust=case.trust)
+
+    exact_winners, _ = _independent_frontier(minimize_burden=True)
+    assert len(limited.run.scheduled) == 1
+    tested_candidate_id = limited.run.scheduled[0]
+    tested_label = next(
+        label for label, candidate_id in case.ids.items() if candidate_id == tested_candidate_id
+    )
+    assert tested_label not in exact_winners
+    expected_unassessed = tuple(
+        sorted(
+            candidate_id
+            for candidate_id in case.ids.values()
+            if candidate_id != tested_candidate_id
+        )
+    )
+    assert limited.frontier_exactness == "observed_subset_only"
+    assert limited.frontier_ids == ()
+    assert limited.unassessed_candidate_ids == expected_unassessed
+    unassessed_winners = {case.ids[label] for label in exact_winners} & set(expected_unassessed)
+    assert unassessed_winners == {case.ids[label] for label in exact_winners}
+    for row in limited.trials:
+        if row.candidate_id in expected_unassessed:
+            assert row.status == "open" and row.reasons == ("joint_trial_limit",)
+    assert limited.attempts == 1 and limited.actual_work_units == 1
+
+    truncated = limited.model_dump(mode="json")
+    truncated["trials"] = truncated["trials"][:-1]
+    with pytest.raises(
+        ValueError,
+        match="design_search_frontier_trial_denominator_mismatch",
+    ):
+        DesignSearchRead.model_validate(truncated)
+
+    excluded = limited.model_dump(mode="json")
+    candidate_id = limited.unassessed_candidate_ids[0]
+    for row in excluded["trials"]:
+        if row["candidate_id"] == candidate_id:
+            row.update(
+                {
+                    "status": "excluded",
+                    "reasons": ["source_exclusion_unverified"],
+                    "joint_result_ref": None,
+                    "model_values": {},
+                    "work_units": 0,
+                    "cache_hit": False,
+                    "duration_ns": 0,
+                    "completed_ns": None,
+                }
+            )
+    excluded["run"]["trials"] = excluded["trials"]
+    excluded["frontier_exactness"] = "exact_for_requested_programs"
+    excluded["unassessed_candidate_ids"] = []
+    with pytest.raises(ValueError, match="design_search_frontier_scope_mismatch"):
+        DesignSearchRead.model_validate(excluded)
+
+
+def test_candidate_action_binding_is_rechecked_for_each_target_world(
+    tmp_path: Path,
+) -> None:
+    case = build_design_search_case(tmp_path, include_rival=True)
+    registry = read_candidate_mechanism_registry(
+        case.store, case.request.registry_ref, trust=case.trust
+    )
+    candidate = next(row for row in registry.candidates if row.policy.policy_id == "tax_only")
+    program = next(
+        row for row in case.request.programs if row.candidate_id == candidate.candidate_id
+    )
+    decision = read_measured_decision(
+        case.store,
+        case.request.decision_ref,
+        verify_framing=partial(verify_measured_decision_framing, case.store),
+    )
+    action = candidate.actions[0]
+
+    for model_id, world_ref in case.request.model_worlds.items():
+        world = load_world_model_record(case.store, world_ref)
+        report_ref = program.compile_reports[model_id]
+        assert (
+            _compile_input(
+                case.store,
+                candidate=candidate,
+                case_id=decision.case_id,
+                report_ref=report_ref,
+                world=world,
+                seed=case.request.seed,
+            )
+            is not None
+        )
+
+        invalid_actions = (
+            (
+                action.model_copy(update={"reads_slots": ("agents.income",)}),
+                "design_search_candidate_mechanism_io_mismatch",
+            ),
+            (
+                action.model_copy(update={"writes_slots": ("government.balance",)}),
+                "design_search_candidate_mechanism_io_mismatch",
+            ),
+            (
+                action.model_copy(update={"target_slot": "agents.reported_income"}),
+                "design_search_candidate_target_slot_unresolved",
+            ),
+            (
+                action.model_copy(
+                    update={
+                        "direct_change": {
+                            **action.direct_change,
+                            "registered_mechanism": "tax_subsidy",
+                        }
+                    }
+                ),
+                "design_search_candidate_mechanism_registration_mismatch",
+            ),
+        )
+        for invalid_action, reason in invalid_actions:
+            invalid_candidate = candidate.model_copy(update={"actions": (invalid_action,)})
+            with pytest.raises(ValueError, match=reason):
+                _compile_input(
+                    case.store,
+                    candidate=invalid_candidate,
+                    case_id=decision.case_id,
+                    report_ref=report_ref,
+                    world=world,
+                    seed=case.request.seed,
+                )
+
+    family = _strategy_family(candidate, rule_version=registry.rule_version)
+    same_body_other_instrument = action.model_copy(
+        update={"direct_change": {**action.direct_change, "selected_instrument": "other label"}}
+    )
+    assert (
+        _strategy_family(
+            candidate.model_copy(update={"actions": (same_body_other_instrument,)}),
+            rule_version=registry.rule_version,
+        )
+        == family
+    )
+
+    different_registered_mechanism = action.model_copy(
+        update={
+            "direct_change": {
+                **action.direct_change,
+                "registered_mechanism": "tax_subsidy",
+            }
+        }
+    )
+    assert (
+        _strategy_family(
+            candidate.model_copy(update={"actions": (different_registered_mechanism,)}),
+            rule_version=registry.rule_version,
+        )
+        != family
+    )
+    different_parameters = action.model_copy(
+        update={
+            "direct_change": {
+                **action.direct_change,
+                "parameters": {**action.direct_change["parameters"], "rate": "0.5"},
+            }
+        }
+    )
+    assert (
+        _strategy_family(
+            candidate.model_copy(update={"actions": (different_parameters,)}),
+            rule_version=registry.rule_version,
+        )
+        != family
+    )
+
+    legacy_action = action.model_copy(
+        update={
+            "direct_change": {
+                key: value
+                for key, value in action.direct_change.items()
+                if key != "selected_instrument"
+            }
+        }
+    )
+    legacy_candidate = candidate.model_copy(update={"actions": (legacy_action,)})
+    legacy_actions = []
+    for legacy_row in legacy_candidate.actions:
+        structure = legacy_row.model_dump(mode="json", exclude={"direct_change"})
+        structure["mechanism_bindings"] = legacy_row.direct_change.get("mechanism_bindings", [])
+        legacy_actions.append(structure)
+    assert _strategy_family(
+        legacy_candidate, rule_version="n4.bounded_mechanism_identity.v2"
+    ) == gy_content_hash(
+        {"actions": legacy_actions, "composition": legacy_candidate.policy.composition}
+    )
 
 
 def test_new_framed_direction_changes_the_supported_frontier(tmp_path: Path) -> None:

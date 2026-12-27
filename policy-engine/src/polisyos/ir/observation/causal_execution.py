@@ -694,6 +694,22 @@ def persist_causal_execution_bundle(
     schema_version: str | None = None,
 ) -> CausalExecutionBundleRef:
     """Persist a source-validated CausalExecutionBundle under its exact owned representation."""
+    # Historical bundles retain their original representation. Never reissue
+    # an effect or a regime from generated assignments as a new result.
+    for entry in bundle.temporal_results:
+        synthetic = (
+            entry.metadata.get("source_precedence") in ("sequence_steps", "temporal_sequence")
+            or entry.metadata.get("dynamic_treatment_evidence") == "synthetic_not_observed"
+            or bool(entry.adaptive_decisions)
+            or entry.program_trajectory is not None
+        )
+        if synthetic and (
+            entry.status != "blocked"
+            or entry.value_estimate is not None
+            or entry.effect_trajectory_bundle_ref is not None
+            or entry.dynamic_treatment_regime_ref is not None
+        ):
+            raise ValueError("synthetic_temporal_result_cannot_be_issued")
     resolved_schema_version = schema_version or bundle.schema_version
     if resolved_schema_version != bundle.schema_version:
         raise ValueError("causal_execution_bundle_schema_version_mismatch")

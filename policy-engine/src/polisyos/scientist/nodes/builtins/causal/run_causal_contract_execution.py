@@ -139,6 +139,8 @@ class TemporalInterventionSequenceCompiler:
         effect_ref = None
         if trajectory_program is not None and resolved_task.continuous_time_query is not None:
             warnings.append("temporal_program_binary_projection_cannot_estimate_joint_effects")
+        elif synthetic_scaffold and resolved_task.continuous_time_query is not None:
+            warnings.append("synthetic_temporal_scaffold_cannot_estimate_continuous_effect")
         elif resolved_task.continuous_time_query is not None:
             if self.store is None:
                 warnings.append(
@@ -635,6 +637,14 @@ class RunCausalContractExecutionNode:
                 f"artifacts_index.{ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF}",
             ),
         ).state
+        # These three convenience links belong to this aggregate. A blocked
+        # retry must not serve a previous edition's numbers as current outputs.
+        for key in (
+            ARTIFACT_BOUNDS_BUNDLE_REF,
+            ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF,
+            ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF,
+        ):
+            next_state.artifacts_index.pop(key, None)
         next_state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF] = (
             ArtifactRef.model_validate(aggregate_ref.model_dump(mode="json"))
         )

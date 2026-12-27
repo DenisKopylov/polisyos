@@ -541,6 +541,15 @@ def test_run_causal_contract_execution_node_persists_aggregate_and_primary_refs(
         outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF], ArtifactRef
     )
 
+    next_run = outcome.state.model_copy(
+        update={"params": {"temporal_dtr_tasks": [_sequence_only_task()]}}
+    )
+    current = RunCausalContractExecutionNode().execute(ctx, next_run)
+    assert current.status == "ok"
+    assert ARTIFACT_BOUNDS_BUNDLE_REF not in current.state.artifacts_index
+    assert ARTIFACT_BOUNDS_BUNDLE_REF in outcome.state.artifacts_index
+    assert current.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF] != bundle_ref
+
 
 def test_run_causal_contract_execution_task_assertion_is_not_swallowed(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_c4b_assert")
@@ -664,3 +673,100 @@ def test_temporal_bundle_selected_profile_flows_into_fresh_aggregate(
         assert ref is not None
         assert str(inputs_by_role[role].artifact_id) == str(ref.artifact_id)
         assert inputs_by_role[role].manifest_profile_sha256 == ref.manifest_profile_sha256
+
+    # A new aggregate replaces its current outputs without erasing the prior edition.
+    retry = outcome.state.model_copy(
+        update={
+            "params": {"temporal_dtr_tasks": [_sequence_only_task()]},
+        }
+    )
+    repeated = RunCausalContractExecutionNode().execute(ctx, retry)
+    assert repeated.status == "ok"
+    assert repeated.events[0].attrs["blocked_runs"] == 1
+    assert ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF not in repeated.state.artifacts_index
+    assert ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF not in repeated.state.artifacts_index
+    assert outcome.state.artifacts_index[ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF] == served_ref
+    assert retry.artifacts_index == outcome.state.artifacts_index
+    assert repeated.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF] != aggregate_ref
+    assert len(producer_refs) == 1
+    load_effect_trajectory_bundle(_ensure_ir_artifact_store(fresh_store), selected_ref)
+
+    from polisyos.ir.observation.causal_execution import persist_causal_execution_bundle
+
+    updated = repeated.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF]
+    blocked = load_causal_execution_bundle(
+        _ensure_ir_artifact_store(fresh_store),
+        CausalExecutionBundleRef.model_validate(updated.model_dump(mode="json")),
+    )
+    (entry,) = blocked.temporal_results
+    for invalid_update in (
+        {"effect_trajectory_bundle_ref": selected_ref},
+        {
+            "dynamic_treatment_regime_ref": fresh_bundle.temporal_results[
+                0
+            ].dynamic_treatment_regime_ref
+        },
+        {"status": "ok", "value_estimate": 1.0},
+    ):
+        reissue = blocked.model_copy(
+            update={"temporal_results": [entry.model_copy(update=invalid_update)]}
+        )
+        with pytest.raises(ValueError, match="synthetic_temporal_result_cannot_be_issued"):
+            persist_causal_execution_bundle(_ensure_ir_artifact_store(fresh_store), reissue)
+
+
+def _sequence_only_task() -> dict:
+    return {
+        "task_id": "temporal_selected_profile",
+        "steps": [
+            {"effective_date": "2022-01", "intervention_id": "start"},
+            {"effective_date": "2022-03", "intervention_id": "expand"},
+        ],
+        "time_ids": [0.0, 1.0, 2.0],
+        "covariate_names": ["state"],
+        "n_units": 24,
+    }
+
+
+def test_blocked_synthetic_sequence_cannot_emit_a_continuous_effect(tmp_path) -> None:
+    """A time-series query must not make generated assignments into observational input."""
+    from polisyos.ir.analytics.dynamic_regime import ContinuousTimeQuery, TemporalQueryMode
+
+    ctx = _build_ctx(tmp_path, run_id="R_sequence_only")
+    query = ContinuousTimeQuery(
+        query_mode=TemporalQueryMode.OPTIMAL_POLICY_DISCOVERY,
+        outcome_process="state",
+        horizon_start=0.0,
+        horizon_end=2.0,
+        time_scale="days",
+        metadata={"preferred_backend": "linear_sde"},
+    )
+    state = ExperimentState(
+        run_id="R_sequence_only",
+        params={
+            "temporal_dtr_tasks": [
+                _sequence_only_task() | {"continuous_time_query": query.model_dump(mode="json")}
+            ]
+        },
+    )
+    outcome = RunCausalContractExecutionNode().execute(ctx, state)
+    assert outcome.status == "ok"
+    aggregate = outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF]
+    fresh = FileSystemCAS(tmp_path)
+    bundle = load_causal_execution_bundle(
+        _ensure_ir_artifact_store(fresh),
+        CausalExecutionBundleRef.model_validate(aggregate.model_dump(mode="json")),
+    )
+    (entry,) = bundle.temporal_results
+    assert entry.status == "blocked"
+    assert entry.metadata["dynamic_treatment_evidence"] == "synthetic_not_observed"
+    assert entry.effect_trajectory_bundle_ref is None
+    assert entry.dynamic_treatment_regime_ref is None
+    assert entry.value_estimate is None
+    assert "synthetic_temporal_scaffold_cannot_estimate_continuous_effect" in entry.warnings
+    assert ARTIFACT_EFFECT_TRAJECTORY_BUNDLE_REF not in outcome.state.artifacts_index
+    assert ARTIFACT_DYNAMIC_TREATMENT_REGIME_REF not in outcome.state.artifacts_index
+    assert not any(
+        edge.role in {"dynamic_treatment_regime", "effect_trajectory_bundle"}
+        for edge in fresh.get_manifest(aggregate).inputs
+    )

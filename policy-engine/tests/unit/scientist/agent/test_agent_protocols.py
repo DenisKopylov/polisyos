@@ -292,6 +292,60 @@ def test_typed_draft_vote_key_retains_claims_limits_and_unknown_action_fields() 
     assert conflict != consistent
 
 
+def test_typed_draft_vote_key_keeps_composition_relations_separate() -> None:
+    def vote_key(relation: str, source_quote: str = "alpha or beta") -> str:
+        return WorkerTaskResult(
+            task_id="draft_worker",
+            worker_name="drafter_worker",
+            output_text="Use alpha and beta",
+            output_data={
+                "draft": {
+                    "problem_frame_ref": "pf_vote",
+                    "interventions": [
+                        {
+                            "intervention_id": "alpha",
+                            "kind": "tax_subsidy",
+                            "target": {
+                                "kind": "predicate",
+                                "field": "region",
+                                "operator": "==",
+                                "value": "north",
+                            },
+                            "schedule": {"start_step": 0, "duration_steps": 6},
+                            "params": {"rate": "0.1"},
+                        },
+                        {
+                            "intervention_id": "beta",
+                            "kind": "tax_subsidy",
+                            "target": {
+                                "kind": "predicate",
+                                "field": "region",
+                                "operator": "==",
+                                "value": "north",
+                            },
+                            "schedule": {"start_step": 0, "duration_steps": 6},
+                            "params": {"rate": "0.2"},
+                        },
+                    ],
+                    "composition_proposal": {
+                        "status": "candidate_relation",
+                        "relation": relation,
+                        "source_quote": source_quote,
+                        "member_ids": ["alpha", "beta"],
+                    },
+                }
+            },
+            metadata={"draft_semantic_vote_version": "v1"},
+        ).normalized_vote_key
+
+    alternatives = vote_key("one_of")
+    together = vote_key("all_of", "alpha and beta")
+    assert alternatives.startswith("draft-program-v1:sha256:")
+    assert together.startswith("draft-program-v1:sha256:")
+    assert alternatives != together
+    assert vote_key("one_of", "choose alpha or beta") != alternatives
+
+
 class TestPIAgentRuntime:
     def test_decompose_task_returns_subtasks(self, mock_pi: MockPIAgent) -> None:
         tasks = run(mock_pi.decompose_task("Reduce poverty by 20%"))

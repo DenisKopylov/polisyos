@@ -14,7 +14,7 @@ from polisyos.scientist.agent.drafter_models import (
     MultiPassConfig,
     PassFinding,
 )
-from polisyos.scientist.agent.protocols import DraftResult, ProblemFrame
+from polisyos.scientist.agent.protocols import DraftCompositionProposal, DraftResult, ProblemFrame
 
 # ---------------------------------------------------------------------------
 # Test harness
@@ -109,6 +109,19 @@ class TestSerializeDraft:
         draft = _make_draft(narrative="Полiтика")
         serialized = harness._serialize_draft(draft)
         assert "\\u" in serialized  # non-ASCII escaped
+
+    def test_composition_proposal_is_included_only_when_present(self, harness):
+        ordinary = json.loads(harness._serialize_draft(_make_draft()))
+        proposal = DraftCompositionProposal(
+            status="candidate_relation",
+            relation="one_of",
+            source_quote="either alpha or beta",
+            member_ids=("alpha", "beta"),
+        )
+        grouped = json.loads(harness._serialize_draft(_make_draft(composition_proposal=proposal)))
+
+        assert "composition_proposal" not in ordinary
+        assert grouped["composition_proposal"] == proposal.model_dump(mode="json")
 
 
 # ---------------------------------------------------------------------------

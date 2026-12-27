@@ -94,6 +94,24 @@ class _DrafterParsingMixin:
         except (JSONDecodeError, ValidationError):
             return original, False
 
+        proposal = original.composition_proposal
+        if proposal is not None and "interventions" in payload.model_fields_set:
+            observed_ids = tuple(
+                item.get("intervention_id") if isinstance(item, dict) else None
+                for item in payload.interventions
+            )
+            if (
+                any(not isinstance(value, str) or not value for value in observed_ids)
+                or len(observed_ids) != len(set(observed_ids))
+                or (proposal.status == "candidate_relation" and observed_ids != proposal.member_ids)
+                or (
+                    proposal.status != "candidate_relation"
+                    and proposal.member_ids
+                    and not set(proposal.member_ids).issubset(observed_ids)
+                )
+            ):
+                return original, False
+
         return (
             replace(
                 original,

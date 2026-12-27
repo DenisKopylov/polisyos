@@ -24,7 +24,11 @@ from polisyos.scientist.agent.formalizer import (
     _draft_mechanism,
     _draft_program_relations,
 )
-from polisyos.scientist.agent.protocols import DraftResult, FormalizerAgent
+from polisyos.scientist.agent.protocols import (
+    DraftCompositionProposal,
+    DraftResult,
+    FormalizerAgent,
+)
 
 CandidateRelation = Literal["one_of", "all_of"]
 
@@ -80,6 +84,7 @@ class FormalizedCandidateGroup(BaseModel):
 
     @model_validator(mode="after")
     def _validate_group(self) -> FormalizedCandidateGroup:
+        _verify_proposal(self.original_draft, self.source_span, self.relation, self.member_ids)
         if len(set(self.member_ids)) != len(self.member_ids):
             raise ValueError("candidate_group_member_ids_are_not_unique")
         if len(set(self.canonical_member_ids)) != len(self.canonical_member_ids):
@@ -118,6 +123,7 @@ class FormalizedCandidateGroup(BaseModel):
                 from the content-bound group.
         """
         _verify_source_span(original_source, self.source_span)
+        _verify_proposal(draft, self.source_span, self.relation, self.member_ids)
         if _source_sha256(original_source) != self.source_sha256:
             raise ValueError("candidate_group_source_digest_mismatch")
         if _draft_sha256(draft) != self.draft_sha256:
@@ -149,6 +155,27 @@ class FormalizedCandidateGroup(BaseModel):
             bundles=self.bundles,
         )
         return True
+
+
+def _verify_proposal(
+    draft: DraftResult,
+    span: ExactSourceSpan,
+    relation: CandidateRelation,
+    member_ids: tuple[str, ...],
+) -> None:
+    proposal = draft.composition_proposal
+    if proposal is None:
+        # Prior versions and explicit declarations at the caller boundary.
+        return
+    if (
+        proposal.status != "candidate_relation"
+        or proposal.source_quote != span.text
+        or proposal.relation != relation
+        or proposal.member_ids != member_ids
+    ):
+        raise _composition_error(
+            draft.draft_id, "composition_proposal", "candidate_group_proposal_mismatch"
+        )
 
 
 def _source_sha256(original_source: str) -> str:
@@ -345,6 +372,48 @@ def _one_of_shared_context(bundle: TrinityBundle) -> bytes:
     )
 
 
+def resolve_composition_source(
+    original_source: str, draft: DraftResult
+) -> tuple[DraftCompositionProposal, ExactSourceSpan]:
+    """Recheck the typed proposal, original text and every named action at both boundaries."""
+    if not isinstance(original_source, str) or not original_source:
+        raise ValueError("candidate_group_original_source_required")
+    if (
+        not isinstance(draft, DraftResult)
+        or type(draft.composition_proposal) is not DraftCompositionProposal
+    ):
+        raise ValueError("candidate_group_proposal_required")
+    proposal = DraftCompositionProposal.model_validate(
+        draft.composition_proposal.model_dump(mode="python")
+    )
+    identifiers = [
+        item.get("intervention_id") for item in draft.interventions if isinstance(item, dict)
+    ]
+    if any(identifiers.count(member) != 1 for member in proposal.member_ids):
+        raise ValueError("candidate_group_proposed_member_unresolved")
+    quote = proposal.source_quote
+    start = original_source.find(quote)
+    if start < 0:
+        raise ValueError("candidate_group_source_span_mismatch")
+    span = ExactSourceSpan(start=start, end=start + len(quote), text=quote)
+    _verify_source_span(original_source, span)
+    return proposal, span
+
+
+async def formalize_draft_composition(
+    original_source: str, draft: DraftResult, agent: FormalizerAgent
+) -> FormalizedCandidateGroup | None:
+    """Bind a proposed relation to the original request without selecting an option."""
+    proposal, span = resolve_composition_source(original_source, draft)
+    if proposal.status in {"ambiguous", "conditional"}:
+        return None
+    if proposal.status != "candidate_relation" or proposal.relation is None:
+        raise ValueError("candidate_group_proposal_invalid")
+    return await formalize_candidate_group(
+        original_source, span, proposal.relation, proposal.member_ids, draft, agent
+    )
+
+
 async def formalize_candidate_group(
     original_source: str,
     source_span: ExactSourceSpan,
@@ -370,6 +439,9 @@ async def formalize_candidate_group(
     if not isinstance(source_span, ExactSourceSpan):
         raise ValueError("candidate_group_exact_source_span_required")
     _verify_source_span(original_source, source_span)
+    if not isinstance(draft, DraftResult):
+        raise ValueError("candidate_group_draft_type_invalid")
+    _verify_proposal(draft, source_span, relation, member_ids)
     if not callable(getattr(agent, "formalize", None)):
         raise TypeError("candidate_group_formalizer_agent_required")
 
@@ -396,6 +468,9 @@ async def formalize_candidate_group(
 
     bundles: list[TrinityBundle] = []
     for view, expected in zip(views, expected_ids, strict=True):
+        # Only a validated, complete option may enter the single-program agent.
+        # Preserve the proposal on the original, content-bound comparison draft.
+        view.composition_proposal = None
         bundle = await agent.formalize(view, schema_version=TRINITY_BUNDLE_SCHEMA_VERSION)
         _check_draft_interventions(view, bundle)
         _check_exact_declared_params(view, bundle)
@@ -443,4 +518,6 @@ __all__ = [
     "ExactSourceSpan",
     "FormalizedCandidateGroup",
     "formalize_candidate_group",
+    "formalize_draft_composition",
+    "resolve_composition_source",
 ]

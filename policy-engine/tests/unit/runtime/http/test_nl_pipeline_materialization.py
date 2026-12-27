@@ -4274,10 +4274,10 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
         )
 
 
-def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
+def _simulated_policy_service(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-) -> None:
+) -> tuple[ControlPlaneService, dict[str, Any]]:
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> None:
@@ -4301,7 +4301,6 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
         _build_test_catalog_snapshot,
     )
     from polisyos.common import async_tools
-    from polisyos.core.security.tenant_context import tenant_scope
 
     real_run_coro_sync = async_tools.run_coro_sync
 
@@ -4333,6 +4332,137 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
         registry_providers=_registry_providers(tmp_path),
     )
 
+    return service, captured
+
+
+@pytest.mark.parametrize(
+    ("proposal_status", "fabric_enabled"),
+    [("candidate_relation", False), ("conditional", False), ("ambiguous", True)],
+)
+def test_nl_program_review_preserves_proposed_relation_before_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, proposal_status: str, fabric_enabled: bool
+) -> None:
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+    from polisyos.scientist.orchestration.llm import simulated_gateway
+    from polisyos.scientist.policy_design import read_program_review
+
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1" if fabric_enabled else "0")
+    for flag in ("WEB_SEARCH_ENABLED", "SWARM_ENABLED", "SHADOW_MODE"):
+        monkeypatch.setenv(f"POLISYOS_SCIENTIST_{flag}", "0")
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    make_draft = simulated_gateway._draft_payload
+    phrase = {
+        "candidate_relation": "apply the tax relief and case management together",
+        "conditional": "apply case management if the queue exceeds ten",
+        "ambiguous": "consider these options without a declared relationship",
+    }[proposal_status]
+    source = f"For this regional policy, {phrase}."
+
+    make_problem = simulated_gateway._pi_payload
+
+    def paraphrase(prompt: str) -> dict[str, object]:
+        payload = make_problem(prompt)
+        problem = payload["problem_frame"]
+        assert isinstance(problem, dict)
+        problem["problem_statement"] = "Consider alternatives for the regional support program."
+        return payload
+
+    monkeypatch.setattr(simulated_gateway, "_pi_payload", paraphrase)
+
+    def propose(prompt: str) -> dict[str, object]:
+        assert source in prompt
+        assert "caller_supplied_untrusted_request" in prompt
+        draft = make_draft(prompt)
+        draft["composition_proposal"] = {
+            "status": proposal_status,
+            "source_quote": phrase,
+            "member_ids": ["targeted_tax_relief", "adaptive_case_management"],
+            "relation": "all_of" if proposal_status == "candidate_relation" else None,
+            "limitation": None
+            if proposal_status == "candidate_relation"
+            else "Needs clarification.",
+        }
+        return draft
+
+    monkeypatch.setattr(simulated_gateway, "_draft_payload", propose)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        with pytest.raises(RuntimeError, match="nl_program_review_required"):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id="R_nl_program_review",
+                nl_request=source,
+                context=context,
+                domain_hint="Ukraine wartime MSME support policy",
+                data_source=None,
+                max_iterations=1,
+                llm_models=["simulated-qwen"],
+                max_parallel_models=1,
+                run_budget_usd=None,
+                per_model_budget_usd=None,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[],
+                allow_mock_fallback=False,
+            )
+        assert "payload" not in captured
+        job = service._control_store.get_job("job_test_R_nl_program_review")
+        assert job is not None
+        failure = job.progress["failure"]
+        assert failure["code"] == "nl_program_review_required"
+        assert failure["retryable"] is False
+        details = failure["variants"][0]["failure"]
+        assert details["authority_purpose"] == "candidate_review_only"
+        ref = ArtifactRef.model_validate(details["review_ref"])
+        assert ref.manifest_profile_sha256
+        # Another model returning a single, usable bundle cannot settle the choice.
+        other = {
+            "status": "completed",
+            "verdict": "APPROVE",
+            "_bundle": object(),
+            "budget_status": "within_limit",
+        }
+        assert (
+            _select_nl_model_variant(
+                [other, {"failure": details, "status": "failed"}], allow_mock_fallback=True
+            )
+            is None
+        )
+    finally:
+        service.close()
+
+    cold = FileSystemCAS(tmp_path / "cas").for_tenant(context["tenant_id"], context["cell_id"])
+    review = read_program_review(cold, ref, original_source=source)
+    assert review.source_span.text == phrase
+    assert review.status == details["review_status"]
+    if proposal_status == "candidate_relation":
+        assert review.status == "selection_required"
+        assert review.group is not None
+        assert review.group.bundle_member_ids() == (
+            ("targeted_tax_relief", "adaptive_case_management"),
+        )
+    else:
+        assert review.status == proposal_status
+        assert review.complete_options() == ()
+        assert review.limitation == "Needs clarification."
+        assert review.group is None
+    with pytest.raises(ValueError):
+        read_program_review(cold, ref, original_source=source + " Changed.")
+
+
+def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    llm_ledger_path = tmp_path / "llm-cost-ledger.json"
     context = _intent_context(requested_authority_level="dev")
     try:
         _run_nl_pipeline_with_live_admission(

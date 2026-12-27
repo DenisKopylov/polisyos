@@ -69,6 +69,8 @@ class _DrafterFormattingMixin:
             "confidence": draft.confidence,
             "alternatives_considered": draft.alternatives_considered,
         }
+        if draft.composition_proposal is not None:
+            payload["composition_proposal"] = draft.composition_proposal.model_dump(mode="json")
         return json.dumps(payload, ensure_ascii=True, indent=2)
 
     def _format_constraints(self, problem_frame: ProblemFrame) -> str:

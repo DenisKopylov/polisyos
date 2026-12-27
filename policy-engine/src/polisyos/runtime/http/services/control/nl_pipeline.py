@@ -227,6 +227,7 @@ if TYPE_CHECKING:
     )
     from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
+    from polisyos.scientist import DraftResult
     from polisyos.scientist.agent import (
         CriticAgent,
         DataNeedExtractorAgent,
@@ -322,6 +323,43 @@ class NaturalLanguagePipelineRefusalError(RuntimeError):
     def __init__(self, code: str, message: str | None = None) -> None:
         self.code = code
         super().__init__(f"{code}:{message or code}")
+
+
+class _ProgramReviewRequiredError(NaturalLanguagePipelineRefusalError):
+    """Stop before execution and expose only the selected review identity."""
+
+    def __init__(self, *, review_ref: ArtifactRef, status: str) -> None:
+        super().__init__("nl_program_review_required")
+        self.failure = {
+            "code": self.code,
+            "phase": "review_program_composition",
+            "layer": "nl_pipeline",
+            "retryable": False,
+            "next_action": "Review the whole program or clarify the proposed condition.",
+            "review_status": status,
+            "review_ref": review_ref.model_dump(mode="json"),
+            "authority_purpose": "candidate_review_only",
+        }
+
+
+async def _prepare_draft_program_review(
+    *, store: ArtifactStore, original_source: str, draft: DraftResult, formalizer: FormalizerAgent
+) -> None:
+    """Persist and reopen the proposal under its exact source before reporting a stop."""
+    from polisyos.scientist import (
+        formalize_draft_composition,
+        persist_program_review,
+        read_program_review,
+    )
+
+    group = await formalize_draft_composition(original_source, draft, formalizer)
+    ref = await run_blocking_async(
+        persist_program_review, store, original_source=original_source, draft=draft, group=group
+    )
+    review = await run_blocking_async(
+        read_program_review, store, ref, original_source=original_source
+    )
+    raise _ProgramReviewRequiredError(review_ref=ref, status=review.status)
 
 
 def _register_runtime_quality_selected_output_ref(
@@ -2368,6 +2406,14 @@ def _select_nl_model_variant(
 ) -> dict[str, Any] | None:
     """Select the first usable completed row, preserving explicit mock-test fallback."""
 
+    # A competing single bundle cannot silently resolve a source-bound
+    # declaration of alternatives, a mandatory group, or an open condition.
+    if any(
+        (_variant_structured_failure(row) or {}).get("code") == "nl_program_review_required"
+        for row in variants
+    ):
+        return None
+
     selectable = [
         item
         for item in variants
@@ -2404,6 +2450,21 @@ def _model_variants_failure_envelope(
     structured_failures = [
         item["failure"] for item in failures if isinstance(item.get("failure"), Mapping)
     ]
+    reviews = [
+        failure
+        for failure in structured_failures
+        if failure.get("code") == "nl_program_review_required"
+    ]
+    if reviews:
+        return {
+            "code": "nl_program_review_required",
+            "layer": "nl_pipeline",
+            "phase": "review_program_composition",
+            "retryable": False,
+            "message": "A proposed program relation requires explicit review before execution.",
+            "next_action": "Review each proposed program or clarify its condition.",
+            "variants": failures,
+        }
     if failures and len(structured_failures) == len(failures):
         primary_failure = structured_failures[0]
         return {
@@ -9530,7 +9591,9 @@ class NaturalLanguageRunMixin:
                         curated_dir=curated_dir,
                         allow_fallback=allow_mock_fallback,
                     )
-                    drafter = LLMDrafterAgent(llm_client=llm_client, model_name=model_name)
+                    drafter = LLMDrafterAgent(
+                        llm_client=llm_client, model_name=model_name, composition_source=nl_request
+                    )
                     formalizer = LLMFormalizerAgent(
                         llm_client=llm_client,
                         model_name=model_name,
@@ -10307,6 +10370,17 @@ class NaturalLanguageRunMixin:
                                 details={"error": str(exc)},
                             )
 
+                    async def review_program(draft_for_review: DraftResult) -> None:
+                        await _prepare_draft_program_review(
+                            store=store.for_tenant(
+                                trinity_bundle_tenant_context.tenant_id,
+                                trinity_bundle_tenant_context.cell_id,
+                            ),
+                            original_source=nl_request,
+                            draft=draft_for_review,
+                            formalizer=formalizer,
+                        )
+
                     fabric_flags_active = _is_scientist_v2_enabled() or _is_scientist_shadow_mode()
                     if fabric_flags_active:
                         from polisyos.scientist.agent.fabric import (
@@ -10328,6 +10402,7 @@ class NaturalLanguageRunMixin:
                             critic=critic,
                             artifact_store=store,
                             max_iterations=max_iterations,
+                            on_program_review=None if fabric.config.shadow_mode else review_program,
                         )
                         if fabric.config.shadow_mode:
                             fabric_shadow_task = asyncio.create_task(fabric.run(fabric_request))
@@ -10368,6 +10443,13 @@ class NaturalLanguageRunMixin:
                             ),
                             summary="Draft generated",
                         )
+                        if draft.composition_proposal is not None:
+                            await _capture_step(
+                                agent="formalizer",
+                                action="review_program_composition",
+                                coro=review_program(draft),
+                                summary="Check the proposed program against the original request",
+                            )
                         trinity_bundle = await _capture_step(
                             agent="formalizer",
                             action="formalize",
@@ -10509,6 +10591,13 @@ class NaturalLanguageRunMixin:
                                     status="warn",
                                     details={"iteration": iteration + 1},
                                 )
+                                if draft.composition_proposal is not None:
+                                    await _capture_step(
+                                        agent="formalizer",
+                                        action="review_program_composition",
+                                        coro=review_program(draft),
+                                        summary="Check the revised program and its source",
+                                    )
                                 trinity_bundle = await _capture_step(
                                     agent="formalizer",
                                     action="formalize",

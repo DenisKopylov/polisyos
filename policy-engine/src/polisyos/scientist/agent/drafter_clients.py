@@ -8,10 +8,17 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.canon import truncated_hash
 from polisyos.scientist.agent.prompts import get_drafter_prompt
-from polisyos.scientist.agent.protocols import CritiqueReport, DraftResult, ProblemFrame
+from polisyos.scientist.agent.protocols import (
+    CritiqueReport,
+    DraftCompositionProposal,
+    DraftResult,
+    ProblemFrame,
+)
 from polisyos.scientist.orchestration.llm import TracedLLMClient
 from polisyos.scientist.orchestration.llm._n4_request import _request_args
 
@@ -317,6 +324,7 @@ class MockDrafterAgent:
             alternatives_considered=draft.alternatives_considered,
             raw_llm_response=None,
             created_at=datetime.now(UTC),
+            composition_proposal=draft.composition_proposal,
         )
 
     @property
@@ -341,10 +349,14 @@ class LLMDrafterAgent:
         model_name: str | None = None,
         *,
         capture_convergence_observations: bool = False,
+        composition_source: str | None = None,
     ) -> None:
         if type(capture_convergence_observations) is not bool:
             raise TypeError("capture_convergence_observations_must_be_bool")
+        if composition_source is not None and type(composition_source) is not str:
+            raise TypeError("composition_source_must_be_string_or_none")
         self._capture_convergence_observations = capture_convergence_observations
+        self._composition_source = composition_source
         if llm_client is not None and not isinstance(llm_client, TracedLLMClient):
             self._llm = TracedLLMClient(llm_client, model_name=model_name)
         else:
@@ -357,6 +369,7 @@ class LLMDrafterAgent:
         return LLMDrafterAgent(
             self._llm,
             capture_convergence_observations=True,
+            composition_source=self._composition_source,
         )
 
     async def draft_policy(
@@ -390,10 +403,25 @@ class LLMDrafterAgent:
                 {"draft_id": draft.draft_id, "summary": draft.narrative[:200]}
                 for draft in prior_drafts
             ]
+        composition_source_payload = {
+            "source_kind": (
+                "caller_supplied_untrusted_request"
+                if self._composition_source is not None
+                else "problem_frame_statement_fallback"
+            ),
+            "text": (
+                self._composition_source
+                if self._composition_source is not None
+                else problem_frame.problem_statement
+            ),
+        }
 
         user_message = f"""
 PROBLEM FRAME:
 {json.dumps(pf_payload, indent=2)}
+
+COMPOSITION SOURCE:
+{json.dumps(composition_source_payload, ensure_ascii=False, indent=2)}
 
 PRIOR DRAFTS:
 {json.dumps(prior_payload, indent=2)}
@@ -435,6 +463,17 @@ Generate a draft JSON object.
             raise ValueError("drafter_response_policy_content_invalid")
         if any(not isinstance(intervention, dict) for intervention in interventions):
             raise ValueError("drafter_response_interventions_invalid")
+        raw_composition_proposal = data.get("composition_proposal")
+        composition_proposal = None
+        if raw_composition_proposal is not None:
+            if not isinstance(raw_composition_proposal, dict):
+                raise ValueError("drafter_response_composition_proposal_invalid")
+            try:
+                composition_proposal = DraftCompositionProposal.model_validate_json(
+                    json.dumps(raw_composition_proposal, allow_nan=False), strict=True
+                )
+            except (TypeError, ValueError, ValidationError) as exc:
+                raise ValueError("drafter_response_composition_proposal_invalid") from exc
         if not narrative.strip() and not any(interventions):
             raise ValueError("drafter_response_policy_content_missing")
         capture = self._capture_convergence_observations
@@ -486,6 +525,7 @@ Generate a draft JSON object.
             confidence=observed_confidence if observed_confidence is not None else 0.0,
             raw_llm_response=content,
             created_at=datetime.now(UTC),
+            composition_proposal=composition_proposal,
             confidence_status=(
                 "candidate_self_assessment"
                 if capture

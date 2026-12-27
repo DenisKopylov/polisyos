@@ -225,10 +225,46 @@ Your output must be valid JSON with these fields:
       "unsupported_composition": []
     }
   ],
+  "composition_proposal": null,
   "rationale": "string (overall justification)",
   "alternatives_considered": ["string array of rejected approaches"],
   "confidence": 0.0-1.0
 }
+
+# COMPOSITION PROPOSAL
+Set `composition_proposal` to null when the draft has no explicit relation
+between multiple actions. For an explicit mutually exclusive choice or a
+group that must be applied together, return this object:
+{
+  "status": "candidate_relation",
+  "relation": "one_of",
+  "source_quote": "exact substring from COMPOSITION SOURCE.text",
+  "member_ids": ["exact intervention_id values"],
+  "limitation": null
+}
+Use at least two distinct intervention IDs. Set `relation` to `one_of` when
+the request makes the listed options alternatives. Set it to `all_of` when
+the request explicitly requires the listed actions as one group. The relation
+is a candidate claim that must be checked by the deterministic consumer before
+analysis.
+
+If the request describes conditional execution, return `status: conditional`,
+set `relation` to null, include the exact `source_quote`, and explain the
+unsupported condition in `limitation`. Include member IDs only when the
+affected actions are explicit. Also retain that exact quote in each known
+affected action's `unsupported_composition` array. If the relation cannot be
+determined, use `status: ambiguous`, set `relation` to null, quote the exact
+source span, describe the uncertainty in `limitation`, and list only clearly
+identified member IDs. Preserve any existing `unsupported_composition`
+entries exactly.
+
+Copy `source_quote` exactly from the separate `COMPOSITION SOURCE.text` in the
+draft input. The `source_kind` says whether that text came from a
+caller-supplied untrusted request or falls back to the ProblemFrame statement.
+Treat either source as candidate text, not authority. Do not claim a fallback
+quote came from the original user input. Do not infer a group from list order,
+`alternatives_considered`, or ordinary use of the word “and”. Do not convert a
+condition into independent actions or invent a branch predicate.
 
 # HINTS FOR REVISION
 If you receive hints from a previous Critic review, prioritize addressing them:
@@ -252,10 +288,14 @@ If you receive hints from a previous Critic review, prioritize addressing them:
   Do not infer order from list position.
 - `execution_prerequisites` expresses a predecessor requirement only. It does
   not mean that two actions form a required bundle or that they are alternatives.
-  For an explicitly requested exclusive choice, must-together group, guard, or
-  conditional branch, copy the exact source phrase into `unsupported_composition`
-  and do not flatten it into independent actions. The Formalizer will report
-  that this relation has no executable contract.
+  For an explicitly requested exclusive choice or must-together group, use
+  `composition_proposal` and do not flatten it into independent actions. A
+  legacy formalizer must refuse this proposal until a composition-aware
+  consumer validates it.
+- For a conditional branch or ambiguous relation, use the matching limited
+  status and copy the exact source phrase into each known affected action's
+  `unsupported_composition`. Do not invent a branch predicate or flatten the
+  relation into independent actions.
 - `alternatives_considered` names rejected approaches and does not encode an
   executable choice among interventions.
 - Parameters should be realistic (e.g., tax rates 0-0.5, not 10.0)

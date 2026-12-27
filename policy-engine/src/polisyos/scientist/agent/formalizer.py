@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Literal, NoReturn
 
 from pydantic import ValidationError
@@ -1683,6 +1684,17 @@ def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> Non
                 conflict(f"[{index}].{key}")
 
 
+def _require_single_program_draft(draft: DraftResult) -> None:
+    """Keep every declared group or unresolved condition on the comparison path."""
+    if draft.composition_proposal is not None:
+        raise FormalizerSchemaValidationError(
+            "A proposed relation must be reviewed before choosing a program.",
+            phase="draft_candidate_composition",
+            field_errors=[{"path": "composition_proposal", "error": "program_review_required"}],
+            draft_id=draft.draft_id,
+        )
+
+
 def _draft_program_relations(
     draft: DraftResult,
 ) -> tuple[list[dict[str, Any]], list[str], list[list[str]]]:
@@ -1770,6 +1782,15 @@ def _draft_program_relations(
             resolved.append(canonical_ref)
         prerequisites.append(resolved)
 
+    graph = dict(zip(intervention_ids, prerequisites, strict=True))
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        invalid(
+            intervention_ids.index(exc.args[1][0]),
+            "execution_prerequisites",
+            "cyclic_prerequisites",
+        )
     return items, intervention_ids, prerequisites
 
 
@@ -1924,6 +1945,7 @@ class MockFormalizerAgent:
         if not draft.draft_id:
             raise ValueError("Draft must have a valid draft_id")
 
+        _require_single_program_draft(draft)
         self._formalization_count += 1
         return _build_trinity_bundle_from_draft(draft, schema_version=schema_version)
 
@@ -2060,6 +2082,7 @@ class LLMFormalizerAgent:
                 field_errors=[{"path": "schema_version", "error": "unsupported_version"}],
                 draft_id=draft.draft_id,
             )
+        _require_single_program_draft(draft)
         _draft_program_relations(draft)
         if not draft.interventions:
             # An empty proposal needs clarification. A model response cannot

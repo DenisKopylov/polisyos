@@ -12,9 +12,18 @@ from abc import abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, runtime_checkable
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, TypeAlias, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    StrictStr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from polisyos.core.contracts import DataNeedSourceRefV1
 from polisyos.scientist.orchestration.engine.convergence import (
@@ -159,6 +168,48 @@ class UnresolvedDraftCheck(BaseModel):
     reason: UnresolvedDraftCheckReason
 
 
+class DraftCompositionProposal(BaseModel):
+    """Carry a candidate grouping claim and unsupported relation explicitly.
+
+    The source quote and member IDs are untrusted model output. A consumer must
+    bind them to the supplied request and declared actions before using a
+    candidate relation.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    status: Literal["candidate_relation", "conditional", "ambiguous"]
+    relation: Literal["one_of", "all_of"] | None = None
+    source_quote: StrictStr = Field(min_length=1)
+    member_ids: tuple[StrictStr, ...] = ()
+    limitation: StrictStr | None = None
+
+    @field_validator("member_ids", mode="before")
+    @classmethod
+    def _accept_json_member_array(cls, value: object) -> object:
+        """Normalize the JSON array wire form before strict tuple validation."""
+        return tuple(value) if isinstance(value, list) else value
+
+    @model_validator(mode="after")
+    def _validate_relation_shape(self) -> DraftCompositionProposal:
+        if not self.source_quote.strip() or self.source_quote != self.source_quote.strip():
+            raise ValueError("draft_composition_source_quote_invalid")
+        if any(not member_id or member_id != member_id.strip() for member_id in self.member_ids):
+            raise ValueError("draft_composition_member_id_invalid")
+        if len(set(self.member_ids)) != len(self.member_ids):
+            raise ValueError("draft_composition_member_ids_not_unique")
+        if self.status == "candidate_relation":
+            if self.relation not in {"one_of", "all_of"} or len(self.member_ids) < 2:
+                raise ValueError("draft_composition_candidate_relation_incomplete")
+            if self.limitation is not None:
+                raise ValueError("draft_composition_candidate_relation_has_limitation")
+        elif self.relation is not None:
+            raise ValueError("draft_composition_limited_relation_must_not_claim_relation")
+        elif self.limitation is None or not self.limitation.strip():
+            raise ValueError("draft_composition_limitation_required")
+        return self
+
+
 @dataclass(slots=True)
 class DraftResult:
     """
@@ -185,6 +236,10 @@ class DraftResult:
     confidence_observation: ConvergenceObservation | None = None
     convergence_state: ConvergenceState | None = None
     unresolved_checks: list[UnresolvedDraftCheck] = field(default_factory=list)
+    composition_proposal: Annotated[
+        DraftCompositionProposal | None,
+        Field(exclude_if=lambda value: value is None),
+    ] = field(default=None)
 
     @model_serializer(mode="wrap")
     def _serialize_optional_observation(
@@ -202,6 +257,8 @@ class DraftResult:
         for name in ("confidence_request_ref", "confidence_observation", "convergence_state"):
             if getattr(self, name) is None:
                 payload.pop(name, None)
+        if self.composition_proposal is None:
+            payload.pop("composition_proposal", None)
         return payload
 
 

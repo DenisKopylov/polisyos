@@ -11,7 +11,7 @@ from polisyos.scientist.agent.drafter_models import (
     FindingCategory,
     FindingSeverity,
 )
-from polisyos.scientist.agent.protocols import DraftResult
+from polisyos.scientist.agent.protocols import DraftCompositionProposal, DraftResult
 
 # ---------------------------------------------------------------------------
 # Test harness — instantiate the mixin standalone
@@ -279,6 +279,103 @@ class TestParseConsolidatedDraft:
             original=original,
         )
         assert result.domain_references == ["ref1", "ref2"]
+
+    def test_composition_proposal_survives_consolidation_and_members_cannot_be_lost(self, parser):
+        proposal = DraftCompositionProposal(
+            status="candidate_relation",
+            relation="all_of",
+            source_quote="alpha and beta",
+            member_ids=("alpha", "beta"),
+        )
+        original = _make_draft(
+            interventions=[
+                {"intervention_id": "alpha", "params": {"rate": "0.1"}},
+                {"intervention_id": "beta", "params": {"rate": "0.2"}},
+            ],
+            composition_proposal=proposal,
+        )
+        consolidated, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps(
+                {
+                    "narrative": "Retain both members",
+                    "interventions": [
+                        {"intervention_id": "alpha", "params": {"rate": "0.15"}},
+                        {"intervention_id": "beta", "params": {"rate": "0.25"}},
+                    ],
+                }
+            ),
+            original=original,
+        )
+
+        assert ok
+        assert consolidated.composition_proposal == proposal
+        assert tuple(item["intervention_id"] for item in consolidated.interventions) == (
+            "alpha",
+            "beta",
+        )
+        removed, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps(
+                {"interventions": [{"intervention_id": "alpha", "params": {"rate": "0.2"}}]}
+            ),
+            original=original,
+        )
+        assert not ok
+        assert removed is original
+
+    def test_consolidation_cannot_change_the_relation_declaration(self, parser):
+        proposal = DraftCompositionProposal(
+            status="candidate_relation",
+            relation="one_of",
+            source_quote="alpha or beta",
+            member_ids=("alpha", "beta"),
+        )
+        original = _make_draft(
+            interventions=[{"intervention_id": "alpha"}, {"intervention_id": "beta"}],
+            composition_proposal=proposal,
+        )
+        revised, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps(
+                {
+                    "narrative": "Updated",
+                    "composition_proposal": {
+                        "status": "candidate_relation",
+                        "relation": "all_of",
+                        "source_quote": "alpha and beta",
+                        "member_ids": ["alpha", "beta"],
+                    },
+                }
+            ),
+            original=original,
+        )
+        assert not ok
+        assert revised is original
+
+    def test_consolidation_preserves_members_of_an_unresolved_composition(self, parser):
+        proposal = DraftCompositionProposal(
+            status="conditional",
+            source_quote="after alpha, if queue is high, apply beta",
+            member_ids=("alpha", "beta"),
+            limitation="conditional execution is not established",
+        )
+        original = _make_draft(
+            interventions=[{"intervention_id": "alpha"}, {"intervention_id": "beta"}],
+            composition_proposal=proposal,
+        )
+        removed, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps({"interventions": [{"intervention_id": "alpha"}]}),
+            original=original,
+        )
+        assert not ok
+        assert removed is original
+
+        retained, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps(
+                {"interventions": [{"intervention_id": "alpha"}, {"intervention_id": "beta"}]}
+            ),
+            original=original,
+        )
+        assert ok
+        assert retained.composition_proposal == proposal
 
 
 # ---------------------------------------------------------------------------

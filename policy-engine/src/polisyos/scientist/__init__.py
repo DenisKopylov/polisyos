@@ -119,6 +119,9 @@ __all__ = [
     "BudgetState",
     "CritiqueReport",
     "DraftResult",
+    "formalize_draft_composition",
+    "persist_program_review",
+    "read_program_review",
     "DistributionalIncomeUnit",
     "DistributionalMeasurementBasis",
     "ClaimLedgerCurrentHeadProjection",
@@ -320,6 +323,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     ),
     "CritiqueReport": ("polisyos.scientist.agent.protocols", "CritiqueReport"),
     "DraftResult": ("polisyos.scientist.agent.protocols", "DraftResult"),
+    "formalize_draft_composition": (
+        "polisyos.scientist.agent.formalizer_composition",
+        "formalize_draft_composition",
+    ),
+    "persist_program_review": (
+        "polisyos.scientist.policy_design.program_groups",
+        "persist_program_review",
+    ),
+    "read_program_review": (
+        "polisyos.scientist.policy_design.program_groups",
+        "read_program_review",
+    ),
     "ClaimLedgerCurrentHeadProjection": (
         "polisyos.scientist.evidence.claims.head_index",
         "ClaimLedgerCurrentHeadProjection",

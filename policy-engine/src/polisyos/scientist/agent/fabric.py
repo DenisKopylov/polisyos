@@ -64,6 +64,8 @@ from polisyos.scientist.orchestration.llm.provider_verification import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from polisyos.core.llm import LLMProducerOperationBinding
     from polisyos.scientist.orchestration.llm.dispatch_budget import GatewayRouteBudget
     from polisyos.scientist.orchestration.llm.fallback_router import LLMOperationRetryBudget
@@ -188,6 +190,18 @@ class ScientistAgentFabricRequest:
     search_budgets: SearchBudgetControls | None = None
     tool_calling_route_budget: GatewayRouteBudget | None = None
     tool_calling_operation_binding: LLMProducerOperationBinding | None = None
+    on_program_review: Callable[[DraftResult], Awaitable[None]] | None = None
+
+
+async def _formalize_fabric_draft(
+    request: ScientistAgentFabricRequest, draft: DraftResult
+) -> TrinityBundle:
+    """Hand unresolved compositions back to the owner of the verbatim request."""
+    if draft.composition_proposal is not None:
+        if request.on_program_review is not None:
+            await request.on_program_review(draft)
+        raise ValueError("nl_program_review_required")
+    return await request.formalizer.formalize(draft)
 
 
 @dataclass
@@ -663,7 +677,7 @@ class ScientistAgentFabric:
             hint_lines=hint_lines,
             traces=state.traces,
         )
-        trinity_bundle = await request.formalizer.formalize(draft)
+        trinity_bundle = await _formalize_fabric_draft(request, draft)
 
         for iteration in range(
             max(1, min(self._config.max_reflexion_iterations, request.max_iterations))
@@ -740,7 +754,7 @@ class ScientistAgentFabric:
                 prior_drafts=prior_drafts,
                 iteration=iteration + 1,
             )
-            trinity_bundle = await request.formalizer.formalize(draft)
+            trinity_bundle = await _formalize_fabric_draft(request, draft)
 
         if critique is None:
             critique = await self._critique_policy(

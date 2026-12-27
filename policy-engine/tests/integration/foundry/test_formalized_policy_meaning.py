@@ -666,8 +666,9 @@ async def test_unimplemented_tax_exemption_is_retained_and_blocks_foundry(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relation", ["one_of", "all_of"])
+@pytest.mark.parametrize("from_review", [False, True])
 async def test_closed_program_group_reopens_selects_and_executes_exact_members(
-    tmp_path: Path, relation: str
+    tmp_path: Path, relation: str, from_review: bool
 ) -> None:
     """Separate choice and joint action at the caller, CAS and native boundaries."""
     from polisyos.scientist.agent.formalizer_composition import (
@@ -708,8 +709,33 @@ async def test_closed_program_group_reopens_selects_and_executes_exact_members(
         "relation": relation,
         "member_ids": members,
     }
-    proposal = await formalize_candidate_group(**basis, agent=MockFormalizerAgent())
     store = FileSystemCAS(tmp_path / "cas")
+    if from_review:
+        from polisyos.scientist.agent.formalizer_composition import formalize_draft_composition
+        from polisyos.scientist.agent.protocols import DraftCompositionProposal
+        from polisyos.scientist.policy_design import (
+            bind_reviewed_program_group,
+            persist_program_review,
+            prepare_reviewed_program_for_analysis,
+            read_program_review,
+        )
+
+        draft.composition_proposal = DraftCompositionProposal(
+            status="candidate_relation", source_quote=phrase, member_ids=members, relation=relation
+        )
+        proposal = await formalize_draft_composition(source, draft, MockFormalizerAgent())
+        assert proposal is not None
+        review_ref = persist_program_review(
+            store, original_source=source, draft=draft, group=proposal
+        )
+        cold = FileSystemCAS(store.root)
+        review = read_program_review(cold, review_ref, original_source=source)
+        assert review.status == "selection_required"
+        assert review.group == proposal
+        with pytest.raises(ValueError):
+            read_program_review(cold, review_ref, original_source=source + " (changed)")
+    else:
+        proposal = await formalize_candidate_group(**basis, agent=MockFormalizerAgent())
     registry = build_default_registry_bundle(store, return_selected_profile=True)
     inputs = prepare_trivial_input_bindings(
         store, registry.bundle_ref, n_agents=3, n_firms=1, agent_income=100
@@ -723,23 +749,60 @@ async def test_closed_program_group_reopens_selects_and_executes_exact_members(
             )
         }
     )
-    with pytest.raises(ValueError, match="world_input_not_verified"):
-        persist_program_group(
+
+    def bind_world(ref):
+        if from_review:
+            return bind_reviewed_program_group(
+                cold,
+                review_ref,
+                original_source=source,
+                data_snapshot_ref=ref,
+                registry_bundle_ref=registry.bundle_ref,
+            )
+        return persist_program_group(
             store,
             proposal,
             original_source=source,
             draft=draft,
-            data_snapshot_ref=snapshot.model_copy(update={"manifest_profile_sha256": None}),
+            data_snapshot_ref=ref,
             registry_bundle_ref=registry.bundle_ref,
         )
-    group_ref = persist_program_group(
-        store,
-        proposal,
-        original_source=source,
-        draft=draft,
-        data_snapshot_ref=snapshot,
-        registry_bundle_ref=registry.bundle_ref,
-    )
+
+    with pytest.raises(ValueError, match="world_input_not_verified"):
+        bind_world(snapshot.model_copy(update={"manifest_profile_sha256": None}))
+    group_ref = bind_world(snapshot)
+    if from_review:
+        with pytest.raises(ValueError, match="review_basis_required"):
+            persist_program_group(
+                store,
+                proposal,
+                original_source=source,
+                draft=draft,
+                data_snapshot_ref=snapshot,
+                registry_bundle_ref=registry.bundle_ref,
+            )
+        assert any(
+            edge.artifact_id == review_ref.artifact_id
+            and edge.manifest_profile_sha256 == review_ref.manifest_profile_sha256
+            for edge in store.get_manifest(group_ref).inputs
+        )
+        # A concrete snapshot already selected at review cannot be reassigned.
+        assigned_review = persist_program_review(
+            store, original_source=source, draft=draft, group=proposal
+        )
+        different_inputs = prepare_trivial_input_bindings(
+            store, registry.bundle_ref, n_agents=4, n_firms=1, agent_income=101
+        )
+        other = load_input_bindings(store, different_inputs).data_snapshot_ref
+        assert other.artifact_id != snapshot.artifact_id
+        with pytest.raises(ValueError, match="world_data_binding_conflict"):
+            bind_reviewed_program_group(
+                cold,
+                assigned_review,
+                original_source=source,
+                data_snapshot_ref=other,
+                registry_bundle_ref=registry.bundle_ref,
+            )
     fresh = FileSystemCAS(tmp_path / "cas")
     options = read_program_options(fresh, group_ref, **basis)
     expected_groups = tuple((member,) for member in members) if relation == "one_of" else (members,)
@@ -767,19 +830,50 @@ async def test_closed_program_group_reopens_selects_and_executes_exact_members(
 
     # Select a non-first alternative. The group path cannot select a partial package.
     selected = ("south",) if relation == "one_of" else members
-    candidate_ref = select_program_for_analysis(
-        fresh, group_ref, **basis, selected_members=selected
-    )
+    if from_review:
+        assert review.complete_options() == expected_groups
+        for invalid in ((), members[:2], ("other",)):
+            with pytest.raises(ValueError, match="not_a_complete_option"):
+                prepare_reviewed_program_for_analysis(
+                    fresh,
+                    review_ref,
+                    original_source=source,
+                    selected_members=invalid,
+                    data_snapshot_ref=snapshot,
+                    registry_bundle_ref=registry.bundle_ref,
+                )
+        resumed = prepare_reviewed_program_for_analysis(
+            fresh,
+            review_ref,
+            original_source=source,
+            selected_members=selected,
+            data_snapshot_ref=snapshot,
+            registry_bundle_ref=registry.bundle_ref,
+        )
+        assert resumed.review_ref == review_ref and resumed.group_ref == group_ref
+        assert resumed.authority_purpose == "candidate_comparison_only"
+        candidate_ref = resumed.candidate_ref
+    else:
+        candidate_ref = select_program_for_analysis(
+            fresh, group_ref, **basis, selected_members=selected
+        )
     reader = FileSystemCAS(tmp_path / "cas")
-    assert reader.get_manifest(candidate_ref).inputs == [
+    expected_edges = [
         input_ref_from_artifact_ref(group_ref, role="formalized_program_group"),
         input_ref_from_artifact_ref(snapshot, role="world_model_data_snapshot"),
         input_ref_from_artifact_ref(registry.bundle_ref, role="world_model_registry"),
     ]
+    if from_review:
+        expected_edges.append(input_ref_from_artifact_ref(review_ref, role="program_review_basis"))
+    assert reader.get_manifest(candidate_ref).inputs == expected_edges
     candidate = load_policy_candidate_schema(reader, candidate_ref)
     assert candidate.metadata["authority_purpose"] == "candidate_comparison_only"
     assert candidate.metadata["member_ids"] == list(selected)
-    trinity_ref = persist_policy_candidate_trinity_bundle(reader, candidate_ref)
+    trinity_ref = (
+        resumed.trinity_ref
+        if from_review
+        else persist_policy_candidate_trinity_bundle(reader, candidate_ref)
+    )
     compiled = compile_foundry(
         reader,
         CompileRequest(

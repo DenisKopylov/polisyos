@@ -15,8 +15,9 @@ from polisyos.scientist.agent.formalizer_composition import (
     ExactSourceSpan,
     FormalizedCandidateGroup,
     formalize_candidate_group,
+    formalize_draft_composition,
 )
-from polisyos.scientist.agent.protocols import DraftResult
+from polisyos.scientist.agent.protocols import DraftCompositionProposal, DraftResult
 
 
 class _RecordingFormalizer(MockFormalizerAgent):
@@ -288,3 +289,53 @@ async def test_ambiguous_or_unsupported_groups_fail_before_formalizer_calls(fail
         await formalize_candidate_group(source, span, relation, member_ids, draft, agent)
 
     assert agent.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relation", ["one_of", "all_of"])
+async def test_proposed_group_never_enters_single_program_fallback(relation: str) -> None:
+    quote = "alpha or beta" if relation == "one_of" else "alpha and beta"
+    source = "Evaluate " + quote + "."
+    draft = _draft([_action("a", "0.1"), _action("b", "0.2")])
+    draft.composition_proposal = DraftCompositionProposal(
+        status="candidate_relation", relation=relation, member_ids=("a", "b"), source_quote=quote
+    )
+    other = "all_of" if relation == "one_of" else "one_of"
+    with pytest.raises(FormalizerSchemaValidationError):
+        await MockFormalizerAgent().formalize(draft)
+    agent = _RecordingFormalizer()
+    with pytest.raises(FormalizerSchemaValidationError):
+        await formalize_candidate_group(
+            source, _span(source, quote), other, ("a", "b"), draft, agent
+        )
+    for invalid_source in ("text changed", source + source):
+        with pytest.raises(ValueError, match="candidate_group_source_span"):
+            await formalize_draft_composition(invalid_source, draft, agent)
+    assert agent.calls == []
+    group = await formalize_draft_composition(source, draft, agent)
+    assert group is not None and group.relation == relation and group.candidate_only
+    assert len(agent.calls) == (2 if relation == "one_of" else 1)
+    assert all(call.composition_proposal is None for call in agent.calls)
+    assert draft.composition_proposal is not None
+    reopened = FormalizedCandidateGroup.model_validate_json(group.model_dump_json())
+    assert reopened.verify_against(source, draft)
+    assert reopened.original_draft.composition_proposal == draft.composition_proposal
+
+
+@pytest.mark.asyncio
+async def test_cyclic_order_never_reaches_the_formalizer() -> None:
+    source = "An interdependent group"
+    agent = _RecordingFormalizer()
+    draft = _draft(
+        [
+            {**_action("alpha", "0.1"), "execution_prerequisites": ["gamma"]},
+            {**_action("beta", "0.2"), "execution_prerequisites": ["alpha"]},
+            {**_action("gamma", "0.3"), "execution_prerequisites": ["beta"]},
+        ]
+    )
+    with pytest.raises(FormalizerSchemaValidationError) as refusal:
+        await formalize_candidate_group(
+            source, _span(source, source), "all_of", ("alpha", "beta", "gamma"), draft, agent
+        )
+    assert refusal.value.field_errors[0]["error"] == "cyclic_prerequisites"
+    assert not agent.calls

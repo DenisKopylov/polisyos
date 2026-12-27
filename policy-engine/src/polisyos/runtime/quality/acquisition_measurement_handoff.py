@@ -19,7 +19,11 @@ if TYPE_CHECKING:
         OrdinaryAcquisitionOffer,
         OrdinaryAcquisitionOfferScope,
     )
-    from polisyos.scientist.methods.search import MeasurementObjectiveResult, MeasurementRequest
+    from polisyos.scientist.methods.search import (
+        MeasurementObjectiveResult,
+        MeasurementProjection,
+        MeasurementRequest,
+    )
 
 
 class MeasurementObservationRule(BaseModel):
@@ -46,7 +50,11 @@ class MeasurementObservationRule(BaseModel):
 
 
 class MeasurementAcquisitionHandoff(BaseModel):
-    """Owner-selected advisory basis accompanying a separately authorized offer."""
+    """Owner-selected advisory basis for an independently authorized acquisition.
+
+    This handoff binds a recommendation to a selected target. It records neither
+    permission to collect, a dispatched order, nor a receipt from an executor.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -182,39 +190,7 @@ def reopen_measurement_acquisition_handoff(
     """
     if at.utcoffset() is None:
         raise ValueError("measurement_acquisition_time_unestablished")
-    ref = handoff.report_ref
-    if (
-        ref.kind != search.VOI_RUN_REPORT_KIND
-        or ref.media_type != "application/json"
-        or ref.manifest_profile_sha256 is None
-        or not store.verify(ref).ok
-    ):
-        raise ValueError("measurement_acquisition_report_unverified")
-    report = search.load_voi_run_report(store, ref)
-    records = tuple(
-        row for row in report.decisions if row.decision_type is search.VOIDecisionType.MEASUREMENT
-    )
-    if len(records) != 1:
-        raise ValueError("measurement_acquisition_decision_not_unique")
-    (measurement,) = records
-
-    input_roles_by_kind = {
-        search.MeasurementDecisionBasis.ARTIFACT_KIND: search.MEASUREMENT_BASIS_REF,
-        search.MeasurementExperiment.ARTIFACT_KIND: search.MEASUREMENT_EXPERIMENT_REF,
-        search.MeasurementCostBasis.ARTIFACT_KIND: search.MEASUREMENT_COST_REF,
-    }
-    inputs: dict[str, artifacts.ArtifactRef] = {}
-    for item in measurement.input_refs:
-        role = input_roles_by_kind.get(item.kind)
-        if role is None or role in inputs or item.manifest_profile_sha256 is None:
-            raise ValueError("measurement_acquisition_input_set_mismatch")
-        inputs[role] = item
-    if len(inputs) != len(input_roles_by_kind):
-        raise ValueError("measurement_acquisition_input_set_mismatch")
-
-    projection = search.read_measurement_decision(
-        store, report, report_ref=ref, run_id=report.run_id, selected_inputs=inputs
-    )
+    projection, inputs = _read_measurement_projection(store, handoff.report_ref)
     if projection is None or projection.status != "available":
         raise ValueError("measurement_acquisition_recommendation_unverified")
     if projection.decision_id != f"{scope.scenario_id}@{scope.design_problem_ref}":
@@ -260,6 +236,100 @@ def reopen_measurement_acquisition_handoff(
     } != {handoff.observation_rule.at_or_above, handoff.observation_rule.below}:
         raise ValueError("measurement_acquisition_signal_basis_mismatch")
     return comparison
+
+
+def construct_measurement_acquisition_handoff(
+    store: artifacts.ArtifactStore,
+    *,
+    report_ref: artifacts.ArtifactRef,
+    objective_id: str,
+    scope: OrdinaryAcquisitionOfferScope,
+    supplier_ref: artifacts.ArtifactRef,
+    cost_basis: AcquisitionCostBasisRecord,
+    maximum_connector_cost_usd: Decimal,
+    at: datetime,
+    observation_rule: MeasurementObservationRule | None = None,
+) -> MeasurementAcquisitionHandoff:
+    """Construct a candidate handoff from the exact persisted positive VOI decision.
+
+    The supplier declaration is reopened through the catalog reader. The VOI report,
+    its selected measurement inputs, target digest, current scope, and cost are then
+    re-read before returning. The returned value is still advisory and does not carry
+    an order, collection permission, dispatch event, or executor receipt.
+    """
+    if at.utcoffset() is None:
+        raise ValueError("measurement_acquisition_time_unestablished")
+    projection, _inputs = _read_measurement_projection(store, report_ref)
+    if projection is None or projection.status != "available":
+        raise ValueError("measurement_acquisition_recommendation_unverified")
+    if projection.decision_id != f"{scope.scenario_id}@{scope.design_problem_ref}":
+        raise ValueError("measurement_acquisition_case_revision_mismatch")
+    selected = tuple(row for row in projection.objectives if row.objective == objective_id)
+    if len(selected) != 1 or selected[0].request is None:
+        raise ValueError("measurement_acquisition_request_unavailable")
+    request = selected[0].request
+    if request.acquisition_target_digest is None:
+        raise ValueError("measurement_acquisition_target_unbound")
+    if artifacts.artifact_ref_identity_key(request.source) != artifacts.artifact_ref_identity_key(
+        supplier_ref
+    ):
+        raise ValueError("measurement_acquisition_supplier_mismatch")
+    supplier = catalog.load_acquisition_supplier_declaration(store, supplier_ref)
+    handoff = MeasurementAcquisitionHandoff(
+        report_ref=report_ref,
+        objective_id=objective_id,
+        acquisition_target_digest=request.acquisition_target_digest,
+        maximum_connector_cost_usd=maximum_connector_cost_usd,
+        observation_rule=observation_rule,
+    )
+    reopen_measurement_acquisition_handoff(
+        store,
+        handoff=handoff,
+        scope=scope,
+        supplier_ref=supplier_ref,
+        supplier=supplier,
+        cost_basis=cost_basis,
+        at=at,
+    )
+    return handoff
+
+
+def _read_measurement_projection(
+    store: artifacts.ArtifactStore,
+    ref: artifacts.ArtifactRef,
+) -> tuple[MeasurementProjection | None, dict[str, artifacts.ArtifactRef]]:
+    """Reopen the report and its exact selected basis, experiment, and cost inputs."""
+    if (
+        ref.kind != search.VOI_RUN_REPORT_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+        or not store.verify(ref).ok
+    ):
+        raise ValueError("measurement_acquisition_report_unverified")
+    report = search.load_voi_run_report(store, ref)
+    records = tuple(
+        row for row in report.decisions if row.decision_type is search.VOIDecisionType.MEASUREMENT
+    )
+    if len(records) != 1:
+        raise ValueError("measurement_acquisition_decision_not_unique")
+    (measurement,) = records
+    input_roles_by_kind = {
+        search.MeasurementDecisionBasis.ARTIFACT_KIND: search.MEASUREMENT_BASIS_REF,
+        search.MeasurementExperiment.ARTIFACT_KIND: search.MEASUREMENT_EXPERIMENT_REF,
+        search.MeasurementCostBasis.ARTIFACT_KIND: search.MEASUREMENT_COST_REF,
+    }
+    inputs: dict[str, artifacts.ArtifactRef] = {}
+    for item in measurement.input_refs:
+        role = input_roles_by_kind.get(item.kind)
+        if role is None or role in inputs or item.manifest_profile_sha256 is None:
+            raise ValueError("measurement_acquisition_input_set_mismatch")
+        inputs[role] = item
+    if len(inputs) != len(input_roles_by_kind):
+        raise ValueError("measurement_acquisition_input_set_mismatch")
+    projection = search.read_measurement_decision(
+        store, report, report_ref=ref, run_id=report.run_id, selected_inputs=inputs
+    )
+    return projection, inputs
 
 
 def _source_period_covers_scope(

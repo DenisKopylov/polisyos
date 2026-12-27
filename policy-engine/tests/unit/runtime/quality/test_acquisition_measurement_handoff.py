@@ -2,23 +2,45 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from polisyos.core import artifacts
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.data_forge.read_api import catalog
 from polisyos.runtime.quality.acquisition_measurement_handoff import (
     MeasurementAcquisitionHandoff,
+    MeasurementObservationRule,
     _require_exact_target_binding,
     _validate_measurement_supplier_scope,
+    construct_measurement_acquisition_handoff,
     project_measurement_acquisition_request,
+    reopen_measurement_acquisition_handoff,
+)
+from polisyos.runtime.quality.acquisition_planner import (
+    AcquisitionGap,
+    AcquisitionGapType,
+    AcquisitionStrategy,
+    AuthorityLevel,
+    MeasurementVOIRankingBinding,
 )
 from polisyos.scientist.methods.search.measurement_voi import (
+    MeasurementAlternative,
+    MeasurementCostBasis,
+    MeasurementDecisionBasis,
+    MeasurementExperiment,
+    MeasurementObjective,
     MeasurementObjectiveResult,
     MeasurementRequest,
     MeasurementScope,
     SignalDecision,
+    append_measurement_decision,
+    persist_measurement_input,
 )
+from polisyos.scientist.methods.search.voi_models import VOIRunReport
+from polisyos.scientist.methods.search.voi_scheduler import persist_voi_run_report
 
 
 def _ref(suffix: str, kind: str) -> artifacts.ArtifactRef:
@@ -177,6 +199,253 @@ def _measurement_comparison() -> tuple[SimpleNamespace, MeasurementObjectiveResu
         ),
     )
     return offer, comparison
+
+
+def _persisted_positive_voi_case(
+    tmp_path: Path,
+) -> tuple[
+    FileSystemCAS,
+    artifacts.ArtifactRef,
+    SimpleNamespace,
+    tuple[artifacts.ArtifactRef, ...],
+    catalog.AcquisitionSupplierDeclaration,
+    SimpleNamespace,
+]:
+    store = FileSystemCAS(tmp_path / "cas")
+    from tests.unit.runtime.quality.test_acquisition_planner_source_offers import (
+        _controlled_supplier_refs,
+    )
+
+    _, supplier_refs = _controlled_supplier_refs(tmp_path / "supplier-catalog", store)
+    supplier_ref = supplier_refs[0]
+    supplier = catalog.load_acquisition_supplier_declaration(store, supplier_ref)
+    supplier_scope = supplier.entry.source_measure_scope
+    assert supplier_scope is not None
+    denominator = (
+        {supplier_scope.denominator: 100}
+        if supplier_scope.denominator is not None
+        else {"all": 100}
+    )
+    gap = AcquisitionGap(
+        gap_id="gap:service-access",
+        gap_type=AcquisitionGapType.ACADEMIC_SCHOLAR_SUPPORT,
+        claim_ref="claim:service-access",
+        authority_level=AuthorityLevel.RESEARCH,
+    )
+    target_digest = MeasurementVOIRankingBinding.target_digest(
+        run_id="service-access",
+        gap=gap,
+        strategy=AcquisitionStrategy.PUBLIC_REGISTRY,
+        objective_id="service_loss",
+    )
+    design_problem_ref = "sha256:" + "d" * 64
+    scope = SimpleNamespace(
+        scenario_id="service-access",
+        design_problem_ref=design_problem_ref,
+        canonical_variable_id=supplier.entry.target_variable,
+        canonical_unit=supplier.entry.canonical_unit,
+        country_code=supplier.entry.country_codes[0],
+        year=2024,
+    )
+    basis = MeasurementDecisionBasis(
+        decision_id=f"{scope.scenario_id}@{design_problem_ref}",
+        decision_owner="service access owner",
+        as_of=datetime(2029, 12, 1, tzinfo=UTC),
+        scope=MeasurementScope(
+            measure=scope.canonical_variable_id,
+            unit=scope.canonical_unit,
+            estimand="annual access share",
+            population=supplier_scope.population,
+            horizon_days=90,
+            denominator=denominator,
+        ),
+        policy_rule="service-access/1",
+        state_probabilities={"high": 0.5, "low": 0.5},
+        group_loss_ceilings={"all": 10},
+        alternatives={
+            "act": MeasurementAlternative(
+                kind="act_now",
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {"all": 0}, "low": {"all": 4}},
+            ),
+            "status_quo": MeasurementAlternative(
+                kind="status_quo",
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {"all": 3}, "low": {"all": 0}},
+            ),
+            "contingent": MeasurementAlternative(
+                kind="contingent",
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {"all": 5}, "low": {"all": 5}},
+            ),
+            "trial": MeasurementAlternative(
+                kind="reversible_trial",
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {"all": 5}, "low": {"all": 5}},
+            ),
+            "wait": MeasurementAlternative(
+                kind="wait",
+                legal_status="permitted",
+                loss_by_state_and_group={"high": {"all": 5}, "low": {"all": 5}},
+            ),
+        },
+        objectives={
+            "service_loss": MeasurementObjective(loss_unit="service loss", group_weights={"all": 1})
+        },
+        current_evidence=(),
+        acquisition_target_digest=target_digest,
+    )
+    experiment = MeasurementExperiment(
+        decision_id=basis.decision_id,
+        scope=basis.scope,
+        source=supplier_ref,
+        source_addressee="supplier owner",
+        access="feasible",
+        required_precision=0.1,
+        deliver_by=datetime(2030, 1, 1, tzinfo=UTC),
+        on_time_probability=1,
+        signal_probabilities={
+            "high": {"positive": 0.9, "negative": 0.1},
+            "low": {"positive": 0.1, "negative": 0.9},
+        },
+    )
+    basis_ref = persist_measurement_input(store, basis)
+    experiment_ref = persist_measurement_input(store, experiment)
+    cost_ref = persist_measurement_input(
+        store,
+        MeasurementCostBasis(
+            experiment_ref=experiment_ref,
+            unit="service loss",
+            access=0.25,
+            delivery_work=0,
+            delay=0,
+            opportunity=0,
+            mitigation=0,
+            cost_ceiling=0.25,
+        ),
+    )
+    report = append_measurement_decision(
+        store,
+        VOIRunReport(run_id="service-access", total_expected_cost=0, calibration_status="shadow"),
+        basis_ref=basis_ref,
+        experiment_ref=experiment_ref,
+        cost_ref=cost_ref,
+    )
+    report_ref = persist_voi_run_report(store, report)
+    cost_basis = SimpleNamespace(currency="USD", total_amount=Decimal("3"))
+    return store, report_ref, scope, supplier_refs, supplier, cost_basis
+
+
+def test_constructed_handoff_reopens_the_bound_positive_persisted_decision(
+    tmp_path: Path,
+) -> None:
+    store, report_ref, scope, supplier_refs, supplier, cost_basis = _persisted_positive_voi_case(
+        tmp_path
+    )
+    supplier_ref = supplier_refs[0]
+
+    handoff = construct_measurement_acquisition_handoff(
+        store,
+        report_ref=report_ref,
+        objective_id="service_loss",
+        scope=scope,
+        supplier_ref=supplier_ref,
+        cost_basis=cost_basis,
+        maximum_connector_cost_usd=Decimal("5"),
+        at=datetime(2029, 12, 15, tzinfo=UTC),
+        observation_rule=MeasurementObservationRule(
+            threshold=Decimal("0.5"), at_or_above="positive", below="negative"
+        ),
+    )
+    comparison = reopen_measurement_acquisition_handoff(
+        store,
+        handoff=handoff,
+        scope=scope,
+        supplier_ref=supplier_ref,
+        supplier=supplier,
+        cost_basis=cost_basis,
+        at=datetime(2029, 12, 15, tzinfo=UTC),
+    )
+
+    assert handoff.acquisition_target_digest == MeasurementVOIRankingBinding.target_digest(
+        run_id="service-access",
+        gap=AcquisitionGap(
+            gap_id="gap:service-access",
+            gap_type=AcquisitionGapType.ACADEMIC_SCHOLAR_SUPPORT,
+            claim_ref="claim:service-access",
+            authority_level=AuthorityLevel.RESEARCH,
+        ),
+        strategy=AcquisitionStrategy.PUBLIC_REGISTRY,
+        objective_id="service_loss",
+    )
+    assert supplier.entry.target_variable == scope.canonical_variable_id
+    assert supplier.entry.canonical_unit == scope.canonical_unit
+    assert scope.country_code in supplier.entry.country_codes
+    assert supplier.entry.source_measure_scope is not None
+    assert supplier.entry.source_measure_scope.population == "central_government"
+    assert comparison.next_action == "request_measurement"
+    assert comparison.net_value is not None and comparison.net_value > 0
+    assert comparison.request is not None
+    assert artifacts.artifact_ref_identity_key(
+        comparison.request.source
+    ) == artifacts.artifact_ref_identity_key(supplier_ref)
+    offer = SimpleNamespace(measurement_handoff=handoff, supplier_ref=supplier_ref, scope=scope)
+    projection = project_measurement_acquisition_request(
+        offer=offer, comparison=comparison, cost_basis=cost_basis
+    )
+    assert projection.authority == "recommendation_only"
+    assert "acquisition_permission" in projection.unestablished_requirements
+
+
+def test_reopened_handoff_rejects_target_substitution_from_a_persisted_decision(
+    tmp_path: Path,
+) -> None:
+    store, report_ref, scope, supplier_refs, supplier, cost_basis = _persisted_positive_voi_case(
+        tmp_path
+    )
+    supplier_ref = supplier_refs[0]
+    handoff = construct_measurement_acquisition_handoff(
+        store,
+        report_ref=report_ref,
+        objective_id="service_loss",
+        scope=scope,
+        supplier_ref=supplier_ref,
+        cost_basis=cost_basis,
+        maximum_connector_cost_usd=Decimal("5"),
+        at=datetime(2029, 12, 15, tzinfo=UTC),
+    )
+
+    substituted = handoff.model_copy(update={"acquisition_target_digest": "sha256:" + "e" * 64})
+    with pytest.raises(ValueError, match="measurement_acquisition_target_binding_mismatch"):
+        reopen_measurement_acquisition_handoff(
+            store,
+            handoff=substituted,
+            scope=scope,
+            supplier_ref=supplier_ref,
+            supplier=supplier,
+            cost_basis=cost_basis,
+            at=datetime(2029, 12, 15, tzinfo=UTC),
+        )
+
+
+def test_handoff_constructor_rejects_a_different_persisted_supplier(
+    tmp_path: Path,
+) -> None:
+    store, report_ref, scope, supplier_refs, _supplier, cost_basis = _persisted_positive_voi_case(
+        tmp_path
+    )
+
+    with pytest.raises(ValueError, match="measurement_acquisition_supplier_mismatch"):
+        construct_measurement_acquisition_handoff(
+            store,
+            report_ref=report_ref,
+            objective_id="service_loss",
+            scope=scope,
+            supplier_ref=supplier_refs[1],
+            cost_basis=cost_basis,
+            maximum_connector_cost_usd=Decimal("5"),
+            at=datetime(2029, 12, 15, tzinfo=UTC),
+        )
 
 
 def test_projection_carries_exact_measurement_basis_effect_and_unknowns() -> None:

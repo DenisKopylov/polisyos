@@ -148,6 +148,7 @@ _LAZY_EXPORT_MODULES: dict[str, str] = {
     "MeasurementDecisionBasis": "polisyos.scientist.methods.search.measurement_voi",
     "MeasurementExperiment": "polisyos.scientist.methods.search.measurement_voi",
     "MeasurementObjectiveResult": "polisyos.scientist.methods.search.measurement_voi",
+    "MeasurementProjection": "polisyos.scientist.methods.search.measurement_voi",
     "read_measurement_decision": "polisyos.scientist.methods.search.measurement_voi",
     "VOI_RUN_REPORT_KIND": "polisyos.scientist.methods.search.voi_scheduler",
     "AcquisitionType": "polisyos.scientist.methods.search.strategies",

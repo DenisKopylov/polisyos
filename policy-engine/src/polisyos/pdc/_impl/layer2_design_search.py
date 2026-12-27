@@ -1699,6 +1699,7 @@ def persist_s2_design_search_run(
             producer=producer,
         ),
         canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
     ledger_to_persist = run.search_ledger
     if run.search_ledger.candidate_trace:
@@ -1725,6 +1726,7 @@ def persist_s2_design_search_run(
                     producer=producer,
                 ),
                 canon_spec=canon.CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
             )
             _require_persisted_s2_sidecar(
                 store=store,
@@ -1742,6 +1744,14 @@ def persist_s2_design_search_run(
         ]
         ledger_payload["candidate_artifacts_persisted"] = True
         ledger_to_persist = SearchLedger.model_validate(ledger_payload)
+    candidate_inputs = [
+        artifacts.input_ref_from_artifact_ref(
+            trace.candidate_artifact_ref,
+            role=f"candidate:{trace.candidate_ref}",
+        )
+        for trace in ledger_to_persist.candidate_trace
+        if trace.candidate_artifact_ref is not None
+    ]
     search_ledger_ref = store.put_json(
         ledger_to_persist.model_dump(mode="json"),
         artifacts.PutOptions(
@@ -1752,8 +1762,10 @@ def persist_s2_design_search_run(
                 version=S2_DESIGN_SEARCH_SCHEMA_VERSION,
             ),
             producer=producer,
+            inputs=candidate_inputs,
         ),
         canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
     _require_persisted_s2_sidecar(
         store=store,
@@ -1805,8 +1817,19 @@ def persist_s2_design_search_run(
                 version=RUN_BOUND_DESIGN_RECORD_BINDING_SCHEMA_VERSION,
             ),
             producer=producer,
+            inputs=[
+                artifacts.input_ref_from_artifact_ref(
+                    design_record_ref,
+                    role="design_record",
+                ),
+                artifacts.input_ref_from_artifact_ref(
+                    search_ledger_ref,
+                    role="search_ledger",
+                ),
+            ],
         ),
         canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
     _require_persisted_s2_sidecar(
         store=store,
@@ -1834,6 +1857,29 @@ def load_s2_search_ledger(
     payload = load_core_json_artifact(store, artifact_ref)
     ledger = SearchLedger.model_validate(payload)
     if ledger.candidate_artifacts_persisted:
+        candidate_refs = [trace.candidate_artifact_ref for trace in ledger.candidate_trace]
+        manifest = store.get_manifest(artifact_ref)
+        current_lineage = (
+            artifact_ref.manifest_profile_sha256 is not None
+            or bool(manifest.inputs)
+            or any(
+                ref is not None and ref.manifest_profile_sha256 is not None
+                for ref in candidate_refs
+            )
+        )
+        if current_lineage:
+            if any(ref is None or ref.manifest_profile_sha256 is None for ref in candidate_refs):
+                raise ValueError("search_candidate_lineage_profile_incomplete")
+            expected_inputs = [
+                artifacts.input_ref_from_artifact_ref(
+                    trace.candidate_artifact_ref,
+                    role=f"candidate:{trace.candidate_ref}",
+                )
+                for trace in ledger.candidate_trace
+                if trace.candidate_artifact_ref is not None
+            ]
+            if manifest.inputs != expected_inputs:
+                raise ValueError("search_candidate_lineage_mismatch")
         for trace in ledger.candidate_trace:
             if trace.candidate_artifact_ref is None:
                 raise ValueError("search_candidate_artifact_refs_missing_for_persisted_ledger")

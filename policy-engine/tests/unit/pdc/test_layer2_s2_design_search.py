@@ -1254,6 +1254,7 @@ def test_precautionary_strategy_blocks_point_optimization_refinement() -> None:
 
 
 def test_s2_persists_design_record_and_search_ledger(tmp_path: Path) -> None:
+    from polisyos.core import artifacts
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.pdc import persist_s2_design_search_run
 
@@ -1272,6 +1273,9 @@ def test_s2_persists_design_record_and_search_ledger(tmp_path: Path) -> None:
     assert refs.binding_ref.kind == "policyos.pdc.run_bound_design_record_binding"
     assert refs.design_record_ref.media_type == "application/json"
     assert refs.search_ledger_ref.media_type == "application/json"
+    assert refs.design_record_ref.manifest_profile_sha256 is not None
+    assert refs.search_ledger_ref.manifest_profile_sha256 is not None
+    assert refs.binding_ref.manifest_profile_sha256 is not None
     design_record = json.loads(store.get_bytes(refs.design_record_ref.artifact_id))
     search_ledger = json.loads(store.get_bytes(refs.search_ledger_ref.artifact_id))
     assert design_record["record_id"] == run.design_record.record_id
@@ -1281,6 +1285,18 @@ def test_s2_persists_design_record_and_search_ledger(tmp_path: Path) -> None:
         row["candidate_artifact_ref"]["kind"] == "policyos.layer2_s2.design_candidate_v0"
         for row in search_ledger["candidate_trace"]
     )
+    candidate_refs = [
+        artifacts.ArtifactRef.model_validate(row["candidate_artifact_ref"])
+        for row in search_ledger["candidate_trace"]
+    ]
+    assert all(ref.manifest_profile_sha256 is not None for ref in candidate_refs)
+    assert store.get_manifest(refs.search_ledger_ref).inputs == [
+        artifacts.input_ref_from_artifact_ref(
+            ref,
+            role=f"candidate:{row['candidate_ref']}",
+        )
+        for ref, row in zip(candidate_refs, search_ledger["candidate_trace"], strict=True)
+    ]
     assert refs.binding.run_id == "R_s2-persist"
     assert refs.binding.tenant_id == "tenant-s2"
     assert refs.binding.cell_id == "cell-s2"
@@ -1297,9 +1313,14 @@ def test_s2_persists_design_record_and_search_ledger(tmp_path: Path) -> None:
         "policyos.pdc.run_bound_design_record_binding.v1"
     )
     assert binding_sidecar.producer == refs.binding.producer
+    assert binding_sidecar.inputs == [
+        artifacts.input_ref_from_artifact_ref(refs.design_record_ref, role="design_record"),
+        artifacts.input_ref_from_artifact_ref(refs.search_ledger_ref, role="search_ledger"),
+    ]
 
 
 def test_s2_loaded_ledger_replays_same_key(tmp_path: Path) -> None:
+    from polisyos.core import artifacts, canon
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.pdc import load_s2_search_ledger, persist_s2_design_search_run
 
@@ -1313,6 +1334,10 @@ def test_s2_loaded_ledger_replays_same_key(tmp_path: Path) -> None:
         cell_id=None,
     )
     loaded = load_s2_search_ledger(store=store, artifact_ref=refs.search_ledger_ref)
+    stripped_current_ref = refs.search_ledger_ref.model_copy(
+        update={"manifest_profile_sha256": None}
+    )
+    assert load_s2_search_ledger(store=store, artifact_ref=stripped_current_ref) == loaded
 
     assert loaded.deterministic_replay_key == run.search_ledger.deterministic_replay_key
     assert loaded.candidate_generation_manifest_sha256 == (
@@ -1333,6 +1358,36 @@ def test_s2_loaded_ledger_replays_same_key(tmp_path: Path) -> None:
             store.get_bytes(trace.candidate_artifact_ref.artifact_id)
         )
         assert persisted_candidate == candidate
+
+    legacy_payload = loaded.model_dump(mode="json")
+    for record in legacy_payload["candidate_trace"]:
+        record["candidate_artifact_ref"].pop("manifest_profile_sha256", None)
+    producer = store.get_manifest(refs.search_ledger_ref).producer
+    legacy_ref = store.put_json(
+        legacy_payload,
+        artifacts.PutOptions(
+            kind="policyos.layer2_s2.search_ledger",
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(
+                name="policyos.layer2_s2.search_ledger",
+                version=S2_DESIGN_SEARCH_SCHEMA_VERSION,
+            ),
+            producer=producer,
+        ),
+        canon_spec=canon.CanonSpec(forbid_floats=False),
+    )
+    assert legacy_ref.manifest_profile_sha256 is None
+    historical = load_s2_search_ledger(store=store, artifact_ref=legacy_ref)
+    assert historical.deterministic_replay_key == loaded.deterministic_replay_key
+    assert [row.candidate_ref for row in historical.candidate_trace] == [
+        row.candidate_ref for row in loaded.candidate_trace
+    ]
+    assert all(
+        trace.candidate_artifact_ref is not None
+        and trace.candidate_artifact_ref.manifest_profile_sha256 is None
+        for trace in historical.candidate_trace
+    )
+
     corrupted_payload = loaded.model_dump(mode="python")
     corrupted_payload["candidate_trace"][0]["candidate_record_sha256"] = "0" * 64
     with pytest.raises(ValidationError, match="candidate_generation_manifest_digest_mismatch"):
@@ -1380,7 +1435,15 @@ def test_s2_loaded_ledger_rejects_swapped_candidate_artifact(tmp_path: Path) -> 
     ]
     tampered_ledger = SearchLedger.model_validate(tampered_payload)
     producer = store.get_manifest(refs.search_ledger_ref).producer
-    tampered_ref = store.put_json(
+    swapped_inputs = [
+        artifacts.input_ref_from_artifact_ref(
+            trace.candidate_artifact_ref,
+            role=f"candidate:{trace.candidate_ref}",
+        )
+        for trace in tampered_ledger.candidate_trace
+        if trace.candidate_artifact_ref is not None
+    ]
+    missing_lineage_ref = store.put_json(
         tampered_ledger.model_dump(mode="json"),
         artifacts.PutOptions(
             kind="policyos.layer2_s2.search_ledger",
@@ -1392,6 +1455,50 @@ def test_s2_loaded_ledger_rejects_swapped_candidate_artifact(tmp_path: Path) -> 
             producer=producer,
         ),
         canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="search_candidate_lineage_mismatch"):
+        load_s2_search_ledger(store=store, artifact_ref=missing_lineage_ref)
+    stripped_missing_lineage_ref = missing_lineage_ref.model_copy(
+        update={"manifest_profile_sha256": None}
+    )
+    with pytest.raises(ValueError, match="search_candidate_lineage_mismatch"):
+        load_s2_search_ledger(store=store, artifact_ref=stripped_missing_lineage_ref)
+
+    profileless_payload = ledger.model_dump(mode="json")
+    for trace in profileless_payload["candidate_trace"]:
+        trace["candidate_artifact_ref"].pop("manifest_profile_sha256", None)
+    incomplete_profile_ref = store.put_json(
+        profileless_payload,
+        artifacts.PutOptions(
+            kind="policyos.layer2_s2.search_ledger",
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(
+                name="policyos.layer2_s2.search_ledger",
+                version=S2_DESIGN_SEARCH_SCHEMA_VERSION,
+            ),
+            producer=producer,
+        ),
+        canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="search_candidate_lineage_profile_incomplete"):
+        load_s2_search_ledger(store=store, artifact_ref=incomplete_profile_ref)
+
+    tampered_ref = store.put_json(
+        tampered_ledger.model_dump(mode="json"),
+        artifacts.PutOptions(
+            kind="policyos.layer2_s2.search_ledger",
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(
+                name="policyos.layer2_s2.search_ledger",
+                version=S2_DESIGN_SEARCH_SCHEMA_VERSION,
+            ),
+            producer=producer,
+            inputs=swapped_inputs,
+        ),
+        canon_spec=canon.CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
 
     with pytest.raises(ValueError, match="search_candidate_artifact_content_binding_mismatch"):

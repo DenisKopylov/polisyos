@@ -2806,6 +2806,15 @@ async def _run_controlled_simulate_only_job_fixture(
     diagnostic_stop_code = "e02_cyc01_diagnostic_stop_before_original_n5"
     diagnostic_stop_events: list[str] = []
 
+    if all(
+        root is None
+        for root in (source_repo_root, source_root, basis_repo_root, l6_source_owner_root)
+    ):
+        # Standalone consumers need the same bounded catalog and observed
+        # reader as the explicitly configured served-worker route.
+        source_root = _build_isolated_controlled_l6_source_root(tmp_path)
+        source_repo_root = basis_repo_root = l6_source_owner_root = source_root
+
     runtime_data_root = (source_repo_root or REPO_ROOT).resolve(strict=True)
     actual_l6_reads: list[dict[str, Any]] = []
     bind_l6_bundle = None
@@ -4498,19 +4507,59 @@ async def _run_controlled_simulate_only_job_fixture(
 
 
 @pytest.mark.asyncio
-async def test_explicit_per_cell_ncm_fixture_request_remains_refused(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
+async def test_explicit_per_cell_ncm_singleton_reaches_the_candidate_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """An explicit unsupported per-cell NCM outcome remains a typed refusal."""
+    """A declared one-cell state may be used without broadcasting a scalar."""
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.foundry.execute import load_state_snapshot
+    from polisyos.runtime.quality.world_model_record import world_model_artifact_views
+
+    fixture = await _run_controlled_simulate_only_job_fixture(
+        monkeypatch, tmp_path, registered_ncm_outcome=False
+    )
+    try:
+        assert fixture.profile.rule.target_world_slot == "cells.distress_score"
+        assert len(fixture.n5_port_observations) == 1
+        assert fixture.n5_port_observations[0].input_record.materialization.target_world_slot == (
+            "cells.distress_score"
+        )
+        context = fixture.context_artifact
+        world = context.context.world_model_record
+        state_ref = world_model_artifact_views(world).bound_state_snapshot_ref
+        store = fixture.service._artifact_store
+        with tenant_scope(None, tenant_id=context.tenant_id, cell_id=context.cell_id):
+            assert store.verify(state_ref).ok
+            state = load_state_snapshot(store, snapshot_ref=state_ref)
+        assert state.cells.distress_score.tolist() == [
+            fixture.profile.n5.baseline_state["cells.distress_score"]
+        ]
+    finally:
+        fixture.service.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_per_cell_ncm_fixture_request_remains_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A scalar baseline cannot silently collapse two distinct cells."""
+    from tests._helpers import controlled_candidate_profile as controlled
+
+    materialize = controlled._controlled_ncm_outcome_payload_value
+
+    def two_cells(*, payload: Any, slot_spec: Any, baseline: object) -> object:
+        if slot_spec.state_path == "cells.distress_score":
+            assert payload["cells"]["distress_score"] == [0.0]
+            payload = {**payload, "cells": {**payload["cells"], "distress_score": [0.0, 1.0]}}
+        return materialize(payload=payload, slot_spec=slot_spec, baseline=baseline)
+
+    monkeypatch.setattr(controlled, "_controlled_ncm_outcome_payload_value", two_cells)
     with pytest.raises(
         ValueError,
-        match=r"controlled_wmr_ncm_outcome_scope_not_supported:cells\.distress_score",
+        match=r"^controlled_wmr_ncm_outcome_entity_axis_cardinality_not_supported:cells\.distress_score:2$",
     ):
         await _run_controlled_simulate_only_job_fixture(
-            monkeypatch,
-            tmp_path,
-            registered_ncm_outcome=False,
+            monkeypatch, tmp_path, registered_ncm_outcome=False
         )
 
 

@@ -441,6 +441,12 @@ export type CapacityFramingProfileInput =
 export type CapacityFramingProfileOutput =
   RuntimeApiComponents["schemas"]["CapacityFramingProfile-Output"];
 
+export type CapacityMeasurementSelectionInput =
+  RuntimeApiComponents["schemas"]["CapacityMeasurementSelection-Input"];
+
+export type CapacityMeasurementSelectionOutput =
+  RuntimeApiComponents["schemas"]["CapacityMeasurementSelection-Output"];
+
 export type CausalEstimate = RuntimeApiComponents["schemas"]["CausalEstimate"];
 
 export type CausalFrontierAreaRecord =

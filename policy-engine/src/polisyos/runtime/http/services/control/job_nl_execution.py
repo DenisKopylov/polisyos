@@ -518,6 +518,7 @@ class ControlNLJobExecutionMixin:
         *,
         for_model: bool,
         selected_dependency_refs: tuple[ArtifactRef, ...] = (),
+        require_derived_snapshot: bool = False,
     ) -> Iterator[ArtifactRef | None]:
         """Fence one native producer effect using its admitted source selection."""
         from polisyos.core.canon import to_canonical_bytes
@@ -559,6 +560,15 @@ class ControlNLJobExecutionMixin:
                             effect="model" if for_model else "derive",
                         )
                     )
+                    # Measured search consumes derived Fabric data. A directly
+                    # bound original must go through its private snapshot reader.
+                    if (
+                        require_derived_snapshot
+                        and service.original_source_use(selected, scope=scope) is not None
+                    ):
+                        raise SourceDeliveryRefusedError(
+                            "nl_measured_snapshot_original_not_supported"
+                        )
             except SourceDeliveryRefusedError as exc:
                 raise NaturalLanguagePipelineRefusalError(
                     "nl_source_use_refused", str(exc)
@@ -698,7 +708,9 @@ class ControlNLJobExecutionMixin:
         if not isinstance(raw_context, dict) or CAPACITY_CANDIDATE_CONTEXT_KEY not in raw_context:
             return None
         from polisyos.runtime.quality.capacity_candidate_handoff import (
+            CapacityCandidatePreparation,
             CapacityCandidateSelection,
+            prepare_measured_capacity_candidate,
             resolve_capacity_candidate_comparison,
         )
 
@@ -713,8 +725,17 @@ class ControlNLJobExecutionMixin:
                 or not scope.cell_id
             ):
                 raise ValueError("capacity_candidate_scope_not_established")
-            selection = CapacityCandidateSelection.model_validate(
-                raw_context[CAPACITY_CANDIDATE_CONTEXT_KEY]
+            raw_candidate = raw_context[CAPACITY_CANDIDATE_CONTEXT_KEY]
+            preparation = (
+                CapacityCandidatePreparation.model_validate(raw_candidate)
+                if isinstance(raw_candidate, dict)
+                and raw_candidate.get("mode") == "prepare_measured_v1"
+                else None
+            )
+            selection = (
+                None
+                if preparation is not None
+                else CapacityCandidateSelection.model_validate(raw_candidate)
             )
             framing = ProblemFramingSelectionRequest.model_validate(
                 raw_context[FRAMING_CONTEXT_KEY]
@@ -724,11 +745,7 @@ class ControlNLJobExecutionMixin:
             ).data_snapshot_ref
             if not isinstance(snapshot_ref, ArtifactRef):
                 raise ValueError("capacity_candidate_snapshot_required")
-            with self._guard_nl_source_use(
-                context,
-                for_model=False,
-                selected_dependency_refs=(selection.search_ref,),
-            ):
+            if preparation is not None:
                 revision = (
                     ProblemFramingRepository(self._artifact_store)
                     .read(
@@ -743,14 +760,67 @@ class ControlNLJobExecutionMixin:
                     or revision.submission.question != context.payload.get("request")
                 ):
                     raise ValueError("capacity_candidate_framing_actor_or_question_changed")
-                resolve_capacity_candidate_comparison(
-                    self._artifact_store,
-                    selection=selection,
-                    framing=framing,
-                    snapshot_ref=snapshot_ref,
-                    tenant_id=scope.tenant_id,
-                    cell_id=scope.cell_id,
+                frame = next(
+                    (row for row in revision.submission.frames if row.frame_id == framing.frame_id),
+                    None,
                 )
+                if frame is None or frame.capacity_profile is None:
+                    raise ValueError("capacity_candidate_frame_parameters_missing")
+                selected_dependency_refs = (
+                    preparation.model_ref,
+                    *frame.capacity_profile.observed_inputs.values(),
+                )
+            else:
+                if selection is None:
+                    raise ValueError("capacity_candidate_selection_missing")
+                selected_dependency_refs = (selection.search_ref,)
+            with self._guard_nl_source_use(
+                context,
+                for_model=preparation is not None,
+                require_derived_snapshot=preparation is not None,
+                selected_dependency_refs=selected_dependency_refs,
+            ) as guarded_snapshot_ref:
+                if preparation is not None:
+                    from polisyos.core.artifacts import artifact_ref_identity_key
+
+                    if guarded_snapshot_ref is None or artifact_ref_identity_key(
+                        guarded_snapshot_ref
+                    ) != artifact_ref_identity_key(snapshot_ref):
+                        raise ValueError("capacity_candidate_snapshot_changed")
+                revision = (
+                    ProblemFramingRepository(self._artifact_store)
+                    .read(
+                        framing.revision_ref,
+                        tenant_id=scope.tenant_id,
+                        cell_id=scope.cell_id,
+                    )
+                    .revision
+                )
+                if (
+                    revision.actor_subject != scope.actor_subject
+                    or revision.submission.question != context.payload.get("request")
+                ):
+                    raise ValueError("capacity_candidate_framing_actor_or_question_changed")
+                if preparation is not None:
+                    selection = prepare_measured_capacity_candidate(
+                        self._artifact_store,
+                        preparation=preparation,
+                        framing=framing,
+                        snapshot_ref=snapshot_ref,
+                        tenant_id=scope.tenant_id,
+                        cell_id=scope.cell_id,
+                    )
+                else:
+                    if selection is None:
+                        raise ValueError("capacity_candidate_selection_missing")
+                    resolve_capacity_candidate_comparison(
+                        self._artifact_store,
+                        selection=selection,
+                        framing=framing,
+                        snapshot_ref=snapshot_ref,
+                        tenant_id=scope.tenant_id,
+                        cell_id=scope.cell_id,
+                    )
         except (KeyError, OSError, TypeError, ValueError) as exc:
             raise NaturalLanguagePipelineRefusalError(
                 "nl_capacity_candidate_not_admitted",

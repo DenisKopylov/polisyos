@@ -20,8 +20,14 @@ from polisyos.runtime.quality.problem_framing import (
     problem_framing_selection_ref,
 )
 from polisyos.runtime.quality.search_scale import (
+    ScaleObservation,
     ScaleOutcomePoint,
+    ScaleProfile,
+    ScaleProposal,
     ScaleTrajectory,
+    SearchScaleRequest,
+    bind_scale_observations,
+    execute_search_scale,
     read_search_scale,
     read_search_scale_request,
 )
@@ -31,7 +37,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactStore
     from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
-    from polisyos.runtime.quality.problem_framing import ProblemFramingReadback
+    from polisyos.runtime.quality.problem_framing import ProblemFramingDraft, ProblemFramingReadback
 
 
 CAPACITY_CANDIDATE_HANDOFF_KIND = "runtime.quality.capacity_candidate_handoff"
@@ -59,6 +65,17 @@ type _FramingView = tuple[str, str, str, str | None]
 
 class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CapacityCandidatePreparation(_Record):
+    """Request a bounded candidate comparison without precomputed results."""
+
+    mode: Literal["prepare_measured_v1"]
+    model_ref: ArtifactRef
+    proposals: tuple[ScaleProposal, ...] = Field(min_length=2, max_length=24)
+    seed: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
+    wall_seconds: Annotated[int, Field(strict=True, ge=1, le=60)]
+    tariff_microcredits_per_attempt: Annotated[int, Field(strict=True, gt=0)]
 
 
 class CapacityCandidateSelection(_Record):
@@ -149,17 +166,16 @@ def _framing_root(
     return root
 
 
-def resolve_capacity_candidate_comparison(
+def _capacity_frame_for_model(
     store: ArtifactStore,
     *,
-    selection: CapacityCandidateSelection,
+    model_ref: ArtifactRef,
     framing: ProblemFramingSelectionRequest,
     snapshot_ref: ArtifactRef,
     tenant_id: str,
     cell_id: str,
-) -> CapacityCandidateComparison:
-    """Reconcile one source-bound search and check its arm against the selected frame."""
-    _require_exact(selection.search_ref, _SEARCH_KIND)
+) -> ProblemFramingDraft:
+    _require_exact(model_ref, "ir.ncm_spec")
     _require_exact(snapshot_ref, "fabric.data_snapshot")
     frames = ProblemFramingRepository(store)
     read_framing = partial(frames.read, tenant_id=tenant_id, cell_id=cell_id)
@@ -172,25 +188,9 @@ def resolve_capacity_candidate_comparison(
     declared = frame.capacity_profile
     if frame.capacity_parameters is None or declared is None:
         raise ValueError("capacity_candidate_frame_parameters_missing")
-    request = read_search_scale_request(store, selection.search_ref)
-    profile = request.profile
-    _require_exact(profile.model_ref, "ir.ncm_spec")
-    if request.reuse_from is not None:
-        raise ValueError("capacity_candidate_predecessor_outside_source_basis")
-    if (
-        str(profile.model_ref.artifact_id) != declared.model_artifact_id
-        or profile.world_scope != declared.world_scope
-        or profile.known_at != declared.known_at
-        or Decimal(str(profile.protected_minimum)) != declared.protected_minimum
-        or declared.evidence
-        != {key: Decimal(str(value)) for key, value in profile.evidence.items()}
-        or declared.outcome_path
-        != tuple((item.period, item.overall, item.protected) for item in profile.outcome_path)
-        or frame.outcome.target_variable
-        not in (profile.outcome_path[-1].overall, profile.outcome_path[-1].protected)
-    ):
+    if str(model_ref.artifact_id) != declared.model_artifact_id:
         raise ValueError("capacity_candidate_assumption_profile_changed")
-    model_inputs = store.get_manifest(profile.model_ref).inputs
+    model_inputs = store.get_manifest(model_ref).inputs
     roots: dict[_FramingView, ArtifactRef] = {}
     selected_root = _framing_root(selected, read_framing, roots)
     snapshots = []
@@ -228,13 +228,175 @@ def resolve_capacity_candidate_comparison(
     frame_identity = artifacts.artifact_ref_identity_key(framing.revision_ref)
     if frame_identity not in frame_edges:
         raise ValueError("capacity_candidate_frame_binding_missing")
-    search = read_search_scale(store, selection.search_ref)
+    return frame
+
+
+def _require_declared_profile(frame: ProblemFramingDraft, profile: ScaleProfile) -> None:
+    declared = frame.capacity_profile
+    if declared is None:
+        raise ValueError("capacity_candidate_frame_parameters_missing")
+    if (
+        profile.world_scope != declared.world_scope
+        or profile.known_at != declared.known_at
+        or Decimal(str(profile.protected_minimum)) != declared.protected_minimum
+        or {
+            key: artifacts.artifact_ref_identity_key(ref)
+            for key, ref in declared.observed_inputs.items()
+        }
+        != {
+            item.variable: artifacts.artifact_ref_identity_key(item.occurrence_ref)
+            for item in profile.observations
+        }
+        or declared.evidence
+        != {
+            key: Decimal(str(value))
+            for key, value in profile.evidence.items()
+            if key not in declared.observed_inputs
+        }
+        or declared.outcome_path
+        != tuple((item.period, item.overall, item.protected) for item in profile.outcome_path)
+        or frame.outcome.target_variable
+        not in (profile.outcome_path[-1].overall, profile.outcome_path[-1].protected)
+    ):
+        raise ValueError("capacity_candidate_assumption_profile_changed")
+
+
+def _complete_trajectories(
+    store: ArtifactStore, search_ref: ArtifactRef, profile: ScaleProfile
+) -> dict[str, ScaleTrajectory]:
+    search = read_search_scale(store, search_ref)
     if search.status != "complete" or search.profile != profile:
         raise ValueError("capacity_candidate_search_unreconciled")
-    trajectories = {
+    return {
         program_id: artifacts.validate_core_model_json_artifact(ScaleTrajectory, store, ref)
         for program_id, ref in sorted(search.terminal_results.items())
     }
+
+
+def _require_measured_alternatives(
+    frame: ProblemFramingDraft, proposals: tuple[ScaleProposal, ...]
+) -> None:
+    """Keep every comparison on declared levers and bind exactly one chosen arm."""
+    allowed = {lever.target_slot for lever in frame.candidate_lever_space.candidate_levers}
+    seen: set[tuple[tuple[str, float], ...]] = set()
+    matches = 0
+    for proposal in proposals:
+        key = tuple(sorted(proposal.do.items()))
+        if not proposal.do.keys() <= allowed or key in seen:
+            raise ValueError("capacity_candidate_invalid_alternative")
+        seen.add(key)
+        if {name: Decimal(str(value)) for name, value in key} == frame.capacity_parameters:
+            matches += 1
+    if matches != 1:
+        raise ValueError("capacity_candidate_arm_scope_changed")
+
+
+def prepare_measured_capacity_candidate(
+    store: ArtifactStore,
+    *,
+    preparation: CapacityCandidatePreparation,
+    framing: ProblemFramingSelectionRequest,
+    snapshot_ref: ArtifactRef,
+    tenant_id: str,
+    cell_id: str,
+) -> CapacityCandidateSelection:
+    """Run a bounded local comparison from the selected frame and historical cells.
+
+    The frame declares each variable assignment. The search owner replays the
+    selected cells before calculation and on read. The result is a candidate
+    under declared equations, with no source-currentness or policy authority.
+    """
+    from polisyos.core.contracts import (
+        FabricMeasurementOccurrence,
+        load_scoped_measurement_occurrence,
+    )
+    from polisyos.scientist.policy_design import FiniteProgramBudget
+
+    frame = _capacity_frame_for_model(
+        store,
+        model_ref=preparation.model_ref,
+        framing=framing,
+        snapshot_ref=snapshot_ref,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+    declared = frame.capacity_profile
+    if declared is None or not declared.observed_inputs:
+        raise ValueError("capacity_candidate_observation_required")
+    _require_measured_alternatives(frame, preparation.proposals)
+    bindings: list[ScaleObservation] = []
+    for variable, ref in sorted(declared.observed_inputs.items()):
+        occurrence = load_scoped_measurement_occurrence(store, ref)
+        if not isinstance(occurrence, FabricMeasurementOccurrence):
+            raise ValueError("capacity_candidate_fabric_capture_required")
+        source = occurrence.source_selection
+        bindings.append(
+            ScaleObservation(
+                variable=variable,
+                occurrence_ref=ref,
+                semantic_definition_ref=source.declared_source_definition_ref,
+                representation_ref=source.declared_source_representation_ref,
+                unit_id=source.canonical_unit,
+                scope=source.source_scope,
+            )
+        )
+    size = len(preparation.proposals)
+    profile = ScaleProfile(
+        world_scope=declared.world_scope,
+        model_ref=preparation.model_ref,
+        known_at=declared.known_at,
+        evidence={name: float(value) for name, value in declared.evidence.items()},
+        protected_minimum=float(declared.protected_minimum),
+        seed=preparation.seed,
+        outcome_path=tuple(
+            ScaleOutcomePoint(period=period, overall=overall, protected=protected)
+            for period, overall, protected in declared.outcome_path
+        ),
+        budget=FiniteProgramBudget(
+            joint_trials=size, work_units=size, wall_seconds=preparation.wall_seconds
+        ),
+        tariff_microcredits_per_attempt=preparation.tariff_microcredits_per_attempt,
+    )
+    profile = bind_scale_observations(store, profile, observations=tuple(bindings))
+    _require_declared_profile(frame, profile)
+    request = SearchScaleRequest(profile=profile, proposals=preparation.proposals)
+    search_ref = execute_search_scale(store, request)
+    trajectories = _complete_trajectories(store, search_ref, profile)
+    for program_id, trajectory in trajectories.items():
+        if frame.capacity_parameters == {
+            key: Decimal(str(value)) for key, value in trajectory.do.items()
+        }:
+            return CapacityCandidateSelection(search_ref=search_ref, selected_program_id=program_id)
+    raise ValueError("capacity_candidate_arm_scope_changed")
+
+
+def resolve_capacity_candidate_comparison(
+    store: ArtifactStore,
+    *,
+    selection: CapacityCandidateSelection,
+    framing: ProblemFramingSelectionRequest,
+    snapshot_ref: ArtifactRef,
+    tenant_id: str,
+    cell_id: str,
+) -> CapacityCandidateComparison:
+    """Reconcile one source-bound search and check its arm against the selected frame."""
+    _require_exact(selection.search_ref, _SEARCH_KIND)
+    request = read_search_scale_request(store, selection.search_ref)
+    profile = request.profile
+    if request.reuse_from is not None:
+        raise ValueError("capacity_candidate_predecessor_outside_source_basis")
+    frame = _capacity_frame_for_model(
+        store,
+        model_ref=profile.model_ref,
+        framing=framing,
+        snapshot_ref=snapshot_ref,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+    _require_declared_profile(frame, profile)
+    if profile.observations:
+        _require_measured_alternatives(frame, request.proposals)
+    trajectories = _complete_trajectories(store, selection.search_ref, profile)
     arm = trajectories.pop(selection.selected_program_id, None)
     if arm is None or frame.capacity_parameters != {
         key: Decimal(str(value)) for key, value in arm.do.items()

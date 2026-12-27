@@ -7249,6 +7249,13 @@ export interface components {
             known_at: string;
             /** Model Artifact Id */
             model_artifact_id: string;
+            /**
+             * Observed Inputs
+             * @description Explicit candidate assignments to selected historical cells. Verified on use.
+             */
+            observed_inputs?: {
+                [key: string]: components["schemas"]["CapacityMeasurementSelection-Input"];
+            };
             /** Outcome Path */
             outcome_path: [
                 number,
@@ -7276,6 +7283,13 @@ export interface components {
             known_at: string;
             /** Model Artifact Id */
             model_artifact_id: string;
+            /**
+             * Observed Inputs
+             * @description Explicit candidate assignments to selected historical cells. Verified on use.
+             */
+            observed_inputs?: {
+                [key: string]: components["schemas"]["CapacityMeasurementSelection-Output"];
+            };
             /** Outcome Path */
             outcome_path: [
                 number,
@@ -7286,6 +7300,44 @@ export interface components {
             protected_minimum: string;
             /** World Scope */
             world_scope: string;
+        };
+        /**
+         * CapacityMeasurementSelection
+         * @description Require an explicit kind and media type at the framing input boundary.
+         */
+        "CapacityMeasurementSelection-Input": {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "catalog.scoped_measurement_occurrence";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "application/json";
+        };
+        /**
+         * CapacityMeasurementSelection
+         * @description Require an explicit kind and media type at the framing input boundary.
+         */
+        "CapacityMeasurementSelection-Output": {
+            artifact_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "catalog.scoped_measurement_occurrence";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "application/json";
         };
         /**
          * CausalEstimate

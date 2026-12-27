@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.contracts import ScopedMeasurementOccurrenceRef
 from polisyos.core.security import tenant_scope
 from polisyos.runtime.quality.design_problem import (
     DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
@@ -167,6 +168,13 @@ class FramingPopulation(_Model):
     eligibility: _DESCRIPTION
 
 
+class CapacityMeasurementSelection(ScopedMeasurementOccurrenceRef):
+    """Require an explicit kind and media type at the framing input boundary."""
+
+    kind: Literal["catalog.scoped_measurement_occurrence"] = Field(...)
+    media_type: Literal["application/json"] = Field(...)
+
+
 class CapacityFramingProfile(_Model):
     """Declare the bounded model assumptions selected with a capacity frame."""
 
@@ -175,7 +183,23 @@ class CapacityFramingProfile(_Model):
     known_at: AwareDatetime
     protected_minimum: _CapacityParameter
     evidence: dict[_ID, _CapacityParameter]
+    observed_inputs: dict[_ID, CapacityMeasurementSelection] = Field(
+        default_factory=dict,
+        max_length=24,
+        exclude_if=lambda value: not value,
+        description="Explicit candidate assignments to selected historical cells. Verified on use.",
+    )
     outcome_path: tuple[tuple[int, _ID, _ID], ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _separate_observations(self) -> Self:
+        if self.evidence.keys() & self.observed_inputs.keys():
+            raise ValueError("pdc_framing_observation_assumption_collision")
+        if len({str(ref.artifact_id) for ref in self.observed_inputs.values()}) != len(
+            self.observed_inputs
+        ):
+            raise ValueError("pdc_framing_duplicate_observation")
+        return self
 
 
 class ProblemFramingDraft(_Model):
@@ -256,6 +280,20 @@ class ProblemFramingDraft(_Model):
                 )
         return self
 
+    def _capacity_scope(self) -> dict[str, object]:
+        """Keep both scope versions on their original exact decimal spelling."""
+        if self.capacity_parameters is None or self.capacity_profile is None:
+            return {}
+        # _CapacityParameter admits at most 15 digits. Never round them to
+        # an embedding caller's arithmetic precision or inherit its casing.
+        with localcontext(Context(prec=28, capitals=1, Emin=-999999, Emax=999999, clamp=0)):
+            return {
+                "capacity_parameters": {
+                    name: str(value.normalize()) for name, value in self.capacity_parameters.items()
+                },
+                "capacity_profile": self.capacity_profile.model_dump(mode="json"),
+            }
+
     def scope_ref(self) -> str:
         """Hash current scope, constraints, evidence needs and typed uncertainty."""
         scope = {
@@ -297,11 +335,7 @@ class ProblemFramingDraft(_Model):
                 for unknown in sorted(self.unknowns, key=lambda row: row.unknown_id)
             ],
         }
-        if self.capacity_parameters is not None and self.capacity_profile is not None:
-            scope["capacity_parameters"] = {
-                name: str(value.normalize()) for name, value in self.capacity_parameters.items()
-            }
-            scope["capacity_profile"] = self.capacity_profile.model_dump(mode="json")
+        scope.update(self._capacity_scope())
         return canon.content_hash(canon.to_canonical_bytes(scope), prefix=True)
 
     def scope_ref_v1(self) -> str:
@@ -329,11 +363,7 @@ class ProblemFramingDraft(_Model):
                 (need.need_id, need.required_for, need.question) for need in self.evidence_needs
             ),
         }
-        if self.capacity_parameters is not None and self.capacity_profile is not None:
-            scope["capacity_parameters"] = {
-                name: str(value.normalize()) for name, value in self.capacity_parameters.items()
-            }
-            scope["capacity_profile"] = self.capacity_profile.model_dump(mode="json")
+        scope.update(self._capacity_scope())
         return canon.content_hash(canon.to_canonical_bytes(scope), prefix=True)
 
     def decision_signature(self) -> str:
@@ -618,6 +648,11 @@ class ProblemFramingRevision(_Model):
             if len(self.submission.frames) < 2:
                 raise ValueError("pdc_framing_legacy_single_frame_forbidden")
             for frame in self.submission.frames:
+                if (
+                    frame.capacity_profile is not None
+                    and "observed_inputs" in frame.capacity_profile.model_fields_set
+                ):
+                    raise ValueError("pdc_framing_legacy_observations_forbidden")
                 if frame.constraints or "constraints" in frame.model_fields_set:
                     raise ValueError("pdc_framing_legacy_constraints_forbidden")
                 if not frame.evidence_needs or not frame.unknowns:

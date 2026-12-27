@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime
+from decimal import Inexact, localcontext
 from hashlib import sha256
 from typing import Any
 
@@ -28,6 +29,7 @@ from polisyos.runtime.quality.framing_case import (
     candidate_targets,
 )
 from polisyos.runtime.quality.problem_framing import (
+    ProblemFramingDraft,
     ProblemFramingRepository,
     ProblemFramingRevision,
     ProblemFramingSelectionRequest,
@@ -54,6 +56,35 @@ def _single_frame_payload(
     frame["constraints"] = constraints or []
     frame["source_excerpt"] = payload["question"]
     return payload
+
+
+def test_capacity_scope_ignores_decimal_context_and_retains_amounts() -> None:
+    """Small caller precision must not collapse different operational limits."""
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["capacity_profile"] = {
+        "model_artifact_id": "sha256:" + "1" * 64,
+        "world_scope": "Controlled district",
+        "known_at": "2026-01-01T00:00:00Z",
+        "protected_minimum": "5",
+        "evidence": {"resources": "0"},
+        "outcome_path": [[1, "capacity", "capacity"]],
+    }
+
+    def read_frame(amount: str) -> ProblemFramingDraft:
+        frame["capacity_parameters"] = {"resources": amount}
+        return ProblemFramingSubmission.model_validate(payload).frames[0]
+
+    left, right, same, thousands = map(read_frame, ("50.1", "50.2", "50.10", "1000"))
+    for method in ("scope_ref", "scope_ref_v1"):
+        expected = [getattr(item, method)() for item in (left, right, same, thousands)]
+        assert expected[0] == expected[2] != expected[1]
+        with localcontext() as ctx:
+            ctx.prec = 2
+            ctx.capitals = 0
+            assert [getattr(item, method)() for item in (left, right, same, thousands)] == expected
+            ctx.traps[Inexact] = True
+            assert getattr(left, method)() == expected[0]
 
 
 def _user_choice_unknown() -> dict[str, Any]:

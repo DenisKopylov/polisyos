@@ -145,6 +145,7 @@ def _read_retention_selected_nl_job_payload(
     payload = _read_selected_nl_payload_value(store=store, ref=ref)
     if (
         "temporal_scope" in payload
+        or payload.get("joint_interaction_candidate_intent") == "n4_unique_parent_source_members.v1"
         or payload.get("joint_interaction_candidate_intent") == "authored_joint_components.v1"
         or payload.get("memory_use_intent") == "advisory_run_memory.v1"
     ):
@@ -222,9 +223,12 @@ def _read_selected_nl_job_payload(
     if str(ref.artifact_id) != job.payload_ref or created.get("payload_ref") != job.payload_ref:
         raise ValueError("nl_temporal_scope_selected_queue_binding_mismatch")
     value = _read_selected_nl_payload_value(store=store, ref=ref)
-    if "temporal_scope" not in value and value.get("joint_interaction_candidate_intent") != (
-        "authored_joint_components.v1"
-    ) and value.get("memory_use_intent") != "advisory_run_memory.v1":
+    if (
+        "temporal_scope" not in value
+        and value.get("joint_interaction_candidate_intent")
+        not in {"n4_unique_parent_source_members.v1", "authored_joint_components.v1"}
+        and value.get("memory_use_intent") != "advisory_run_memory.v1"
+    ):
         raise ValueError("nl_temporal_scope_selected_queue_invalid")
     receipt = _validate_nl_authorization_receipt(value.get(_NL_AUTHORIZATION_RECEIPT_KEY))
     _validate_nl_request_snapshot(value, receipt)

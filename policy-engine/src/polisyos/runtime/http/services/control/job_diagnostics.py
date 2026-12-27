@@ -2110,6 +2110,8 @@ class ControlJobDiagnosticsMixin:
                 selected_budget_request
                 or "temporal_scope" in payload
                 or payload.get("joint_interaction_candidate_intent")
+                == "n4_unique_parent_source_members.v1"
+                or payload.get("joint_interaction_candidate_intent")
                 == "authored_joint_components.v1"
                 or payload.get("memory_use_intent") == "advisory_run_memory.v1"
                 or selected_retention_profile is not None
@@ -2127,6 +2129,8 @@ class ControlJobDiagnosticsMixin:
                     requires_selected_request = (
                         selected_budget_request
                         or "temporal_scope" in payload
+                        or payload.get("joint_interaction_candidate_intent")
+                        == "n4_unique_parent_source_members.v1"
                         or payload.get("joint_interaction_candidate_intent")
                         == "authored_joint_components.v1"
                         or payload.get("memory_use_intent") == "advisory_run_memory.v1"

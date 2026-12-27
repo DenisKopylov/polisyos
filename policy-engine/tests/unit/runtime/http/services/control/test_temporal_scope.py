@@ -156,6 +156,54 @@ async def test_authored_request_reopens_actual_selected_queue_and_refuses_scope_
 
 
 @pytest.mark.asyncio
+async def test_generic_joint_request_reopens_selected_queue_and_refuses_removed_ref(
+    tmp_path: Path,
+) -> None:
+    """Generic joint intent is queued by its own profile, not authored identity."""
+    service = _build_control_service(tmp_path)
+    intent = "n4_unique_parent_source_members.v1"
+    try:
+        launch, created = await _admit(service, intent=intent)
+        selected = ArtifactRef.model_validate(created["nl_request_payload_artifact_ref"])
+        job = service._control_store.get_job(launch.job_id)
+        assert job is not None and str(selected.artifact_id) == job.payload_ref
+        assert selected.manifest_profile_sha256 is not None
+        outbox = service._control_store.get_job_created_outbox_event(launch.job_id)
+        assert outbox is not None
+        assert outbox.payload["nl_request_payload_artifact_ref"] == selected.model_dump(mode="json")
+
+        payload = read_nl_job_payload(
+            store=service._artifact_store,
+            job=job,
+            created=created,
+            legacy_reader=service._load_payload_ref,
+        )
+        assert payload["joint_interaction_candidate_intent"] == intent
+        assert (
+            payload["nl_request_snapshot"]["request"]["joint_interaction_candidate_intent"]
+            == intent
+        )
+
+        # The generic request stays generic; removing the exact selected ref
+        # cannot fall back to a mutable/default manifest as queue identity.
+        missing_selection = {
+            key: value for key, value in created.items() if key != "nl_request_payload_artifact_ref"
+        }
+        with pytest.raises(
+            ValueError,
+            match="nl_temporal_scope_selected_queue_not_established",
+        ):
+            read_nl_job_payload(
+                store=service._artifact_store,
+                job=job,
+                created=missing_selection,
+                legacy_reader=service._load_payload_ref,
+            )
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
 async def test_an_independently_admitted_ordinary_request_cannot_author_a_joint_relation(
     tmp_path: Path,
 ) -> None:

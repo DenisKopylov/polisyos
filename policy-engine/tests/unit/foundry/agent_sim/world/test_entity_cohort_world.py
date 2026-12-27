@@ -117,6 +117,13 @@ def test_seeded_world_split_cohort_basis_tracks_values_assignment_and_split(
         for scope_id in scope_ids
     }
     assert actual_means == pytest.approx(expected_means)
+    assert means["resolved_group_sample_counts"] == {
+        scope_id: row_scope_ids.count(scope_id) for scope_id in scope_ids
+    }
+    assert len(set(actual_means.values())) == 2
+    assert sum(
+        actual_means[key] * means["resolved_group_sample_counts"][key] for key in scope_ids
+    ) == pytest.approx(float(np.sum(outcomes)))
 
     basis = means["sample_basis"]
     assert basis["as_of"] == _CHANGE.isoformat()
@@ -147,6 +154,10 @@ def test_seeded_world_split_cohort_basis_tracks_values_assignment_and_split(
     merged = accepted["distributional.subgroup_means"]
     assert merged["coords"]["group"] == [scope_ids[1]]
     assert merged["values"] == pytest.approx([float(outcomes.mean())])
+    assert merged["resolved_group_sample_counts"] == {scope_ids[1]: sample.row_count}
+    assert merged["values"][0] * merged["resolved_group_sample_counts"][
+        scope_ids[1]
+    ] == pytest.approx(float(np.sum(outcomes)))
     assert merged["sample_basis"] == basis
     assert merged["world_sample_basis"]["sha256"] != world_basis["sha256"]
     assert merged["cohort_resolution"]["reason"] == "reciprocal_change_in_simulation"

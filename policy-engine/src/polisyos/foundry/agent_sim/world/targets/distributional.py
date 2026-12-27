@@ -146,6 +146,15 @@ def register_entity_distributional_targets(
     )
     subgroup_means = targets["distributional.subgroup_means"]
     subgroup_means["cohort_resolution"] = projection.model_dump(mode="json")
+    resolved_group_sample_counts: dict[str, int] = {}
+    for source_scope_id in ordered_members:
+        resolved_group = groups[source_scope_id]
+        resolved_group_sample_counts[resolved_group] = resolved_group_sample_counts.get(
+            resolved_group, 0
+        ) + int(member_samples[source_scope_id].size)
+    subgroup_means["resolved_group_sample_counts"] = {
+        key: resolved_group_sample_counts[key] for key in sorted(resolved_group_sample_counts)
+    }
     sample_basis_payload = {
         "as_of": as_of.isoformat(),
         "sample_as_of": sample_as_of.isoformat(),

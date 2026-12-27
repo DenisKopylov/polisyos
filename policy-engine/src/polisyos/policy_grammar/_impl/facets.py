@@ -96,6 +96,17 @@ _DIRECT_INSTRUMENT_NEGATION_RE = re.compile(
     r"(?![a-z0-9_])",
     re.IGNORECASE | re.ASCII,
 )
+# Exclusion-only forms must never enter the positive selector vocabulary.
+_RU_EXCLUSION_VALUES: dict[str, UniversalPolicyInstrumentType] = {
+    "субсидии": "subsidy",
+    "субсидий": "subsidy",
+    "кредита": "credit",
+    "кредитов": "credit",
+}
+_RU_DIRECT_EXCLUSION = re.compile(
+    rf"(?<!\w)(?P<negator>без)\s+(?P<term>{'|'.join(_RU_EXCLUSION_VALUES)})(?!\w)",
+    re.IGNORECASE,
+)
 _DELIVERY_RULES: tuple[tuple[UniversalPolicyDeliveryChannel, tuple[str, ...]], ...] = (
     ("credit_registry", ("credit", "loan", "bank", "registry")),
     ("voucher", ("voucher",)),
@@ -144,9 +155,17 @@ def directly_negated_instrument_mentions(
     """
     mentions: list[dict[str, object]] = []
     for source_index, source in enumerate(normalized.source_segments):
-        for match in _DIRECT_INSTRUMENT_NEGATION_RE.finditer(source):
+        matches = sorted(
+            (
+                *_DIRECT_INSTRUMENT_NEGATION_RE.finditer(source),
+                *_RU_DIRECT_EXCLUSION.finditer(source),
+            ),
+            key=lambda match: match.start(),
+        )
+        for match in matches:
             term = match.group("term").lower()
-            value = _INSTRUMENT_TERM_VALUES[term]
+            russian = match.re is _RU_DIRECT_EXCLUSION
+            value = _RU_EXCLUSION_VALUES[term] if russian else _INSTRUMENT_TERM_VALUES[term]
             mentions.append(
                 {
                     "source_segment_index": source_index,
@@ -157,6 +176,11 @@ def directly_negated_instrument_mentions(
                     "facet_name": "instrument_type",
                     "candidate_value": value,
                     "rule_ref": _facet_selector_rule_ref("instrument_type", value),
+                    **(
+                        {"negation_rule_ref": "policyos.policy_grammar.direct_exclusion.ru.v1"}
+                        if russian
+                        else {}
+                    ),
                 }
             )
     return tuple(mentions)

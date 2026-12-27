@@ -717,7 +717,13 @@ def test_contextual_selector_ambiguity_preserves_singleton_with_declared_limitat
         (" WITHOUT A SUBSIDY", "blocked", None, "WITHOUT A SUBSIDY"),
         (" not to use a subsidy", "blocked", None, "not to use a subsidy"),
         (" without subsidies", "blocked", None, "without subsidies"),
+        (" без субсидий", "blocked", None, "без субсидий"),
+        (" БЕЗ СУБСИДИИ", "blocked", None, "БЕЗ СУБСИДИИ"),
+        (" без субсидийных выплат", "compiled", "service", None),
+        (" безусловный", "compiled", "service", None),
         (" no loans", "blocked", None, "no loans"),
+        (" без кредита", "blocked", None, "без кредита"),
+        (" без кредитов", "blocked", None, "без кредитов"),
         (" with a subsidy but without a subsidy", "blocked", None, "without a subsidy"),
         (" without hiding fiscal risk", "compiled", "service", None),
         (" not only a subsidy", "compiled", "subsidy", None),
@@ -764,7 +770,9 @@ def test_direct_instrument_negation_refuses_before_obligation_generation(
         start, end = mention["source_span"]
         assert text[start:end] == expected_source_phrase
         assert mention["candidate_value"] == (
-            "credit" if expected_source_phrase == "no loans" else "subsidy"
+            "credit"
+            if expected_source_phrase in {"no loans", "без кредита", "без кредитов"}
+            else "subsidy"
         )
         assert blocker.details["semantic_scope_provenance"] == "not_established"
         assert blocker.details["negative_constraint_binding"] == "not_established"
@@ -783,6 +791,48 @@ def test_direct_instrument_negation_refuses_before_obligation_generation(
     else:
         assert case.facets is not None
         assert case.facets.instrument_type.value == expected_instrument
+
+
+def test_explicit_subsidy_cannot_override_a_source_exclusion_on_reopen(tmp_path: Path) -> None:
+    """Keep the refusal and exact source span through persistence and obligation reads."""
+    action = _intervention(
+        "payment",
+        kind="voucher",
+        population="renters",
+        region="urban",
+        mode=IdentificationMode.BOUNDS_ONLY,
+    )
+    allowed = _typed_policy_intent("housing", [action], narrative="Снизить расходы на жильё.")
+    positive = _compile(allowed)
+    assert positive.status == "compiled" and positive.facets is not None
+    assert positive.facets.instrument_type.value == "subsidy"
+    text = "Снизить расходы на жильё без субсидий."
+    mixed = _compile(_typed_policy_intent("housing", [action], narrative=text + " No loans."))
+    assert [row["candidate_value"] for row in mixed.blockers[0].details["source_mentions"]] == [
+        "subsidy",
+        "credit",
+    ]
+    intent = _typed_policy_intent("housing", [action], narrative=text)
+    cas_root = tmp_path / "cases"
+    saved = PolicyGrammarCompiler().compile_and_persist(
+        store=FileSystemCAS(cas_root),
+        intent=intent,
+        authority_profile=_authority(),
+        concept_spine_refs=_refs(),
+    )
+    case = load_universal_policy_design_case(
+        FileSystemCAS.open_existing_read_only(cas_root), saved.artifact_ref
+    )
+    assert case == saved.case
+    assert case.status == "blocked" and case.facets is None and not case.components
+    mentions = case.blockers[0].details["source_mentions"]
+    assert [row["candidate_value"] for row in mentions] == ["subsidy"]
+    assert [text[slice(*row["source_span"])] for row in mentions] == ["без субсидий"]
+    assert mentions[0]["negation_rule_ref"] == "policyos.policy_grammar.direct_exclusion.ru.v1"
+    with pytest.raises(PolicyGrammarConsumerError, match="blocked"):
+        facet_snapshots_for_obligation_graph(case)
+    with pytest.raises(PolicyGrammarConsumerError, match="blocked"):
+        assert_authority_slot_eligible(case, "compilation_facets")
 
 
 def test_direct_instrument_negation_uses_token_boundaries() -> None:

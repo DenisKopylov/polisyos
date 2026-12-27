@@ -24,6 +24,15 @@ compilation-only `UniversalPolicyDesignCase`.
 - `consumer.py` - downstream fail-closed readers.
 - `artifacts.py` - CAS persistence for compiled cases.
 
+## Direct exclusions
+
+A direct exclusion keeps its original wording and offsets within one source
+field. If the compiler cannot bind it to the action, population and period, it
+blocks obligation generation, including for structured proposals. The controlled
+Russian rule recognizes the genitive singular and plural of subsidy and credit
+after the preposition meaning “without”. It has no positive inference rule.
+A matching exclusion does not establish the scope of a legal prohibition.
+
 ## Target scope
 
 A single explicit intervention uses the same component-local inputs as a joint

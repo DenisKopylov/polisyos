@@ -68,6 +68,10 @@ _SIGNAL = f"{_PREFIX}_observation"
 _PRODUCER_COMPONENT = "polisyos.runtime.quality.policy_trajectory"
 _PRODUCER_V1 = ProducerInfo(component=_PRODUCER_COMPONENT, version="1.0")
 _PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="2.0")
+_CONTINGENT_PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="3.0")
+_CONTINGENT_RULE = "policy-trajectory.v3"
+_CONTINGENT_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.2")
+_CONTINGENT_HISTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_HISTORY}", version="1.1")
 _LEGACY_RULE = "policy-trajectory.v1"
 _RULE = "policy-trajectory.v2"
 _LEGACY_TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.0")
@@ -103,6 +107,77 @@ class TrajectoryCohort(_Record):
     people: Annotated[int, Field(strict=True, ge=1, le=1000)]
 
 
+class ContingentAssessment(_Record):
+    """One local assessment of a single final loss, carried by the signed ledger."""
+
+    status: Literal["triggered", "no_trigger", "contested"]
+    received_at: AwareDatetime
+    verified_at: AwareDatetime
+    event_on: date | None = None
+    loss_minor: _Quantity | None = None
+    recovery_minor: _Quantity | None = None
+
+    @model_validator(mode="after")
+    def _check_evidence(self) -> Self:
+        if self.received_at > self.verified_at:
+            raise ValueError("trajectory_assessment_verification_before_receipt")
+        if self.status == "triggered":
+            if (
+                self.event_on is None
+                or self.event_on > self.received_at.astimezone(UTC).date()
+                or self.loss_minor is None
+                or self.recovery_minor is None
+                or self.recovery_minor > self.loss_minor
+            ):
+                raise ValueError("trajectory_contingent_loss_not_established")
+        elif any(v is not None for v in (self.event_on, self.loss_minor, self.recovery_minor)):
+            raise ValueError("trajectory_unconfirmed_loss_amount")
+        return self
+
+
+class ContingentTerms(_Record):
+    """Separate the issue window from continuing coverage of one eligible balance."""
+
+    issuer: _Name
+    issue_from: date
+    issue_through: date
+    covered_through: date
+    eligible_minor: Annotated[int, Field(strict=True, gt=0, le=1_000_000_000)]
+    coverage_bps: Annotated[int, Field(strict=True, gt=0, le=10_000)]
+    assessment: ContingentAssessment | None = None
+
+    @model_validator(mode="after")
+    def _check_terms(self) -> Self:
+        if not self.issue_from <= self.issue_through <= self.covered_through:
+            raise ValueError("trajectory_contingent_window_invalid")
+        assessment = self.assessment
+        if assessment is not None:
+            if assessment.loss_minor is not None and assessment.loss_minor > self.eligible_minor:
+                raise ValueError("trajectory_contingent_loss_exceeds_eligible_balance")
+            if (
+                assessment.status == "no_trigger"
+                and assessment.received_at.astimezone(UTC).date() <= self.covered_through
+            ):
+                raise ValueError("trajectory_absence_before_coverage_closed")
+        return self
+
+
+class ContingentReading(_Record):
+    """Capped scenario liability, kept separate from a verified modeled amount due."""
+
+    commitment_id: _Name
+    issuer: _Name
+    group: _Name
+    cap_minor: _Quantity
+    due_on: date
+    issued_on: date | None = None
+    status: Literal[
+        "triggered", "no_trigger", "pending", "contested", "issuance_blocked", "not_issued"
+    ]
+    payout_minor: _Quantity | None = None
+    exposure_minor: _Quantity
+
+
 class TrajectoryCommitment(_Record):
     """An existing obligation or a consequence of the indicated release action."""
 
@@ -112,11 +187,26 @@ class TrajectoryCommitment(_Record):
     amount_minor: _Quantity
     incurred_on: date | None = None
     release_action: _Name | None = None
+    contingency: ContingentTerms | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _check_origin(self) -> Self:
         if (self.incurred_on is None) == (self.release_action is None):
             raise ValueError("trajectory_commitment_origin_ambiguous")
+        terms = self.contingency
+        if terms is not None:
+            if self.amount_minor == 0 or terms.covered_through > self.due_on:
+                raise ValueError("trajectory_contingent_cap_or_settlement_invalid")
+            if self.incurred_on is not None and not (
+                terms.issue_from <= self.incurred_on <= terms.issue_through
+            ):
+                raise ValueError("trajectory_contingent_issuance_outside_window")
+            if terms.assessment is not None:
+                event = terms.assessment.event_on
+                if self.incurred_on is None or (
+                    event is not None and not self.incurred_on <= event <= terms.covered_through
+                ):
+                    raise ValueError("trajectory_assessment_without_covered_issue")
         return self
 
 
@@ -163,7 +253,30 @@ class TrajectoryHistory(_Record):
             row.incurred_on is not None and row.incurred_on > row.due_on for row in self.commitments
         ):
             raise ValueError("trajectory_commitment_dates_inconsistent")
+        for row in self.commitments:
+            terms = row.contingency
+            if terms is None or row.incurred_on is None:
+                continue
+            if row.incurred_on > min(
+                self.available_at.astimezone(UTC).date(), self.complete_through
+            ):
+                raise ValueError("trajectory_contingent_issuance_not_observed")
+            assessment = terms.assessment
+            if assessment is not None and (
+                assessment.verified_at > self.available_at
+                or (assessment.event_on is not None and assessment.event_on > self.complete_through)
+                or (
+                    assessment.status == "no_trigger"
+                    and self.complete_through < terms.covered_through
+                )
+            ):
+                raise ValueError("trajectory_contingent_assessment_not_available")
         return self
+
+    @property
+    def has_contingencies(self) -> bool:
+        """Whether the signed profile requires contingent-cost semantics."""
+        return any(row.contingency is not None for row in self.commitments)
 
 
 class TrajectoryObservation(_Record):
@@ -261,6 +374,7 @@ class TrajectoryDay(_Record):
     operator_minutes: _Quantity
     waiting_people: _Quantity
     cost_minor: _Quantity
+    unresolved_cost_ids: tuple[_Name, ...] = Field(default=(), exclude_if=lambda v: not v)
     operator_pool_usage: tuple[OperatorPoolUsage, ...] = ()
 
 
@@ -278,6 +392,9 @@ class TrajectoryPlan(_Record):
     calendar: tuple[TrajectoryDay, ...]
     remaining_by_cohort: dict[str, int]
     open_commitments: tuple[TrajectoryCommitment, ...]
+    contingent_readings: tuple[ContingentReading, ...] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
     timely_access_by_group: dict[str, tuple[int, int]]
     peak_used_slots: _Quantity
     peak_operator_minutes: _Quantity
@@ -314,17 +431,17 @@ class _Projection(_Record):
     decision: TrajectoryDecision
 
 
-class _ProjectionV2(_Projection):
-    """A v2 projection whose persisted rule version identifies its replay semantics."""
+class _VersionedProjection(_Projection):
+    """A projection whose persisted rule version identifies its replay semantics."""
 
-    rule_version: Literal["policy-trajectory.v2"] = _RULE
+    rule_version: Literal["policy-trajectory.v2", "policy-trajectory.v3"] = _RULE
 
 
 class _Receipt(_Record):
-    rule_version: Literal["policy-trajectory.v2"] = _RULE
+    rule_version: Literal["policy-trajectory.v2", "policy-trajectory.v3"] = _RULE
     request: PolicyTrajectoryRequest
     effects: dict[str, SimulationResultRef]
-    projection: _ProjectionV2
+    projection: _VersionedProjection
 
 
 class _LegacyReceipt(_Record):
@@ -350,7 +467,7 @@ class PolicyTrajectoryRead(_Projection):
     capacity_basis: Literal["observed_local_ledger", "planned_capacity"]
     ledger_available_at: AwareDatetime
     audited_through: date
-    rule_version: Literal["policy-trajectory.v1", "policy-trajectory.v2"]
+    rule_version: Literal["policy-trajectory.v1", "policy-trajectory.v2", "policy-trajectory.v3"]
     authority_purpose: Literal["local_candidate_trajectory"] = "local_candidate_trajectory"
 
     @model_serializer(mode="wrap")
@@ -401,10 +518,18 @@ def _identity(ref: ArtifactRef) -> tuple[str, str, str, str | None]:
 
 def _write(store: FileSystemCAS, record: _Record, kind: str, inputs: list[InputRef]) -> ArtifactRef:
     is_trajectory_receipt = kind == _PREFIX
+    producer = _PRODUCER_V1
+    schema = _schema(kind)
+    if isinstance(record, TrajectoryHistory) and record.has_contingencies:
+        producer, schema = _CONTINGENT_PRODUCER, _CONTINGENT_HISTORY_SCHEMA
     payload: object = record
     if is_trajectory_receipt:
         if not isinstance(record, _Receipt):
             raise ValueError("trajectory_v2_receipt_model_required")
+        if record.rule_version == _CONTINGENT_RULE:
+            producer, schema = _CONTINGENT_PRODUCER, _CONTINGENT_SCHEMA
+        else:
+            producer, schema = _PRODUCER, _TRAJECTORY_SCHEMA
         payload = record.model_dump(mode="json", exclude_none=True)
         projection_payload = payload["projection"]
         plans = (*record.projection.plans, record.projection.selected_path)
@@ -417,8 +542,8 @@ def _write(store: FileSystemCAS, record: _Record, kind: str, inputs: list[InputR
         PutOptions(
             kind=kind,
             media_type="application/json",
-            producer=_PRODUCER if is_trajectory_receipt else _PRODUCER_V1,
-            schema=(_TRAJECTORY_SCHEMA if is_trajectory_receipt else _schema(kind)),
+            producer=producer,
+            schema=schema,
             inputs=inputs,
         ),
         return_selected_profile=True,
@@ -428,13 +553,15 @@ def _write(store: FileSystemCAS, record: _Record, kind: str, inputs: list[InputR
 def _read[T: _Record](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: type[T]) -> T:
     _edge(ref, "selected")
     manifest = store.get_manifest(ref)
-    if (
-        ref.kind != kind
-        or manifest.producer != _PRODUCER_V1
-        or manifest.artifact_schema != _schema(kind)
-    ):
+    if ref.kind != kind:
         raise ValueError("trajectory_producer_or_kind_changed")
-    return validate_core_model_json_artifact(model, store, ref)
+    record = validate_core_model_json_artifact(model, store, ref)
+    producer, schema = _PRODUCER_V1, _schema(kind)
+    if isinstance(record, TrajectoryHistory) and record.has_contingencies:
+        producer, schema = _CONTINGENT_PRODUCER, _CONTINGENT_HISTORY_SCHEMA
+    if manifest.producer != producer or manifest.artifact_schema != schema:
+        raise ValueError("trajectory_producer_or_kind_changed")
+    return record
 
 
 def _history_inputs(history: TrajectoryHistory) -> list[InputRef]:
@@ -481,6 +608,13 @@ def _basis(
         or history.available_at > request.as_of
     ):
         raise ValueError("trajectory_operating_history_not_admitted")
+    # A stopped alternative may deliberately omit an action still named by the ledger.
+    origins = {cohort.release_action for cohort in history.cohorts}
+    if any(
+        row.release_action is not None and row.release_action not in origins
+        for row in history.commitments
+    ):
+        raise ValueError("trajectory_commitment_origin_unresolved")
     limits = []
     capacity = read_policy_delivery_capacity(store, history.capacity_ref)
     if (capacity.case_id, capacity.district) != (history.case_id, history.scope.district):
@@ -750,6 +884,51 @@ def _allocate_shared_pool_day(
     )
 
 
+def _contingent_reading(row: TrajectoryCommitment, issued_on: date | None) -> ContingentReading:
+    terms = row.contingency
+    if terms is None:
+        raise ValueError("trajectory_contingent_terms_required")
+
+    def covered(net_loss: int) -> int:
+        # One final settlement, rounded down once in minor currency units.
+        return min(row.amount_minor, net_loss * terms.coverage_bps // 10_000)
+
+    reading = ContingentReading(
+        commitment_id=row.id,
+        issuer=terms.issuer,
+        group=row.group,
+        cap_minor=row.amount_minor,
+        due_on=row.due_on,
+        status="not_issued",
+        exposure_minor=0,
+    )
+    if issued_on is None:
+        return reading
+    if not terms.issue_from <= issued_on <= terms.issue_through:
+        return reading.model_copy(update={"status": "issuance_blocked"})
+    assessment = terms.assessment
+    if assessment is None or assessment.status == "contested":
+        return reading.model_copy(
+            update={
+                "issued_on": issued_on,
+                "status": "pending" if assessment is None else "contested",
+                "exposure_minor": covered(terms.eligible_minor),
+            }
+        )
+    payout = 0
+    if assessment.status == "triggered":
+        if assessment.loss_minor is None or assessment.recovery_minor is None:
+            raise ValueError("trajectory_contingent_loss_not_established")
+        payout = covered(assessment.loss_minor - assessment.recovery_minor)
+    return reading.model_copy(
+        update={
+            "issued_on": issued_on,
+            "status": assessment.status,
+            "payout_minor": payout,
+        }
+    )
+
+
 def _calendar(
     basis: _Basis,
     strategy_id: str,
@@ -773,9 +952,22 @@ def _calendar(
         (row, row.incurred_on if row.release_action is None else releases.get(row.release_action))
         for row in history.commitments
     )
+    readings = {
+        row.id: _contingent_reading(row, issued_on)
+        for row, issued_on in obligations
+        if row.contingency is not None
+    }
+    unresolved = {
+        reading.commitment_id
+        for reading in readings.values()
+        if reading.status in ("pending", "contested")
+    }
     calendar = []
     max_wait = 0
     flags = set(basis.issues)
+    for reading in readings.values():
+        if reading.status in ("pending", "contested", "issuance_blocked"):
+            flags.add(f"contingent_{reading.status}")
     if any(
         incurred_on is not None and incurred_on > row.due_on for row, incurred_on in obligations
     ):
@@ -887,9 +1079,11 @@ def _calendar(
             if day_capacity.get(channel) is not None:
                 waiting += sum(remaining[row.id] for row, _ in queue)
         incurred = sum(
-            row.amount_minor
+            amount
             for row, incurred_on in obligations
             if incurred_on is not None and incurred_on <= day and row.due_on == day
+            if (amount := readings[row.id].payout_minor if row.id in readings else row.amount_minor)
+            is not None
         )
         if day == switch_on:
             incurred += history.change_cost_minor
@@ -921,6 +1115,11 @@ def _calendar(
                 operator_minutes=minutes,
                 waiting_people=waiting,
                 cost_minor=incurred,
+                unresolved_cost_ids=tuple(
+                    row.id
+                    for row in history.commitments
+                    if row.id in unresolved and row.due_on == day
+                ),
                 operator_pool_usage=tuple(pool_usage),
             )
         )
@@ -928,7 +1127,11 @@ def _calendar(
         flags.add("waiting_or_access_limit_exceeded")
     if remaining and any(remaining.values()):
         flags.add("unserved_cohort_tail")
-    hard_limits = {"waiting_or_access_limit_exceeded", "incurred_commitment_misses_due_date"}
+    hard_limits = {
+        "contingent_issuance_blocked",
+        "waiting_or_access_limit_exceeded",
+        "incurred_commitment_misses_due_date",
+    }
     status = "infeasible" if flags & hard_limits else "conditional" if flags else "feasible"
     first_day = next((day for day in calendar if day.started_actions), None)
     return TrajectoryPlan(
@@ -940,10 +1143,18 @@ def _calendar(
         limitations=tuple(sorted(flags)),
         calendar=tuple(calendar),
         remaining_by_cohort=remaining,
+        contingent_readings=tuple(readings.values()),
         open_commitments=tuple(
             row
             for row, incurred_on in obligations
-            if incurred_on is not None and incurred_on < history.until_on <= row.due_on
+            if incurred_on is not None
+            and incurred_on < history.until_on
+            and (history.until_on <= row.due_on or row.id in unresolved)
+            and (
+                row.id not in readings
+                or row.id in unresolved
+                or readings[row.id].payout_minor not in (None, 0)
+            )
         ),
         timely_access_by_group={
             group: (admitted_groups[group], total) for group, total in totals.items()
@@ -1260,7 +1471,7 @@ def _project(
     effects: dict[str, SimulationResultRef],
     previous: _TrajectoryReceipt | None,
     trust: PolicyTrajectoryTrust,
-) -> tuple[_ProjectionV2, str]:
+) -> tuple[_VersionedProjection, str]:
     if set(effects) != {item.id for item in request.alternatives}:
         raise ValueError("trajectory_native_result_denominator_mismatch")
     if previous is not None and any(
@@ -1284,7 +1495,8 @@ def _project(
         store, request, basis, programs, plans, previous, trust
     )
     incumbent = basis.incumbent
-    return _ProjectionV2(
+    return _VersionedProjection(
+        rule_version=_CONTINGENT_RULE if basis.history.has_contingencies else _RULE,
         selected_id=identifier,
         incumbent_scope=incumbent.request.scope if incumbent is not None else None,
         incumbent_periods=tuple(
@@ -1351,13 +1563,18 @@ def _validate_v1_wire_shape(payload: object) -> None:
     ):
         raise ValueError("trajectory_v1_receipt_shape_invalid")
     for plan in (*plans, selected_path):
-        if not isinstance(plan, dict) or "required_delivery_capacities" in plan:
+        if (
+            not isinstance(plan, dict)
+            or "required_delivery_capacities" in plan
+            or "contingent_readings" in plan
+        ):
             raise ValueError("trajectory_v1_receipt_shape_invalid")
         calendar = plan.get("calendar")
         if not isinstance(calendar, list) or any(
             not isinstance(day, dict)
             or "available_operator_minutes" in day
             or "operator_pool_usage" in day
+            or "unresolved_cost_ids" in day
             for day in calendar
         ):
             raise ValueError("trajectory_v1_receipt_shape_invalid")
@@ -1373,8 +1590,15 @@ def _read_trajectory_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Traject
         receipt = validate_core_model_json_artifact(_LegacyReceipt, store, ref)
         _require_v1_capacity(store, receipt)
         return receipt
-    if manifest.producer == _PRODUCER and manifest.artifact_schema == _TRAJECTORY_SCHEMA:
-        return validate_core_model_json_artifact(_Receipt, store, ref)
+    for producer, schema, rule in (
+        (_PRODUCER, _TRAJECTORY_SCHEMA, _RULE),
+        (_CONTINGENT_PRODUCER, _CONTINGENT_SCHEMA, _CONTINGENT_RULE),
+    ):
+        if manifest.producer == producer and manifest.artifact_schema == schema:
+            current = validate_core_model_json_artifact(_Receipt, store, ref)
+            if current.rule_version != rule or current.projection.rule_version != rule:
+                raise ValueError("trajectory_receipt_rule_mismatch")
+            return current
     raise ValueError("trajectory_producer_or_kind_changed")
 
 
@@ -1392,8 +1616,10 @@ def _replay(
         raise ValueError("trajectory_receipt_selected_lineage_mismatch")
     previous = _previous(store, receipt.request, trust, checked | {identifier})
     projection, currency = _project(store, receipt.request, receipt.effects, previous, trust)
-    replayed_projection: _Projection | _ProjectionV2
+    replayed_projection: _Projection | _VersionedProjection
     if isinstance(receipt, _LegacyReceipt):
+        if projection.rule_version != _RULE:
+            raise ValueError("trajectory_receipt_rule_mismatch")
         legacy_payload = projection.model_dump(mode="python")
         legacy_payload.pop("rule_version", None)
         replayed_projection = _Projection.model_validate(legacy_payload)
@@ -1422,7 +1648,12 @@ def execute_policy_trajectory(
                 raise ValueError(f"trajectory_native_foundry_execution_refused:{variant.id}")
             effects[variant.id] = result.simulation_result_ref
     projection, _ = _project(store, request, effects, previous, trust)
-    receipt = _Receipt(request=request, effects=effects, projection=projection)
+    receipt = _Receipt(
+        rule_version=projection.rule_version,
+        request=request,
+        effects=effects,
+        projection=projection,
+    )
     return _write(store, receipt, _PREFIX, _receipt_inputs(request, effects))
 
 
@@ -1466,6 +1697,16 @@ def read_policy_trajectory(
                 "The incumbent and capacity ledgers cover only the selected local profile.",
                 "Reversibility is limited to the opening action's recorded commitments.",
                 "Legal applicability is scoped evidence for the candidate transition.",
+                *(
+                    [
+                        "A single final net loss per commitment uses signed local observations "
+                        "and floors the covered share to minor units before applying the cap.",
+                        "Costs include only amounts established as due in the calendar. "
+                        "Unresolved exposure is separate. No payment or issuance is executed.",
+                    ]
+                    if history.has_contingencies
+                    else []
+                ),
             ],
         ),
         rule_version=_LEGACY_RULE if isinstance(receipt, _LegacyReceipt) else receipt.rule_version,

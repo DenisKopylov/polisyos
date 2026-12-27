@@ -38,6 +38,11 @@ _KIND = "runtime.quality.rollout_evaluation"
 _HISTORY_KIND = "runtime.quality.policy_trajectory_history"
 _OBSERVE_ID = "observe_no_change"
 _RULE = "rollout-evaluation.v2"
+_CONTINGENT_RULE = "rollout-evaluation.v3"
+_CONTINGENT_PRODUCER = ProducerInfo(
+    component="polisyos.runtime.quality.rollout_evaluation", version="3.0"
+)
+_CONTINGENT_SCHEMA = SchemaInfo(name=f"polisyos.{_KIND}", version="1.2")
 _PRODUCER = ProducerInfo(component="polisyos.runtime.quality.rollout_evaluation", version="2.0")
 _LEGACY_RULE = "rollout-evaluation.v1"
 _LEGACY_PRODUCER = ProducerInfo(
@@ -176,6 +181,9 @@ class RolloutRevision(_Record):
 
 
 class _Projection(_Record):
+    contingent_cost_rule: Literal["policy-trajectory.v3"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     case_id: _Name
     scope: PolicySlice
     trajectory_ref: ArtifactRef
@@ -197,7 +205,7 @@ class _Projection(_Record):
 
 
 class _Receipt(_Record):
-    rule_version: Literal["rollout-evaluation.v2"] = _RULE
+    rule_version: Literal["rollout-evaluation.v2", "rollout-evaluation.v3"] = _RULE
     request: RolloutEvaluationRequest
     projection: _Projection
 
@@ -217,7 +225,9 @@ class RolloutEvaluationRead(_Projection):
     request: RolloutEvaluationRequest
     authority_boundary: AuthorityBoundary
     trajectory_selected_strategy_id: _Name
-    source_rule_version: Literal["rollout-evaluation.v1", "rollout-evaluation.v2"]
+    source_rule_version: Literal[
+        "rollout-evaluation.v1", "rollout-evaluation.v2", "rollout-evaluation.v3"
+    ]
     equal_cost_strategy_ids: tuple[_Name, ...]
     selection_criteria: tuple[_Name, ...]
     selection_exclusions: tuple[str, ...]
@@ -395,6 +405,8 @@ def _arm(
     profile: RolloutEvaluationProfile,
     history: TrajectoryHistory,
     plan: TrajectoryPlan | None,
+    *,
+    settled_amounts: dict[str, int],
 ) -> RolloutArmAssessment:
     delivered: dict[str, int] = defaultdict(int)
     delay = 0
@@ -412,9 +424,20 @@ def _arm(
     delay_cost = delay * profile.delay_cost_minor_per_person_day
     if plan is None:
         commitments = sum(
-            row.amount_minor
+            settled_amounts[row.id]
             for row in history.commitments
-            if row.incurred_on is not None and row.due_on < history.until_on
+            if row.incurred_on is not None
+            and row.due_on < history.until_on
+            and (not history.has_contingencies or row.due_on >= history.start_on)
+        )
+        outstanding = (
+            sum(
+                settled_amounts[row.id]
+                for row in history.commitments
+                if row.incurred_on is not None and row.incurred_on < history.until_on <= row.due_on
+            )
+            if history.has_contingencies
+            else 0
         )
         study = _study(profile, history, None)
         return RolloutArmAssessment(
@@ -428,7 +451,7 @@ def _arm(
             delay_cost_minor=delay_cost,
             commitment_cost_minor=commitments,
             cost_with_delay_minor=commitments + delay_cost,
-            open_commitment_minor=0,
+            open_commitment_minor=outstanding,
             assumed_incremental_effect=Decimal(0),
             timely_access_by_group={
                 group: (0, sum(row.people for row in history.cohorts if row.group == group))
@@ -457,7 +480,7 @@ def _arm(
         delay_cost_minor=delay_cost,
         commitment_cost_minor=commitments,
         cost_with_delay_minor=commitments + delay_cost,
-        open_commitment_minor=sum(row.amount_minor for row in plan.open_commitments),
+        open_commitment_minor=sum(settled_amounts[row.id] for row in plan.open_commitments),
         assumed_incremental_effect=count * profile.assumed_effect_per_served,
         timely_access_by_group=plan.timely_access_by_group,
         peak_used_slots=plan.peak_used_slots,
@@ -482,6 +505,29 @@ def _minimum_cost_arms(
         return ()
     minimum = min(arm.cost_with_delay_minor for arm in viable)
     return tuple(arm for arm in viable if arm.cost_with_delay_minor == minimum)
+
+
+def _settled_amounts(
+    history: TrajectoryHistory, trajectory: PolicyTrajectoryRead
+) -> dict[str, int]:
+    """Take verified amounts from the replayed trajectory, never from the face limit."""
+    amounts = {row.id: row.amount_minor for row in history.commitments if row.contingency is None}
+    for plan in (*trajectory.plans, trajectory.selected_path):
+        for reading in plan.contingent_readings:
+            if reading.status == "not_issued" or (
+                reading.status == "issuance_blocked" and plan.plan_status == "infeasible"
+            ):
+                continue
+            if reading.payout_minor is None:
+                raise ValueError("rollout_contingent_cost_unestablished")
+            if (
+                amounts.setdefault(reading.commitment_id, reading.payout_minor)
+                != reading.payout_minor
+            ):
+                raise ValueError("rollout_contingent_cost_inconsistent")
+    if any(row.incurred_on is not None and row.id not in amounts for row in history.commitments):
+        raise ValueError("rollout_contingent_cost_unestablished")
+    return amounts
 
 
 def _project(
@@ -527,16 +573,18 @@ def _project(
         incumbent_cost = Decimal(str(baseline.enacted_cost))
     if basis is None and verified_bases is not None:
         verified_bases[key] = _VerifiedBasis(trajectory, history, incumbent_cost)
+    settled_amounts = _settled_amounts(history, trajectory)
     arms = (
         *(
             _arm(
                 request.profile,
                 history,
                 trajectory.selected_path if plan.strategy_id == trajectory.selected_id else plan,
+                settled_amounts=settled_amounts,
             )
             for plan in trajectory.plans
         ),
-        _arm(request.profile, history, None),
+        _arm(request.profile, history, None, settled_amounts=settled_amounts),
     )
     best = _minimum_cost_arms(arms)
     if best:
@@ -594,6 +642,7 @@ def _project(
             change_reasons=tuple(changed),
         )
     return _Projection(
+        contingent_cost_rule="policy-trajectory.v3" if history.has_contingencies else None,
         case_id=history.case_id,
         scope=history.scope,
         trajectory_ref=request.trajectory_ref,
@@ -636,8 +685,13 @@ def _replay(
         receipt: _Receipt | _LegacyReceipt = validate_core_model_json_artifact(
             _LegacyReceipt, store, ref
         )
-    elif manifest.producer == _PRODUCER and manifest.artifact_schema == _SCHEMA:
+    elif (manifest.producer == _PRODUCER and manifest.artifact_schema == _SCHEMA) or (
+        manifest.producer == _CONTINGENT_PRODUCER and manifest.artifact_schema == _CONTINGENT_SCHEMA
+    ):
         receipt = validate_core_model_json_artifact(_Receipt, store, ref)
+        rule = _CONTINGENT_RULE if manifest.producer == _CONTINGENT_PRODUCER else _RULE
+        if receipt.rule_version != rule:
+            raise ValueError("rollout_receipt_rule_mismatch")
     else:
         raise ValueError("rollout_receipt_producer_or_schema_changed")
     if list(manifest.inputs) != _inputs(receipt.request):
@@ -660,6 +714,8 @@ def _replay(
         verified_bases=verified.bases if verified is not None else None,
         preserve_v1_source_selection=legacy,
     )
+    if (projection.contingent_cost_rule is not None) != (receipt.rule_version == _CONTINGENT_RULE):
+        raise ValueError("rollout_receipt_rule_mismatch")
     if projection.model_dump(mode="json") != receipt.projection.model_dump(mode="json"):
         raise ValueError("rollout_projection_semantic_replay_mismatch")
     if verified is not None:
@@ -682,13 +738,18 @@ def execute_rollout_evaluation(
         else None
     )
     projection = _project(store, request, trust, previous)
+    contingent = projection.contingent_cost_rule is not None
     return store.put_json(
-        _Receipt(request=request, projection=projection),
+        _Receipt(
+            rule_version=_CONTINGENT_RULE if contingent else _RULE,
+            request=request,
+            projection=projection,
+        ),
         PutOptions(
             kind=_KIND,
             media_type="application/json",
-            producer=_PRODUCER,
-            schema=_SCHEMA,
+            producer=_CONTINGENT_PRODUCER if contingent else _PRODUCER,
+            schema=_CONTINGENT_SCHEMA if contingent else _SCHEMA,
             inputs=_inputs(request),
         ),
         return_selected_profile=True,
@@ -849,6 +910,11 @@ def _as_read(
                 "No conducted study, external assignment, or returned causal effect is inferred.",
                 "The dynamic incumbent is shared by every option; trajectory costs are "
                 "commitments and declared waiting losses.",
+                *(
+                    ["Every arm includes settled obligations, including observation."]
+                    if receipt.projection.contingent_cost_rule
+                    else []
+                ),
             ],
         ),
     )

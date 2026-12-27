@@ -327,6 +327,28 @@ def test_informed_critic_recomputes_budget_result_before_accepting_it() -> None:
     assert not any(issue.issue_id == "feasibility_budget_exhausted_0" for issue in report.issues)
 
 
+def test_ordinary_subsidy_preserves_review_of_declared_budget_without_inventing_scope() -> None:
+    from polisyos.scientist.agent.formalizer import MockFormalizerAgent, create_mock_draft
+
+    draft = create_mock_draft(
+        narrative="Reduce the municipal service queue.",
+        interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.7"}}],
+    )
+    bundle = run(MockFormalizerAgent().formalize(draft))
+    critic = InformedCriticAgent(
+        inner=MockCriticAgent(default_verdict="APPROVE"),
+        feasibility_probe=BudgetOverflowProbe(),
+    )
+    report = run(critic.critique(bundle, _agent_problem_frame()))
+    assert report.verdict == "NEEDS_REVISION"
+    assert not bundle.problem_frame.soft_constraints
+    issue = next(
+        row for row in report.issues if row.issue_id == "feasibility_budget_limit_unknown_0"
+    )
+    assert issue.category == CritiqueCategory.FEASIBILITY
+    assert issue.evidence["budget_reason"] == "budget_declared_only_as_untyped_text"
+
+
 def test_informed_critic_keeps_text_only_budget_cap_unknown() -> None:
     critic = InformedCriticAgent(
         inner=MockCriticAgent(default_verdict="APPROVE"),

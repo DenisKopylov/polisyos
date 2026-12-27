@@ -316,7 +316,9 @@ async def test_llm_formalizer_canonicalizes_common_production_metric_aliases():
     draft = create_mock_draft(draft_id="draft_metric_aliases")
     bundle = await MockFormalizerAgent().formalize(draft)
     payload = bundle.model_dump(mode="json")
-    payload["problem_frame"]["objectives"][0]["metric_id"] = "msme_credit_volume"
+    payload["problem_frame"]["objectives"] = [
+        {"objective_id": "finance", "metric_id": "msme_credit_volume", "direction": "maximize"}
+    ]
 
     formalized = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
 
@@ -924,23 +926,95 @@ async def test_explicit_relief_and_a_conflicting_collection_are_distinct():
 
 
 @pytest.mark.asyncio
-async def test_formalizer_adds_budget_constraint_for_high_rate_support():
+@pytest.mark.parametrize(
+    "actions",
+    [
+        [("wartime_msme_grant", "tax_subsidy", "0.7")],
+        [("ordinary", "tax_subsidy", "0.5")],
+        [("first", "income_tax", "0.12"), ("second", "income_tax", "0.18")],
+        [("charge", "income_tax", "0.12"), ("support", "tax_subsidy", "0.05")],
+    ],
+)
+async def test_budget_review_cannot_invent_a_wartime_constraint(actions):
     draft = create_mock_draft(
         draft_id="draft_budget_constraint",
+        narrative="Reduce waiting times for routine municipal services.",
         interventions=[
-            {
-                "intervention_id": "wartime_msme_grant",
-                "kind": "tax_subsidy",
-                "params": {"rate": "0.7"},
-            }
+            {"intervention_id": key, "kind": kind, "params": {"rate": rate}}
+            for key, kind, rate in actions
         ],
     )
-
-    bundle = await MockFormalizerAgent().formalize(draft)
-
-    assert [constraint.constraint_id for constraint in bundle.problem_frame.soft_constraints] == [
-        "wartime_budget_feasibility"
+    formalizer = MockFormalizerAgent()
+    generated = await formalizer.formalize(draft)
+    payload = generated.model_dump(mode="json")
+    # A model can propose a concrete objective without a wartime rule.
+    payload["problem_frame"]["objectives"] = [
+        {"objective_id": "queue", "metric_id": "service_wait", "direction": "minimize"}
     ]
+    payload["problem_frame"]["soft_constraints"] = []
+    result = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
+    repaired = await formalizer.repair_ir(result, [])
+    for bundle in (generated, result, repaired):
+        assert not bundle.problem_frame.soft_constraints
+        assert not bundle.problem_frame.hard_constraints
+        assert [op.kind for op in bundle.policy_spec.interventions] == [
+            kind for _, kind, _ in actions
+        ]
+    assert result.problem_frame.objectives[0].metric_id == "service_wait"
+    assert repaired.problem_frame.objectives == result.problem_frame.objectives
+
+    # A historical, explicitly supplied condition is still readable. It cannot
+    # be silently replaced, removed, duplicated or granted executable semantics.
+    payload["problem_frame"]["soft_constraints"] = [
+        {
+            "constraint_id": "wartime_budget_feasibility",
+            "constraint_type": "soft",
+            "value": "review_required",
+            "penalty_weight": "2",
+        }
+    ]
+    historical = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
+    restored = await formalizer.repair_ir(historical, [])
+    (rule,) = restored.problem_frame.soft_constraints
+    assert rule.constraint_id == "wartime_budget_feasibility"
+    assert rule.value == "review_required"
+    assert rule.penalty_weight == 2
+    assert restored.problem_frame.soft_constraints == historical.problem_frame.soft_constraints
+
+
+@pytest.mark.asyncio
+async def test_unbound_objective_survives_fallback_repair_and_candidate_readback(tmp_path):
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.scientist.agent.critic import MockCriticAgent, create_mock_problem_frame
+    from polisyos.scientist.policy_design.schema import (
+        PolicyCandidateSchema,
+        load_policy_candidate_schema,
+        persist_policy_candidate_schema,
+    )
+
+    draft = create_mock_draft(
+        narrative="Reduce waiting times for residential permits.",
+        interventions=[{"kind": "income_tax", "params": {"rate": "0.12"}}],
+    )
+    agent = LLMFormalizerAgent(_FailingLLMClient())
+    result = await agent.formalize(draft)
+    assert not result.problem_frame.objectives
+    repaired = await agent.repair_ir(result, [])
+    ref = persist_policy_candidate_schema(
+        FileSystemCAS(tmp_path / "cas"),
+        PolicyCandidateSchema.from_trinity_bundle(repaired),
+        return_selected_profile=True,
+    )
+    candidate = load_policy_candidate_schema(FileSystemCAS(tmp_path / "cas"), ref)
+    bundle = candidate.trinity_bundle
+    assert bundle.problem_frame.narrative == draft.narrative
+    assert not bundle.problem_frame.objectives
+    assert bundle.policy_spec.interventions[0].kind == "income_tax"
+    report = await MockCriticAgent(default_verdict="APPROVE").critique(
+        bundle, create_mock_problem_frame()
+    )
+    assert report.verdict == "NEEDS_REVISION"
+    assert any(issue.issue_id == "struct_objectives" for issue in report.issues)
 
 
 @pytest.mark.asyncio

@@ -21,10 +21,7 @@ from polisyos.core.canon import CanonSpec, to_canonical_bytes, truncated_hash
 from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
 from polisyos.ir.governance.policy_spec import InterventionSpec as TrinityInterventionSpec
 from polisyos.ir.governance.policy_spec import ParameterSpec, PolicySpec
-from polisyos.ir.governance.problem_frame import (
-    ObjectiveSpec,
-    ProblemDomain,
-)
+from polisyos.ir.governance.problem_frame import ProblemDomain
 from polisyos.ir.governance.problem_frame import (
     ProblemFrame as TrinityProblemFrame,
 )
@@ -1451,62 +1448,6 @@ def _is_valid_artifact_ref(value: Any) -> bool:
     return isinstance(value, str) and bool(_ARTIFACT_ID_RE.fullmatch(value))
 
 
-def _intervention_rate(intervention: dict[str, Any]) -> Decimal | None:
-    params = intervention.get("params")
-    if not isinstance(params, dict):
-        return None
-    rate = _coerce_rate(params.get("rate"))
-    if rate is None:
-        return None
-    try:
-        return Decimal(rate)
-    except InvalidOperation:
-        return None
-
-
-def _needs_budget_feasibility_constraint(interventions: list[Any]) -> bool:
-    support_like_count = 0
-    for intervention in interventions:
-        if not isinstance(intervention, dict):
-            continue
-        kind = str(intervention.get("kind") or "")
-        if kind in {"tax_subsidy", "income_tax"}:
-            support_like_count += 1
-        rate = _intervention_rate(intervention)
-        if kind == "tax_subsidy" and rate is not None and rate >= Decimal("0.5"):
-            return True
-    return support_like_count >= 2
-
-
-def _ensure_budget_feasibility_constraint(bundle_data: dict[str, Any]) -> None:
-    policy_data = bundle_data.get("policy_spec") or {}
-    interventions = policy_data.get("interventions") or []
-    if not _needs_budget_feasibility_constraint(interventions):
-        return
-
-    problem_data = bundle_data.get("problem_frame") or {}
-    soft_constraints = list(problem_data.get("soft_constraints") or [])
-    if any(
-        isinstance(item, dict) and item.get("constraint_id") == "wartime_budget_feasibility"
-        for item in soft_constraints
-    ):
-        return
-    soft_constraints.append(
-        {
-            "constraint_id": "wartime_budget_feasibility",
-            "constraint_type": "soft",
-            "value": "fiscally_bounded_targeting_required",
-            "penalty_weight": "1",
-            "notes": [
-                "Auto-added because high-rate or overlapping support interventions "
-                "require budget feasibility review."
-            ],
-        }
-    )
-    problem_data["soft_constraints"] = soft_constraints
-    bundle_data["problem_frame"] = problem_data
-
-
 def _normalize_trinity_bundle_for_linker(
     bundle: TrinityBundle,
     *,
@@ -1521,7 +1462,8 @@ def _normalize_trinity_bundle_for_linker(
         kind = intervention["kind"]
         intervention["params"] = _normalize_mechanism_params(kind, intervention["params"])
     _normalize_parameter_specs(policy_data, interventions)
-    _ensure_budget_feasibility_constraint(bundle_data)
+    # Normalization cannot create a fiscal rule from the rate, name or
+    # number of operations. Keep supplied rules for linking and review.
     return TrinityBundle.model_validate(bundle_data)
 
 
@@ -1779,19 +1721,13 @@ def _build_trinity_bundle_from_draft(draft: DraftResult, *, schema_version: str)
     policy_id = _normalize_id(f"policy_{digest}", prefix="policy")
     model_id = _normalize_id(f"model_{digest}", prefix="model")
 
-    objectives = [
-        ObjectiveSpec(
-            objective_id="objective_primary",
-            metric_id="avg_income",
-            direction="maximize",
-        )
-    ]
-
     problem_frame = TrinityProblemFrame(
         schema_version=schema_version,
         problem_id=problem_id,
         domain=_infer_domain(draft.narrative),
-        objectives=objectives,
+        # A draft references its frame but supplies no selected metric or
+        # direction. Leave the gap visible to the structure critic.
+        objectives=[],
         hard_constraints=[],
         soft_constraints=[],
         narrative=draft.narrative,

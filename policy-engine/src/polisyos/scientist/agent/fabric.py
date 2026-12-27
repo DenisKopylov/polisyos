@@ -21,7 +21,7 @@ from polisyos.scholar.search.models import (
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scientist.agent.knowledge_tools import KnowledgeToolkit
 from polisyos.scientist.agent.persistent_memory import PersistentMemoryStore
-from polisyos.scientist.agent.protocols import DraftResult, ProblemFrame
+from polisyos.scientist.agent.protocols import CritiqueReport, DraftResult, ProblemFrame
 from polisyos.scientist.agent.reflexion import ReflexionConfig, ReflexionOrchestrator
 from polisyos.scientist.agent.reflexion_evaluator import (
     ReflexionScorecard,
@@ -859,10 +859,10 @@ class ScientistAgentFabric:
             for item in result.worker_results
             if item.success and (not winner_ids or item.task_id in winner_ids)
         ]
-        for worker_result in ordered_results:
-            payload = worker_result.output_data.get("critique")
-            if isinstance(payload, dict):
-                return critique_from_payload(payload)
+        if ordered_results:
+            return _read_worker_critique(
+                ordered_results[0].output_data, problem_frame, trinity_bundle
+            )
         return await request.critic.critique(trinity_bundle, problem_frame)
 
     async def _evaluate_iteration(
@@ -928,6 +928,29 @@ class ScientistAgentFabric:
             max_total_budget_usd=self._config.max_swarm_budget_usd,
             default_worker_budget_usd=Decimal("0.003"),
         )
+
+
+def _read_worker_critique(
+    output_data: dict[str, Any], problem_frame: ProblemFrame, trinity_bundle: TrinityBundle
+) -> CritiqueReport:
+    """Verify the selected review against its envelope and the actual subject."""
+    from polisyos.scientist.agent.critic import _check_structure, _reviewed_bundle_ref
+
+    payload = output_data.get("critique")
+    if not isinstance(payload, dict) or "issues" not in payload:
+        raise ValueError("missing_worker_critique")
+    report = critique_from_payload(payload)
+    count = output_data.get("issue_count")
+    if (
+        type(count) is not int
+        or count != len(report.issues)
+        or output_data.get("verdict") != report.verdict
+        or report.problem_frame_ref != problem_frame.frame_id
+        or report.ir_ref != _reviewed_bundle_ref(trinity_bundle)
+        or (report.verdict == "APPROVE" and _check_structure(trinity_bundle))
+    ):
+        raise ValueError("inconsistent_worker_critique")
+    return report
 
 
 def _default_search_service(artifact_store: ArtifactStore) -> ScholarDeepSearchService:

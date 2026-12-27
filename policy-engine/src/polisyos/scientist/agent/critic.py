@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import uuid
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from typing import Any
 
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
-from polisyos.core.canon import content_hash, truncated_hash
+from polisyos.core.canon import content_hash
 from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent._llm_timeouts import resolve_agent_llm_timeout_s
@@ -72,62 +73,59 @@ def _tokenize(text: str) -> set[str]:
     return {token for token in tokens if token and token not in _COMMON_WORDS}
 
 
-def _is_stale_contract_issue(issue: CritiqueIssue) -> bool:
-    """Detect critic findings that contradict the current validated Trinity contract.
+def _reviewed_bundle_ref(bundle: TrinityBundle) -> str:
+    """Bind a review to the exact representation sent to the critic."""
+    return content_hash(bundle.model_dump_json(indent=2))
 
-    The LLM critic receives an already Pydantic-validated bundle. It may still
-    lean on older schema memories, so stale schema blockers are suppressed here
-    while genuine feasibility/alignment warnings stay intact.
-    """
 
-    location = issue.location.lower()
-    message = issue.message.lower()
-    haystack = f"{location} {message}"
+def _check_structure(bundle: TrinityBundle) -> list[CritiqueIssue]:
+    issues: list[CritiqueIssue] = []
 
-    if "policy_spec.problem_frame_ref" in haystack:
-        return any(term in message for term in ("missing", "required", "must"))
-
-    if "adaptive_agent" in haystack:
-        return any(
-            term in message
-            for term in (
-                "unsupported",
-                "not supported",
-                "not a supported",
-                "unknown mechanism",
-                "invalid mechanism",
+    if not bundle.policy_spec.interventions:
+        issues.append(
+            CritiqueIssue(
+                issue_id="struct_interventions",
+                category=CritiqueCategory.COMPLETENESS,
+                severity=CritiqueSeverity.BLOCKER,
+                message="No interventions defined in policy_spec",
+                location="policy_spec.interventions",
+                suggestion="Add at least one intervention.",
             )
         )
 
-    if "problem_frame.objectives" in location and ".weight" in location:
-        return "string" in message and any(term in message for term in ("numeric", "number"))
+    if not bundle.problem_frame.objectives:
+        issues.append(
+            CritiqueIssue(
+                issue_id="struct_objectives",
+                category=CritiqueCategory.COMPLETENESS,
+                severity=CritiqueSeverity.WARNING,
+                message="No objectives defined in problem_frame",
+                location="problem_frame.objectives",
+                suggestion="Define measurable objectives aligned to goals.",
+            )
+        )
 
-    if "problem_frame.objectives" in location and ".target" in location:
-        return any(term in message for term in ("null", "none", "missing", "required"))
+    if not bundle.model_spec.data_snapshot_ref:
+        issues.append(
+            CritiqueIssue(
+                issue_id="struct_data_snapshot",
+                category=CritiqueCategory.SCHEMA,
+                severity=CritiqueSeverity.BLOCKER,
+                message="Missing model_spec.data_snapshot_ref",
+                location="model_spec.data_snapshot_ref",
+                suggestion="Set a valid data snapshot artifact reference.",
+            )
+        )
 
-    if "problem_frame.success_criteria" in location:
-        return "empty" in message and any(term in message for term in ("must", "schema"))
-
-    if "model_spec.assumptions" in location and "assumption_type" in location:
-        return "boundary" in message and any(term in message for term in ("invalid", "allowed"))
-
-    if "tax_subsidy" in haystack:
-        return any(term in message for term in ("non-tax instrument", "direct_transfer"))
-
-    return False
+    return issues
 
 
-def _normalize_llm_critic_issues(
-    issues: list[CritiqueIssue],
-) -> tuple[list[CritiqueIssue], list[CritiqueIssue]]:
-    retained: list[CritiqueIssue] = []
-    suppressed: list[CritiqueIssue] = []
-    for issue in issues:
-        if _is_stale_contract_issue(issue):
-            suppressed.append(issue)
-        else:
-            retained.append(issue)
-    return retained, suppressed
+def _review_score(data: dict[str, Any], name: str) -> float:
+    """Accept finite JSON numbers on the declared unit interval."""
+    value = data.get(name, 0.5)
+    if type(value) not in (float, int) or not 0 <= value <= 1 or not math.isfinite(value):
+        raise ValueError(f"invalid_review_score:{name}")
+    return float(value)
 
 
 def _normalized_critic_verdict(
@@ -140,8 +138,10 @@ def _normalized_critic_verdict(
     has_blockers = any(issue.severity == CritiqueSeverity.BLOCKER for issue in issues)
     warning_count = sum(1 for issue in issues if issue.severity == CritiqueSeverity.WARNING)
 
-    if has_blockers:
-        return "REJECT" if raw == "REJECT" else "NEEDS_REVISION"
+    if raw == "REJECT":
+        return "REJECT"
+    if raw != "APPROVE" or has_blockers:
+        return "NEEDS_REVISION"
     if warning_count > 2 or alignment_score < 0.7:
         return "NEEDS_REVISION"
     return "APPROVE"
@@ -171,10 +171,10 @@ class MockCriticAgent:
         bundle = _to_trinity_bundle(ir)
 
         report_id = f"critique_{uuid.uuid4().hex[:8]}"
-        ir_ref = f"bundle_{truncated_hash(bundle.model_dump_json(), length=16)}"
+        ir_ref = _reviewed_bundle_ref(bundle)
 
         issues: list[CritiqueIssue] = []
-        issues.extend(await self._check_structure(bundle))
+        issues.extend(_check_structure(bundle))
 
         alignment_score = await self.check_alignment(bundle, problem_frame)
         issues.extend(await self._check_alignment_issues(alignment_score))
@@ -229,47 +229,6 @@ class MockCriticAgent:
             },
             created_at=datetime.now(UTC),
         )
-
-    async def _check_structure(self, bundle: TrinityBundle) -> list[CritiqueIssue]:
-        issues: list[CritiqueIssue] = []
-
-        if not bundle.policy_spec.interventions:
-            issues.append(
-                CritiqueIssue(
-                    issue_id="struct_interventions",
-                    category=CritiqueCategory.COMPLETENESS,
-                    severity=CritiqueSeverity.BLOCKER,
-                    message="No interventions defined in policy_spec",
-                    location="policy_spec.interventions",
-                    suggestion="Add at least one intervention.",
-                )
-            )
-
-        if not bundle.problem_frame.objectives:
-            issues.append(
-                CritiqueIssue(
-                    issue_id="struct_objectives",
-                    category=CritiqueCategory.COMPLETENESS,
-                    severity=CritiqueSeverity.WARNING,
-                    message="No objectives defined in problem_frame",
-                    location="problem_frame.objectives",
-                    suggestion="Define measurable objectives aligned to goals.",
-                )
-            )
-
-        if not bundle.model_spec.data_snapshot_ref:
-            issues.append(
-                CritiqueIssue(
-                    issue_id="struct_data_snapshot",
-                    category=CritiqueCategory.SCHEMA,
-                    severity=CritiqueSeverity.BLOCKER,
-                    message="Missing model_spec.data_snapshot_ref",
-                    location="model_spec.data_snapshot_ref",
-                    suggestion="Set a valid data snapshot artifact reference.",
-                )
-            )
-
-        return issues
 
     async def _check_alignment_issues(self, alignment_score: float) -> list[CritiqueIssue]:
         issues: list[CritiqueIssue] = []
@@ -426,7 +385,7 @@ class LLMCriticAgent:
             self._llm = TracedLLMClient(llm_client, model_name=model_name)
         else:
             self._llm = llm_client
-        self._fallback = MockCriticAgent()
+        self._fallback = MockCriticAgent(default_verdict="NEEDS_REVISION")
         self._timeout_s = resolve_agent_llm_timeout_s(
             "POLISYOS_CRITIC_LLM_TIMEOUT_S",
             default=60.0,
@@ -449,6 +408,7 @@ class LLMCriticAgent:
         bundle = _to_trinity_bundle(ir)
 
         bundle_json = bundle.model_dump_json(indent=2)
+        ir_ref = _reviewed_bundle_ref(bundle)
         pf_payload = {
             "frame_id": problem_frame.frame_id,
             "domain": problem_frame.domain,
@@ -463,7 +423,7 @@ class LLMCriticAgent:
 PROBLEM FRAME:
 {json.dumps(pf_payload, indent=2)}
 
-TRINITY BUNDLE TO REVIEW:
+TRINITY BUNDLE TO REVIEW (copy ir_ref exactly: {ir_ref}):
 {bundle_json}
 
 REVIEW DEPTH: {depth}
@@ -514,6 +474,17 @@ Provide your critique as a JSON object.
                 problem_frame,
                 depth=depth,
             )
+            unavailable = CritiqueIssue(
+                issue_id="critic_unavailable",
+                category=CritiqueCategory.COMPLETENESS,
+                severity=CritiqueSeverity.WARNING,
+                message="The requested review was unavailable. Only local checks ran.",
+                suggestion="Obtain the missing review before accepting this design.",
+            )
+            fallback_report.issues.append(unavailable)
+            fallback_report.reflexion_hint = " ".join(
+                (unavailable.suggestion, fallback_report.reflexion_hint)
+            ).strip()
             fallback_report.metadata = {
                 **fallback_report.metadata,
                 "generator_path": "degraded_mock_fallback",
@@ -524,50 +495,68 @@ Provide your critique as a JSON object.
         content = response.content if hasattr(response, "content") else str(response)
         try:
             data = extract_llm_json_object(content)
-            issues = []
-            for idx, issue in enumerate(data.get("issues", [])):
-                category = issue.get("category", "SCHEMA")
-                severity = issue.get("severity", "WARNING")
-                try:
-                    category_enum = CritiqueCategory(category.lower())
-                except ValueError:
-                    category_enum = CritiqueCategory.SCHEMA
-                try:
-                    severity_enum = CritiqueSeverity(severity.lower())
-                except ValueError:
-                    severity_enum = CritiqueSeverity.WARNING
+            if data.get("ir_ref", ir_ref) != ir_ref or (
+                data.get("problem_frame_ref", problem_frame.frame_id) != problem_frame.frame_id
+            ):
+                raise ValueError("critique_subject_mismatch")
+            report_id = data.get("report_id", str(uuid.uuid4()))
+            if not isinstance(report_id, str) or not report_id.strip():
+                raise ValueError("invalid_critique_report_id")
+            raw_issues = data.get("issues")
+            if not isinstance(raw_issues, list):
+                raise ValueError("invalid_critique_issues")
+            issues: list[CritiqueIssue] = []
+            for idx, issue in enumerate(raw_issues):
+                if (
+                    not isinstance(issue, dict)
+                    or not all(
+                        isinstance(issue.get(name, ""), str)
+                        for name in (
+                            "issue_id",
+                            "category",
+                            "severity",
+                            "message",
+                            "location",
+                            "suggestion",
+                        )
+                    )
+                    or not issue.get("message", "").strip()
+                ):
+                    raise ValueError("invalid_critique_issue")
                 issues.append(
                     CritiqueIssue(
                         issue_id=issue.get("issue_id", f"issue_{idx}"),
-                        category=category_enum,
-                        severity=severity_enum,
-                        message=issue.get("message", ""),
+                        category=CritiqueCategory(issue.get("category", "schema").lower()),
+                        severity=CritiqueSeverity(issue["severity"].lower()),
+                        message=issue["message"],
                         location=issue.get("location", ""),
                         suggestion=issue.get("suggestion", ""),
                     )
                 )
-
-            ir_ref = data.get("ir_ref")
-            if not ir_ref:
-                ir_ref = content_hash(bundle_json)
-
-            issues, suppressed_issues = _normalize_llm_critic_issues(issues)
-            alignment_score = float(data.get("alignment_score", 0.5))
-            completeness_score = float(data.get("completeness_score", 0.5))
-            overall_quality = float(data.get("overall_quality", 0.5))
+            # Shape validation cannot refute a substantive concern. Keep the
+            # review intact and independently check the actual submitted bundle.
+            structure = _check_structure(bundle)
+            issues.extend(structure)
+            alignment_score = _review_score(data, "alignment_score")
+            completeness_score = _review_score(data, "completeness_score")
+            overall_quality = _review_score(data, "overall_quality")
             verdict = _normalized_critic_verdict(
                 raw_verdict=data.get("verdict", "NEEDS_REVISION"),
                 issues=issues,
                 alignment_score=alignment_score,
             )
+            if structure and verdict == "APPROVE":
+                verdict = "NEEDS_REVISION"
             reflexion_hint = data.get("reflexion_hint", "")
-            if suppressed_issues and not issues:
-                reflexion_hint = (
-                    "Only stale contract issues were reported; no actionable critique remains."
-                )
+            if not isinstance(reflexion_hint, str):
+                raise ValueError("invalid_critique_hint")
+            if structure:
+                reflexion_hint = " ".join(
+                    [*(issue.suggestion for issue in structure), reflexion_hint]
+                ).strip()
 
             return CritiqueReport(
-                report_id=data.get("report_id", str(uuid.uuid4())),
+                report_id=report_id,
                 ir_ref=ir_ref,
                 problem_frame_ref=problem_frame.frame_id,
                 verdict=verdict,
@@ -584,10 +573,8 @@ Provide your critique as a JSON object.
                     "raw_llm_response": content,
                     "web_grounding": _context_web_grounding(problem_frame),
                     "raw_verdict": data.get("verdict"),
-                    "suppressed_stale_contract_issue_count": len(suppressed_issues),
-                    "suppressed_stale_contract_issue_ids": [
-                        issue.issue_id for issue in suppressed_issues
-                    ],
+                    "suppressed_stale_contract_issue_count": 0,
+                    "suppressed_stale_contract_issue_ids": [],
                 },
                 created_at=datetime.now(UTC),
             )
@@ -596,7 +583,7 @@ Provide your critique as a JSON object.
                 raise
             return CritiqueReport(
                 report_id=str(uuid.uuid4()),
-                ir_ref="",
+                ir_ref=ir_ref,
                 problem_frame_ref=problem_frame.frame_id,
                 verdict="NEEDS_REVISION",
                 issues=[

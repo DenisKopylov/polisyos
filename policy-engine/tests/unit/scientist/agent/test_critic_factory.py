@@ -136,8 +136,76 @@ def test_create_critic_agent_honors_mock_mode(monkeypatch) -> None:
     assert isinstance(critic, MockCriticAgent)
 
 
+async def _bundle_with_declared_goal():
+    """Supply a concrete objective for tests of an otherwise valid review."""
+    from polisyos.ir.governance.problem_frame import ObjectiveSpec
+
+    bundle = await MockFormalizerAgent().formalize(create_mock_draft())
+    frame = bundle.problem_frame.model_copy(
+        update={
+            "objectives": [
+                ObjectiveSpec(objective_id="income", metric_id="avg_income", direction="maximize")
+            ]
+        }
+    )
+    return bundle.model_copy(update={"problem_frame": frame})
+
+
 @pytest.mark.asyncio
-async def test_llm_critic_suppresses_stale_schema_blockers_from_valid_bundle() -> None:
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ({"verdict": "NEEDS_REVISION"}, "NEEDS_REVISION"),
+        ({"verdict": "REJECT"}, "REJECT"),
+        ({"verdict": "unexpected"}, "NEEDS_REVISION"),
+        ({"report_id": None}, "NEEDS_REVISION"),
+        ({"report_id": " "}, "NEEDS_REVISION"),
+        ({"alignment_score": "NaN"}, "NEEDS_REVISION"),
+        ({"alignment_score": True}, "NEEDS_REVISION"),
+        ({"overall_quality": 1.001}, "NEEDS_REVISION"),
+        ({"issues": {}}, "NEEDS_REVISION"),
+        ({"issues": [None]}, "NEEDS_REVISION"),
+        ({"ir_ref": "sha256:" + "a" * 64}, "NEEDS_REVISION"),
+        ({"problem_frame_ref": "foreign"}, "NEEDS_REVISION"),
+        ({}, "APPROVE"),
+    ],
+)
+async def test_critic_cannot_upgrade_or_misbind_a_model_review(response, expected):
+    from polisyos.core.canon import content_hash
+
+    bundle = await _bundle_with_declared_goal()
+    frame = create_mock_problem_frame()
+    client = JSONLLM({"verdict": "APPROVE", "issues": [], "alignment_score": 0.97, **response})
+    report = await LLMCriticAgent(client).critique(bundle, frame)
+    assert report.verdict == expected
+    assert report.report_id.strip()
+    if "report_id" in response:
+        assert report.metadata["degraded_reason"] == "llm_parse_failed"
+    assert report.problem_frame_ref == frame.frame_id
+    assert report.ir_ref == content_hash(bundle.model_dump_json(indent=2))
+
+
+@pytest.mark.asyncio
+async def test_critic_cannot_approve_an_unbound_goal_after_worker_replay():
+    from polisyos.scientist.agent.workers import _critique_to_payload, critique_from_payload
+
+    bundle = await MockFormalizerAgent().formalize(create_mock_draft())
+    assert not bundle.problem_frame.objectives
+    client = JSONLLM({"verdict": "APPROVE", "issues": [], "alignment_score": 1.0})
+    report = await LLMCriticAgent(client).critique(bundle, create_mock_problem_frame())
+    restored = critique_from_payload(_critique_to_payload(report))
+    assert restored.verdict == "NEEDS_REVISION"
+    assert restored.metadata["raw_verdict"] == "APPROVE"
+    assert [issue.issue_id for issue in restored.issues] == ["struct_objectives"]
+    assert restored.issues[0].location == "problem_frame.objectives"
+    from polisyos.scientist.orchestration.llm.cycle import evaluate_iteration
+
+    decision = evaluate_iteration(issue_count=len(restored.issues), verdict=restored.verdict)
+    assert decision.verdict == "REPLAN_METHOD"
+
+
+@pytest.mark.asyncio
+async def test_critic_keeps_unverified_contract_findings_for_review() -> None:
     draft = create_mock_draft(
         interventions=[
             {
@@ -147,9 +215,10 @@ async def test_llm_critic_suppresses_stale_schema_blockers_from_valid_bundle() -
                     "observation_space": ["agents.income", "agents.skill_level"],
                     "action_space": {
                         "type": "continuous",
+                        "dim": 1,
                         "affects": ["agents.income"],
                     },
-                    "utility": "maximize_survival_and_fairness",
+                    "utility": "crra",
                     "learning_rate": "0.05",
                     "stochastic": True,
                 },
@@ -230,10 +299,12 @@ async def test_llm_critic_suppresses_stale_schema_blockers_from_valid_bundle() -
 
     report = await LLMCriticAgent(llm).critique(bundle, create_mock_problem_frame())
 
-    assert report.verdict == "APPROVE"
-    assert report.metadata["suppressed_stale_contract_issue_count"] == 7
-    assert [issue.issue_id for issue in report.issues] == ["high_rate"]
-    assert not any(issue.severity == CritiqueSeverity.BLOCKER for issue in report.issues)
+    assert report.verdict == "REJECT"
+    assert report.metadata["suppressed_stale_contract_issue_count"] == 0
+    assert [issue.issue_id for issue in report.issues[:8]] == [
+        item["issue_id"] for item in llm.payload["issues"]
+    ]
+    assert sum(issue.severity == CritiqueSeverity.BLOCKER for issue in report.issues) == 7
 
 
 @pytest.mark.asyncio
@@ -257,7 +328,7 @@ async def test_llm_critic_falls_back_when_gateway_fails(monkeypatch) -> None:
 async def test_critic_ignores_untrusted_client_managed_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    bundle = await MockFormalizerAgent().formalize(create_mock_draft())
+    bundle = await _bundle_with_declared_goal()
     client = BareMarkerJSONLLM(
         {
             "report_id": "critique_managed_slow_admission",
@@ -468,7 +539,7 @@ async def test_formalizer_and_critic_use_exact_managed_owner_and_ledger_ack(
 
 @pytest.mark.asyncio
 async def test_llm_critic_parses_think_prefixed_json() -> None:
-    bundle = await MockFormalizerAgent().formalize(create_mock_draft())
+    bundle = await _bundle_with_declared_goal()
     raw = "<think>critic reasoning</think>" + json.dumps(
         {
             "report_id": "critique_think_prefixed",
@@ -514,3 +585,70 @@ async def test_explicit_mock_critic_is_stamped_non_promotable() -> None:
     report = await MockCriticAgent().critique(bundle, create_mock_problem_frame())
 
     assert report.metadata["generator_path"] == "degraded_mock_fallback"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unverified_objection", [False, True])
+async def test_selected_review_preserves_both_approval_and_contradictory_objection(
+    unverified_objection,
+):
+    from polisyos.scientist.agent.fabric import ScientistAgentFabric, ScientistAgentFabricConfig
+    from polisyos.scientist.orchestration.llm.cycle import evaluate_iteration
+
+    bundle = await _bundle_with_declared_goal()
+    frame = create_mock_problem_frame()
+    issues = (
+        [
+            {
+                "issue_id": "unverified",
+                "severity": "blocker",
+                "category": "schema",
+                "message": "Missing required problem_frame_ref",
+                "location": "problem_frame_ref",
+            }
+        ]
+        if unverified_objection
+        else []
+    )
+    client = JSONLLM({"verdict": "APPROVE", "issues": issues, "alignment_score": 0.92})
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(critic_vote_workers=2))
+    traces = {}
+    report = await fabric._critique_policy(
+        request=SimpleNamespace(
+            run_id="run",
+            variant_id="variant",
+            model_name="local",
+            critic=LLMCriticAgent(client),
+        ),
+        supervisor=fabric._make_supervisor({}),
+        problem_frame=frame,
+        trinity_bundle=bundle,
+        traces=traces,
+        iteration=0,
+    )
+    vote = traces["supervisor"]["critique"]
+    assert vote["winner_task_ids"]
+    assert len(client.calls) == len(vote["worker_results"]) == 2
+    assert report.metadata["raw_verdict"] == "APPROVE"
+    assert report.verdict == ("NEEDS_REVISION" if unverified_objection else "APPROVE")
+    assert [item.issue_id for item in report.issues] == (
+        ["unverified"] if unverified_objection else []
+    )
+    decision = evaluate_iteration(issue_count=len(report.issues), verdict=report.verdict)
+    assert decision.verdict == ("REPLAN_METHOD" if unverified_objection else "APPROVE")
+
+
+@pytest.mark.asyncio
+async def test_unavailable_critic_cannot_approve_by_matching_the_metric_name():
+    from polisyos.scientist.agent.workers import _critique_to_payload, critique_from_payload
+
+    bundle = await _bundle_with_declared_goal()
+    frame = create_mock_problem_frame(problem_statement="avg_income")
+    assert (await MockCriticAgent().critique(bundle, frame)).verdict == "APPROVE"
+    failed = await LLMCriticAgent(FailingLLM()).critique(bundle, frame)
+    restored = critique_from_payload(_critique_to_payload(failed))
+    assert restored.verdict == "NEEDS_REVISION"
+    assert restored.metadata["degraded_reason"] == "llm_call_failed"
+    assert any(issue.issue_id == "critic_unavailable" for issue in restored.issues)
+    with pytest.raises(ValueError):
+        critique_from_payload({**_critique_to_payload(failed), "verdict": "APPROVE"})

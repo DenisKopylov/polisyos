@@ -1,74 +1,117 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
 
-from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    FileSystemCAS,
+    load_core_json_artifact,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.contracts.foundry import LoweredIR
+from polisyos.core.registry import (
+    RegistryBundleContent,
+    build_default_registry_bundle,
+    load_registry_bundle_content,
+)
 from polisyos.foundry.compile._lowering import (
     _merge_effective_params,
     audit_trinity_field_coverage,
     lower_trinity,
 )
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    LOWERED_MECHANISM_PAYLOAD_SCHEMA,
+    MissingRuntimeMechanismSupportError,
+    select_mechanism_executable_binding,
+    validate_lowered_mechanism_payload_profile,
+)
+from polisyos.foundry.methods.selection.registry import registry_scope
+from polisyos.ir.governance.policy_spec import MechanismBinding
+from polisyos.ir.governance.problem_frame import ConstraintSpec, ConstraintType
+from polisyos.ir.linker import LinkedTrinityBundle, LinkReport, link_trinity
+from polisyos.ir.model_layer.model_spec import FidelityLevel
+from polisyos.ir.registry.registry_fragments import RegistryBundle as IRRegistryBundle
+from polisyos.ir.trinity import TrinityBundle
 
 
-def _artifact_ref(kind: str = "ir") -> ArtifactRef:
-    return ArtifactRef(
-        artifact_id=ArtifactID("sha256:" + "a" * 64),
-        kind=kind,
-        media_type="application/json",
+def _make_lowering_case(
+    store: FileSystemCAS,
+    *,
+    mechanism_id: str = "income_tax",
+    fidelity_level: FidelityLevel = FidelityLevel.SURROGATE_FLUID,
+    include_intervention: bool = True,
+    soft_constraints: tuple[ConstraintSpec, ...] = (),
+) -> tuple[
+    TrinityBundle,
+    ArtifactRef,
+    ArtifactRef,
+    RegistryBundleContent,
+    LinkedTrinityBundle,
+    LinkReport,
+]:
+    """Build a persisted Trinity/registry pair and link it through real registry records."""
+    from polisyos.foundry._internal.quickstart import (
+        build_trivial_trinity_bundle,
+        put_trivial_trinity_bundle,
     )
 
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
+    registry_bundle_ref = ArtifactRef.model_validate(
+        registry_bundle.bundle_ref.model_dump(mode="python")
+    )
+    registry_content = load_registry_bundle_content(store, registry_bundle_ref)
 
-def _make_bundle(
-    *,
-    interventions=None,
-    mechanism_bindings=None,
-    hard_constraints=None,
-    soft_constraints=None,
-    fidelity_level=None,
-):
-    """Build a minimal mock TrinityBundle."""
-    from polisyos.foundry.contracts.fidelity import FidelityLevel
+    bundle = build_trivial_trinity_bundle(str(registry_bundle_ref.artifact_id))
+    if include_intervention:
+        (original_intervention,) = bundle.policy_spec.interventions
+        intervention = original_intervention.model_copy(update={"kind": mechanism_id})
+        bindings = [
+            MechanismBinding(
+                binding_id=f"{mechanism_id}_binding",
+                mechanism_id=mechanism_id,
+                intervention_ids=[intervention.intervention_id],
+            )
+        ]
+        interventions = [intervention]
+    else:
+        bindings = []
+        interventions = []
 
-    fidelity = fidelity_level or FidelityLevel.SURROGATE_FLUID
+    policy_spec = bundle.policy_spec.model_copy(
+        update={"interventions": interventions, "mechanism_bindings": bindings}
+    )
+    problem_frame = bundle.problem_frame.model_copy(
+        update={"soft_constraints": list(soft_constraints)}
+    )
+    model_spec = bundle.model_spec.model_copy(
+        update={
+            "fidelity_level": fidelity_level,
+            "registry_bundle_ref": str(registry_bundle_ref.artifact_id),
+        }
+    )
+    bundle = bundle.model_copy(
+        update={
+            "problem_frame": problem_frame,
+            "policy_spec": policy_spec,
+            "model_spec": model_spec,
+        }
+    )
 
-    intervention_mocks = interventions or []
-    problem_frame = MagicMock()
-    problem_frame.hard_constraints = hard_constraints or []
-    problem_frame.soft_constraints = soft_constraints or []
-
-    policy_spec = MagicMock()
-    policy_spec.interventions = intervention_mocks
-    policy_spec.mechanism_bindings = mechanism_bindings or []
-    policy_spec.parameters = []
-    policy_spec.global_schedule = None
-
-    model_spec = MagicMock()
-    model_spec.fidelity_level = fidelity
-    model_spec.time_semantics = None
-    model_spec.environment_config = None
-
-    bundle = MagicMock()
-    bundle.problem_frame = problem_frame
-    bundle.policy_spec = policy_spec
-    bundle.model_spec = model_spec
-    return bundle
-
-
-def _make_intervention(intervention_id: str, kind: str, **kwargs):
-    mock = MagicMock()
-    mock.intervention_id = intervention_id
-    mock.kind = kind
-    mock.enabled = True
-    mock.priority = kwargs.get("priority", 0)
-    mock.target = kwargs.get("target")
-    mock.params = kwargs.get("params", {})
-    mock.schedule = kwargs.get("schedule")
-    mock.notes = kwargs.get("notes", [])
-    return mock
+    policy_ref = put_trivial_trinity_bundle(store, bundle)
+    registries = IRRegistryBundle(
+        mechanisms=registry_content.mechanism_registry,
+        slots=registry_content.slot_registry,
+        selector_fields=registry_content.selector_field_registry,
+        constraints=registry_content.constraint_registry,
+        merge_rules=registry_content.merge_registry,
+        metrics=registry_content.metric_registry,
+        units=registry_content.units_registry,
+    )
+    linked_bundle, link_report = link_trinity(bundle, registries)
+    return bundle, policy_ref, registry_bundle_ref, registry_content, linked_bundle, link_report
 
 
 class TestAuditTrinityFieldCoverage:
@@ -82,69 +125,137 @@ class TestAuditTrinityFieldCoverage:
         assert len(notes) >= 1
 
 
-class TestLowerTrinity:
-    @patch("polisyos.foundry.compile._lowering.has_runtime_mechanism_support", return_value=True)
-    @patch(
-        "polisyos.foundry.compile._lowering.resolve_runtime_fidelity",
-        return_value=MagicMock(value="fluid"),
+def test_lower_trinity_persists_registered_executable_binding(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    bundle, policy_ref, registry_ref, registry_content, linked_bundle, link_report = (
+        _make_lowering_case(store)
     )
-    def test_lower_trinity_produces_mechanisms(self, mock_fidelity, mock_support) -> None:
-        intervention = _make_intervention("i1", "flat_tax")
-        bundle = _make_bundle(interventions=[intervention])
+    assert link_report.ok is True
 
-        linked_bundle = MagicMock()
-        linked_intervention = MagicMock()
-        linked_intervention.reads_slots = ["income"]
-        linked_intervention.writes_slots = ["tax"]
-        linked_bundle.bindings.interventions = [linked_intervention]
-        linked_intervention.intervention_id = "i1"
-
-        registry_content = MagicMock()
-        registry_content.mechanism_registry.mechanisms = {"flat_tax": MagicMock(params={})}
-        registry_content.constraint_registry = MagicMock(constraints={})
-
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=ArtifactID("sha256:" + "c" * 64),
-            kind="foundry.lowered_ir",
-            media_type="application/json",
+    with registry_scope():
+        expected_binding, expected_fidelity = select_mechanism_executable_binding(
+            "income_tax", bundle.model_spec.fidelity_level
         )
-
-        ir_ref, lowered_ir, notes = lower_trinity(
+        lowered_ref, lowered_ir, _ = lower_trinity(
             store,
-            policy_ref=_artifact_ref("ir"),
-            registry_bundle_ref=_artifact_ref("registry"),
+            policy_ref=policy_ref,
+            registry_bundle_ref=registry_ref,
             bundle=bundle,
             linked_bundle=linked_bundle,
             registry_content=registry_content,
+            return_selected_profile=True,
         )
 
-        assert len(lowered_ir.mechanisms) == 1
-        assert lowered_ir.mechanisms[0].mechanism_id == "flat_tax"
+    assert lowered_ref.manifest_profile_sha256 is not None
+    persisted_lowered = validate_core_model_json_artifact(LoweredIR, store, lowered_ref)
+    assert persisted_lowered == lowered_ir
+    (mechanism,) = persisted_lowered.mechanisms
+    payload = load_core_json_artifact(store, mechanism.effective_params_ref)
+    assert isinstance(payload, dict)
+    manifest = store.get_manifest(mechanism.effective_params_ref)
+    assert manifest.artifact_schema == LOWERED_MECHANISM_PAYLOAD_SCHEMA
+    executable_binding = validate_lowered_mechanism_payload_profile(
+        payload, manifest.artifact_schema
+    )
 
-    @patch("polisyos.foundry.compile._lowering.has_runtime_mechanism_support", return_value=False)
-    def test_lower_trinity_missing_runtime_support_raises(self, mock_support) -> None:
-        intervention = _make_intervention("i1", "unknown_mech")
-        bundle = _make_bundle(interventions=[intervention])
+    assert executable_binding == expected_binding
+    assert payload["mechanism_id"] == "income_tax"
+    assert payload["selected_fidelity"] == expected_fidelity.value
+    assert mechanism.selected_fidelity == expected_fidelity.value
+    assert mechanism.legacy_kind_alias_used is False
 
-        linked_bundle = MagicMock()
-        linked_bundle.bindings.interventions = []
 
-        registry_content = MagicMock()
-        registry_content.mechanism_registry.mechanisms = {}
-        registry_content.constraint_registry = MagicMock(constraints={})
+def test_lower_trinity_refuses_mechanism_without_registered_runtime(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    bundle, policy_ref, registry_ref, registry_content, linked_bundle, link_report = (
+        _make_lowering_case(store, mechanism_id="unknown_mech")
+    )
+    assert any(issue.code.value == "unknown_mechanism" for issue in link_report.issues)
 
-        store = MagicMock()
-
-        with pytest.raises(ValueError, match="missing_runtime_mechanism_support"):
+    with registry_scope():
+        with pytest.raises(MissingRuntimeMechanismSupportError, match="unknown_mech"):
+            select_mechanism_executable_binding("unknown_mech", bundle.model_spec.fidelity_level)
+        with pytest.raises(ValueError, match="missing_runtime_mechanism_support:unknown_mech"):
             lower_trinity(
                 store,
-                policy_ref=_artifact_ref("ir"),
-                registry_bundle_ref=_artifact_ref("registry"),
+                policy_ref=policy_ref,
+                registry_bundle_ref=registry_ref,
                 bundle=bundle,
                 linked_bundle=linked_bundle,
                 registry_content=registry_content,
             )
+
+
+def test_lower_trinity_persists_selected_fidelity_from_registered_binding(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    bundle, policy_ref, registry_ref, registry_content, linked_bundle, link_report = (
+        _make_lowering_case(store, fidelity_level=FidelityLevel.SURROGATE_DISCRETE)
+    )
+    assert link_report.ok is True
+
+    with registry_scope():
+        expected_binding, expected_fidelity = select_mechanism_executable_binding(
+            "income_tax", bundle.model_spec.fidelity_level
+        )
+        lowered_ref, _, _ = lower_trinity(
+            store,
+            policy_ref=policy_ref,
+            registry_bundle_ref=registry_ref,
+            bundle=bundle,
+            linked_bundle=linked_bundle,
+            registry_content=registry_content,
+            return_selected_profile=True,
+        )
+
+    persisted_lowered = validate_core_model_json_artifact(LoweredIR, store, lowered_ref)
+    (mechanism,) = persisted_lowered.mechanisms
+    payload = load_core_json_artifact(store, mechanism.effective_params_ref)
+    manifest = store.get_manifest(mechanism.effective_params_ref)
+    actual_binding = validate_lowered_mechanism_payload_profile(payload, manifest.artifact_schema)
+    assert actual_binding == expected_binding
+    assert payload["selected_fidelity"] == "relaxed"
+    assert payload["selected_fidelity"] == expected_fidelity.value
+    assert mechanism.selected_fidelity == expected_fidelity.value
+
+
+def test_wartime_constraint_stays_governance_only_without_runtime_semantics(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    bundle, policy_ref, registry_ref, registry_content, linked_bundle, link_report = (
+        _make_lowering_case(
+            store,
+            include_intervention=False,
+            soft_constraints=(
+                ConstraintSpec(
+                    constraint_id="wartime_budget_feasibility",
+                    constraint_type=ConstraintType.SOFT,
+                    value="fiscally_bounded_targeting_required",
+                    penalty_weight=Decimal("1"),
+                    notes=["requires governance review"],
+                ),
+            ),
+        )
+    )
+    assert link_report.ok is True
+    wartime_rule = registry_content.constraint_registry.constraints["wartime_budget_feasibility"]
+    assert wartime_rule.constraint_type == "budget"
+    assert wartime_rule.slot_id is None
+    assert wartime_rule.operator is None
+
+    lowered_ref, lowered_ir, notes = lower_trinity(
+        store,
+        policy_ref=policy_ref,
+        registry_bundle_ref=registry_ref,
+        bundle=bundle,
+        linked_bundle=linked_bundle,
+        registry_content=registry_content,
+        return_selected_profile=True,
+    )
+
+    assert lowered_ir.constraints == []
+    assert "governance_constraint_not_lowered:wartime_budget_feasibility" in notes
+    persisted_lowered = validate_core_model_json_artifact(LoweredIR, store, lowered_ref)
+    assert persisted_lowered.constraints == []
+    assert "governance_constraint_not_lowered:wartime_budget_feasibility" in persisted_lowered.notes
 
 
 class TestMergeEffectiveParams:
@@ -165,103 +276,3 @@ class TestMergeEffectiveParams:
         )
 
         assert merged == {"rate": "0.25", "cap": 20}
-
-    @patch("polisyos.foundry.compile._lowering.has_runtime_mechanism_support", return_value=True)
-    @patch(
-        "polisyos.foundry.compile._lowering.resolve_runtime_fidelity",
-        return_value=MagicMock(value="relaxed"),
-    )
-    def test_lower_trinity_fidelity_resolution(self, mock_fidelity, mock_support) -> None:
-        from polisyos.foundry.contracts.fidelity import FidelityLevel
-
-        intervention = _make_intervention("i1", "flat_tax")
-        bundle = _make_bundle(
-            interventions=[intervention],
-            fidelity_level=FidelityLevel.RELAXED_DISCRETE,
-        )
-
-        linked_bundle = MagicMock()
-        linked_intervention = MagicMock()
-        linked_intervention.intervention_id = "i1"
-        linked_intervention.reads_slots = []
-        linked_intervention.writes_slots = []
-        linked_bundle.bindings.interventions = [linked_intervention]
-
-        registry_content = MagicMock()
-        registry_content.mechanism_registry.mechanisms = {"flat_tax": MagicMock(params={})}
-        registry_content.constraint_registry = MagicMock(constraints={})
-
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=ArtifactID("sha256:" + "c" * 64),
-            kind="foundry.lowered_ir",
-            media_type="application/json",
-        )
-
-        _, lowered_ir, _ = lower_trinity(
-            store,
-            policy_ref=_artifact_ref("ir"),
-            registry_bundle_ref=_artifact_ref("registry"),
-            bundle=bundle,
-            linked_bundle=linked_bundle,
-            registry_content=registry_content,
-        )
-
-        assert lowered_ir.mechanisms[0].selected_fidelity == "relaxed"
-
-    @patch("polisyos.foundry.compile._lowering.has_runtime_mechanism_support", return_value=True)
-    @patch(
-        "polisyos.foundry.compile._lowering.resolve_runtime_fidelity",
-        return_value=MagicMock(value="fluid"),
-    )
-    def test_soft_governance_constraint_without_runtime_semantics_is_not_lowered(
-        self,
-        mock_fidelity,
-        mock_support,
-    ) -> None:
-        bundle = _make_bundle(
-            soft_constraints=[
-                SimpleNamespace(
-                    constraint_id="wartime_budget_feasibility",
-                    slot_id=None,
-                    operator=None,
-                    value="fiscally_bounded_targeting_required",
-                    penalty_weight="1",
-                    notes=["requires governance review"],
-                )
-            ],
-        )
-        linked_bundle = MagicMock()
-        linked_bundle.bindings.interventions = []
-
-        registry_content = MagicMock()
-        registry_content.mechanism_registry.mechanisms = {}
-        registry_content.constraint_registry = MagicMock(
-            constraints={
-                "wartime_budget_feasibility": SimpleNamespace(
-                    slot_id=None,
-                    operator=None,
-                    unit_id=None,
-                    constraint_type="budget",
-                )
-            }
-        )
-
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=ArtifactID("sha256:" + "d" * 64),
-            kind="foundry.lowered_ir",
-            media_type="application/json",
-        )
-
-        _, lowered_ir, notes = lower_trinity(
-            store,
-            policy_ref=_artifact_ref("ir"),
-            registry_bundle_ref=_artifact_ref("registry"),
-            bundle=bundle,
-            linked_bundle=linked_bundle,
-            registry_content=registry_content,
-        )
-
-        assert lowered_ir.constraints == []
-        assert "governance_constraint_not_lowered:wartime_budget_feasibility" in notes

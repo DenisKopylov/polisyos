@@ -641,3 +641,67 @@ async def test_worker_forwards_incomplete_review_through_readback_and_refinement
     assert _grounding_contract(revised).get("unresolved_checks", []) == (
         [] if valid_review else [{"stage": "side_effects_check", "reason": "parse_failed"}]
     )
+
+
+@pytest.mark.asyncio
+async def test_critic_worker_rechecks_review_and_consumed_issue_set():
+    from copy import deepcopy
+
+    from polisyos.scientist.agent.critic import MockCriticAgent, create_mock_problem_frame
+    from polisyos.scientist.agent.fabric import _read_worker_critique
+    from polisyos.scientist.agent.formalizer import MockFormalizerAgent, create_mock_draft
+    from polisyos.scientist.agent.protocols import CritiqueSeverity
+
+    bundle = await MockFormalizerAgent().formalize(create_mock_draft())
+    frame = create_mock_problem_frame()
+    handler = build_critic_worker_handler(
+        MockCriticAgent(), problem_frame=frame, trinity_bundle=bundle
+    )
+    result = await handler(
+        WorkerTaskEnvelope(task_id="review", worker_name="critic_worker", objective="Review")
+    )
+    delivered = WorkerTaskResult.model_validate_json(result.model_dump_json()).output_data
+    actual = _read_worker_critique(delivered, frame, bundle)
+    assert actual.verdict != "APPROVE"
+    assert any(issue.severity is CritiqueSeverity.WARNING for issue in actual.issues)
+    assert len(actual.issues) == delivered["issue_count"] > 0
+
+    for change in (
+        {"ir_ref": "another"},
+        {"report_id": "  "},
+        {"report_id": None},
+        {"problem_frame_ref": "another"},
+        {"issues": []},
+        {"issues": [None]},
+        {"issues": {}},
+        {"verdict": "APPROVE"},
+    ):
+        modified = deepcopy(delivered)
+        modified["critique"].update(change)
+        with pytest.raises(ValueError):
+            _read_worker_critique(modified, frame, bundle)
+    for change in ({"issue_count": True}, {"verdict": "APPROVE"}, {"critique": None}):
+        with pytest.raises(ValueError):
+            _read_worker_critique({**delivered, **change}, frame, bundle)
+    corrupted = deepcopy(delivered)
+    corrupted["critique"]["issues"][0] = "not an issue"
+    with pytest.raises(ValueError):
+        critique_from_payload(corrupted["critique"])
+    corrupted = deepcopy(delivered)
+    corrupted["critique"]["issues"][0]["severity"] = "blocker"
+    corrupted["verdict"] = corrupted["critique"]["verdict"] = "APPROVE"
+    with pytest.raises(ValueError):
+        _read_worker_critique(corrupted, frame, bundle)
+
+
+@pytest.mark.parametrize("invalid", [None, {}, 0, ["lost blocker"], [None]])
+def test_critique_reader_never_discards_a_malformed_issue_set(invalid):
+    payload = {
+        "report_id": "critique",
+        "ir_ref": "ir",
+        "problem_frame_ref": "frame",
+        "verdict": "APPROVE",
+        "issues": invalid,
+    }
+    with pytest.raises(ValueError):
+        critique_from_payload(payload)

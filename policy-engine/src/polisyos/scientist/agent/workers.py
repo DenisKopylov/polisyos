@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 from polisyos.scholar.search import ScopedSearchRequest
 from polisyos.scholar.search.models import SearchBudgetControls, SearchConstraints
 from polisyos.scientist.agent.protocols import (
-    CritiqueIssue,
     CritiqueReport,
     DraftResult,
     ProblemFrame,
@@ -848,19 +847,33 @@ def draft_from_payload(payload: Mapping[str, Any]) -> DraftResult:
 
 def critique_from_payload(payload: Mapping[str, Any]) -> CritiqueReport:
     """Rehydrate ``CritiqueReport`` from a worker payload."""
-    issues_payload = payload.get("issues")
-    issues = []
-    if isinstance(issues_payload, list):
-        issues = [
-            item if isinstance(item, CritiqueIssue) else CritiqueIssue(**dict(item))
-            for item in issues_payload
-            if isinstance(item, (CritiqueIssue, Mapping))
-        ]
+    from polisyos.scientist.agent.critic import _normalized_critic_verdict, _review_score
+
     normalized = dict(payload)
-    normalized["issues"] = issues
+    if "issues" in normalized and not isinstance(normalized["issues"], list):
+        raise ValueError("invalid_critique_issues")
     if "created_at" in normalized:
         normalized["created_at"] = _coerce_datetime(normalized["created_at"])
-    return CritiqueReport(**normalized)
+    for name in ("alignment_score", "completeness_score", "overall_quality"):
+        if name in normalized:
+            _review_score(normalized, name)
+    report = TypeAdapter(CritiqueReport).validate_python(normalized, extra="forbid")
+    if not report.report_id.strip():
+        raise ValueError("invalid_critique_report_id")
+    if report.verdict not in {"REJECT", "NEEDS_REVISION", "APPROVE"}:
+        raise ValueError("invalid_critique_verdict")
+    if report.verdict == "APPROVE" and (
+        "issues" not in normalized
+        or "degraded_reason" in report.metadata
+        or _normalized_critic_verdict(
+            raw_verdict=report.metadata.get("raw_verdict", report.verdict),
+            issues=report.issues,
+            alignment_score=report.alignment_score,
+        )
+        != "APPROVE"
+    ):
+        raise ValueError("inconsistent_critique_approval")
+    return report
 
 
 def _coerce_optional_int(value: object) -> int | None:

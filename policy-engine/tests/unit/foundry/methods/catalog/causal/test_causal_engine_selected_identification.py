@@ -643,3 +643,76 @@ def test_plain_proximal_route_preserves_actual_producer_identity_and_metadata(mo
     assert actual.metadata == observed["metadata"]
     assert "source_graph_ref" not in actual.metadata
     assert "source_graph_selection" not in actual.metadata
+
+
+def test_same_observed_binary_table_supports_two_different_conditional_effects(
+    tmp_path: Path,
+) -> None:
+    """Identified graph proofs preserve the unresolved empirical-graph condition."""
+    from collections import Counter
+
+    # In world one, X is assigned independently and Y is set by X. The other
+    # exogenous value makes the independent assignment explicit in the table.
+    randomized_world = [(unit, assignment, assignment) for unit in (0, 1) for assignment in (0, 1)]
+    # In world two, one unobserved U sets both X and Y. The observed X,Y rows
+    # match exactly, while intervening on X leaves Y equal to U.
+    common_cause_world = [(unit, unit, unit) for unit in (0, 1) for _ in range(2)]
+    randomized_observations = Counter((x, y) for _, x, y in randomized_world)
+    common_cause_observations = Counter((x, y) for _, x, y in common_cause_world)
+    assert randomized_observations == common_cause_observations
+
+    def mean(values: list[float]) -> float:
+        return sum(values) / len(values)
+
+    randomized_effect = mean([1.0 for _ in randomized_world]) - mean(
+        [0.0 for _ in randomized_world]
+    )
+    common_cause_effect = mean([unit for unit, _, _ in common_cause_world]) - mean(
+        [unit for unit, _, _ in common_cause_world]
+    )
+    assert randomized_effect == 1.0
+    assert common_cause_effect == 0.0
+
+    randomized_graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["X", "Y"],
+        edges=[CausalEdge(src="X", dst="Y")],
+    )
+    common_cause_graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["X", "Y"],
+        edges=[
+            CausalEdge(
+                src="X",
+                dst="Y",
+                mark_src=EdgeMark.ARROW,
+                mark_dst=EdgeMark.ARROW,
+            )
+        ],
+    )
+    randomized_ref, randomized_graph_ref = _produce(
+        tmp_path / "randomized",
+        graph_model=randomized_graph,
+    )
+    common_cause_ref, common_cause_graph_ref = _produce(
+        tmp_path / "common-cause",
+        graph_model=common_cause_graph,
+    )
+    randomized_proof = _read(tmp_path / "randomized", randomized_ref, randomized_graph_ref)
+    common_cause_proof = _read(tmp_path / "common-cause", common_cause_ref, common_cause_graph_ref)
+
+    assert randomized_proof.proof_status == "identified"
+    assert common_cause_proof.proof_status == "identified"
+    randomized_estimand = EstimandAST.model_validate(randomized_proof.estimand_ast)
+    common_cause_estimand = EstimandAST.model_validate(common_cause_proof.estimand_ast)
+    assert randomized_estimand.root.conditioning == ("X",)
+    assert common_cause_estimand.root.conditioning == ()
+    assert randomized_proof.metadata["selected_graph_ref"] == (
+        randomized_graph_ref.model_dump(mode="json")
+    )
+    assert common_cause_proof.metadata["selected_graph_ref"] == (
+        common_cause_graph_ref.model_dump(mode="json")
+    )
+    for proof in (randomized_proof, common_cause_proof):
+        assert proof.metadata["empirical_graph_validity"] == "not_established"
+        assert proof.metadata["policy_authority"] is False

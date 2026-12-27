@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing, contextmanager
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -115,6 +116,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
     import pytest
 
     from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+    from polisyos.core.contracts.control import WorkflowRunRequest
     from polisyos.core.security import tenant_scope
     from polisyos.core.security.cell import CellSpec, CellTier
     from polisyos.core.security.identity import PolicyOSRole
@@ -179,6 +181,18 @@ def _exercise_worker(root: Path, phase: str) -> None:
             encoding="utf-8",
         )
     body = json.loads(body_path.read_text(encoding="utf-8"))
+    legacy_request_bytes = body_path.read_bytes()
+    assert b'"data_view_request_ref"' not in legacy_request_bytes
+    parsed_legacy_request = WorkflowRunRequest.model_validate_json(legacy_request_bytes)
+    assert parsed_legacy_request.data_source is not None
+    assert "data_view_request_ref" not in parsed_legacy_request.data_source.model_fields_set
+    assert (
+        "data_view_request_ref" not in parsed_legacy_request.model_dump(mode="json")["data_source"]
+    )
+    changed_recipient_bytes = legacy_request_bytes.replace(
+        _RECIPIENT_A.encode("ascii"), _RECIPIENT_B.encode("ascii"), 1
+    )
+    assert changed_recipient_bytes != legacy_request_bytes
     reply_path = root / "committed-before-reply.json"
     output_path = root / f"{phase}.json"
     changed_body = {**body, "params": {"local_label": "changed intent"}}
@@ -187,11 +201,25 @@ def _exercise_worker(root: Path, phase: str) -> None:
         "params": {**body["params"], "recipient": _RECIPIENT_B},
     }
 
-    def launch(key: str, request_body: dict[str, Any] | None = None):
+    def launch(
+        key: str,
+        request_body: dict[str, Any] | None = None,
+        *,
+        raw_body: bytes | None = None,
+        legacy_header: bool = False,
+    ):
+        key_header = "X-Idempotency-Key" if legacy_header else "Idempotency-Key"
+        headers = {**scope_headers, key_header: key}
+        if raw_body is not None:
+            return client.post(
+                _PATH,
+                content=raw_body,
+                headers={**headers, "Content-Type": "application/json"},
+            )
         return client.post(
             _PATH,
             json=body if request_body is None else request_body,
-            headers={**scope_headers, "Idempotency-Key": key},
+            headers=headers,
         )
 
     if phase == "contender":
@@ -217,13 +245,9 @@ def _exercise_worker(root: Path, phase: str) -> None:
 
     with client:
         before = _snapshot(db) if phase == "reader" else None
-        response = launch(_KEY)
+        response = launch(_KEY, raw_body=legacy_request_bytes)
         assert response.status_code == 200, response.text
-        legacy = client.post(
-            _PATH,
-            json=body,
-            headers={**scope_headers, "X-Idempotency-Key": _LEGACY_KEY},
-        )
+        legacy = launch(_LEGACY_KEY, raw_body=legacy_request_bytes, legacy_header=True)
         assert legacy.status_code == 200, legacy.text
         if phase == "producer":
             assert response.headers.get("X-Idempotent-Replay") is None
@@ -269,15 +293,61 @@ def _exercise_worker(root: Path, phase: str) -> None:
         else:
             assert response.headers.get("X-Idempotent-Replay") == "true"
             assert legacy.headers.get("X-Idempotent-Replay") == "true"
+
+            before_legacy_replay_checks = _snapshot(db)
+            changed_legacy = launch(
+                _LEGACY_KEY, raw_body=changed_recipient_bytes, legacy_header=True
+            )
+            assert changed_legacy.status_code == 409, changed_legacy.text
+            assert changed_legacy.json()["code"] == "idempotency_key_reused", changed_legacy.text
+
+            changed_typed = launch(_KEY, raw_body=changed_recipient_bytes)
+            assert changed_typed.status_code == 409, changed_typed.text
+            assert changed_typed.json()["code"] == "workflow_launch_intent_body_conflict", (
+                changed_typed.text
+            )
+
+            explicitly_empty = deepcopy(body)
+            explicitly_empty["data_source"]["data_view_request_ref"] = None
+            empty_selector = launch(_LEGACY_KEY, explicitly_empty)
+            assert empty_selector.status_code == 422, empty_selector.text
+
+            viewer_bearer = _fixture_bearer("workflow-durable-intent-viewer")
+            provider.put_claim(
+                viewer_bearer,
+                _claims(
+                    tenant_id=_TENANT,
+                    cell_id=cell.cell_id,
+                    jti="jwt-workflow-viewer-replay",
+                    roles=frozenset({PolicyOSRole.VIEWER}),
+                ),
+            )
+            unauthorized_replay = client.post(
+                _PATH,
+                content=legacy_request_bytes,
+                headers={
+                    "Authorization": f"Bearer {viewer_bearer}",
+                    "X-Tenant-ID": _TENANT,
+                    "X-Idempotency-Key": _LEGACY_KEY,
+                    "Content-Type": "application/json",
+                },
+            )
+            assert unauthorized_replay.status_code == 403, unauthorized_replay.text
+
+            legacy_exact_replay = launch(
+                _LEGACY_KEY, raw_body=legacy_request_bytes, legacy_header=True
+            )
+            assert legacy_exact_replay.status_code == 200, legacy_exact_replay.text
+            assert legacy_exact_replay.headers.get("X-Idempotent-Replay") == "true"
+            assert legacy_exact_replay.json() == legacy.json()
+            assert _snapshot(db) == before_legacy_replay_checks
+
             recovered = launch(_LATE_KEY)
             assert recovered.status_code == 200, recovered.text
             assert recovered.headers.get("X-Idempotent-Replay") == "true"
             original_late_response = json.loads(reply_path.read_text(encoding="utf-8"))
             assert recovered.json() == original_late_response
             assert recovered.json()["job_id"] == original_late_response["job_id"]
-            changed = launch(_KEY, changed_body)
-            assert changed.status_code == 409, changed.text
-            assert changed.json()["code"] == "workflow_launch_intent_body_conflict"
             pending = launch(_PENDING_KEY)
             assert pending.status_code == 409, pending.text
             assert pending.json()["code"] == "workflow_launch_intent_unresolved"
@@ -324,7 +394,10 @@ def _exercise_worker(root: Path, phase: str) -> None:
                     )
 
             original_payload = queued_payload(recovered.json()["job_id"])
+            legacy_payload = queued_payload(legacy_exact_replay.json()["job_id"])
             recipient_b_payload = queued_payload(new_job_id)
+            assert "data_view_request_ref" not in legacy_payload["state_payload"]["inputs"]
+            assert "data_view_request_intent" not in legacy_payload
             assert original_payload["run_id"] == recovered.json()["run_id"]
             assert original_payload["state_payload"]["params"]["recipient"] == _RECIPIENT_A
             assert recipient_b_payload["run_id"] == recipient_b_response.json()["run_id"]

@@ -634,21 +634,15 @@ class HierarchicalPolicySearchAdapter:
                     payload=candidate_payload,
                     strategy_context=proposal_context,
                 )
-                context = {
-                    **base_context,
-                    "loop_id": loop_id,
-                    "candidate_hash": structure.candidate_hash,
-                    "policy_search_context": {
-                        "structure_id": structure.structure_id,
-                        "policy_family": structure.policy_family,
-                        "candidate_hash": structure.candidate_hash,
-                        "task_family": structure.policy_family,
-                        "domain": str(
-                            structure.candidate.metadata.get("domain")
-                            or structure.candidate.candidate_id
-                        ),
-                    },
-                }
+                context = structure.evaluation_context(
+                    base_context,
+                    loop_id=loop_id,
+                    task_family=structure.policy_family,
+                    domain=str(
+                        structure.candidate.metadata.get("domain")
+                        or structure.candidate.candidate_id
+                    ),
+                )
                 stage_b_result = invoke_candidate_evaluator(
                     stage_b_evaluator, candidate_payload, context, proposal
                 )
@@ -722,7 +716,10 @@ class HierarchicalPolicySearchAdapter:
                     total_duration_seconds=0.0,
                     stage_a_evaluations=0,
                     stage_b_evaluations=1,
-                    telemetry={"parameterless_candidate": True},
+                    telemetry={
+                        "parameterless_candidate": True,
+                        "structure_candidate_hash": structure.candidate_hash,
+                    },
                 )
         if narrative_input_builder is not None:
             state.current_level = PolicySearchLevel.NARRATIVE
@@ -737,6 +734,7 @@ class HierarchicalPolicySearchAdapter:
         # Preserve typed mechanism parameter values in this in-memory handoff.
         # A dict roundtrip would turn nested MoneyValue objects into raw mappings
         # and change the already validated structures' program fingerprints.
+        state.verify_structure_bindings()
         return HierarchicalSearchResult(state=state, shared_frontier=[])
 
 
@@ -1584,6 +1582,8 @@ def _candidate_source_ref(value: Any) -> ArtifactRef | None:
 
 def _journal_search_result(result: HierarchicalSearchResult) -> dict[str, Any]:
     """Represent the optimizer's empty minimum as an absent score in workflow state."""
+    if isinstance(result, HierarchicalSearchResult):
+        result.state.verify_structure_bindings()
     payload = result.model_dump(mode="json")
     for record in payload.get("state", {}).get("parameter_search_results", {}).values():
         objective = record["best_objective"]
@@ -1611,6 +1611,8 @@ def _select_champion_candidate(
 def _iter_candidate_records(
     search_result: Any, *, source_store: Any | None = None
 ) -> list[_CandidateEvaluationRecord]:
+    if isinstance(search_result, HierarchicalSearchResult):
+        search_result.state.verify_structure_bindings()
     records: list[_CandidateEvaluationRecord] = []
     for structure_id, result in search_result.state.parameter_search_results.items():
         for iteration in result.history:

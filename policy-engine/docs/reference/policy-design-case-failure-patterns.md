@@ -952,3 +952,14 @@ grounded candidates. Compare the normalized actions bound to the source rows, in
 selector, parameters and active interval. Change just the IDs, then change an actual term.
 Missing source content cannot establish diversity. Historical recording identities remain
 useful for replay and cannot substitute for the action comparison.
+
+### P04/P29/P38 · A search template can masquerade as its evaluated variant
+
+**Diagnostic question.** If a search adds a family, varies a parameter or filters an alias,
+can a caller's original ID or digest still label the evaluation, journal or selection?
+
+**Repair.** Bind the finished template, then derive each evaluation context from the actual
+proposal. Keep template identity separate. Check each alias before folding equal programs
+and bases. Exercise opposite eligibility decisions in both orders at a one-slot limit,
+mutate a nested input after search, and require both journal and ranking to refuse it.
+A consistent candidate identity alone confers no right to reuse or release an evaluation.

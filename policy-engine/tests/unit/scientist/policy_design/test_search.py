@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import pickle
 from decimal import Decimal
+from typing import Any
+
+import pytest
 
 from polisyos.ir.kernel.values import MoneyValue
 from polisyos.scientist.methods.search.contracts import (
@@ -13,8 +16,10 @@ from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     ObjectiveScoreStatus,
 )
-from polisyos.scientist.policy_design.schema import BudgetPeriodCapacity
+from polisyos.scientist.policy_design.schema import BudgetPeriodCapacity, PolicyCandidateSchema
 from polisyos.scientist.policy_design.search import (
+    HierarchicalSearchConfig,
+    HierarchicalSearchCoordinator,
     HierarchicalSearchResult,
     HierarchicalSearchState,
     StructureCandidate,
@@ -177,3 +182,154 @@ def test_program_identity_is_separate_from_full_candidate_and_world_basis() -> N
     )
     assert len(structures) == 2
     assert structures[0].equivalent_candidate_ids == ("candidate_renamed",)
+
+
+def _base_structure() -> StructureCandidate:
+    return HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+    ).generate_structure_candidates(_candidate())[0]
+
+
+def test_structure_identity_covers_final_family_in_search_and_hybrids() -> None:
+    original = _candidate()
+    original.metadata.pop("policy_family")
+    initial_hash = original.candidate_hash()
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=True)
+    )
+    result = coordinator.run(original, loop_id="derived_family")
+    structures = result.state.structure_candidates
+    assert {"deterministic_base", "hybrid_seed_deterministic"} <= {
+        item.source for item in structures
+    }
+    assert original.candidate_hash() == initial_hash
+    assert structures[0].candidate_hash != initial_hash
+    restored = HierarchicalSearchState.model_validate_json(result.state.model_dump_json())
+    for structure in restored.structure_candidates:
+        assert structure.candidate_hash == structure.candidate.candidate_hash()
+
+
+def test_structure_identity_rejects_stale_wire_and_mutated_validator_input() -> None:
+    structure = _base_structure()
+    payload = structure.model_dump(mode="json")
+    payload["candidate"]["implementation_notes"] = ["An unverified replacement"]
+    with pytest.raises(ValueError, match="structure_candidate_content_hash_mismatch"):
+        StructureCandidate.model_validate(payload)
+
+    def change_subject(candidate: PolicyCandidateSchema) -> bool:
+        candidate.metadata["changed_after_critique"] = True
+        return True
+
+    with pytest.raises(ValueError, match="structure_candidate_content_hash_mismatch"):
+        HierarchicalSearchCoordinator(
+            config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+        ).run(_candidate(), loop_id="changed", structure_validator=change_subject)
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("candidate_hash", "content_hash_mismatch"),
+        ("program_fingerprint", "program_fingerprint_mismatch"),
+        ("evaluation_basis_fingerprint", "evaluation_basis_fingerprint_mismatch"),
+    ],
+)
+def test_structure_identity_checked_before_grouping_and_parameter_search(
+    field: str, reason: str
+) -> None:
+    original = _base_structure()
+    stale = original.model_copy(update={field: "sha256:" + "0" * 64})
+    with pytest.raises(ValueError, match=reason):
+        _canonicalize_structure_candidates([original, stale], max_candidates=1)
+    with pytest.raises(ValueError, match=reason):
+        HierarchicalSearchCoordinator().run_parameter_search(
+            stale,
+            loop_id="tampered_structure",
+            stage_a_evaluator=lambda *_: pytest.fail("invalid candidate reached Stage A"),
+            stage_b_evaluator=lambda *_: pytest.fail("invalid candidate reached Stage B"),
+        )
+
+
+def test_structure_identity_prevents_overwriting_another_search_result() -> None:
+    original = _base_structure()
+    changed = original.candidate.model_copy(update={"implementation_notes": ["revised"]})
+    revised = StructureCandidate(
+        structure_id=original.structure_id,
+        candidate=changed,
+        candidate_hash=changed.candidate_hash(),
+        source=original.source,
+        policy_family=original.policy_family,
+    )
+    assert original.candidate_hash != revised.candidate_hash
+    assert HierarchicalSearchState(structure_candidates=[revised]).structure_candidates == [revised]
+    with pytest.raises(ValueError, match="structure_candidate_id_conflict"):
+        _canonicalize_structure_candidates([original, revised], max_candidates=1)
+    with pytest.raises(ValueError, match="structure_candidate_id_conflict"):
+        HierarchicalSearchState(structure_candidates=[original, revised])
+
+
+def test_rejected_structure_cannot_spend_parameter_budget_or_absorb_an_accepted_alias() -> None:
+    accepted = _base_structure()
+    assert accepted.accepted
+    rejected = accepted.model_copy(
+        update={"structure_id": "refused", "accepted": False, "rejection_reason": "no_access"}
+    )
+    with pytest.raises(ValueError, match="structure_candidate_conflicting_admission"):
+        StructureCandidate.model_validate({**accepted.model_dump(), "rejection_reason": "denied"})
+    for items in ([accepted, rejected], [rejected, accepted]):
+        assert _canonicalize_structure_candidates(items, max_candidates=2) == items
+        assert _canonicalize_structure_candidates(items, max_candidates=1) == [accepted]
+    with pytest.raises(ValueError, match="structure_candidate_rejected"):
+        HierarchicalSearchCoordinator().run_parameter_search(
+            rejected,
+            loop_id="rejected_structure",
+            stage_a_evaluator=lambda *_: pytest.fail("rejected candidate reached Stage A"),
+            stage_b_evaluator=lambda *_: pytest.fail("rejected candidate reached Stage B"),
+        )
+
+
+def test_search_context_identifies_the_evaluated_proposal_and_its_parent() -> None:
+    structure = _base_structure()
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(
+            max_parameter_iterations=2,
+            require_explicit_parameter_bounds=False,
+            allow_legacy_shadow_inferred_bounds=True,
+        )
+    )
+    calls: list[str] = []
+    initial = {
+        "candidate_id": "original",
+        "candidate_hash": "previous",
+        "policy_search_context": {"structure_id": "old", "candidate_hash": "previous"},
+    }
+
+    def check(payload: dict[str, Any], context: dict[str, Any]) -> None:
+        nested = context["policy_search_context"]
+        assert context["candidate_id"] == payload["candidate_id"]
+        assert nested["structure_id"] == structure.structure_id
+        assert nested["structure_candidate_hash"] == structure.candidate_hash
+        assert nested["candidate_hash"] == context["candidate_hash"] == payload["candidate_hash"]
+        assert context["candidate_template"] == structure.candidate.as_search_payload()
+        calls.append(payload["candidate_hash"])
+
+    def screen(payload: dict[str, Any], context: dict[str, Any]) -> tuple[float, bool]:
+        check(payload, context)
+        context["policy_search_context"]["candidate_hash"] = "corrupted_between_stages"
+        return 0.0, True
+
+    def evaluate(payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        check(payload, context)
+        return {"candidate_hash": context["candidate_hash"]}
+
+    coordinator.run_parameter_search(
+        structure,
+        loop_id="context_binding",
+        initial_context=initial,
+        stage_a_evaluator=screen,
+        stage_b_evaluator=evaluate,
+    )
+    assert len(calls) == 4
+    assert calls[::2] == calls[1::2]
+    assert any(value != structure.candidate_hash for value in calls)
+    assert initial["policy_search_context"] == {"structure_id": "old", "candidate_hash": "previous"}

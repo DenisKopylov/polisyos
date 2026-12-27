@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.ir.governance.policy_spec import PolicySearchLevel
@@ -214,31 +214,100 @@ class StructureCandidate(BaseModel):
 
     @model_validator(mode="after")
     def _bind_program_fingerprint(self) -> StructureCandidate:
+        self.program_fingerprint, self.evaluation_basis_fingerprint = self._checked_identity(
+            derive_missing=True
+        )
+        return self
+
+    def _checked_identity(self, *, derive_missing: bool = False) -> tuple[str, str]:
+        """Recheck the actual input before grouping or spending an evaluation."""
+        if self.accepted and self.rejection_reason is not None:
+            raise ValueError("structure_candidate_conflicting_admission")
+        if self.candidate_hash != self.candidate.candidate_hash():
+            raise ValueError("structure_candidate_content_hash_mismatch")
+        if not derive_missing and (
+            self.program_fingerprint is None or self.evaluation_basis_fingerprint is None
+        ):
+            raise ValueError("structure_candidate_fingerprint_missing")
         expected = policy_program_fingerprint(self.candidate)
         if self.program_fingerprint not in (None, expected):
             raise ValueError("structure_candidate_program_fingerprint_mismatch")
-        self.program_fingerprint = expected
         expected_basis = policy_evaluation_basis_fingerprint(self.candidate)
         if self.evaluation_basis_fingerprint not in (None, expected_basis):
             raise ValueError("structure_candidate_evaluation_basis_fingerprint_mismatch")
-        self.evaluation_basis_fingerprint = expected_basis
-        return self
+        return expected, expected_basis
+
+    def evaluation_context(
+        self, context: dict[str, Any], *, loop_id: str, task_family: str, domain: str
+    ) -> dict[str, Any]:
+        """Bind the search template after resolving the caller's transfer scope."""
+        self._checked_identity()
+        if not self.accepted:
+            raise ValueError("structure_candidate_rejected")
+        return {
+            **context,
+            "loop_id": loop_id,
+            "candidate_template": self.candidate.as_search_payload(),
+            "candidate_id": self.candidate.candidate_id,
+            "candidate_hash": self.candidate_hash,
+            "policy_family": self.policy_family,
+            "policy_search_context": {
+                **context.get("policy_search_context", {}),
+                "structure_id": self.structure_id,
+                "policy_family": self.policy_family,
+                "structure_candidate_hash": self.candidate_hash,
+                "candidate_hash": self.candidate_hash,
+                "parent_structure_hash": self.metadata.get("parent_structure_hash"),
+                "task_family": task_family,
+                "domain": domain,
+            },
+        }
+
+
+def _proposal_context(context: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
+    """Give each stage its own binding to the materialized parameter proposal."""
+    return {
+        **context,
+        "candidate_id": candidate["candidate_id"],
+        "candidate_hash": candidate["candidate_hash"],
+        "candidate_template": copy.deepcopy(context["candidate_template"]),
+        "policy_search_context": {
+            **context["policy_search_context"],
+            "candidate_hash": candidate["candidate_hash"],
+        },
+    }
+
+
+def _checked_structure_keys(candidates: list[StructureCandidate]) -> list[tuple[str, str]]:
+    """Check the content before allowing any key to index a search result."""
+    subjects: dict[str, tuple[str, bool, str | None]] = {}
+    keys: list[tuple[str, str]] = []
+    for item in candidates:
+        keys.append(item._checked_identity())
+        subject = (item.candidate_hash, item.accepted, item.rejection_reason)
+        if subjects.setdefault(item.structure_id, subject) != subject:
+            raise ValueError("structure_candidate_id_conflict")
+    return keys
 
 
 def _canonicalize_structure_candidates(
     candidates: list[StructureCandidate],
     *,
     max_candidates: int,
+    assess: Callable[[StructureCandidate], StructureCandidate] | None = None,
 ) -> list[StructureCandidate]:
     """Collapse executable aliases while preserving their candidate identities."""
+    keys = _checked_structure_keys(candidates)
     canonical: list[StructureCandidate] = []
-    seen_programs: dict[tuple[str, str], int] = {}
-    for candidate in candidates:
-        program_fingerprint = candidate.program_fingerprint
-        evaluation_basis_fingerprint = candidate.evaluation_basis_fingerprint
-        if program_fingerprint is None or evaluation_basis_fingerprint is None:
-            raise ValueError("structure_candidate_fingerprint_missing")
-        deduplication_key = (program_fingerprint, evaluation_basis_fingerprint)
+    seen_programs: dict[tuple[str, str, bool, str | None], int] = {}
+    representatives: dict[tuple[str, str], int] = {}
+    for candidate, key in zip(candidates, keys, strict=True):
+        if len(representatives) >= max_candidates and key not in representatives:
+            continue
+        if assess is not None:
+            candidate = assess(candidate)
+            candidate._checked_identity()
+        deduplication_key = (*key, candidate.accepted, candidate.rejection_reason)
         prior_index = seen_programs.get(deduplication_key)
         if prior_index is not None:
             prior = canonical[prior_index]
@@ -255,11 +324,22 @@ def _canonicalize_structure_candidates(
                 }
             )
             continue
-        if len(canonical) >= max_candidates:
-            continue
+        preferred = representatives.get(key)
+        if preferred is None or (candidate.accepted and not canonical[preferred].accepted):
+            representatives[key] = len(canonical)
         seen_programs[deduplication_key] = len(canonical)
         canonical.append(candidate)
-    return canonical
+
+    # Reserve one slot per selected program and basis. Additional rejection
+    # records may use spare slots, but cannot displace a permitted alias.
+    if len(canonical) <= max_candidates:
+        return canonical
+    retained = set(representatives.values())
+    for index in range(len(canonical)):
+        if len(retained) >= max_candidates:
+            break
+        retained.add(index)
+    return [canonical[index] for index in sorted(retained)]
 
 
 class ParameterSearchSpec(BaseModel):
@@ -299,16 +379,79 @@ class NarrativeVariant(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+def _tunable_paths(candidate: PolicyCandidateSchema) -> dict[str, str]:
+    """Resolve the only fields a parameter proposal may vary in its template."""
+    policy = candidate.trinity_bundle.policy_spec
+    indexes = {item.intervention_id: index for index, item in enumerate(policy.interventions)}
+    paths = {
+        item.param_id: (
+            f"trinity_bundle.policy_spec.interventions.{indexes[item.intervention_id]}"
+            f".params.{item.param_path}"
+        )
+        for item in policy.parameters
+        if item.tunable
+    }
+    tunable = set(paths)
+    for index, entry in enumerate(candidate.parameter_schedule):
+        if entry.param_id in tunable:
+            paths[f"schedule::{entry.entry_id}"] = f"parameter_schedule.{index}.scheduled_value"
+    return paths
+
+
+def _verify_parameter_result(structure: StructureCandidate, result: SearchResult) -> None:
+    """Reconcile actual proposals with the selected template, excluding external warm starts."""
+    if result.telemetry.get("structure_candidate_hash") != structure.candidate_hash:
+        raise ValueError("structure_candidate_result_mismatch")
+    paths = _tunable_paths(structure.candidate)
+    template = structure.candidate.model_dump(mode="json", exclude_none=True)
+    for trial in result.history:
+        if trial.iteration < 0 and not trial.current_policy_reevaluation:
+            continue
+        proposal = trial.candidate_proposal
+        if proposal is None or not candidate_payloads_equal(
+            materialize_candidate_proposal(proposal), trial.candidate
+        ):
+            raise ValueError("structure_candidate_result_mismatch")
+        expected = copy.deepcopy(template)
+        for path in paths.values():
+            _set_path(expected, path, _get_path(trial.candidate, path))
+        observed = dict(trial.candidate)
+        observed.pop("candidate_hash", None)
+        if not candidate_payloads_equal(expected, observed):
+            raise ValueError("structure_candidate_result_mismatch")
+
+
 class HierarchicalSearchState(BaseModel):
     """Mutable snapshot of the structure, parameter, and narrative stages for one search run."""
 
-    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
+    model_config = ConfigDict(
+        extra="forbid", arbitrary_types_allowed=True, validate_assignment=True
+    )
 
     current_level: PolicySearchLevel = PolicySearchLevel.STRUCTURE
     structure_candidates: list[StructureCandidate] = Field(default_factory=list)
     parameter_search_results: dict[str, SearchResult] = Field(default_factory=dict)
     narrative_variants: list[NarrativeVariant] = Field(default_factory=list)
     lessons_created: list[LessonCard] = Field(default_factory=list)
+
+    @field_validator("structure_candidates")
+    @classmethod
+    def _validate_search_subjects(cls, items: list[StructureCandidate]) -> list[StructureCandidate]:
+        _checked_structure_keys(items)
+        return items
+
+    def verify_structure_bindings(self) -> None:
+        """Recheck mutable search inputs before recording or selecting results."""
+        _checked_structure_keys(self.structure_candidates)
+        accepted = {
+            item.structure_id: item
+            for item in self.structure_candidates
+            if item.accepted and item.rejection_reason is None
+        }
+        if self.parameter_search_results.keys() - accepted.keys():
+            raise ValueError("structure_candidate_result_unbound")
+        for name, result in self.parameter_search_results.items():
+            _verify_parameter_result(accepted[name], result)
 
 
 class HierarchicalSearchResult(BaseModel):
@@ -432,11 +575,12 @@ class HierarchicalSearchCoordinator:
     ) -> list[StructureCandidate]:
         seeds: list[StructureCandidate] = []
         base_family = str(candidate.metadata.get("policy_family") or candidate.candidate_id)
+        base_candidate = self._with_policy_family(candidate, base_family)
         seeds.append(
             StructureCandidate(
                 structure_id=f"{candidate.candidate_id}_base",
-                candidate=self._with_policy_family(candidate, base_family),
-                candidate_hash=candidate.candidate_hash(),
+                candidate=base_candidate,
+                candidate_hash=base_candidate.candidate_hash(),
                 policy_family=base_family,
                 source="deterministic_base",
             )
@@ -520,12 +664,7 @@ class HierarchicalSearchCoordinator:
         if self._config.enable_hybrid_seeds:
             seeds.extend(self._hybrid_seed_candidates(candidate, base_family))
 
-        canonical_seeds = _canonicalize_structure_candidates(
-            seeds,
-            max_candidates=self._config.max_structure_candidates,
-        )
-        accepted: list[StructureCandidate] = []
-        for seed in canonical_seeds:
+        def assess(seed: StructureCandidate) -> StructureCandidate:
             critique = self._constraint_critic.evaluate(
                 ConstraintCriticInput(candidate=seed.candidate)
             )
@@ -546,20 +685,21 @@ class HierarchicalSearchCoordinator:
                 )
             else:
                 seed = seed.model_copy(update={"mutation_hints": critique.mutation_hints})
-            accepted.append(seed)
-        return accepted
+            return seed
+
+        return _canonicalize_structure_candidates(
+            seeds,
+            max_candidates=self._config.max_structure_candidates,
+            assess=assess,
+        )
 
     def build_parameter_search_spec(self, candidate: PolicyCandidateSchema) -> ParameterSearchSpec:
-        intervention_indexes = {
-            intervention.intervention_id: index
-            for index, intervention in enumerate(candidate.trinity_bundle.policy_spec.interventions)
-        }
         parameter_specs = {
             parameter.param_id: parameter
             for parameter in candidate.trinity_bundle.policy_spec.parameters
         }
         bounds: list[ParameterBounds] = []
-        parameter_paths: dict[str, str] = {}
+        parameter_paths = _tunable_paths(candidate)
         template_values: dict[str, Any] = {}
 
         for parameter in candidate.trinity_bundle.policy_spec.parameters:
@@ -608,13 +748,9 @@ class HierarchicalSearchCoordinator:
                         dtype=dtype,
                     )
                 )
-            index = intervention_indexes[parameter.intervention_id]
-            parameter_paths[parameter.param_id] = (
-                f"trinity_bundle.policy_spec.interventions.{index}.params.{parameter.param_path}"
-            )
             template_values[parameter.param_id] = parameter.default_value
 
-        for index, entry in enumerate(candidate.parameter_schedule):
+        for entry in candidate.parameter_schedule:
             parameter = parameter_specs[entry.param_id]
             if not parameter.tunable:
                 continue
@@ -661,9 +797,6 @@ class HierarchicalSearchCoordinator:
                         dtype=dtype,
                     )
                 )
-            parameter_paths[f"schedule::{entry.entry_id}"] = (
-                f"parameter_schedule.{index}.scheduled_value"
-            )
             template_values[f"schedule::{entry.entry_id}"] = entry.scheduled_value
 
         if not bounds:
@@ -747,6 +880,19 @@ class HierarchicalSearchCoordinator:
         initial_context: dict[str, Any] | None = None,
         candidate_only_seed_evaluations: list[Evaluation] | None = None,
     ) -> SearchResult:
+        context = dict(initial_context or {})
+        transfer_context = resolve_transfer_context(
+            candidate=structure.candidate,
+            context=context,
+            run_id=loop_id,
+        )
+        context = structure.evaluation_context(
+            context,
+            loop_id=loop_id,
+            task_family=transfer_context.task_family,
+            domain=transfer_context.domain,
+        )
+        context["transfer_context"] = transfer_context
         spec = self.build_parameter_search_spec(structure.candidate)
         objective_spec = self.build_optimizer_objective_spec(structure.candidate)
         codec = PolicyParameterCodec(spec.parameter_paths, spec.template_values)
@@ -766,12 +912,6 @@ class HierarchicalSearchCoordinator:
                 objective_spec,
             ),
         )
-        context = dict(initial_context or {})
-        transfer_context = resolve_transfer_context(
-            candidate=structure.candidate,
-            context=context,
-            run_id=loop_id,
-        )
         seed_bundle = None
         initial_evaluations: list[dict[str, Any]] = []
         if self._pareto_registry is not None:
@@ -784,20 +924,6 @@ class HierarchicalSearchCoordinator:
                 transfer_context,
                 max_seeds=max_seeds,
             )
-        context.setdefault("candidate_template", structure.candidate.as_search_payload())
-        context.setdefault("transfer_context", transfer_context)
-        context.setdefault(
-            "policy_search_context",
-            {
-                "structure_id": structure.structure_id,
-                "policy_family": structure.policy_family,
-                "candidate_hash": structure.candidate_hash,
-                "parent_structure_hash": structure.metadata.get("parent_structure_hash"),
-                "task_family": transfer_context.task_family,
-                "domain": transfer_context.domain,
-            },
-        )
-        context.setdefault("loop_id", loop_id)
         effective_stage_a = stage_a_evaluator or _always_pass_stage_a
         (
             transfer_initials,
@@ -826,6 +952,8 @@ class HierarchicalSearchCoordinator:
             initial_evaluations=initial_evaluations,
             source_store=self._source_store,
         )
+        result.telemetry["structure_candidate_hash"] = structure.candidate_hash
+        _verify_parameter_result(structure, result)
         result.stage_a_evaluations += transfer_stage_a_count
         result.stage_b_evaluations += transfer_stage_b_count
         if candidate_only_seed_evaluations is not None:
@@ -970,7 +1098,9 @@ class HierarchicalSearchCoordinator:
             bundles: list[tuple[str, TranslatorInputBundle]] = []
             for structure in accepted:
                 result = state.parameter_search_results.get(structure.structure_id)
+                structure._checked_identity()
                 bundle = narrative_input_builder(structure, result)
+                structure._checked_identity()
                 if bundle is None:
                     continue
                 bundles.append((structure.candidate_hash, bundle))
@@ -985,6 +1115,7 @@ class HierarchicalSearchCoordinator:
             pareto_projection = self._pareto_registry.get_snapshot(
                 loop_id, transfer_context=transfer_context
             ).project_view(ParetoView.GLOBAL_FEASIBLE)
+        state.verify_structure_bindings()
         return HierarchicalSearchResult(
             state=state,
             shared_frontier=shared_frontier,
@@ -1110,16 +1241,17 @@ class HierarchicalSearchCoordinator:
             candidates.append(evidence_seed)
 
         seeds: list[StructureCandidate] = []
-        seen_hashes: set[str] = set()
+        seen_hashes = {self._with_policy_family(candidate, policy_family).candidate_hash()}
         for index, hybrid_candidate in enumerate(candidates, start=1):
+            hybrid_candidate = self._with_policy_family(hybrid_candidate, policy_family)
             candidate_hash = hybrid_candidate.candidate_hash()
-            if candidate_hash == candidate.candidate_hash() or candidate_hash in seen_hashes:
+            if candidate_hash in seen_hashes:
                 continue
             seen_hashes.add(candidate_hash)
             seeds.append(
                 StructureCandidate(
                     structure_id=f"{candidate.candidate_id}_hybrid_{index}",
-                    candidate=self._with_policy_family(hybrid_candidate, policy_family),
+                    candidate=hybrid_candidate,
                     candidate_hash=candidate_hash,
                     policy_family=policy_family,
                     source="hybrid_seed_deterministic",
@@ -1392,7 +1524,10 @@ def _run_blueprint_parameter_search(
         iter_start = datetime.now(UTC)
         stage_a_count += 1
         stage_a_result = invoke_candidate_evaluator(
-            stage_a_evaluator, copy.deepcopy(candidate), context, proposal
+            stage_a_evaluator,
+            copy.deepcopy(candidate),
+            _proposal_context(context, candidate),
+            proposal,
         )
         if isinstance(stage_a_result, EvaluationBundle):
             stage_a_passed = stage_a_result.stage_a_passed
@@ -1417,7 +1552,7 @@ def _run_blueprint_parameter_search(
             stage_b_result = invoke_candidate_evaluator(
                 stage_b_evaluator,
                 copy.deepcopy(candidate),
-                context,
+                _proposal_context(context, candidate),
                 proposal,
                 prior_ticket_id=stage_a_ticket,
             )
@@ -1827,7 +1962,10 @@ def _reevaluate_candidate_only_transfer_seeds(
             reject("policy_constraint_critic_rejected")
             continue
         stage_a_result = invoke_candidate_evaluator(
-            stage_a_evaluator, copy.deepcopy(candidate_payload), dict(context), proposal
+            stage_a_evaluator,
+            copy.deepcopy(candidate_payload),
+            _proposal_context(context, candidate_payload),
+            proposal,
         )
         if isinstance(stage_a_result, EvaluationBundle):
             stage_a_passed = stage_a_result.stage_a_passed
@@ -1859,7 +1997,7 @@ def _reevaluate_candidate_only_transfer_seeds(
             "source_scalar_may_order_candidate_proposals": True,
         }
         stage_context = {
-            **dict(context),
+            **_proposal_context(context, candidate_payload),
             "candidate_only_transfer": transfer_record,
         }
         stage_b_result = invoke_candidate_evaluator(

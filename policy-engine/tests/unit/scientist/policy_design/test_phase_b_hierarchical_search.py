@@ -315,6 +315,47 @@ def test_small_policy_program_front_is_complete_and_canonical() -> None:
     }
 
 
+def test_structure_aliases_keep_individual_admission_decisions() -> None:
+    base = PolicyCandidateSchema.from_trinity_bundle(
+        _candidate().trinity_bundle, candidate_id="candidate_main"
+    )
+    alternate = base.trinity_bundle.model_copy(
+        update={
+            "policy_spec": base.trinity_bundle.policy_spec.model_copy(
+                update={"parameters": [], "mechanism_bindings": []}
+            )
+        }
+    )
+    variants = [
+        FallbackVariant(variant_id=variant_id, trinity_bundle=alternate)
+        for variant_id in ("refused", "permitted", "permitted_again")
+    ]
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+    )
+    for order in (variants, list(reversed(variants))):
+        catalog = base.model_copy(update={"fallback_variants": order})
+        generated = coordinator.generate_structure_candidates(
+            catalog,
+            structure_validator=lambda item: item.metadata.get("fallback_variant_id") != "refused",
+        )
+        items = [item for item in generated if item.source == "fallback_variant"]
+        assert len(items) == 2
+        assert (
+            len({(item.program_fingerprint, item.evaluation_basis_fingerprint) for item in items})
+            == 1
+        )
+        assert {item.accepted for item in items} == {False, True}
+        admitted = next(item for item in items if item.accepted)
+        refused = next(item for item in items if not item.accepted)
+        assert refused.candidate.candidate_id == "candidate_main_refused"
+        assert {admitted.candidate.candidate_id, *admitted.equivalent_candidate_ids} == {
+            "candidate_main_permitted",
+            "candidate_main_permitted_again",
+        }
+        assert refused.candidate_hash not in admitted.equivalent_candidate_hashes
+
+
 def test_structure_catalog_reversal_preserves_evidence_depth_variants() -> None:
     base = _candidate()
 

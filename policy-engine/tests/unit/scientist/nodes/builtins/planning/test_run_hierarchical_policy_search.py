@@ -5,6 +5,7 @@ import logging
 import math
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -315,15 +316,35 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
         update={"policy_spec": _bundle().policy_spec.model_copy(update={"parameters": []})}
     )
     coordinator = adapter.validate_policy_design_api(bundle)
-    result = adapter.run_search(
-        bundle,
-        loop_id="loop_no_params",
-        stage_b_evaluator=lambda candidate_payload, context: {
+    observed: dict[str, str] = {}
+
+    def evaluate(candidate_payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        nested = context["policy_search_context"]
+        assert context["candidate_id"] == candidate_payload["candidate_id"]
+        assert (
+            nested["candidate_hash"]
+            == context["candidate_hash"]
+            == candidate_payload["candidate_hash"]
+        )
+        assert nested["structure_candidate_hash"] == candidate_payload["candidate_hash"]
+        observed[nested["structure_id"]] = candidate_payload["candidate_hash"]
+        return {
             "feasible": True,
             "objective_value": 0.0,
             "simulation_results": {"gdp_change": 0.1},
-        },
+        }
+
+    result = adapter.run_search(
+        bundle,
+        loop_id="loop_no_params",
+        initial_context={"candidate_id": "old", "candidate_hash": "previous"},
+        stage_b_evaluator=evaluate,
     )
+    assert observed == {
+        item.structure_id: item.candidate_hash
+        for item in result.state.structure_candidates
+        if item.accepted
+    }
 
     assert coordinator is not None
     assert result.state.parameter_search_results
@@ -338,6 +359,12 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
     with pytest.raises(ValueError, match="non_finite_search_objective"):
         _journal_search_result(result)
     first.best_candidate = None
+    result.state.parameter_search_results["absent_structure"] = first
+    with pytest.raises(ValueError, match="structure_candidate_result_unbound"):
+        _journal_search_result(result)
+    with pytest.raises(ValueError, match="structure_candidate_result_unbound"):
+        _iter_candidate_records(result)
+    del result.state.parameter_search_results["absent_structure"]
     assert all(
         search_result.telemetry["parameterless_candidate"] is True
         for search_result in result.state.parameter_search_results.values()
@@ -352,6 +379,54 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
         for search_result in result.state.parameter_search_results.values()
         for iteration in search_result.history
     )
+
+
+def test_search_consumers_refuse_swapped_results_even_if_labels_are_rewritten() -> None:
+    adapter = HierarchicalPolicySearchAdapter()
+    bundle = _bundle().model_copy(
+        update={"policy_spec": _bundle().policy_spec.model_copy(update={"parameters": []})}
+    )
+    base = adapter.build_candidate(bundle)
+    results = [
+        adapter.run_search(
+            base.model_copy(update={"candidate_id": name}),
+            loop_id="shared_loop",
+            search_config={"max_structure_candidates": 1, "enable_hybrid_seeds": False},
+            stage_b_evaluator=lambda *_: {"simulation_results": {"gdp_change": 0.1}},
+        )
+        for name in ("candidate_left", "candidate_right")
+    ]
+    left, right = results
+    state = left.state
+    state.structure_candidates.extend(right.state.structure_candidates)
+    state.parameter_search_results.update(right.state.parameter_search_results)
+    assert _journal_search_result(left)
+    assert _iter_candidate_records(left)
+    first, second = state.structure_candidates
+    outputs = state.parameter_search_results
+    a, b = first.structure_id, second.structure_id
+    outputs[a], outputs[b] = outputs[b], outputs[a]
+    for consume in (_journal_search_result, _iter_candidate_records):
+        with pytest.raises(ValueError, match="structure_candidate_result_mismatch"):
+            consume(left)
+    outputs[a].telemetry, outputs[b].telemetry = outputs[b].telemetry, outputs[a].telemetry
+    outputs[a].search_id, outputs[b].search_id = outputs[b].search_id, outputs[a].search_id
+    for consume in (_journal_search_result, _iter_candidate_records):
+        with pytest.raises(ValueError, match="structure_candidate_result_mismatch"):
+            consume(left)
+
+
+@pytest.mark.parametrize("consume", [_journal_search_result, _iter_candidate_records])
+def test_search_consumers_refuse_nested_mutation_after_coordinator_return(consume) -> None:
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+    )
+    candidate = HierarchicalPolicySearchAdapter().build_candidate(_bundle())
+    result = coordinator.run(candidate, loop_id="readback")
+    assert consume(result)
+    result.state.structure_candidates[0].candidate.metadata["changed"] = True
+    with pytest.raises(ValueError, match="structure_candidate_content_hash_mismatch"):
+        consume(result)
 
 
 def test_run_hierarchical_policy_search_adapter_assertion_is_not_swallowed(

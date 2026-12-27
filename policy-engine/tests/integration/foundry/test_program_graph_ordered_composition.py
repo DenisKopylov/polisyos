@@ -636,6 +636,189 @@ def test_neither_a_compile_marker_nor_flat_graph_can_replace_ordered_prerequisit
 
 
 @pytest.mark.integration
+def test_distinct_method_families_replay_one_saved_observation_and_refuse_stale_link(
+    tmp_path: Path,
+) -> None:
+    """Reconcile two method families through one persisted input and graph edge."""
+    from dataclasses import replace
+    from io import BytesIO
+
+    from polisyos.core.contracts.foundry import MethodOutputPayload, MethodOutputPayloadV11
+    from polisyos.core.contracts.method_input import MethodOutputInputPortSource
+    from polisyos.foundry.compile.method_dataflow import resolve_method_output_input_bindings
+    from polisyos.foundry.data_plane.bindings import load_input_bindings
+    from polisyos.foundry.methods.registry import MethodRegistry
+    from tests._helpers.registered_derived_method_input import (
+        materialize_registered_method_input_case,
+    )
+    from tests._helpers.selected_method_output_input import (
+        SELECTED_METHOD_OUTPUT_CALLS,
+        SelectedMethodOutputConsumer,
+        SelectedMethodOutputProducer,
+        build_selected_method_output_plan,
+        persist_and_compile_selected_method_output_plan,
+        prepare_selected_method_output_input_case,
+    )
+
+    producer_class = type(
+        "D23AccountingProjection",
+        (SelectedMethodOutputProducer,),
+        {
+            "signature": replace(
+                SelectedMethodOutputProducer.signature,
+                namespace="tests.d23.accounting",
+                name="observed_flow_projection",
+                family="tests.d23.accounting_projection",
+            ),
+            "metadata": replace(
+                SelectedMethodOutputProducer.metadata,
+                description="Controlled accounting-family projection of one selected flow.",
+            ),
+        },
+    )
+    consumer_class = type(
+        "D23DistributionProjection",
+        (SelectedMethodOutputConsumer,),
+        {
+            "signature": replace(
+                SelectedMethodOutputConsumer.signature,
+                namespace="tests.d23.distribution",
+                name="observed_flow_distribution_projection",
+                family="tests.d23.distribution_projection",
+            ),
+            "metadata": replace(
+                SelectedMethodOutputConsumer.metadata,
+                description="Controlled distribution-family projection of its linked input.",
+            ),
+        },
+    )
+    assert producer_class.signature.family != consumer_class.signature.family
+
+    registry = MethodRegistry.get_instance()
+    case: ProgramGraphTaxSubsidyInputCase | None = None
+    SELECTED_METHOD_OUTPUT_CALLS.clear()
+    try:
+        case, metadata = prepare_selected_method_output_input_case(
+            tmp_path / "d23-same-observation",
+            producer_class=producer_class,
+            consumer_class=consumer_class,
+        )
+        materialized = materialize_registered_method_input_case(case, metadata)
+        bindings = load_input_bindings(case.store, materialized.input_bindings_ref)
+        (selected_input,) = bindings.selected_method_inputs
+        observed_value = float(
+            np.load(
+                BytesIO(case.store.get_bytes(selected_input.npy_value_ref)),
+                allow_pickle=False,
+            ).item()
+        )
+
+        request = ExecuteRequest(
+            exec_plan_ref=case.exec_plan_ref,
+            registry_bundle_ref=case.registry_bundle_ref,
+            input_bindings_ref=materialized.input_bindings_ref,
+            exec_config=FoundryExecConfig(
+                schema_version="1.0",
+                seed=31,
+                method_execution_mode="sequential",
+            ),
+            return_selected_profile=True,
+        )
+        first = execute_foundry(case.store, request)
+        assert first.ok and first.method_execution_bundle_ref is not None, first.notes
+        first_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, case.store, first.method_execution_bundle_ref
+        )
+
+        def captured_method_values(bundle: MethodExecutionBundle) -> dict[str, float]:
+            values: dict[str, float] = {}
+            for occurrence in bundle.occurrences:
+                if occurrence.node_kind != "method":
+                    continue
+                for slot in occurrence.output_slots:
+                    if slot.status != "captured" or slot.output_ref is None:
+                        continue
+                    manifest = case.store.get_manifest(slot.output_ref)
+                    if manifest.artifact_schema.version == "1.1":
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayloadV11, case.store, slot.output_ref
+                        )
+                        value = float(
+                            np.frombuffer(
+                                bytes.fromhex(payload.raw_bytes_hex),
+                                dtype=np.dtype(payload.value_identity.dtype),
+                            )[0]
+                        )
+                    else:
+                        payload = validate_core_model_json_artifact(
+                            MethodOutputPayload, case.store, slot.output_ref
+                        )
+                        value = float(payload.value)
+                    values[occurrence.node_id] = value
+            return values
+
+        first_outputs = captured_method_values(first_bundle)
+
+        assert first_outputs == {
+            "flow.producer": observed_value * 2.0,
+            "flow.consumer": observed_value * 6.0,
+        }
+        assert [
+            ("producer", observed_value),
+            ("consumer", observed_value * 2.0),
+        ] == SELECTED_METHOD_OUTPUT_CALLS
+        (consumption,) = first_bundle.method_output_consumptions or ()
+        assert consumption.producer_node_id == "flow.producer"
+        assert consumption.consumer_node_id == "flow.consumer"
+        assert consumption.producer_raw_bytes_sha256 == (
+            consumption.consumer_argument_raw_bytes_sha256
+        )
+
+        replay = execute_foundry(case.store, request)
+        assert replay.ok and replay.method_execution_bundle_ref is not None, replay.notes
+        replay_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, case.store, replay.method_execution_bundle_ref
+        )
+        assert captured_method_values(replay_bundle) == first_outputs
+        (replay_consumption,) = replay_bundle.method_output_consumptions or ()
+        assert replay_consumption.producer_node_id == consumption.producer_node_id
+        assert replay_consumption.consumer_node_id == consumption.consumer_node_id
+        assert replay_consumption.producer_raw_bytes_sha256 == (
+            replay_consumption.consumer_argument_raw_bytes_sha256
+        )
+        assert SELECTED_METHOD_OUTPUT_CALLS[2:] == [
+            ("producer", observed_value),
+            ("consumer", observed_value * 2.0),
+        ]
+
+        stale_plan = build_selected_method_output_plan(
+            producer_class=producer_class,
+            consumer_class=consumer_class,
+            consumer_source=MethodOutputInputPortSource(
+                source_kind="method_output",
+                producer_node_id="flow.removed_producer",
+                output_slot_id="result",
+            ),
+            plan_id="d23-stale-method-output-binding",
+        )
+        with pytest.raises(ValueError, match="method_dataflow_producer_node_missing"):
+            resolve_method_output_input_bindings(
+                stale_plan,
+                registry=registry,
+                allow_method_output=True,
+            )
+        stale_compile = persist_and_compile_selected_method_output_plan(case, stale_plan)
+        assert not stale_compile.ok, stale_compile.notes
+        assert stale_compile.exec_plan_ref is None
+    finally:
+        SELECTED_METHOD_OUTPUT_CALLS.clear()
+        registry.unregister(producer_class.signature.fqn)
+        registry.unregister(consumer_class.signature.fqn)
+        if case is not None:
+            case.close()
+
+
+@pytest.mark.integration
 def test_persisted_method_dag_runs_parallel_join_and_retains_local_failure(
     tmp_path: Path,
 ) -> None:

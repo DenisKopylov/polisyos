@@ -408,3 +408,109 @@ def test_transportability_without_verified_source_relation_persists_exact_refusa
     assert transport.id_confidence_under_pag is None
     assert transport.final_confidence == 0.0
     assert transport.feasible is False
+
+
+def test_phase14_declared_dag_transport_candidate_distinguishes_selection_coverage(
+    tmp_path,
+) -> None:
+    """Exercise the mathematical candidate path without asserting legal readiness.
+
+    The declared DAG is a small partial causal graph: X causes Y and N is outside
+    that path. A shift on N is removable by recomputed S-admissibility; a shift on
+    Y is not. These synthetic declarations are not source-relation evidence or
+    permission to use the result for a policy action.
+    """
+    from polisyos.ir.analytics.transportability import load_transportability_result
+    from polisyos.ir.observation.bundles import TransportabilityCheckBundle
+    from polisyos.ir.registry.refs import TransportabilityResultRef
+    from polisyos.scientist.methods.causal.readiness import TransportabilityChecker
+
+    ctx = _build_ctx(tmp_path, run_id="R_phase14_math_candidate_transport")
+    graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=["X", "N", "Y"],
+        edges=[CausalEdge(src="X", dst="Y")],
+        discovery_method="declared_partial_candidate",
+    )
+    check_notes = [
+        "Declared synthetic graph condition for mathematical candidate coverage only.",
+        "No verified source relation or policy permission is asserted.",
+    ]
+    bundle = TransportabilityCheckBundle(
+        checks=[
+            {
+                "check_id": "irrelevant_selection_shift",
+                "treatment": "X",
+                "outcome": "Y",
+                "source_regime_id": "source",
+                "target_regime_id": "target",
+                "source_context": {"context_id": "source"},
+                "target_context": {"context_id": "target"},
+                "explicit_s_nodes": [
+                    {
+                        "target_variable": "N",
+                        "context_dimension": "declared_test_shift",
+                        "source_value": 0.0,
+                        "target_value": 1.0,
+                        "delta": 1.0,
+                        "severity": "high",
+                    }
+                ],
+                "notes": check_notes,
+            },
+            {
+                "check_id": "outcome_mechanism_shift",
+                "treatment": "X",
+                "outcome": "Y",
+                "source_regime_id": "source",
+                "target_regime_id": "target",
+                "source_context": {"context_id": "source"},
+                "target_context": {"context_id": "target"},
+                "explicit_s_nodes": [
+                    {
+                        "target_variable": "Y",
+                        "context_dimension": "declared_test_shift",
+                        "source_value": 0.0,
+                        "target_value": 1.0,
+                        "delta": 1.0,
+                        "severity": "high",
+                    }
+                ],
+                "notes": check_notes,
+            },
+        ]
+    )
+
+    entries = {
+        entry.check_id: entry
+        for entry in TransportabilityChecker(graph=graph, store=ctx.store).run(bundle)
+    }
+
+    candidate = entries["irrelevant_selection_shift"]
+    assert candidate.cross_regime is True
+    assert candidate.status == "identified"
+    assert candidate.identification_engine == "tr_s_admissibility_source_id_v1"
+    assert any(
+        "identified through transport_engine s_admissibility_source_id_v1" in step
+        for step in candidate.trace
+    )
+    assert candidate.result_ref is not None
+    candidate_result = load_transportability_result(
+        _ensure_ir_artifact_store(ctx.store),
+        TransportabilityResultRef.model_validate(candidate.result_ref.model_dump(mode="json")),
+    )
+    assert candidate_result.status.value == "identified"
+    assert candidate_result.estimand_ast is not None
+
+    blocked = entries["outcome_mechanism_shift"]
+    assert blocked.cross_regime is True
+    assert blocked.status == "blocked"
+    assert blocked.blocking_s_nodes == ["Y"]
+    assert blocked.result_ref is not None
+    blocked_result = load_transportability_result(
+        _ensure_ir_artifact_store(ctx.store),
+        TransportabilityResultRef.model_validate(blocked.result_ref.model_dump(mode="json")),
+    )
+    assert blocked_result.status.value == "unsupported"
+    assert blocked_result.transport_mode.value == "none"
+    assert blocked_result.unsupported_reason is not None

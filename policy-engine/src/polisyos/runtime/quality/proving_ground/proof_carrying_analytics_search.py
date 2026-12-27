@@ -12,9 +12,11 @@ import hashlib
 import importlib
 import inspect
 import json
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -996,22 +998,40 @@ def build_g3_l2_skg_proof_candidate_bindings(
     for ledger in dependencies.search_ledgers:
         ledger_id = str(ledger.get("ledger_id", ""))
         trace_refs = tuple(str(ref) for ref in _sequence(ledger.get("query_trace_refs")))
-        selected_refs = tuple(str(ref) for ref in _sequence(ledger.get("selected_candidate_refs")))
-        row_refs = _dedupe(
-            [
-                *selected_refs,
-                *(
-                    str(ref)
-                    for trace_ref in trace_refs
-                    for ref in _sequence(traces_by_id.get(trace_ref, {}).get("row_refs"))
-                ),
-            ]
+        query_plan = _mapping(_mapping(ledger.get("owner_frontier")).get("query_plan"))
+        query_matches_request = (
+            query_plan.get("cause") == request.cause and query_plan.get("effect") == request.effect
+        )
+        trace_rows = tuple(
+            traces_by_id[trace_ref] for trace_ref in trace_refs if trace_ref in traces_by_id
+        )
+        matched_trace_refs = tuple(
+            str(trace.get("trace_id"))
+            for trace in trace_rows
+            if _mapping(trace.get("predicates")).get("cause") == request.cause
+            and _mapping(trace.get("predicates")).get("effect") == request.effect
+        )
+        trace_scope_matches = bool(trace_refs) and set(matched_trace_refs) == set(trace_refs)
+        selected_refs = (
+            tuple(str(ref) for ref in _sequence(ledger.get("selected_candidate_refs")))
+            if query_matches_request and trace_scope_matches
+            else ()
+        )
+        row_refs = (
+            _dedupe(
+                [
+                    *selected_refs,
+                    *(str(ref) for trace in trace_rows for ref in _sequence(trace.get("row_refs"))),
+                ]
+            )
+            if query_matches_request and trace_scope_matches
+            else ()
         )
         transport_refs = tuple(ref for ref in row_refs if ref.startswith("skg-transport://"))
         parameter_refs = tuple(ref for ref in row_refs if "parameter" in ref)
         search_frontier_refs = _dedupe([ledger_id, *trace_refs])
         issues = ()
-        if not ledger_id or not row_refs or not trace_refs:
+        if not ledger_id or not row_refs or not trace_scope_matches or not query_matches_request:
             issues = ("layer3_g3_l2_skg_proof_candidate_binding_missing",)
         bindings.append(
             Layer3G3L2SkgProofCandidateBinding(
@@ -1049,8 +1069,9 @@ def build_g3_ir_catalog_coverage(
     try:
         catalog_module = importlib.import_module("polisyos.ir.schemas.catalog")
         catalog = catalog_module.get_ir_schema_catalog()
+        owner_modules = _snapshot_ir_owner_modules(catalog.types)
         rows.extend(
-            _catalog_entry_from_ir_type(entry)
+            _catalog_entry_from_ir_type(entry, owner_module=owner_modules[entry.module])
             for entry in catalog.types
             if entry.section == "analytics"
         )
@@ -1422,24 +1443,19 @@ def build_layer3_g3_bundle(repo_root: Path) -> Layer3G3Bundle:
         ),
         s6_constraint_store_update_refs=("constraint://s6/g3/measurability",),
         s6_c3_authority_dimension_refs=("pdc://layer2/s6/g3/c3/measurability",),
-        s10_forecast_support_ref=f"pdc://layer3/g3/{request.case_id}/forecast-support",
-        s10_forecast_tier="observable_calibrated",
-        s10_forecast_calibration_record_ref=(
-            f"pdc://layer3/g3/{request.case_id}/forecast-calibration"
-        ),
-        source_contract_refs=("source-contract://layer3/g3/default",),
-        method_validity_refs=("method-validity://layer3/g3/default",),
         post_intervention_dgp_update_ref=(
             f"pdc://layer3/g3/{request.case_id}/post-intervention-dgp"
         ),
         system_dynamics_handoff_required=True,
     )
     calibrations = build_g3_s11_calibration_bindings(
+        repo_root=root,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=proof_records,
     )
     postures = build_g3_s11_predictive_posture_bindings(
+        repo_root=root,
         request=request,
         s11_prerequisite_bindings=prereqs,
         s11_calibration_bindings=calibrations,
@@ -2137,25 +2153,90 @@ def build_g3_method_requirement_bindings(
     selected_refs = tuple(str(ref) for ref in selected_method_refs if str(ref))
     rejected_refs: tuple[str, ...] = ()
     authority_boundary: dict[str, Any] = {}
+    issue_codes: list[str] = []
     if explicit_requirements:
         source_route = "explicit"
         raw_specs = explicit_requirements
     else:
-        source_bindings = _load_g2_method_requirement_bindings(repo_root)
-        if source_bindings:
+        loaded_source_bindings = _load_g2_method_requirement_bindings(repo_root)
+        requested_refs = set(request.method_requirement_refs)
+        matching_source_bindings = tuple(
+            binding
+            for binding in loaded_source_bindings
+            if requested_refs
+            and requested_refs == set(_string_tuple(binding.get("method_requirement_refs")))
+        )
+        if len(matching_source_bindings) == 1:
             source_route = "g2_method_requirement_bindings"
-            first = source_bindings[0]
-            raw_specs = tuple(_sequence(first.get("method_requirement_specs")))
-            selected_refs = selected_refs or _string_tuple(first.get("selected_method_refs"))
-            rejected_refs = _string_tuple(first.get("rejected_method_refs"))
-            authority_boundary = dict(_mapping(first.get("authority_boundary")))
+            source_bindings = matching_source_bindings
+            source_binding = matching_source_bindings[0]
+            all_source_specs = tuple(
+                _dump_model(spec)
+                for spec in _sequence(source_binding.get("method_requirement_specs"))
+                if isinstance(spec, (Mapping, BaseModel))
+            )
+            source_specs = tuple(
+                spec
+                for spec in all_source_specs
+                if str(spec.get("requirement_id", "")) in requested_refs
+            )
+            raw_specs = source_specs
+            source_issues = _string_tuple(source_binding.get("issue_codes"))
+            source_specs_match_request = True
+            for spec in source_specs:
+                metadata = _mapping(spec.get("metadata"))
+                source_cause = metadata.get("cause")
+                source_effect = metadata.get("effect")
+                if (
+                    source_cause != request.cause
+                    or source_effect != request.effect
+                    or spec.get("run_id") != request.case_id
+                    or not source_binding.get("request_ref")
+                    or spec.get("claim_id") != source_binding.get("request_ref")
+                    or (
+                        request.target_context_id
+                        and metadata.get("target_context_id") != request.target_context_id
+                    )
+                ):
+                    source_specs_match_request = False
+                    break
+            source_binding_valid = (
+                source_binding.get("status") == "pass"
+                and not source_issues
+                and source_specs_match_request
+                and bool(source_binding.get("binding_id"))
+                and bool(source_binding.get("authority_boundary"))
+                and len(source_specs) == len(all_source_specs) == len(requested_refs)
+                and {str(spec.get("requirement_id")) for spec in source_specs} == requested_refs
+            )
+            selected_refs = (
+                _string_tuple(source_binding.get("selected_method_refs"))
+                if source_binding_valid
+                else ()
+            )
+            rejected_refs = _string_tuple(source_binding.get("rejected_method_refs"))
+            authority_boundary = dict(_mapping(source_binding.get("authority_boundary")))
+            if (
+                not source_binding_valid
+                or bool(set(selected_refs).intersection(rejected_refs))
+                or (
+                    any(bool(spec.get("requires_method_output")) for spec in source_specs)
+                    and not selected_refs
+                )
+            ):
+                selected_refs = ()
+                issue_codes.append("layer3_g3_method_requirement_bypass")
+        elif len(matching_source_bindings) > 1:
+            source_route = "g2_method_requirement_bindings"
+            source_bindings = matching_source_bindings
+            raw_specs = ()
+            issue_codes.append("layer3_g3_method_requirement_bypass")
         else:
             source_route = "w7c_compiler"
             raw_specs = tuple(_compile_g3_fallback_method_requirements(request))
 
     specs = tuple(_adapt_method_requirement_spec(spec, request) for spec in raw_specs)
     refs = tuple(str(spec.get("requirement_id")) for spec in specs if spec.get("requirement_id"))
-    issue_codes: list[str] = []
     if not specs or not refs:
         issue_codes.append("layer3_g3_method_requirement_missing")
     if not authority_boundary:
@@ -2261,14 +2342,35 @@ def build_g3_proof_carrying_analytics_bindings(
             ),
         )
 
-    method_refs = (
-        tuple(
-            ref
-            for binding in method_requirement_bindings
-            for ref in binding.method_requirement_refs
-        )
-        or request.method_requirement_refs
+    method_refs = tuple(
+        ref for binding in method_requirement_bindings for ref in binding.method_requirement_refs
     )
+    if (
+        not method_refs
+        or (
+            request.method_requirement_refs
+            and set(method_refs) != set(request.method_requirement_refs)
+        )
+        or any(
+            binding.status != "pass"
+            or binding.issue_codes
+            or binding.request_ref != request.request_id
+            or binding.claim_id != request.claim_id
+            for binding in method_requirement_bindings
+        )
+    ):
+        return (
+            Layer3G3ProofCarryingAnalyticsBinding(
+                binding_id=(
+                    "g3-proof-carrying-analytics-binding:"
+                    f"{_stable_id(request.request_id, 'method')}"
+                ),
+                status="fail",
+                request_ref=request.request_id,
+                claim_id=request.claim_id,
+                issue_codes=("layer3_g3_method_requirement_bypass",),
+            ),
+        )
     method_output_refs = tuple(
         ref for binding in method_requirement_bindings for ref in binding.selected_method_refs
     )
@@ -2400,6 +2502,13 @@ def build_g3_ir_analytics_bridge_bindings(
 ) -> Layer3G3IRAnalyticsBridgeBinding:
     """Build the existing IR analytics bridge from G3/S11 proof bindings."""
 
+    if any(
+        binding.status != "pass" or binding.issue_codes for binding in method_requirement_bindings
+    ):
+        return Layer3G3IRAnalyticsBridgeBinding(
+            status="fail",
+            issue_codes=("layer3_g3_method_requirement_bypass",),
+        )
     rows = [dict(row) for row in claim_bindings]
     if not rows:
         rows = [
@@ -2477,64 +2586,36 @@ def build_g3_s11_prerequisite_bindings(
 
     if request is None:
         return ()
-    g2_binding = _load_g2_forecast_support_binding(repo_root)
-    s10_support = _mapping(g2_binding.get("s10_forecast_support"))
-    authority_envelope = _mapping(g2_binding.get("authority_envelope"))
-    resolved_s10_ref = _first_present_str(
-        (
-            s10_forecast_support_ref,
-            g2_binding.get("s10_forecast_support_ref"),
-            s10_support.get("support_ref"),
-            authority_envelope.get("forecast_support_ref"),
+    g2_binding = _load_g2_forecast_support_binding(repo_root, request.case_id)
+    support = _mapping(g2_binding.get("s10_forecast_support"))
+    resolved_s10_ref = support.get("support_ref")
+    resolved_tier = support.get("forecast_tier")
+    resolved_calibration_ref = support.get("calibration_record_ref")
+    resolved_source_refs = _dedupe((str(support.get("source_contract_ref") or ""),))
+    resolved_method_refs = _dedupe(_sequence(g2_binding.get("method_validity_refs")))
+    floor_refs = _dedupe([ref.strip() for ref in s6_floor_status_refs])
+    # Caller-supplied refs constrain the replay. They cannot establish S10 support.
+    matches = all(
+        expected is None or expected == actual
+        for expected, actual in (
+            (s10_forecast_support_ref, resolved_s10_ref),
+            (s10_forecast_tier, resolved_tier),
+            (s10_forecast_calibration_record_ref, resolved_calibration_ref),
         )
     )
-    resolved_tier = _first_present_str(
-        (
-            s10_forecast_tier,
-            g2_binding.get("s10_forecast_tier"),
-            s10_support.get("forecast_tier"),
-            authority_envelope.get("forecast_tier"),
-        )
-    )
-    resolved_calibration_ref = _first_present_str(
-        (
-            s10_forecast_calibration_record_ref,
-            g2_binding.get("calibration_record_ref"),
-            s10_support.get("calibration_record_ref"),
-            authority_envelope.get("calibration_record_ref"),
-        )
-    )
-    resolved_source_refs = _dedupe(
-        [
-            *source_contract_refs,
-            *_sequence(g2_binding.get("source_contract_refs")),
-            str(s10_support.get("source_contract_ref", "")),
-            str(authority_envelope.get("source_contract_ref", "")),
-        ]
-    )
-    if not resolved_source_refs and resolved_s10_ref:
-        resolved_source_refs = (f"source-contract://layer3/g3/{request.case_id}",)
-    resolved_method_refs = _dedupe(
-        [
-            *method_validity_refs,
-            *_sequence(g2_binding.get("method_validity_refs")),
-            str(s10_support.get("method_validity_ref", "")),
-            str(authority_envelope.get("method_validity_ref", "")),
-            *request.method_requirement_refs,
-        ]
-    )
-    if not resolved_method_refs and resolved_s10_ref:
-        resolved_method_refs = (f"method-validity://layer3/g3/{request.case_id}",)
-
-    floor_refs = _dedupe(s6_floor_status_refs)
     issue_codes: list[str] = []
-    if not floor_refs or not resolved_s10_ref:
+    if (
+        not g2_binding
+        or not floor_refs
+        or not matches
+        or not set(source_contract_refs).issubset(resolved_source_refs)
+        or not set(method_validity_refs).issubset(resolved_method_refs)
+    ):
         issue_codes.append("layer3_g3_s11_prerequisite_missing")
-    if g2_binding and str(g2_binding.get("status", "pass")) != "pass":
-        issue_codes.append("layer3_g3_s11_prerequisite_missing")
+    resolved_id = _stable_id(request.request_id, json.dumps(g2_binding, sort_keys=True))
     return (
         Layer3G3S11PrerequisiteBinding(
-            binding_id=f"g3-s11-prerequisite-binding:{_stable_id(request.request_id)}",
+            binding_id=f"g3-s11-prerequisite-binding:{resolved_id}",
             status="pass" if not issue_codes else "blocked",
             request_ref=request.request_id,
             case_id=request.case_id,
@@ -2559,6 +2640,7 @@ def build_g3_s11_prerequisite_bindings(
 
 def build_g3_s11_calibration_bindings(
     *,
+    repo_root: Path | None = None,
     request: Layer3G3AnalyticsRequest | None = None,
     s11_prerequisite_bindings: Sequence[Layer3G3S11PrerequisiteBinding | Mapping[str, Any]] = (),
     proof_carrying_analytics_records: Sequence[
@@ -2579,7 +2661,7 @@ def build_g3_s11_calibration_bindings(
 
     if request is None:
         return ()
-    prereq = _first_pass_s11_prerequisite(s11_prerequisite_bindings)
+    prereq = _first_pass_s11_prerequisite(s11_prerequisite_bindings, request, repo_root)
     if prereq is None:
         return (
             _blocked_g3_s11_calibration(
@@ -2592,7 +2674,7 @@ def build_g3_s11_calibration_bindings(
                 ),
             ),
         )
-    proof = _first_pass_g3_proof_binding(proof_carrying_analytics_records)
+    proof = _first_pass_g3_proof_binding(proof_carrying_analytics_records, request)
     proof_ref = str(proof.get("proof_ref") or "")
     if relaxation_decision == "relaxed_to_predictive" and not proof_ref:
         return (
@@ -2614,14 +2696,8 @@ def build_g3_s11_calibration_bindings(
     timestamp = datetime.now(UTC)
     calibration_ref = f"pdc://layer3/g3/{request.case_id}/s11/calibration/{axis}"
     upgrade_ref = f"pdc://layer3/g3/{request.case_id}/s11/axis-upgrade/{axis}"
-    source_contract_ref = _first_present_str(prereq.source_contract_refs) or (
-        f"source-contract://layer3/g3/{request.case_id}"
-    )
-    method_validity_ref = _first_present_str(prereq.method_validity_refs) or (
-        request.method_requirement_refs[0]
-        if request.method_requirement_refs
-        else f"method-validity://layer3/g3/{request.case_id}"
-    )
+    source_contract_ref = prereq.source_contract_refs[0]
+    method_validity_ref = prereq.method_validity_refs[0]
     try:
         from polisyos.runtime.quality.design_axes.predictive_knowledge import (
             build_predictive_axis_calibration_record,
@@ -2674,6 +2750,19 @@ def build_g3_s11_calibration_bindings(
             calibration_status=calibration_status,
             authority_boundary=calibration_authority_boundary,
         )
+        if (
+            effective_maturity == "predictive" or relaxation_decision == "relaxed_to_predictive"
+        ) and calibration.calibration_status != "pass":
+            return (
+                _blocked_g3_s11_calibration(
+                    request,
+                    axis=axis,
+                    cell_ref=cell_ref,
+                    s6_floor_record_ref=calibration.s6_floor_record_ref,
+                    s10_forecast_support_ref=calibration.s10_forecast_support_ref,
+                    issue_codes=("layer3_g3_s11_calibration_invalid",),
+                ),
+            )
         upgrade = build_predictive_axis_upgrade_record(
             upgrade_id=f"layer3.g3.s11.upgrade.{_stable_id(request.request_id, axis)}",
             upgrade_ref=upgrade_ref,
@@ -2780,6 +2869,7 @@ def build_g3_s11_calibration_bindings(
 
 def build_g3_s11_predictive_posture_bindings(
     *,
+    repo_root: Path | None = None,
     request: Layer3G3AnalyticsRequest | None = None,
     s11_prerequisite_bindings: Sequence[Layer3G3S11PrerequisiteBinding | Mapping[str, Any]] = (),
     s11_calibration_bindings: Sequence[Layer3G3S11CalibrationBinding | Mapping[str, Any]] = (),
@@ -2791,10 +2881,10 @@ def build_g3_s11_predictive_posture_bindings(
 
     if request is None:
         return ()
-    prereq = _first_pass_s11_prerequisite(s11_prerequisite_bindings)
-    calibration = _first_pass_s11_calibration(s11_calibration_bindings)
-    proof = _first_pass_g3_proof_binding(proof_carrying_analytics_records)
+    prereq = _first_pass_s11_prerequisite(s11_prerequisite_bindings, request, repo_root)
+    proof = _first_pass_g3_proof_binding(proof_carrying_analytics_records, request)
     proof_ref = str(proof.get("proof_ref") or "")
+    calibration = _first_pass_s11_calibration(s11_calibration_bindings, request, prereq, proof)
     if prereq is None or calibration is None or not proof_ref:
         issue_codes = ["layer3_g3_s11_posture_without_s6_s10"]
         if not proof_ref:
@@ -2840,7 +2930,7 @@ def build_g3_s11_predictive_posture_bindings(
             post_intervention_dgp_update_ref=prereq.post_intervention_dgp_update_ref,
             system_dynamics_handoff_required=(prereq.system_dynamics_handoff_required),
             s10_forecast_support_ref=prereq.s10_forecast_support_ref,
-            s10_forecast_tier=(prereq.s10_forecast_tier or "observable_calibrated"),
+            s10_forecast_tier=prereq.s10_forecast_tier,
             predictive_knowledge_ref=(
                 f"pdc://layer3/g3/{request.case_id}/s11/predictive-knowledge"
             ),
@@ -2902,23 +2992,76 @@ def build_g3_s11_predictive_posture_bindings(
     )
 
 
-def _load_g2_forecast_support_binding(repo_root: Path | None) -> dict[str, Any]:
+def _load_g2_forecast_support_binding(repo_root: Path | None, case_id: str) -> dict[str, Any]:
+    """Rebuild the unique matching S10 support and its authority envelope."""
     if repo_root is None:
         return {}
     path = _resolve_repo_path(
         Path(repo_root).resolve(),
         POLICY_DESIGN_CASE_DIR / "layer3_g2_forecast_support_bindings.json",
     )
-    if not path.exists():
+    if not path.is_file():
         return {}
+    from polisyos.runtime.quality.design_axes.outcome_prediction import (
+        build_forecast_calibration_record,
+        build_forecast_support,
+        verify_prediction_authority_envelope,
+    )
+    from polisyos.runtime.quality.proving_ground.causal_forecast_search import (
+        Layer3G2ForecastSupportBinding,
+    )
+
     try:
-        payload = _read_json(path)
-    except (OSError, json.JSONDecodeError):
+        rows = _sequence(_read_json(path).get("forecast_support_bindings"))
+        matches = [
+            row
+            for row in rows
+            if isinstance(row, Mapping)
+            and _mapping(row.get("s10_forecast_support")).get("case_id") == case_id
+        ]
+        if len(matches) != 1:
+            return {}
+        binding = Layer3G2ForecastSupportBinding.model_validate(matches[0])
+        if binding.status != "pass" or binding.issue_codes:
+            return {}
+        support = build_forecast_support(**binding.s10_forecast_support)
+        if (
+            support.forecast_tier in {"blocked", "equilibrium_contested_blocked"}
+            or support.forecast_tier != binding.s10_forecast_tier
+            or support.support_ref != binding.s10_forecast_support_ref
+            or not support.source_contract_ref
+            or not support.method_validity_ref
+            or support.method_validity_ref not in binding.method_validity_refs
+            or support.calibration_record_ref != binding.calibration_record_ref
+            or (support.forecast_tier == "observable_calibrated" and not binding.calibration_record)
+        ):
+            return {}
+        calibration = None
+        if binding.calibration_record:
+            calibration = build_forecast_calibration_record(**binding.calibration_record)
+            if (
+                calibration.case_id != case_id
+                or calibration.forecast_support_ref != support.support_ref
+                or calibration.calibration_ref != support.calibration_record_ref
+                or calibration.calibration_status != "pass"
+            ):
+                return {}
+        elif binding.calibration_record_ref:
+            return {}
+        envelope = verify_prediction_authority_envelope(
+            forecast_support=support,
+            calibration_record=calibration,
+            method_boundary_ref=support.method_validity_ref,
+        )
+        if (
+            envelope.envelope_status != "pass"
+            or envelope.model_dump(mode="json") != binding.authority_envelope
+            or support.model_dump(mode="json") != binding.s10_forecast_support
+        ):
+            return {}
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
         return {}
-    for binding in _sequence(payload.get("forecast_support_bindings")):
-        if isinstance(binding, Mapping):
-            return dict(binding)
-    return {}
+    return binding.model_dump(mode="json")
 
 
 def _dict_rows(rows: Sequence[Mapping[str, Any] | BaseModel]) -> tuple[dict[str, Any], ...]:
@@ -2927,38 +3070,105 @@ def _dict_rows(rows: Sequence[Mapping[str, Any] | BaseModel]) -> tuple[dict[str,
 
 def _first_pass_s11_prerequisite(
     bindings: Sequence[Layer3G3S11PrerequisiteBinding | Mapping[str, Any]],
+    request: Layer3G3AnalyticsRequest,
+    repo_root: Path | None,
 ) -> Layer3G3S11PrerequisiteBinding | None:
+    """Resolve the selected G2 publication again at each S11 consumer."""
     for binding in bindings:
-        record = (
-            binding
-            if isinstance(binding, Layer3G3S11PrerequisiteBinding)
-            else Layer3G3S11PrerequisiteBinding.model_validate(binding)
+        try:
+            record = Layer3G3S11PrerequisiteBinding.model_validate(binding)
+        except ValueError:
+            continue
+        if record.status != "pass" or record.issue_codes:
+            continue
+        (replayed,) = build_g3_s11_prerequisite_bindings(
+            request=request,
+            repo_root=repo_root,
+            s6_floor_status_refs=record.s6_floor_status_refs,
+            s6_axis_rows=record.s6_axis_rows,
+            s6_bridge_consumer_rows=record.s6_bridge_consumer_rows,
+            s6_constraint_store_update_refs=record.s6_constraint_store_update_refs,
+            s6_c3_authority_dimension_refs=record.s6_c3_authority_dimension_refs,
+            post_intervention_dgp_update_ref=record.post_intervention_dgp_update_ref,
+            system_dynamics_handoff_required=record.system_dynamics_handoff_required,
         )
-        if (
-            record.status == "pass"
-            and record.s6_floor_status_refs
-            and record.s10_forecast_support_ref
-        ):
-            return record
+        if replayed.status == "pass" and replayed == record:
+            return replayed
     return None
 
 
 def _first_pass_s11_calibration(
     bindings: Sequence[Layer3G3S11CalibrationBinding | Mapping[str, Any]],
+    request: Layer3G3AnalyticsRequest,
+    prereq: Layer3G3S11PrerequisiteBinding | None,
+    proof: Mapping[str, Any],
 ) -> Layer3G3S11CalibrationBinding | None:
+    """Use only an upgrade that replays against this claim and calibration."""
+    from polisyos.runtime.quality.design_axes.predictive_knowledge import (
+        PredictiveAxisCalibrationRecord,
+        PredictiveAxisUpgradeRecord,
+        verify_s11_predictive_knowledge_authority_envelope,
+    )
+
+    proof_ref = proof.get("proof_ref")
+    if prereq is None or not proof_ref:
+        return None
     for binding in bindings:
-        record = (
-            binding
-            if isinstance(binding, Layer3G3S11CalibrationBinding)
-            else Layer3G3S11CalibrationBinding.model_validate(binding)
-        )
-        if record.status == "pass" and record.calibration_record and record.axis_upgrade_record:
+        try:
+            record = Layer3G3S11CalibrationBinding.model_validate(binding)
+            calibration = PredictiveAxisCalibrationRecord.model_validate(record.calibration_record)
+            upgrade = PredictiveAxisUpgradeRecord.model_validate(record.axis_upgrade_record)
+            envelope = verify_s11_predictive_knowledge_authority_envelope(
+                proof_carrying_analytics_record=_mapping(proof.get("s11_record")),
+                axis_upgrade_record=upgrade,
+            )
+        except (ValueError, TypeError):
+            continue
+        if (
+            record.status == "pass"
+            and not record.issue_codes
+            and record.request_ref == request.request_id
+            and record.claim_id == request.claim_id
+            and record.case_id == calibration.case_id == upgrade.case_id == request.case_id
+            and record.axis == calibration.axis == upgrade.axis
+            and record.cell_ref == calibration.cell_ref == upgrade.cell_ref
+            and record.s6_floor_record_ref
+            == calibration.s6_floor_record_ref
+            == upgrade.s6_floor_record_ref
+            in prereq.s6_floor_status_refs
+            and record.s10_forecast_support_ref
+            == calibration.s10_forecast_support_ref
+            == upgrade.s10_forecast_support_ref
+            == prereq.s10_forecast_support_ref
+            and calibration.s10_forecast_calibration_record_ref
+            == prereq.s10_forecast_calibration_record_ref
+            and calibration.method_validity_ref in prereq.method_validity_refs
+            and calibration.source_contract_ref in prereq.source_contract_refs
+            and record.calibration_ref
+            == calibration.calibration_ref
+            == upgrade.calibration_record_ref
+            and record.upgrade_ref == upgrade.upgrade_ref
+            and record.effective_maturity == upgrade.effective_maturity
+            and record.relaxation_decision == upgrade.relaxation_decision
+            and record.forecast_quality_disposition == upgrade.forecast_quality_disposition
+            and (
+                upgrade.effective_maturity != "predictive"
+                or calibration.calibration_status == "pass"
+            )
+            and record.proof_carrying_analytics_ref
+            == upgrade.proof_carrying_analytics_ref
+            == proof_ref
+            and record.authority_envelope_ref == envelope.envelope_ref
+            and envelope.envelope_status == "pass"
+            and record.authority_envelope == envelope.model_dump(mode="json")
+        ):
             return record
     return None
 
 
 def _first_pass_g3_proof_binding(
     bindings: Sequence[Layer3G3ProofCarryingAnalyticsBinding | Mapping[str, Any]],
+    request: Layer3G3AnalyticsRequest,
 ) -> dict[str, Any]:
     for binding in bindings:
         payload = (
@@ -2966,10 +3176,15 @@ def _first_pass_g3_proof_binding(
             if isinstance(binding, BaseModel)
             else (dict(binding) if isinstance(binding, Mapping) else {})
         )
+        evidence = _mapping(payload.get("s11_record"))
         if (
             payload.get("status") == "pass"
+            and not payload.get("issue_codes")
+            and payload.get("request_ref") == request.request_id
+            and payload.get("claim_id") == evidence.get("claim_id") == request.claim_id
+            and evidence.get("case_id") == request.case_id
             and payload.get("proof_ref")
-            and _mapping(payload.get("s11_record"))
+            and payload.get("proof_ref") == evidence.get("proof_ref")
         ):
             return payload
     return {}
@@ -4641,7 +4856,41 @@ def _first_present_str(values: object) -> str | None:
     return None
 
 
-def _catalog_entry_from_ir_type(entry: IRTypeInfo) -> Layer3G3IRCatalogEntry:
+def _snapshot_ir_owner_modules(entries: Sequence[IRTypeInfo]) -> dict[str, ModuleType]:
+    """Bind catalog type owners to their exact, already-loaded module objects."""
+    module_names: set[str] = set()
+    for entry in entries:
+        module_name = entry.module
+        if not isinstance(module_name, str) or not (
+            module_name == "polisyos.ir" or module_name.startswith("polisyos.ir.")
+        ):
+            raise ValueError("ir_catalog_owner_module_mismatch")
+        module_names.add(module_name)
+
+    modules: dict[str, ModuleType] = {}
+    for module_name in sorted(module_names):
+        owner_module = sys.modules.get(module_name)
+        if type(owner_module) is not ModuleType or owner_module.__name__ != module_name:
+            raise ValueError("ir_catalog_owner_module_mismatch")
+        modules[module_name] = owner_module
+
+    owner_types = {
+        module_name: {
+            (obj.__name__, obj.__qualname__)
+            for obj in vars(owner_module).values()
+            if inspect.isclass(obj) and obj.__module__ == module_name
+        }
+        for module_name, owner_module in modules.items()
+    }
+    for entry in entries:
+        if (entry.name, entry.qualname) not in owner_types[entry.module]:
+            raise ValueError("ir_catalog_owner_type_mismatch")
+    return modules
+
+
+def _catalog_entry_from_ir_type(
+    entry: IRTypeInfo, *, owner_module: ModuleType
+) -> Layer3G3IRCatalogEntry:
     fields = tuple(entry.fields)
     name = str(entry.name)
     fqn = str(entry.fqn)
@@ -4665,8 +4914,8 @@ def _catalog_entry_from_ir_type(entry: IRTypeInfo) -> Layer3G3IRCatalogEntry:
     composability_field_refs = tuple(
         field.name for field in fields if "composability" in field.name.lower()
     )
-    persistence_helper_refs = _persistence_helper_refs(module)
-    producer_refs = _producer_refs(module, name)
+    persistence_helper_refs = _persistence_helper_refs(owner_module)
+    producer_refs = _producer_refs(owner_module, name)
     certificate_kinds = _certificate_kinds_for(name, fqn, field_refs)
     return Layer3G3IRCatalogEntry(
         entry_id=f"ir-analytics-catalog-entry:{_stable_id(fqn)}",
@@ -4709,33 +4958,27 @@ def _certificate_kinds_for(name: str, fqn: str, field_refs: Sequence[str]) -> tu
     return tuple(dict.fromkeys(kinds))
 
 
-def _persistence_helper_refs(module_name: str) -> tuple[str, ...]:
+def _persistence_helper_refs(owner_module: ModuleType) -> tuple[str, ...]:
+    module_name = owner_module.__name__
     refs: list[str] = []
-    try:
-        module = importlib.import_module(module_name)
-    except Exception:
-        return ()
-    for name, obj in vars(module).items():
+    for name, obj in vars(owner_module).items():
         if not inspect.isfunction(obj):
             continue
         lowered = name.lower()
         if any(token in lowered for token in ("persist", "load", "put_", "get_")):
             refs.append(f"{module_name}.{name}")
-    if "put_json_artifact" in vars(module):
+    if "put_json_artifact" in vars(owner_module):
         refs.append("polisyos.ir.artifacts.put_json_artifact")
-    if "get_json_artifact" in vars(module):
+    if "get_json_artifact" in vars(owner_module):
         refs.append("polisyos.ir.artifacts.get_json_artifact")
     return tuple(sorted(dict.fromkeys(refs))[:12])
 
 
-def _producer_refs(module_name: str, type_name: str) -> tuple[str, ...]:
+def _producer_refs(owner_module: ModuleType, type_name: str) -> tuple[str, ...]:
+    module_name = owner_module.__name__
     refs: list[str] = []
     tokens = tuple(token for token in _name_tokens(type_name) if len(token) >= 4)
-    try:
-        module = importlib.import_module(module_name)
-    except Exception:
-        return ()
-    for name, obj in vars(module).items():
+    for name, obj in vars(owner_module).items():
         if not inspect.isfunction(obj):
             continue
         lowered = name.lower()

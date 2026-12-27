@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import sys
 from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -324,8 +327,8 @@ def test_layer3_g3_task1_loads_g2_dependencies_and_builds_control_plane_bindings
         request_id="g3-request:l2-binding",
         claim_id="claim:g3:l2-binding",
         case_id="case:g3:l2-binding",
-        cause="agriculture.fertilizer_use",
-        effect="agriculture.food_nutritional_quality",
+        cause="policy.credit_access",
+        effect="firm.survival",
         semantic_spine_refs=("semantic-spine://g2/default",),
         method_requirement_refs=("method-requirement://g2/default",),
     )
@@ -333,18 +336,82 @@ def test_layer3_g3_task1_loads_g2_dependencies_and_builds_control_plane_bindings
     dependencies = g3.load_g3_l2_skg_dependency_artifacts(REPO_ROOT)
     bindings = g3.build_g3_l2_skg_proof_candidate_bindings(request, dependencies)
 
+    ledger = dependencies.search_ledgers[0]
+    trace = dependencies.query_traces[0]
     assert dependencies.status == "pass"
-    assert bindings
-    assert bindings[0].status == "pass"
+    assert ledger["event_type"] == "blocked"
+    assert ledger["selected_candidate_refs"] == []
+    assert "historical_l2_confidence_withheld" in ledger["owner_frontier"]["incompleteness_reasons"]
+    assert trace["trace_id"] in ledger["query_trace_refs"]
+    assert trace["predicates"]["cause"] == request.cause
+    assert trace["predicates"]["effect"] == request.effect
+    assert trace["result_count"] == 0
+    assert trace["row_refs"] == []
+    assert "historical_l2_confidence_withheld" in trace["quality_flags"]
+    assert len(bindings) == 1
+    assert bindings[0].status == "fail"
     assert bindings[0].claim_id == request.claim_id
     assert bindings[0].canonical_l2_route == "scholar_knowledge.duckdb"
     assert bindings[0].semantic_spine_refs == request.semantic_spine_refs
     assert bindings[0].method_requirement_refs == request.method_requirement_refs
-    assert bindings[0].skg_row_refs
+    assert bindings[0].skg_ledger_ref == ledger["ledger_id"]
+    assert bindings[0].g2_query_trace_refs == (trace["trace_id"],)
+    assert bindings[0].skg_row_refs == ()
     assert bindings[0].search_frontier_refs
     assert bindings[0].certificate_refs == ()
     assert bindings[0].authoritative_for == ()
     assert "search_hit_as_certificate" in bindings[0].may_not_use_for
+
+
+def test_layer3_g3_task1_binds_an_exact_controlled_g2_query() -> None:
+    g3 = _g3()
+    request = g3.Layer3G3AnalyticsRequest(
+        request_id="g3-request:l2-controlled",
+        claim_id="claim:g3:l2-controlled",
+        case_id="case:g3:l2-controlled",
+        cause="policy.credit_access",
+        effect="firm.survival",
+    )
+    dependencies = g3.Layer3G3L2SkgDependencyArtifacts(
+        status="pass",
+        search_ledgers=(
+            {
+                "ledger_id": "g2-ledger:controlled-positive",
+                "selected_candidate_refs": (),
+                "query_trace_refs": ("g2-trace:controlled-positive",),
+                "owner_frontier": {
+                    "query_plan": {
+                        "cause": request.cause,
+                        "effect": request.effect,
+                    }
+                },
+            },
+        ),
+        query_traces=(
+            {
+                "trace_id": "g2-trace:controlled-positive",
+                "predicates": {"cause": request.cause, "effect": request.effect},
+                "result_count": 1,
+                "row_refs": ("skg-row://controlled-positive",),
+            },
+        ),
+    )
+
+    bindings = g3.build_g3_l2_skg_proof_candidate_bindings(request, dependencies)
+
+    assert len(bindings) == 1
+    assert bindings[0].status == "pass"
+    assert bindings[0].skg_row_refs == ("skg-row://controlled-positive",)
+    assert bindings[0].g2_query_trace_refs == ("g2-trace:controlled-positive",)
+    assert bindings[0].authoritative_for == ()
+    assert "search_hit_as_certificate" in bindings[0].may_not_use_for
+
+    mismatched_request = request.model_copy(update={"cause": "policy.credit_guarantee"})
+    mismatched_bindings = g3.build_g3_l2_skg_proof_candidate_bindings(
+        mismatched_request, dependencies
+    )
+    assert mismatched_bindings[0].status == "fail"
+    assert mismatched_bindings[0].skg_row_refs == ()
 
 
 def test_layer3_g3_task1_g2_dependency_gate_blocks_missing_or_unhealthy_route(
@@ -380,10 +447,67 @@ def test_layer3_g3_task1_builds_indexed_ir_catalog_coverage_with_certificate_fie
     }
     assert coverage.docs_index_authoritative is False
     assert coverage.catalog_snapshot_hash_ref.startswith("sha256:")
+    generated_catalog = json.loads(
+        (
+            REPO_ROOT / "architecture/policy_design_case/layer3_g3_ir_catalog_coverage.json"
+        ).read_text(encoding="utf-8")
+    )["ir_catalog_coverage"]
+    assert coverage.catalog_snapshot_hash_ref == generated_catalog["catalog_snapshot_hash_ref"]
     assert coverage.analytics_type_count >= len(proof_rows) >= 2
     assert coverage.certificate_type_count >= 1
     assert coverage.ref_field_count >= 1
     assert any(row.certificate_field_refs or row.ref_field_refs for row in proof_rows)
+    proof_bundle = next(row for row in proof_rows if row.name == "ProofBundle")
+    assert "polisyos.ir.analytics.causal.persist_proof_bundle" in (
+        proof_bundle.persistence_helper_refs
+    )
+    assert "polisyos.ir.analytics.causal.build_dynamic_proof_bundle" in proof_bundle.producer_refs
+
+
+def test_ir_owner_module_snapshot_reuses_catalog_modules_without_importing_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g3 = _g3()
+    catalog_module = import_module("polisyos.ir.schemas.catalog")
+    catalog = catalog_module.get_ir_schema_catalog()
+    entries = tuple(entry for entry in catalog.types if entry.section == "analytics")
+    owner_modules = g3._snapshot_ir_owner_modules(catalog.types)
+    proof_bundle = next(entry for entry in entries if entry.name == "ProofBundle")
+    owner_module = sys.modules[proof_bundle.module]
+
+    def reject_import(_: str) -> ModuleType:
+        raise AssertionError("loaded catalog owner must not be imported by name")
+
+    monkeypatch.setattr(g3.importlib, "import_module", reject_import)
+    row = g3._catalog_entry_from_ir_type(proof_bundle, owner_module=owner_module)
+
+    assert owner_modules[proof_bundle.module] is owner_module
+    assert "polisyos.ir.analytics.causal.persist_proof_bundle" in row.persistence_helper_refs
+    assert "polisyos.ir.analytics.causal.build_dynamic_proof_bundle" in row.producer_refs
+
+
+@pytest.mark.parametrize("replacement", ["missing", "misnamed", "empty_owner"])
+def test_ir_owner_module_snapshot_refuses_missing_or_mismatched_catalog_owners(
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: str,
+) -> None:
+    g3 = _g3()
+    catalog_module = import_module("polisyos.ir.schemas.catalog")
+    catalog = catalog_module.get_ir_schema_catalog()
+    entry = next(entry for entry in catalog.types if entry.name == "ProofBundle")
+
+    if replacement == "missing":
+        monkeypatch.delitem(sys.modules, entry.module)
+        message = "ir_catalog_owner_module_mismatch"
+    elif replacement == "misnamed":
+        monkeypatch.setitem(sys.modules, entry.module, ModuleType("polisyos.ir.analytics.changed"))
+        message = "ir_catalog_owner_module_mismatch"
+    else:
+        monkeypatch.setitem(sys.modules, entry.module, ModuleType(entry.module))
+        message = "ir_catalog_owner_type_mismatch"
+
+    with pytest.raises(ValueError, match=message):
+        g3._snapshot_ir_owner_modules((entry,))
 
 
 def test_layer3_g3_task1_searches_materialized_ir_catalog_with_replayable_ledgers() -> None:
@@ -734,9 +858,15 @@ def test_layer3_g3_producer_adapts_core_store_through_the_injected_guard(
     )
     guard_calls: list[str] = []
     guarded_run = guard.run
+    raw_reads = []
+    refuse_manifest = False
 
     def record_guard_call(function, *args, **kwargs):
         guard_calls.append(function.__name__)
+        if function.__name__ == "get_raw_manifest_bytes":
+            if refuse_manifest:
+                raise RuntimeError("selected_sidecar_unavailable")
+            raw_reads.append(args[0])
         return guarded_run(function, *args, **kwargs)
 
     monkeypatch.setattr(guard, "run", record_guard_call)
@@ -757,17 +887,35 @@ def test_layer3_g3_producer_adapts_core_store_through_the_injected_guard(
         # The IR adapter lowers its typed write options to Core put_bytes while
         # all reads/writes still pass through the injected guard facade.
         assert "put_bytes" in guard_calls
-        assert "get_manifest_bytes" in guard_calls
+        assert "get_raw_manifest_bytes" in guard_calls
+        assert len(raw_reads) == 1
+        assert str(raw_reads[0].artifact_id) == str(proof_ref.artifact_id)
+        assert raw_reads[0].manifest_profile_sha256 == proof_ref.manifest_profile_sha256
         assert "get_bytes" in guard_calls
         assert guarded_store._target is store
+
+        # A broken selected sidecar must stop the reader before payload access.
+        refuse_manifest = True
+        guard_calls.clear()
+        from polisyos.ir.model_layer.canon import CanonViolation
+
+        with pytest.raises(CanonViolation, match="ir_owned_artifact_read_refused") as exc:
+            load_proof_bundle(adapted_store, proof_ref)
+        assert isinstance(exc.value.__cause__, RuntimeError)
+        assert str(exc.value.__cause__) == "selected_sidecar_unavailable"
+        assert "get_raw_manifest_bytes" in guard_calls
+        assert "get_bytes" not in guard_calls
 
         # The Core contract remains strict: the actual IR producer still fails
         # on a raw Core store because IR canon options are a different type.
         with pytest.raises(
-            ValueError,
-            match=r"^canon metadata must match the canonicalization spec used for encoding$",
-        ):
+            CanonViolation, match=r"^ir_owned_artifact_write_refused$"
+        ) as write_error:
             persist_proof_bundle(FileSystemCAS(tmp_path / "unadapted-core-control"), loaded)
+        assert isinstance(write_error.value.__cause__, ValueError)
+        assert str(write_error.value.__cause__) == (
+            "canon metadata must match the canonicalization spec used for encoding"
+        )
     finally:
         guarded_store.close()
 
@@ -1097,18 +1245,112 @@ def test_layer3_g3_task2_broad_loader_exception_cannot_pass_resolution() -> None
 
 def test_layer3_g3_task3_consumes_g2_method_requirements_for_claim_bound_bridge() -> None:
     g3 = _g3()
-    request = _task3_request(g3, "g2-method")
+    request = g3.Layer3G3AnalyticsRequest(
+        request_id="g3-request:task3:g2-method",
+        claim_id="claim:g3:task3:g2-method",
+        case_id="ua-msme-affordable-loans-2022",
+        cause="policy.credit_access",
+        effect="firm.survival",
+        method_requirement_refs=("g2-method-req:credit-access-firm-survival",),
+    )
+
+    bindings = g3.build_g3_method_requirement_bindings(request=request, repo_root=REPO_ROOT)
+    source_bindings = g3._load_g2_method_requirement_bindings(REPO_ROOT)
+
+    assert bindings
+    assert source_bindings[0]["status"] == "fail"
+    assert source_bindings[0]["issue_codes"] == ["layer3_g2_method_requirement_selection_failed"]
+    assert source_bindings[0]["selected_method_refs"] == []
+    assert len(source_bindings[0]["rejected_method_refs"]) == 8
+    assert bindings[0].status == "fail"
+    assert bindings[0].source_route == "g2_method_requirement_bindings"
+    assert bindings[0].claim_id == request.claim_id
+    assert bindings[0].method_requirement_refs == request.method_requirement_refs
+    assert bindings[0].method_requirement_specs[0]["claim_id"] == request.claim_id
+    assert bindings[0].selected_method_refs == ()
+    assert bindings[0].rejected_method_refs == tuple(source_bindings[0]["rejected_method_refs"])
+    assert bindings[0].source_binding_refs == (source_bindings[0]["binding_id"],)
+    assert "layer3_g3_method_requirement_bypass" in bindings[0].issue_codes
+    assert "claim_authority" in bindings[0].may_not_use_for
+
+
+def test_layer3_g3_task3_accepts_an_exact_controlled_g2_method_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    g3 = _g3()
+    request = g3.Layer3G3AnalyticsRequest(
+        request_id="g3-request:task3:g2-controlled",
+        claim_id="claim:g3:task3:g2-controlled",
+        case_id="case:g3:task3:g2-controlled",
+        baseline_ref="baseline://g3/task3/g2-controlled",
+        alternative_refs=("alternative://g3/task3/g2-controlled",),
+        cause="policy.credit_access",
+        effect="firm.survival",
+        method_requirement_refs=("g2-method-req:controlled",),
+    )
+    source = {
+        "binding_id": "g2-method-requirement-binding:controlled",
+        "request_ref": "g2-request:controlled",
+        "status": "pass",
+        "issue_codes": [],
+        "method_requirement_refs": list(request.method_requirement_refs),
+        "method_requirement_specs": [
+            {
+                **_task3_point_requirement(request),
+                "claim_id": "g2-request:controlled",
+                "metadata": {"cause": request.cause, "effect": request.effect},
+                "requires_method_output": True,
+            }
+        ],
+        "selected_method_refs": ["foundry-method://causal.inference.did.standard@1.0.0"],
+        "rejected_method_refs": [],
+        "authority_boundary": g3._method_requirement_authority_boundary(),
+    }
+    monkeypatch.setattr(g3, "_load_g2_method_requirement_bindings", lambda _: (source,))
 
     bindings = g3.build_g3_method_requirement_bindings(request=request, repo_root=REPO_ROOT)
 
-    assert bindings
+    assert len(bindings) == 1
     assert bindings[0].status == "pass"
     assert bindings[0].source_route == "g2_method_requirement_bindings"
-    assert bindings[0].claim_id == request.claim_id
-    assert bindings[0].method_requirement_refs
+    assert bindings[0].source_binding_refs == (source["binding_id"],)
+    assert bindings[0].method_requirement_refs == request.method_requirement_refs
+    assert bindings[0].selected_method_refs == tuple(source["selected_method_refs"])
     assert bindings[0].method_requirement_specs[0]["claim_id"] == request.claim_id
-    assert bindings[0].selected_method_refs
-    assert "claim_authority" in bindings[0].may_not_use_for
+    assert "layer3_g3_method_requirement_bypass" not in bindings[0].issue_codes
+    report = _task3_positive_certificate_report(g3, request, FileSystemCAS(tmp_path / "cas"))
+    assert report.positive_resolved_certificate_count > 0
+    for update in (
+        {"status": "fail"},
+        {"selected_method_refs": []},
+        {"rejected_method_refs": source["selected_method_refs"]},
+        {"method_requirement_specs": [{**source["method_requirement_specs"][0], "metadata": {}}]},
+        {
+            "method_requirement_specs": [
+                {**source["method_requirement_specs"][0], "run_id": "other"}
+            ]
+        },
+    ):
+        monkeypatch.setattr(
+            g3, "_load_g2_method_requirement_bindings", lambda _, row={**source, **update}: (row,)
+        )
+        refused = g3.build_g3_method_requirement_bindings(request=request, repo_root=REPO_ROOT)
+        assert refused[0].status == "fail"
+        assert refused[0].selected_method_refs == ()
+        proof = g3.build_g3_proof_carrying_analytics_bindings(
+            request=request,
+            certificate_resolution_report=report,
+            method_requirement_bindings=refused,
+        )
+        assert proof[0].status == "fail"
+        assert not proof[0].proof_ref and not proof[0].s11_record
+        bridge = g3.build_g3_ir_analytics_bridge_bindings(
+            proof_carrying_analytics_records=proof, method_requirement_bindings=refused
+        )
+        assert bridge.status == "fail"
 
 
 def test_layer3_g3_task3_builds_s11_proof_record_and_existing_ir_bridge(
@@ -1362,12 +1604,12 @@ def test_layer3_g3_task4_builds_s11_prerequisites_calibration_and_posture(
 
     g3 = _g3()
     store = FileSystemCAS(tmp_path / "cas")
-    request = _task3_request(g3, "s11-positive")
+    request = _task4_request(g3, "s11-positive")
     proof_bindings = _task4_g3_proof_bindings(g3, request, store)
 
     prereqs = g3.build_g3_s11_prerequisite_bindings(
         request=request,
-        repo_root=REPO_ROOT,
+        repo_root=_task4_forecast_root(tmp_path),
         s6_floor_status_refs=_task4_s6_floor_refs(),
         s6_axis_rows=_task4_s6_axis_rows(),
         s6_bridge_consumer_rows=_task4_s6_bridge_rows(),
@@ -1377,11 +1619,13 @@ def test_layer3_g3_task4_builds_s11_prerequisites_calibration_and_posture(
         system_dynamics_handoff_required=True,
     )
     calibrations = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=proof_bindings,
     )
     postures = g3.build_g3_s11_predictive_posture_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         s11_calibration_bindings=calibrations,
@@ -1408,6 +1652,200 @@ def test_layer3_g3_task4_builds_s11_prerequisites_calibration_and_posture(
     assert "claim_authority" in postures[0].posture_payload["may_not_use_for"]
 
 
+def test_layer3_g3_task4_release_cannot_calibrate_an_unrelated_case() -> None:
+    g3 = _g3()
+    request = _task3_request(g3, "no-matching-forecast")
+    prereqs = _task4_prereqs(g3, request, REPO_ROOT)
+    assert prereqs[0].status == "blocked"
+    assert "layer3_g3_s11_prerequisite_missing" in prereqs[0].issue_codes
+    assert not prereqs[0].method_validity_refs
+    assert (
+        g3.build_g3_s11_calibration_bindings(
+            repo_root=REPO_ROOT, request=request, s11_prerequisite_bindings=prereqs
+        )[0].status
+        == "blocked"
+    )
+
+
+@pytest.mark.parametrize(
+    "fault", ["case", "ref", "tier", "method", "calibration", "status", "duplicate"]
+)
+def test_layer3_g3_task4_replays_s10_before_calibrating(tmp_path: Path, fault: str) -> None:
+    g3 = _g3()
+    request = _task4_request(g3, "recheck")
+    root = _task4_forecast_root(tmp_path)
+    path = root / "architecture/policy_design_case/layer3_g2_forecast_support_bindings.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    rows = document["forecast_support_bindings"]
+    binding = rows[0]
+    if fault == "case":
+        request = request.model_copy(update={"case_id": "other-case"})
+    elif fault == "ref":
+        binding["s10_forecast_support_ref"] += "/other"
+    elif fault == "tier":
+        binding["s10_forecast_tier"] = "transported_limited"
+    elif fault == "method":
+        binding["method_validity_refs"] = []
+    elif fault == "calibration":
+        binding["calibration_record"]["forecast_support_ref"] += "/other"
+    elif fault == "status":
+        del binding["status"]
+    else:
+        rows.append(dict(binding))
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = _task4_prereqs(g3, request, root)[0]
+    assert result.status == "blocked"
+    assert "layer3_g3_s11_prerequisite_missing" in result.issue_codes
+
+
+def test_layer3_g3_task4_does_not_accept_caller_labels_as_s10(tmp_path: Path) -> None:
+    g3 = _g3()
+    request = _task4_request(g3, "labels")
+    record = g3.build_g3_s11_prerequisite_bindings(
+        request=request,
+        repo_root=tmp_path,
+        s6_floor_status_refs=_task4_s6_floor_refs(),
+        s10_forecast_support_ref="pdc://caller/support",
+        s10_forecast_tier="observable_calibrated",
+        s10_forecast_calibration_record_ref="pdc://caller/calibration",
+        source_contract_refs=("source://caller",),
+        method_validity_refs=("method://caller",),
+    )[0]
+    assert record.status == "blocked"
+    assert not record.method_validity_refs and not record.source_contract_refs
+
+
+def test_layer3_g3_task4_rejects_cross_claim_and_rebound_proof(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    g3 = _g3()
+    request = _task4_request(g3, "own")
+    proofs = _task4_g3_proof_bindings(g3, request, FileSystemCAS(tmp_path / "cas"))
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
+    assert prereqs[0].status == proofs[0].status == "pass"
+    build = g3.build_g3_s11_calibration_bindings
+    calibration = build(
+        repo_root=tmp_path,
+        request=request,
+        s11_prerequisite_bindings=prereqs,
+        proof_carrying_analytics_records=proofs,
+    )
+    assert calibration[0].status == "pass"
+    for field in ("claim_id", "request_ref", "case_id"):
+        wrong = prereqs[0].model_copy(update={field: "another"})
+        assert (
+            build(
+                repo_root=tmp_path,
+                request=request,
+                s11_prerequisite_bindings=(wrong,),
+                proof_carrying_analytics_records=proofs,
+            )[0].status
+            == "blocked"
+        )
+    for bad_proof in (
+        proofs[0].model_copy(update={"claim_id": "other"}),
+        proofs[0].model_copy(update={"s11_record": {**proofs[0].s11_record, "proof_ref": "other"}}),
+    ):
+        assert (
+            build(
+                repo_root=tmp_path,
+                request=request,
+                s11_prerequisite_bindings=prereqs,
+                proof_carrying_analytics_records=(bad_proof,),
+            )[0].status
+            == "blocked"
+        )
+    for field in ("claim_id", "proof_carrying_analytics_ref", "s10_forecast_support_ref"):
+        wrong = calibration[0].model_copy(update={field: "another"})
+        assert (
+            g3.build_g3_s11_predictive_posture_bindings(
+                repo_root=tmp_path,
+                request=request,
+                s11_prerequisite_bindings=prereqs,
+                s11_calibration_bindings=(wrong,),
+                proof_carrying_analytics_records=proofs,
+            )[0].status
+            == "blocked"
+        )
+
+    for nested, field, value in (
+        ("axis_upgrade_record", "case_id", "other"),
+        ("axis_upgrade_record", "s10_forecast_support_ref", "other"),
+        ("axis_upgrade_record", "upgrade_ref", "other"),
+        ("axis_upgrade_record", "s6_floor_record_ref", "other"),
+        ("axis_upgrade_record", "calibration_record_ref", "other"),
+        ("calibration_record", "calibration_status", "limit"),
+        ("calibration_record", "case_id", "other"),
+        ("authority_envelope", "proof_ref", "other"),
+    ):
+        row = {**getattr(calibration[0], nested), field: value}
+        transplanted = calibration[0].model_copy(update={nested: row})
+        assert (
+            g3.build_g3_s11_predictive_posture_bindings(
+                repo_root=tmp_path,
+                request=request,
+                s11_prerequisite_bindings=prereqs,
+                s11_calibration_bindings=(transplanted,),
+                proof_carrying_analytics_records=proofs,
+            )[0].status
+            == "blocked"
+        ), (nested, field)
+
+    # Previously valid labels cannot revive a withdrawn release at either consumer.
+    (tmp_path / "architecture/policy_design_case/layer3_g2_forecast_support_bindings.json").unlink()
+    assert (
+        build(
+            request=request,
+            repo_root=tmp_path,
+            s11_prerequisite_bindings=prereqs,
+            proof_carrying_analytics_records=proofs,
+        )[0].status
+        == "blocked"
+    )
+    assert (
+        g3.build_g3_s11_predictive_posture_bindings(
+            request=request,
+            repo_root=tmp_path,
+            s11_prerequisite_bindings=prereqs,
+            s11_calibration_bindings=calibration,
+            proof_carrying_analytics_records=proofs,
+        )[0].status
+        == "blocked"
+    )
+
+
+def test_layer3_g3_task4_limited_calibration_cannot_raise_maturity(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    g3 = _g3()
+    request = _task4_request(g3, "limited")
+    proofs = _task4_g3_proof_bindings(g3, request, FileSystemCAS(tmp_path / "cas"))
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
+    assert prereqs[0].status == proofs[0].status == "pass"
+    inputs = {
+        "request": request,
+        "s11_prerequisite_bindings": prereqs,
+        "proof_carrying_analytics_records": proofs,
+    }
+    limited = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
+        **inputs,
+        calibration_status="limit",
+        floor_passed=False,
+        numerator=0,
+        denominator=4,
+    )
+    assert limited[0].status == "blocked"
+    assert "layer3_g3_s11_calibration_invalid" in limited[0].issue_codes
+    assert not limited[0].axis_upgrade_record
+    assert (
+        g3.build_g3_s11_predictive_posture_bindings(
+            repo_root=tmp_path, **inputs, s11_calibration_bindings=limited
+        )[0].status
+        == "blocked"
+    )
+
+
 def test_layer3_g3_task4_missing_s6_floor_blocks_s11_posture(
     tmp_path: Path,
 ) -> None:
@@ -1415,17 +1853,18 @@ def test_layer3_g3_task4_missing_s6_floor_blocks_s11_posture(
 
     g3 = _g3()
     store = FileSystemCAS(tmp_path / "cas")
-    request = _task3_request(g3, "missing-s6")
+    request = _task4_request(g3, "missing-s6")
     proof_bindings = _task4_g3_proof_bindings(g3, request, store)
 
     prereqs = g3.build_g3_s11_prerequisite_bindings(
         request=request,
-        repo_root=REPO_ROOT,
+        repo_root=_task4_forecast_root(tmp_path),
         s6_floor_status_refs=(),
         s6_axis_rows=(),
         s6_bridge_consumer_rows=(),
     )
     postures = g3.build_g3_s11_predictive_posture_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         s11_calibration_bindings=(),
@@ -1464,11 +1903,12 @@ def test_layer3_g3_task4_stale_or_out_of_scope_calibration_cannot_pass(
 
     g3 = _g3()
     store = FileSystemCAS(tmp_path / "cas")
-    request = _task3_request(g3, "stale-calibration")
+    request = _task4_request(g3, "stale-calibration")
     proof_bindings = _task4_g3_proof_bindings(g3, request, store)
-    prereqs = _task4_prereqs(g3, request)
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
 
     calibrations = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=proof_bindings,
@@ -1481,12 +1921,13 @@ def test_layer3_g3_task4_stale_or_out_of_scope_calibration_cannot_pass(
     assert calibrations[0].calibration_record == {}
 
 
-def test_layer3_g3_task4_predictive_upgrade_without_proof_ref_blocks() -> None:
+def test_layer3_g3_task4_predictive_upgrade_without_proof_ref_blocks(tmp_path: Path) -> None:
     g3 = _g3()
-    request = _task3_request(g3, "missing-proof-ref")
-    prereqs = _task4_prereqs(g3, request)
+    request = _task4_request(g3, "missing-proof-ref")
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
 
     calibrations = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=(),
@@ -1504,11 +1945,12 @@ def test_layer3_g3_task4_s11_authority_boundary_leak_blocks_binding(
 
     g3 = _g3()
     store = FileSystemCAS(tmp_path / "cas")
-    request = _task3_request(g3, "authority-leak")
+    request = _task4_request(g3, "authority-leak")
     proof_bindings = _task4_g3_proof_bindings(g3, request, store)
-    prereqs = _task4_prereqs(g3, request)
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
 
     calibrations = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=proof_bindings,
@@ -1540,10 +1982,11 @@ def test_layer3_g3_task4_fail_closed_upgrade_limits_posture_without_overriding_s
 
     g3 = _g3()
     store = FileSystemCAS(tmp_path / "cas")
-    request = _task3_request(g3, "fail-closed")
+    request = _task4_request(g3, "fail-closed")
     proof_bindings = _task4_g3_proof_bindings(g3, request, store)
-    prereqs = _task4_prereqs(g3, request)
+    prereqs = _task4_prereqs(g3, request, _task4_forecast_root(tmp_path))
     calibrations = g3.build_g3_s11_calibration_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         proof_carrying_analytics_records=proof_bindings,
@@ -1552,6 +1995,7 @@ def test_layer3_g3_task4_fail_closed_upgrade_limits_posture_without_overriding_s
         forecast_quality_disposition="downgraded_by_s11_calibration",
     )
     postures = g3.build_g3_s11_predictive_posture_bindings(
+        repo_root=tmp_path,
         request=request,
         s11_prerequisite_bindings=prereqs,
         s11_calibration_bindings=calibrations,
@@ -1913,10 +2357,39 @@ def _task4_g3_proof_bindings(g3: Any, request: Any, store: Any) -> tuple[Any, ..
     )
 
 
-def _task4_prereqs(g3: Any, request: Any) -> tuple[Any, ...]:
+def _task4_request(g3: Any, suffix: str) -> Any:
+    from tests.unit.runtime.quality.test_proving_ground_causal_forecast_search import (
+        _g2_forecast_request,
+    )
+
+    source = _g2_forecast_request()
+    return _task3_request(g3, suffix).model_copy(
+        update={"case_id": source.case_id, "cause": source.cause, "effect": source.effect}
+    )
+
+
+def _task4_forecast_root(tmp_path: Path) -> Path:
+    """Persist independent, case-matched S10 output without changing the release."""
+    from tests.unit.runtime.quality.test_proving_ground_causal_forecast_search import (
+        _g2_calibration_payload,
+        _g2_forecast_binding,
+    )
+
+    binding = _g2_forecast_binding(calibration_payload=_g2_calibration_payload())
+    assert binding.status == "pass"
+    path = tmp_path / "architecture/policy_design_case/layer3_g2_forecast_support_bindings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"forecast_support_bindings": [binding.model_dump(mode="json")]}),
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def _task4_prereqs(g3: Any, request: Any, root: Path) -> tuple[Any, ...]:
     return g3.build_g3_s11_prerequisite_bindings(
         request=request,
-        repo_root=REPO_ROOT,
+        repo_root=root,
         s6_floor_status_refs=_task4_s6_floor_refs(),
         s6_axis_rows=_task4_s6_axis_rows(),
         s6_bridge_consumer_rows=_task4_s6_bridge_rows(),

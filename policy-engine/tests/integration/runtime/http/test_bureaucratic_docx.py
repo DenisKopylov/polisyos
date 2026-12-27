@@ -17,6 +17,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import (
     ProducerInfo,
@@ -26,6 +27,16 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts.decision_validity import (
+    DecisionBasisSection,
+    DecisionDependencyEvent,
+    DecisionDependencyKind,
+    DecisionDependencyRef,
+    DecisionTriggerType,
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
 from polisyos.core.contracts.runtime import (
     BureaucraticAuthorship,
     BureaucraticBlock,
@@ -50,6 +61,7 @@ from polisyos.runtime.http.services.organization_appointments import (
 )
 from polisyos.runtime.http.services.organization_authority import OrganizationPrincipal
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
+from polisyos.scientist import DecisionValidityService
 from tests._helpers.organization_mandates import mandate_trust, with_delegation
 from tests._helpers.runtime_http import _with_fixture_authority_surface_packet
 from tests.integration.runtime.http.test_policy_bundle_views import (
@@ -153,7 +165,7 @@ class _SignedRenderAppointments:
         self.book = OrganizationAppointmentBook(self.directory, (self.trust,))
         self.directory.appointments = self.book
 
-    def issue(self, subject: str, action: OrganizationMandateAction) -> None:
+    def issue(self, subject: str, action: OrganizationMandateAction, *, revision: int = 1) -> None:
         """Persist one independently verified exact-resource appointment."""
         assert action in self.actions
         principal = OrganizationPrincipal(
@@ -170,7 +182,7 @@ class _SignedRenderAppointments:
         order = OrganizationAppointment(
             schema_version="polisyos.organization.appointment.v2",
             appointment_id=f"bureaucratic-render-{suffix}",
-            revision=1,
+            revision=revision,
             institutional_issuer=self.institutional_issuer,
             principal=principal,
             source_id=f"bureaucratic-render-source-{suffix}",
@@ -1023,3 +1035,142 @@ def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_chang
     assert denied.headers["Cache-Control"] == "no-store"
     assert {"content", "content_base64", "filename"}.isdisjoint(denied.json())
     assert html_result["content_sha256"] not in denied.text
+
+
+def test_saved_decision_draft_reopens_after_runtime_restart_and_staleness(
+    editions,  # noqa: F811 - Imported pytest fixture.
+) -> None:
+    """A fresh Runtime instance reopens the same draft over shared fixture owners."""
+    client, writer, cell_id, credentials, _change_recipient, _editions = editions
+    packet_ref = _issue_publication_authorized_test_packet(writer, cell_id)
+    dependency_key = f"test:data-snapshot:{packet_ref.artifact_id}"
+    validity_envelope = DecisionValidityEnvelope(
+        decision_lineage_key=f"test:saved-draft:{packet_ref.artifact_id}",
+        policy_fingerprint="test:saved-draft-source-v1",
+        data_basis=DecisionBasisSection(
+            dependencies=[
+                DecisionDependencyRef(
+                    kind=DecisionDependencyKind.DATA_SNAPSHOT,
+                    key=dependency_key,
+                )
+            ]
+        ),
+    )
+    validity_owner = DecisionValidityService(writer)
+    validity_owner.register_decision_packet(
+        packet_ref=str(packet_ref.artifact_id),
+        selected_packet_ref=packet_ref,
+        envelope=validity_envelope,
+        baseline=DecisionValidityEvaluation(
+            decision_lineage_key=validity_envelope.decision_lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+        ),
+    )
+    authored_text = "Reopen this saved decision after the Runtime restarts."
+    save_request = {
+        "genre": "expert_vysnovok",
+        "manifest_profile_sha256": packet_ref.manifest_profile_sha256,
+        "language": "en",
+        "authored_at": "2026-12-24T10:00:00Z",
+        "edit": {
+            "block_id": "operator_note",
+            "field": "text",
+            "base_sha256": "sha256:" + hashlib.sha256(b"").hexdigest(),
+            "text": authored_text,
+            "language": "en",
+        },
+    }
+    save_body = _json_bytes(save_request)
+    appointment_book = client.app.state.runtime_organization_authority
+    appointments = _SignedRenderAppointments(
+        appointment_book,
+        cell_id=cell_id,
+        actions=(_exact_bureaucratic_draft_action(packet_ref, body=save_body),),
+    )
+    save_action = appointments.actions[0]
+    appointments.issue("reviewer", save_action)
+    saved = client.post(
+        f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts",
+        content=save_body,
+        headers={**credentials("reviewer"), "Content-Type": "application/json"},
+    )
+    assert saved.status_code == 201, saved.text
+    assert saved.json()["currentness"] == "current"
+    draft_ref = saved.json()["draft_ref"]
+    draft_profile = draft_ref["manifest_profile_sha256"]
+
+    read_params = {"manifest_profile_sha256": draft_profile}
+    html_params = {**read_params, "format": "html"}
+    docx_params = {**read_params, "format": "docx"}
+    read_action = _exact_bureaucratic_draft_action(
+        packet_ref, query=urlencode(read_params).encode(), draft_ref=draft_ref
+    )
+    html_action = _exact_bureaucratic_draft_action(
+        packet_ref, query=urlencode(html_params).encode(), draft_ref=draft_ref
+    )
+    docx_action = _exact_bureaucratic_draft_action(
+        packet_ref, query=urlencode(docx_params).encode(), draft_ref=draft_ref
+    )
+    for action in (read_action, html_action, docx_action):
+        appointments.extend((action,))
+        appointments.issue("reviewer", action)
+
+    fresh_app = client.app.state.test_build_fresh_app()
+    assert fresh_app is not client.app
+    assert fresh_app.state.runtime_container is not client.app.state.runtime_container
+    draft_path = f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/{draft_ref['artifact_id']}"
+    export_path = f"{draft_path}/export"
+    with TestClient(fresh_app) as restarted:
+        reopened = restarted.get(draft_path, params=read_params, headers=credentials("reviewer"))
+        assert reopened.status_code == 200, reopened.text
+        assert reopened.json()["draft_ref"] == draft_ref
+        assert reopened.json()["source_ref"] == packet_ref.model_dump(mode="json")
+        assert reopened.json()["document"] == saved.json()["document"]
+        assert reopened.json()["currentness"] == "current"
+
+        html = restarted.get(export_path, params=html_params, headers=credentials("reviewer"))
+        assert html.status_code == 200, html.text
+        assert html.json()["draft_ref"] == draft_ref
+        assert html.json()["draft_version"] == 1
+        assert html.json()["source_ref"] == packet_ref.model_dump(mode="json")
+        assert authored_text in html.json()["content"]
+        html_bytes = html.json()["content"].encode("utf-8")
+        assert html.json()["content_sha256"] == "sha256:" + hashlib.sha256(html_bytes).hexdigest()
+
+        docx = restarted.get(export_path, params=docx_params, headers=credentials("reviewer"))
+        assert docx.status_code == 200, docx.text
+        docx_bytes = base64.b64decode(docx.json()["content_base64"], validate=True)
+        assert docx.json()["draft_ref"] == draft_ref
+        assert docx.json()["draft_version"] == 1
+        assert docx.json()["source_ref"] == packet_ref.model_dump(mode="json")
+        with ZipFile(BytesIO(docx_bytes)) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+        assert authored_text in [node.text or "" for node in document.findall(".//w:t", _WORD)]
+
+        validity_revisions = validity_owner.record_dependency_event(
+            event=DecisionDependencyEvent(
+                event_id="saved-draft-source-superseded-after-restart",
+                dedupe_key="saved-draft-source-superseded-after-restart:1",
+                trigger_type=DecisionTriggerType.DATASET_SUPERSEDED,
+                status=DecisionValidityStatus.STALE,
+                reason="The saved decision's local data snapshot was superseded.",
+                dependency_keys=[dependency_key],
+            )
+        )
+        assert len(validity_revisions) == 1, validity_revisions
+
+        # Fresh exact mandates make an authorization replay an invalid explanation
+        # for refusal. The changed decision validity remains the deciding gate.
+        for action in (read_action, html_action, docx_action):
+            appointments.issue("reviewer", action, revision=2)
+
+        historical = restarted.get(draft_path, params=read_params, headers=credentials("reviewer"))
+        assert historical.status_code == 200, historical.text
+        assert historical.json()["document"] == saved.json()["document"]
+        assert historical.json()["currentness"] == "stale"
+        assert historical.json()["currentness_reason"] == "decision_validity_not_current"
+        for params in (html_params, docx_params):
+            refused = restarted.get(export_path, params=params, headers=credentials("reviewer"))
+            assert refused.status_code == 409, refused.text
+            assert refused.json()["code"] == "bureaucratic_draft_decision_not_current"
+            assert {"content", "content_base64", "filename"}.isdisjoint(refused.json())

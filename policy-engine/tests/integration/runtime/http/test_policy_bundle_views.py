@@ -169,17 +169,24 @@ def editions(tmp_path, monkeypatch):
         for suffix, limited in (("first", False), ("limited", True))
     ]
     repo = Path(__file__).resolve().parents[4]
-    app = create_runtime_api_app(
-        cas_root=writer.root,
-        core_runs_root=writer.root / "runs",
-        enable_security_middlewares=True,
-        identity_provider=provider,
-        cell_registry=registry,
-        opa_client=_LocalPolicy(),
-        organization_authority=directory,
-        repo_root=repo,
-        catalog_source_selection=build_isolated_candidate_catalog(tmp_path),
-    )
+    catalog_selection = build_isolated_candidate_catalog(tmp_path)
+
+    def build_fresh_app():
+        """Create a new Runtime instance over the same persisted test owners."""
+        return create_runtime_api_app(
+            cas_root=writer.root,
+            core_runs_root=writer.root / "runs",
+            enable_security_middlewares=True,
+            identity_provider=provider,
+            cell_registry=registry,
+            opa_client=_LocalPolicy(),
+            organization_authority=directory,
+            repo_root=repo,
+            catalog_source_selection=catalog_selection,
+        )
+
+    app = build_fresh_app()
+    app.state.test_build_fresh_app = build_fresh_app
     with TestClient(app) as client:
         yield client, writer, cell.cell_id, headers, change, all_cases
 

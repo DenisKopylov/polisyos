@@ -222,7 +222,7 @@ class TestParseConsolidatedDraft:
         assert result.narrative == "Think-prefixed consolidation"
         assert result.raw_llm_response == raw
 
-    def test_null_fields_use_original(self, parser):
+    def test_explicit_empty_strings_replace_original(self, parser):
         original = _make_draft(narrative="original nar", rationale="orig rat")
         payload = {"narrative": "", "rationale": ""}
         result, ok = parser._parse_consolidated_draft(
@@ -230,8 +230,28 @@ class TestParseConsolidatedDraft:
             original=original,
         )
         assert ok is True
+        assert result.narrative == ""
+        assert result.rationale == ""
+
+    def test_omitted_fields_use_original(self, parser):
+        original = _make_draft(narrative="original nar", rationale="orig rat")
+        result, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps({"alternatives_considered": []}),
+            original=original,
+        )
+        assert ok is True
         assert result.narrative == "original nar"
         assert result.rationale == "orig rat"
+        assert result.alternatives_considered == []
+
+    def test_null_non_nullable_fields_are_rejected(self, parser):
+        original = _make_draft(narrative="original nar", rationale="orig rat")
+        result, ok = parser._parse_consolidated_draft(
+            raw_response=json.dumps({"narrative": None, "rationale": None}),
+            original=original,
+        )
+        assert ok is False
+        assert result is original
 
     def test_null_confidence_uses_original(self, parser):
         original = _make_draft(confidence=0.6)

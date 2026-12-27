@@ -548,6 +548,11 @@ def build_drafter_worker_handler(
             worker_name=task.worker_name,
             success=True,
             output_text=draft.narrative,
+            # Success here means a draft was produced, not that all reviews ran.
+            warnings=[
+                f"draft_review_unresolved:{check.stage}:{check.reason}"
+                for check in draft.unresolved_checks
+            ],
             output_data={
                 "draft": _draft_to_payload(draft),
                 "claim_supports": list(draft.claim_supports),

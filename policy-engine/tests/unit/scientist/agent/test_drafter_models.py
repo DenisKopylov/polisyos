@@ -223,21 +223,47 @@ class TestMultiPassConfig:
 
 
 class TestCritiquePayload:
-    def test_extra_fields_ignored(self):
-        p = _CritiquePayload(findings=[], unknown_field="x")
-        assert p.findings == []
+    def test_unrelated_stage_fields_are_rejected(self):
+        with pytest.raises(ValidationError):
+            _CritiquePayload(findings=[], narrative="This is a consolidation response")
 
-    def test_defaults(self):
-        p = _CritiquePayload()
+    def test_findings_must_be_explicit_and_empty_is_valid(self):
+        with pytest.raises(ValidationError):
+            _CritiquePayload()
+
+        p = _CritiquePayload(findings=[], confidence_adjustment=0.0)
         assert p.findings == []
-        assert p.confidence_adjustment is None
+        assert p.confidence_adjustment == 0.0
         assert p.verification_code is None
+
+    def test_unrecognized_finding_fields_are_rejected(self):
+        with pytest.raises(ValidationError):
+            _CritiquePayload(findings=[{"description": "Issue", "draft": {}}])
 
 
 class TestConsolidationPayload:
-    def test_extra_fields_ignored(self):
-        p = _ConsolidationPayload(narrative="n", extra="ignored")
-        assert p.narrative == "n"
+    def test_extra_fields_are_rejected(self):
+        with pytest.raises(ValidationError):
+            _ConsolidationPayload(narrative="n", extra="ignored")
+
+    def test_empty_or_unrelated_payload_is_rejected(self):
+        for payload in ({}, {"findings": []}, {"confidence": None}):
+            with pytest.raises(ValidationError):
+                _ConsolidationPayload.model_validate(payload)
+
+    def test_explicit_empty_fields_and_zero_confidence_are_valid(self):
+        p = _ConsolidationPayload(
+            narrative="",
+            interventions=[],
+            rationale="",
+            alternatives_considered=[],
+            confidence=0.0,
+        )
+        assert p.narrative == ""
+        assert p.interventions == []
+        assert p.rationale == ""
+        assert p.alternatives_considered == []
+        assert p.confidence == 0.0
 
     def test_confidence_bounds(self):
         with pytest.raises(ValidationError):

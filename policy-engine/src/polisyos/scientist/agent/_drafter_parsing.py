@@ -98,18 +98,28 @@ class _DrafterParsingMixin:
             replace(
                 original,
                 draft_id=f"{original.draft_id}_mp",
-                narrative=payload.narrative or original.narrative,
+                narrative=(
+                    payload.narrative
+                    if "narrative" in payload.model_fields_set
+                    else original.narrative
+                ),
                 interventions=(
                     payload.interventions
                     if "interventions" in payload.model_fields_set
                     else original.interventions
                 ),
-                rationale=payload.rationale or original.rationale,
+                rationale=(
+                    payload.rationale
+                    if "rationale" in payload.model_fields_set
+                    else original.rationale
+                ),
                 confidence=payload.confidence
                 if payload.confidence is not None
                 else original.confidence,
                 alternatives_considered=(
-                    payload.alternatives_considered or original.alternatives_considered
+                    payload.alternatives_considered
+                    if "alternatives_considered" in payload.model_fields_set
+                    else original.alternatives_considered
                 ),
                 raw_llm_response=raw_response,
                 created_at=datetime.now(UTC),

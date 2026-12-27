@@ -12,9 +12,9 @@ from abc import abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias, runtime_checkable
 
-from pydantic import SerializerFunctionWrapHandler, model_serializer
+from pydantic import BaseModel, ConfigDict, SerializerFunctionWrapHandler, model_serializer
 
 from polisyos.core.contracts import DataNeedSourceRefV1
 from polisyos.scientist.orchestration.engine.convergence import (
@@ -138,6 +138,26 @@ class DataNeedSpec:
     purpose: str = "policy_drafting"
 
 
+UnresolvedDraftCheckStage: TypeAlias = Literal[
+    "side_effects_check", "constraint_verify", "consolidation"
+]
+UnresolvedDraftCheckReason: TypeAlias = Literal[
+    "parse_failed",
+    "attempts_exhausted",
+    "call_budget_exhausted",
+    "producer_unavailable",
+]
+
+
+class UnresolvedDraftCheck(BaseModel):
+    """Typed status for a multipass check that could not be completed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stage: UnresolvedDraftCheckStage
+    reason: UnresolvedDraftCheckReason
+
+
 @dataclass(slots=True)
 class DraftResult:
     """
@@ -163,6 +183,7 @@ class DraftResult:
     confidence_request_ref: str | None = None
     confidence_observation: ConvergenceObservation | None = None
     convergence_state: ConvergenceState | None = None
+    unresolved_checks: list[UnresolvedDraftCheck] = field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _serialize_optional_observation(
@@ -175,6 +196,8 @@ class DraftResult:
             raise TypeError("draft_serializer_must_return_object")
         if self.confidence_status == "not_established":
             payload.pop("confidence_status", None)
+        if not self.unresolved_checks:
+            payload.pop("unresolved_checks", None)
         for name in ("confidence_request_ref", "confidence_observation", "convergence_state"):
             if getattr(self, name) is None:
                 payload.pop(name, None)

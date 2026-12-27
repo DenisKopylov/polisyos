@@ -33,6 +33,9 @@ from polisyos.scientist.agent.protocols import (
     DrafterAgent,
     DraftResult,
     ProblemFrame,
+    UnresolvedDraftCheck,
+    UnresolvedDraftCheckReason,
+    UnresolvedDraftCheckStage,
 )
 from polisyos.scientist.agent.rag import CASRAGIndex, RAGConfig, format_few_shot_block
 from polisyos.scientist.orchestration.engine.budget import BudgetState
@@ -365,7 +368,7 @@ class MultiPassLLMDrafter(
                         metrics=metrics,
                     )
 
-            if self._should_early_exit(current_draft, all_findings):
+            if pass2.parse_ok and self._should_early_exit(current_draft, all_findings):
                 early_exit = True
                 pass_results.append(self._skipped_pass("constraint_verify", 3, "early_exit"))
                 pass_results.append(self._skipped_pass("consolidation", 4, "early_exit"))
@@ -519,9 +522,10 @@ class MultiPassLLMDrafter(
             )
             pass_results.append(pass4)
             extra_llm_calls += pass4.request_attempts
-            if pass4.executed and pass4.draft is not None:
+            if pass4.executed:
                 cumulative_cost_usd += pass4.cost_usd
-                current_draft = pass4.draft
+                if pass4.parse_ok and pass4.draft is not None:
+                    current_draft = pass4.draft
 
             return self._finalize(
                 problem_frame=problem_frame,
@@ -1061,7 +1065,51 @@ class MultiPassLLMDrafter(
             executed=False,
             skip_reason=reason,
             findings=[],
+            parse_ok=False,
         )
+
+    @staticmethod
+    def _unresolved_checks(
+        pass_results: list[PassExecution],
+        previous: list[UnresolvedDraftCheck],
+    ) -> list[UnresolvedDraftCheck]:
+        """Project failed or resource-blocked checks without retaining model text."""
+        stages: dict[str, UnresolvedDraftCheckStage] = {
+            "side_effects_check": "side_effects_check",
+            "constraint_verify": "constraint_verify",
+            "consolidation": "consolidation",
+        }
+        resolved_stages = {
+            stages[pass_result.pass_name]
+            for pass_result in pass_results
+            if pass_result.pass_name in stages and pass_result.executed and pass_result.parse_ok
+        }
+        unresolved = [check for check in previous if check.stage not in resolved_stages]
+        for pass_result in pass_results:
+            stage = stages.get(pass_result.pass_name)
+            if stage is None:
+                continue
+
+            reason: UnresolvedDraftCheckReason | None = None
+            if pass_result.executed and not pass_result.parse_ok:
+                reason = "parse_failed"
+            elif not pass_result.executed:
+                if pass_result.skip_reason == "pass_error":
+                    reason = "attempts_exhausted"
+                elif pass_result.skip_reason == "missing_llm_client":
+                    reason = "producer_unavailable"
+                elif pass_result.skip_reason in {
+                    "budget_usd_exceeded",
+                    "max_extra_calls_exceeded",
+                    "resource_limit:budget_pressure",
+                }:
+                    reason = "call_budget_exhausted"
+
+            if reason is not None:
+                check = UnresolvedDraftCheck(stage=stage, reason=reason)
+                if check not in unresolved:
+                    unresolved.append(check)
+        return unresolved
 
     # ------------------------------------------------------------------
     # Finalization
@@ -1080,18 +1128,27 @@ class MultiPassLLMDrafter(
         parent_span: Any,
         metrics: Any,
     ) -> DraftResult:
-        if self._config.shadow_mode and pass_results:
-            pass1 = pass_results[0]
-            if pass1.executed and pass1.draft is not None:
-                checked_state = draft.convergence_state
-                if checked_state is not None:
-                    checked_state = ConvergenceState.model_validate(
-                        {
-                            **checked_state.model_dump(),
-                            "observation_status": "last_checked_in_shadow_run",
-                        }
-                    )
-                draft = replace(pass1.draft, convergence_state=checked_state)
+        if self._config.shadow_mode:
+            if pass_results:
+                pass1 = pass_results[0]
+                if pass1.executed and pass1.draft is not None:
+                    checked_state = draft.convergence_state
+                    if checked_state is not None:
+                        checked_state = ConvergenceState.model_validate(
+                            {
+                                **checked_state.model_dump(),
+                                "observation_status": "last_checked_in_shadow_run",
+                            }
+                        )
+                    draft = replace(pass1.draft, convergence_state=checked_state)
+        else:
+            draft = replace(
+                draft,
+                unresolved_checks=self._unresolved_checks(
+                    pass_results,
+                    draft.unresolved_checks,
+                ),
+            )
 
         findings_total = sum(len(p.findings) for p in pass_results)
         executed_passes = sum(1 for p in pass_results if p.executed)

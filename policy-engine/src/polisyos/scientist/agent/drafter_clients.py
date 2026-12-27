@@ -307,6 +307,7 @@ class MockDrafterAgent:
 
         return DraftResult(
             draft_id=f"{draft.draft_id}_refined_{self._refine_count}",
+            unresolved_checks=list(draft.unresolved_checks),
             problem_frame_ref=draft.problem_frame_ref,
             narrative=refined_narrative,
             interventions=draft.interventions,

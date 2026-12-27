@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.scientist.agent.protocols import DraftResult
 from polisyos.scientist.orchestration.engine.convergence import (
@@ -252,7 +252,7 @@ class MultiPassConfig(BaseModel):
 
 
 class _FindingPayload(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     category: str = "other"
     severity: str = "medium"
@@ -263,9 +263,9 @@ class _FindingPayload(BaseModel):
 
 
 class _CritiquePayload(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
-    findings: list[_FindingPayload] = Field(default_factory=list)
+    findings: list[_FindingPayload]
     confidence_adjustment: float | None = Field(
         default=None, ge=-1.0, le=1.0, allow_inf_nan=False, strict=True
     )
@@ -273,13 +273,32 @@ class _CritiquePayload(BaseModel):
 
 
 class _ConsolidationPayload(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     narrative: str = ""
     interventions: list[dict[str, Any]] = Field(default_factory=list)
     rationale: str = ""
     alternatives_considered: list[str] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False, strict=True)
+
+    @model_validator(mode="after")
+    def require_consolidation_output(self) -> _ConsolidationPayload:
+        """Reject empty or unrelated objects while allowing explicit empty values."""
+        has_content = (
+            any(
+                field_name in self.model_fields_set
+                for field_name in (
+                    "narrative",
+                    "interventions",
+                    "rationale",
+                    "alternatives_considered",
+                )
+            )
+            or self.confidence is not None
+        )
+        if not has_content:
+            raise ValueError("consolidation response must provide at least one draft field")
+        return self
 
 
 __all__ = [

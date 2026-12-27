@@ -1017,6 +1017,15 @@ def _grounding_contract(
         "citations": list(draft.citations),
         "claim_links": claim_links,
         "grounding_notes": list(draft.grounding_notes),
+        **(
+            {
+                "unresolved_checks": [
+                    item.model_dump(mode="json") for item in draft.unresolved_checks
+                ]
+            }
+            if draft.unresolved_checks
+            else {}
+        ),
     }
 
 

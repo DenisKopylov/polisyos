@@ -273,9 +273,10 @@ def test_restored_response_layers_cannot_form_an_admitted_stability_window():
                 payload["narrative"] = "Contact " + placeholder.group(0)
             else:
                 payload = {
-                    "findings": [],
+                    # Exercise restoration in a valid review. An unrelated key
+                    # would stop at parsing before the two texts are compared.
+                    "findings": [{"description": "Check contact " + placeholder.group(0)}],
                     "confidence_adjustment": 0.001,
-                    "note": placeholder.group(0),
                 }
             return SimpleNamespace(
                 content=json.dumps(payload),

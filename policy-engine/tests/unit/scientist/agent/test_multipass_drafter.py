@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
 from polisyos.scientist.agent.drafter import (
     FindingCategory,
@@ -22,7 +24,9 @@ from polisyos.scientist.agent.protocols import (
     CritiqueReport,
     CritiqueSeverity,
     DrafterAgent,
+    DraftResult,
     ProblemFrame,
+    UnresolvedDraftCheck,
 )
 from polisyos.scientist.agent.rag import (
     CASRAGIndex,
@@ -30,6 +34,9 @@ from polisyos.scientist.agent.rag import (
     ProblemFrameTextualizer,
     RAGCaseEntry,
 )
+from polisyos.scientist.agent.workers import draft_from_payload
+from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+from polisyos.scientist.orchestration.engine.convergence import ConvergenceConfig
 
 
 def run(coro):
@@ -595,9 +602,10 @@ def test_early_exit_on_high_confidence() -> None:
         llm_client=llm,
     )
 
-    _ = run(agent.draft_policy(_problem_frame()))
+    result = run(agent.draft_policy(_problem_frame()))
 
     assert llm.call_count == 1
+    assert result.unresolved_checks == []
 
 
 def test_early_exit_blocked_by_critical_finding() -> None:
@@ -679,6 +687,235 @@ def test_malformed_llm_response_handled() -> None:
     assert llm.call_count == 1
 
 
+def test_two_pass_parse_failure_is_a_typed_unresolved_check() -> None:
+    llm = SequenceLLM(["not-json"])
+    agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(max_passes=2),
+        llm_client=llm,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert llm.call_count == 1
+    assert result.unresolved_checks == [
+        UnresolvedDraftCheck(stage="side_effects_check", reason="parse_failed")
+    ]
+
+
+def test_three_pass_retry_exhaustion_is_a_typed_unresolved_check() -> None:
+    llm = SequenceLLM(
+        ['{"findings":[],"confidence_adjustment":0.0}', "unused", "unused"],
+        fail_calls={2, 3},
+    )
+    agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(max_passes=3, early_exit_confidence=0.99),
+        llm_client=llm,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert llm.call_count == 3
+    assert result.unresolved_checks == [
+        UnresolvedDraftCheck(stage="constraint_verify", reason="attempts_exhausted")
+    ]
+
+
+def test_call_limit_does_not_erase_a_prior_unresolved_check() -> None:
+    prior = run(MockDrafterAgent().draft_policy(_problem_frame()))
+    prior.unresolved_checks = [
+        UnresolvedDraftCheck(stage="constraint_verify", reason="parse_failed")
+    ]
+
+    class ExistingDraftDrafter(MockDrafterAgent):
+        async def draft_policy(
+            self,
+            problem_frame: ProblemFrame,
+            *,
+            data_context: dict[str, Any] | None = None,
+            hints: list[str] | None = None,
+            prior_drafts=None,
+        ) -> DraftResult:
+            del problem_frame, data_context, hints, prior_drafts
+            return prior
+
+    agent = MultiPassLLMDrafter(
+        ExistingDraftDrafter(),
+        config=MultiPassConfig(
+            max_passes=2,
+            max_extra_llm_calls=0,
+            constitution_enabled=False,
+        ),
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert (
+        UnresolvedDraftCheck(stage="constraint_verify", reason="parse_failed")
+        in result.unresolved_checks
+    )
+    assert (
+        UnresolvedDraftCheck(stage="side_effects_check", reason="call_budget_exhausted")
+        in result.unresolved_checks
+    )
+
+
+def test_convergence_budget_pressure_is_reported_without_claiming_clean_checks() -> None:
+    budget = BudgetState(
+        limits={"run": BudgetLimit(key="run", max_usd=Decimal("10"))},
+        spent={"run": Decimal("9.5")},
+    )
+    agent = MultiPassLLMDrafter(
+        MockDrafterAgent(),
+        config=MultiPassConfig(
+            max_passes=4,
+            constitution_enabled=False,
+            convergence=ConvergenceConfig(budget_key="run"),
+        ),
+        convergence_budget_state=budget,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert result.convergence_state is not None
+    assert result.convergence_state.stop_kind == "resource_limit"
+    assert not result.convergence_state.scientific_converged
+    assert result.unresolved_checks == [
+        UnresolvedDraftCheck(stage="side_effects_check", reason="call_budget_exhausted"),
+        UnresolvedDraftCheck(stage="constraint_verify", reason="call_budget_exhausted"),
+        UnresolvedDraftCheck(stage="consolidation", reason="call_budget_exhausted"),
+    ]
+
+
+def test_unrelated_structured_response_is_not_a_clean_critique_or_early_exit() -> None:
+    llm = SequenceLLM(
+        [
+            '{"schema_version":"1.0","problem_frame":{"id":"other-stage"},"interventions":[]}',
+            '{"findings":[{"category":"side_effect","severity":"critical",'
+            '"description":"A critical unresolved risk"}]}',
+        ]
+    )
+    agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(max_passes=3, early_exit_confidence=0.9),
+        llm_client=llm,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert llm.call_count == 2
+    assert result.confidence == pytest.approx(0.8)
+    assert result.unresolved_checks == [
+        UnresolvedDraftCheck(stage="side_effects_check", reason="parse_failed")
+    ]
+
+
+def test_wrong_stage_consolidation_response_does_not_replace_current_draft() -> None:
+    finding = '{"findings":[{"description":"Keep this candidate under review"}]}'
+    wrong_stage_response = '{"findings":[]}'
+
+    class RecordingMetrics:
+        def __init__(self) -> None:
+            self.total_cost_usd = 0.0
+
+        def record_drafter_multipass_run(self, **kwargs: Any) -> None:
+            self.total_cost_usd = kwargs["total_cost_usd"]
+
+        def record_drafter_multipass_pass(self, **kwargs: Any) -> None:
+            del kwargs
+
+    baseline_metrics = RecordingMetrics()
+    baseline_llm = SequenceLLM([finding, finding])
+    baseline_agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(
+            max_passes=3,
+            early_exit_confidence=0.99,
+            constitution_enabled=False,
+        ),
+        llm_client=baseline_llm,
+        metrics=baseline_metrics,
+    )
+    run(baseline_agent.draft_policy(_problem_frame()))
+
+    llm = SequenceLLM([finding, finding, wrong_stage_response])
+    metrics = RecordingMetrics()
+    agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(
+            max_passes=4,
+            early_exit_confidence=0.99,
+            constitution_enabled=False,
+        ),
+        llm_client=llm,
+        metrics=metrics,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert llm.call_count == 3
+    assert not result.draft_id.endswith("_mp")
+    assert result.raw_llm_response != wrong_stage_response
+    assert result.narrative
+    assert metrics.total_cost_usd > baseline_metrics.total_cost_usd
+    assert result.unresolved_checks == [
+        UnresolvedDraftCheck(stage="consolidation", reason="parse_failed")
+    ]
+
+    payload = TypeAdapter(DraftResult).dump_python(result, mode="json")
+    assert payload["unresolved_checks"] == [{"stage": "consolidation", "reason": "parse_failed"}]
+    restored = draft_from_payload(payload)
+    assert restored.unresolved_checks == result.unresolved_checks
+    assert type(restored.unresolved_checks[0]) is UnresolvedDraftCheck
+
+    payload["unresolved_checks"][0]["model_text"] = "must not be accepted"
+    with pytest.raises(ValidationError):
+        draft_from_payload(payload)
+
+
+def test_consolidation_applies_explicit_empty_values_and_zero_confidence() -> None:
+    inner = MockDrafterAgent()
+    original = run(inner.draft_policy(_problem_frame()))
+    agent = MultiPassLLMDrafter(inner, config=MultiPassConfig(max_passes=1))
+
+    revised, parse_ok = agent._parse_consolidated_draft(  # type: ignore[attr-defined]
+        raw_response=(
+            '{"narrative":"","interventions":[],"rationale":"",'
+            '"alternatives_considered":[],"confidence":0.0}'
+        ),
+        original=original,
+    )
+
+    assert parse_ok
+    assert revised.narrative == ""
+    assert revised.interventions == []
+    assert revised.rationale == ""
+    assert revised.alternatives_considered == []
+    assert revised.confidence == 0.0
+
+
+def test_skipped_pass_is_not_marked_as_a_successfully_parsed_check() -> None:
+    agent = MultiPassLLMDrafter(MockDrafterAgent(), config=MultiPassConfig(max_passes=1))
+
+    skipped = agent._skipped_pass("constraint_verify", 3, "budget_usd_exceeded")  # type: ignore[attr-defined]
+
+    assert not skipped.executed
+    assert not skipped.parse_ok
+    for reason in (
+        "early_exit",
+        "no_findings_to_consolidate",
+        "candidate_stability:heuristic_stability",
+    ):
+        intentional_skip = agent._skipped_pass("constraint_verify", 3, reason)  # type: ignore[attr-defined]
+        assert (
+            agent._unresolved_checks(  # type: ignore[attr-defined]
+                [intentional_skip], []
+            )
+            == []
+        )
+
+
 def test_consolidation_skipped_no_findings() -> None:
     llm = SequenceLLM(
         [
@@ -692,9 +929,11 @@ def test_consolidation_skipped_no_findings() -> None:
         llm_client=llm,
     )
 
-    _ = run(agent.draft_policy(_problem_frame()))
+    result = run(agent.draft_policy(_problem_frame()))
 
     assert llm.call_count == 2
+    assert result.unresolved_checks == []
+    assert "unresolved_checks" not in TypeAdapter(DraftResult).dump_python(result, mode="json")
 
 
 def test_refine_draft_delegates() -> None:
@@ -844,6 +1083,24 @@ def test_shadow_mode_returns_pass1_draft() -> None:
 
     assert llm.call_count == 2
     assert "Should not be returned in shadow mode" not in result.narrative
+
+
+def test_shadow_mode_does_not_attach_multipass_failures_to_pass1_draft() -> None:
+    llm = SequenceLLM(["not-json", "not-json"])
+    agent = MultiPassLLMDrafter(
+        HighConfidenceDrafter(),
+        config=MultiPassConfig(
+            max_passes=3,
+            early_exit_confidence=0.99,
+            shadow_mode=True,
+        ),
+        llm_client=llm,
+    )
+
+    result = run(agent.draft_policy(_problem_frame()))
+
+    assert llm.call_count == 2
+    assert result.unresolved_checks == []
 
 
 def test_create_drafter_agent_uses_feature_flag(monkeypatch) -> None:

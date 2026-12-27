@@ -589,3 +589,55 @@ async def test_scoped_search_worker_rejects_question_mismatch_before_search(
             )
         )
     assert search_service.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_review", [True, False])
+async def test_worker_forwards_incomplete_review_through_readback_and_refinement(
+    valid_review: bool,
+) -> None:
+    from polisyos.scientist.agent.drafter import (
+        MockDrafterAgent,
+        MultiPassConfig,
+        MultiPassLLMDrafter,
+    )
+    from polisyos.scientist.agent.fabric import _grounding_contract
+    from tests.unit.scientist.agent.test_multipass_drafter import SequenceLLM, _problem_frame
+
+    original = MockDrafterAgent()
+    review = '{"findings":[]}' if valid_review else '{"interventions":[]}'
+    handler = build_drafter_worker_handler(
+        MultiPassLLMDrafter(
+            original,
+            config=MultiPassConfig(max_passes=2, constitution_enabled=False),
+            llm_client=SequenceLLM([review]),
+        ),
+        problem_frame=_problem_frame(),
+    )
+    issued = await handler(
+        WorkerTaskEnvelope(task_id="review", worker_name="drafter_worker", objective="Propose")
+    )
+    restored = WorkerTaskResult.model_validate_json(issued.model_dump_json())
+    assert restored.success and restored.output_text
+    draft = draft_from_payload(restored.output_data["draft"])
+    assert restored.warnings == (
+        [] if valid_review else ["draft_review_unresolved:side_effects_check:parse_failed"]
+    )
+    assert [(check.stage, check.reason) for check in draft.unresolved_checks] == (
+        [] if valid_review else [("side_effects_check", "parse_failed")]
+    )
+    assert ("unresolved_checks" in restored.output_data["draft"]) is not valid_review
+    revised = await original.refine_draft(
+        draft,
+        CritiqueReport(
+            report_id="review",
+            ir_ref="ir",
+            problem_frame_ref=draft.problem_frame_ref,
+            verdict="NEEDS_REVISION",
+            reflexion_hint="Clarify the wording.",
+        ),
+    )
+    assert revised.unresolved_checks == draft.unresolved_checks
+    assert _grounding_contract(revised).get("unresolved_checks", []) == (
+        [] if valid_review else [{"stage": "side_effects_check", "reason": "parse_failed"}]
+    )

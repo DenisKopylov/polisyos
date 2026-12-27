@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.core.artifacts import FileSystemCAS, ensure_ir_artifact_store
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.ir.governance import ConstraintSpec
 from polisyos.ir.kernel.values import RateValue
@@ -33,6 +33,7 @@ from polisyos.runtime.quality.design_search_portfolio import (
 from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
 from polisyos.runtime.quality.temporal_policy_baseline import read_temporal_policy_baseline
 from polisyos.runtime.quality.world_model_record import (
+    WorldModelRecordError,
     load_world_model_record,
     world_model_artifact_views,
 )
@@ -242,3 +243,43 @@ def test_native_count_bound_uses_reopened_exact_numerator_and_denominator(
     assert old.frontier_ids == (tax_only_id,)
     with pytest.raises(ValueError, match="design_search_historical_portfolio_requires_reissue"):
         old.require_current_comparison()
+
+    # The selected portfolio stores a reference to the WMR, not a substitute
+    # world inside its trial. A fresh reader must retrieve the exact profile.
+    world_ref = result.request.model_worlds["controlled"]
+    assert world_ref == case.request.model_worlds["controlled"]
+    assert world_ref.manifest_profile_sha256 is not None
+    source_blob = case.store._paths(world_ref.artifact_id)[0]
+    source_bytes = source_blob.read_bytes()
+    source_mode = source_blob.stat().st_mode & 0o777
+    assert case.store.verify(world_ref).ok
+    selected_trials = result.trials
+    try:
+        source_blob.unlink()
+        missing_source_reader = FileSystemCAS(case.store.root)
+        assert missing_source_reader.verify(result_ref).ok
+        assert not missing_source_reader.verify(world_ref).ok
+        with pytest.raises(WorldModelRecordError) as missing_source:
+            read_design_search_portfolio(missing_source_reader, result_ref, trust=case.trust)
+        assert missing_source.value.code == "world_model_record_integrity_or_lineage_invalid"
+
+        # Keeping the original content-addressed filename cannot make a
+        # replacement payload satisfy the persisted manifest and profile.
+        source_blob.write_bytes(b"replacement WMR bytes")
+        changed_source_reader = FileSystemCAS(case.store.root)
+        assert changed_source_reader.verify(result_ref).ok
+        assert not changed_source_reader.verify(world_ref).ok
+        with pytest.raises(WorldModelRecordError) as changed_source:
+            read_design_search_portfolio(changed_source_reader, result_ref, trust=case.trust)
+        assert changed_source.value.code == "world_model_record_integrity_or_lineage_invalid"
+    finally:
+        source_blob.write_bytes(source_bytes)
+        source_blob.chmod(source_mode)
+
+    restored_source_reader = FileSystemCAS(case.store.root)
+    assert restored_source_reader.verify(world_ref).ok
+    restored_result = read_design_search_portfolio(
+        restored_source_reader, result_ref, trust=case.trust
+    )
+    assert restored_result == result
+    assert restored_result.trials == selected_trials

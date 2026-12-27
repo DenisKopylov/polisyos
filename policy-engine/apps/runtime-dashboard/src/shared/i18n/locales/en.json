@@ -1931,6 +1931,17 @@
             "frameScope": "Selected framing scope",
             "source": "Source snapshot",
             "sourceProfile": "Source snapshot profile",
+            "measurementBasis": {
+              "title": "Measurement basis",
+              "replayedInputs": "Replayed measured inputs",
+              "assumedInputs": "Assumed inputs",
+              "assumptionsOnly": "No measurements were used. The inputs come from assumptions in the selected framing.",
+              "authorAssignment": "Historical measurements were replayed, but the framing author assigned them to model inputs. That assignment was not independently checked.",
+              "declaredInputsMatched": "Historical measurements were replayed and matched the selected model's declared input ports.",
+              "equationDerivation": "Equation derivation",
+              "sourceCurrentness": "Current validity of the sources",
+              "notEstablished": "Not established"
+            },
             "selected": "Selected candidate",
             "alternative": "Other calculated candidate",
             "period": "Period",
@@ -1939,7 +1950,7 @@
             "limits": "Limits",
             "limitCodes": {
               "conditional_model_capacity": "Capacity is conditional on the model and its inputs.",
-              "snapshot_derivation_not_established": "The snapshot identifies the source, but derivation of model inputs from its observations has not been verified.",
+              "snapshot_derivation_not_established": "A snapshot alone cannot establish that the measurements represent the model inputs.",
               "no_completion_forecast": "The result does not forecast completed work.",
               "no_causal_effect": "A causal effect is not established.",
               "no_implementation_cost": "Implementation cost is not established.",

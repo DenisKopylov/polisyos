@@ -18,7 +18,10 @@ from polisyos.runtime.http.services.export_replay import (
     build_export_replay_address,
     hash_export_projection,
 )
-from polisyos.runtime.quality.capacity_candidate_handoff import CapacityCandidateComparison
+from polisyos.runtime.quality.capacity_candidate_handoff import (
+    CapacityCandidateComparison,
+    CapacityMeasurementBasis,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -543,6 +546,7 @@ class CapacityCandidateRunPaperCase(_StrictModel):
     search_ref: artifacts.ArtifactRef
     selected_program_id: str = Field(pattern=_SHA256_PATTERN)
     comparison: CapacityCandidateComparison
+    measurement_basis: CapacityMeasurementBasis
 
     @model_validator(mode="after")
     def _bind_selected_comparison(self) -> CapacityCandidateRunPaperCase:

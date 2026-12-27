@@ -7229,6 +7229,7 @@ export interface components {
             /** Frame Scope Ref */
             frame_scope_ref: string;
             framing_revision_ref: components["schemas"]["ArtifactRef-Output"];
+            measurement_basis: components["schemas"]["CapacityMeasurementBasis"];
             search_ref: components["schemas"]["ArtifactRef-Output"];
             /** Selected Program Id */
             selected_program_id: string;
@@ -7342,6 +7343,31 @@ export interface components {
              * @constant
              */
             media_type: "application/json";
+        };
+        /**
+         * CapacityMeasurementBasis
+         * @description Distinguish historical cells from assumed values after replaying the search.
+         */
+        CapacityMeasurementBasis: {
+            /** Assumed Input Count */
+            assumed_input_count: number;
+            /**
+             * Equation Derivation
+             * @constant
+             */
+            equation_derivation: "not_established";
+            /** Measured Input Count */
+            measured_input_count: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "assumptions_only" | "author_assignment" | "declared_inputs_matched";
+            /**
+             * Source Currentness
+             * @constant
+             */
+            source_currentness: "not_established";
         };
         /**
          * CapacityMeasurementSelection

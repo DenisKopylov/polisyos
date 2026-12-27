@@ -31,7 +31,13 @@ describe("run paper governed adapter", () => {
     if (caseRecord.availability !== "candidate_capacity") {
       throw new Error("Fixture must carry the candidate capacity case arm");
     }
-    const invalidCases = [
+    const missingBasis = { ...caseRecord } as unknown as Record<
+      string,
+      unknown
+    >;
+    delete missingBasis.measurement_basis;
+    const invalidCases: unknown[] = [
+      missingBasis,
       { ...caseRecord, authority_purpose: "governed" },
       { ...caseRecord, selected_program_id: `sha256:${"a".repeat(64)}` },
       { ...caseRecord, frame_scope_ref: "unbound" },
@@ -69,6 +75,101 @@ describe("run paper governed adapter", () => {
           ),
         },
       },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          unexpected_authority: "verified",
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          mode: "verified_source",
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          mode: "assumptions_only",
+          measured_input_count: 1,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          mode: "author_assignment",
+          measured_input_count: 0,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          mode: "declared_inputs_matched",
+          measured_input_count: 0,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          measured_input_count: 25,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          measured_input_count: 0,
+          assumed_input_count: 0,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          measured_input_count: 1.5,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          measured_input_count: true,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          assumed_input_count: -1,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          assumed_input_count: 1.5,
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          source_currentness: "current",
+        },
+      },
+      {
+        ...caseRecord,
+        measurement_basis: {
+          ...caseRecord.measurement_basis,
+          equation_derivation: "recomputed",
+        },
+      },
       { ...caseRecord, unintended_authority: true },
     ];
     for (const invalid of invalidCases) {
@@ -84,6 +185,43 @@ describe("run paper governed adapter", () => {
       narrowCapturedRunPaper("run-1", { ...packet, artifact_links: [] }, bytes),
     ).toThrow(/bound artifact requirements are invalid/iu);
   });
+
+  it.each(["author_assignment", "declared_inputs_matched"] as const)(
+    "accepts a mixed $0 measurement basis through the Runtime API client",
+    async (mode) => {
+      const packet = candidateCapacityPacketFixture();
+      const caseRecord = packet.case_record;
+      if (caseRecord.availability !== "candidate_capacity") {
+        throw new Error("Fixture must carry the candidate capacity case arm");
+      }
+      const measurementBasis = {
+        mode,
+        measured_input_count: 1,
+        assumed_input_count: 1,
+        equation_derivation: "not_established",
+        source_currentness: "not_established",
+      } as const;
+      Object.assign(caseRecord, { measurement_basis: measurementBasis });
+      const wire = `${JSON.stringify(packet)}\n`;
+      const requests: Request[] = [];
+      const fetchImpl = vi.fn(async (request: Request) => {
+        requests.push(request);
+        return new Response(wire, {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      });
+
+      const result = await fetchRunPaper("run-1", "", fetchImpl);
+
+      expect(requests).toHaveLength(1);
+      expect(
+        (result.packet.case_record as unknown as Record<string, unknown>)
+          .measurement_basis,
+      ).toEqual(measurementBasis);
+      expect(new TextDecoder().decode(result.rawPacketBytes)).toBe(wire);
+    },
+  );
 
   // expectTypeOf is compile-only and is not counted by vitest/expect-expect.
   // eslint-disable-next-line vitest/expect-expect

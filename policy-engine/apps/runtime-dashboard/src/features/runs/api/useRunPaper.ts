@@ -128,6 +128,45 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isCandidateMeasurementBasis(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, [
+      "mode",
+      "measured_input_count",
+      "assumed_input_count",
+      "equation_derivation",
+      "source_currentness",
+    ])
+  ) {
+    return false;
+  }
+  const measured = value.measured_input_count;
+  const assumed = value.assumed_input_count;
+  const validCounts =
+    typeof measured === "number" &&
+    Number.isSafeInteger(measured) &&
+    measured >= 0 &&
+    measured <= 24 &&
+    typeof assumed === "number" &&
+    Number.isSafeInteger(assumed) &&
+    assumed >= 0 &&
+    measured + assumed >= 1;
+  const validMode =
+    value.mode === "assumptions_only"
+      ? measured === 0
+      : (value.mode === "author_assignment" ||
+          value.mode === "declared_inputs_matched") &&
+        typeof measured === "number" &&
+        measured > 0;
+  return (
+    validCounts &&
+    validMode &&
+    value.equation_derivation === "not_established" &&
+    value.source_currentness === "not_established"
+  );
+}
+
 function isCapacityTrajectory(value: unknown, periodCount: number): boolean {
   return (
     isRecord(value) &&
@@ -196,8 +235,10 @@ function requireCandidateCapacityArtifactRefs(
       "search_ref",
       "selected_program_id",
       "comparison",
+      "measurement_basis",
     ]) ||
     value.authority_purpose !== "candidate_only" ||
+    !isCandidateMeasurementBasis(value.measurement_basis) ||
     !handoff ||
     !framing ||
     !snapshot ||

@@ -447,6 +447,9 @@ export type CapacityInputPortsSelectionInput =
 export type CapacityInputPortsSelectionOutput =
   RuntimeApiComponents["schemas"]["CapacityInputPortsSelection-Output"];
 
+export type CapacityMeasurementBasis =
+  RuntimeApiComponents["schemas"]["CapacityMeasurementBasis"];
+
 export type CapacityMeasurementSelectionInput =
   RuntimeApiComponents["schemas"]["CapacityMeasurementSelection-Input"];
 

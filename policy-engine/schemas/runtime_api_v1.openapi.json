@@ -10151,6 +10151,9 @@
           "framing_revision_ref": {
             "$ref": "#/components/schemas/ArtifactRef-Output"
           },
+          "measurement_basis": {
+            "$ref": "#/components/schemas/CapacityMeasurementBasis"
+          },
           "search_ref": {
             "$ref": "#/components/schemas/ArtifactRef-Output"
           },
@@ -10167,7 +10170,8 @@
           "data_snapshot_ref",
           "search_ref",
           "selected_program_id",
-          "comparison"
+          "comparison",
+          "measurement_basis"
         ],
         "title": "CapacityCandidateRunPaperCase",
         "type": "object"
@@ -10434,6 +10438,51 @@
           "manifest_profile_sha256"
         ],
         "title": "CapacityInputPortsSelection",
+        "type": "object"
+      },
+      "CapacityMeasurementBasis": {
+        "additionalProperties": false,
+        "description": "Distinguish historical cells from assumed values after replaying the search.",
+        "properties": {
+          "assumed_input_count": {
+            "minimum": 0.0,
+            "title": "Assumed Input Count",
+            "type": "integer"
+          },
+          "equation_derivation": {
+            "const": "not_established",
+            "title": "Equation Derivation",
+            "type": "string"
+          },
+          "measured_input_count": {
+            "maximum": 24.0,
+            "minimum": 0.0,
+            "title": "Measured Input Count",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "assumptions_only",
+              "author_assignment",
+              "declared_inputs_matched"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "source_currentness": {
+            "const": "not_established",
+            "title": "Source Currentness",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "measured_input_count",
+          "assumed_input_count",
+          "equation_derivation",
+          "source_currentness"
+        ],
+        "title": "CapacityMeasurementBasis",
         "type": "object"
       },
       "CapacityMeasurementSelection-Input": {

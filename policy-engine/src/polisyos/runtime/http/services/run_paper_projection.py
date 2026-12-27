@@ -46,7 +46,7 @@ from polisyos.runtime.http.services.run_paper_contracts import (
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.capacity_candidate_handoff import (
     CAPACITY_CANDIDATE_HANDOFF_KIND,
-    read_capacity_candidate_handoff,
+    read_capacity_candidate_projection,
 )
 from polisyos.scientist import (
     ClaimLedgerOwnerPort,
@@ -206,7 +206,7 @@ class RunPaperProjectionService:
             )
         (ref,) = capacity_refs
         self._admit_capacity_source(ref, terminal.cell_id)
-        handoff = read_capacity_candidate_handoff(self._store, terminal, ref)
+        handoff, basis = read_capacity_candidate_projection(self._store, terminal, ref)
         return CapacityCandidateRunPaperCase(
             authority_purpose=handoff.authority_purpose,
             capacity_handoff_ref=ref,
@@ -216,6 +216,7 @@ class RunPaperProjectionService:
             search_ref=handoff.search_ref,
             selected_program_id=handoff.selected_program_id,
             comparison=handoff.comparison,
+            measurement_basis=basis,
         )
 
     def _project(

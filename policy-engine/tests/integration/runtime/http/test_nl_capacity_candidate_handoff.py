@@ -505,6 +505,26 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             case = packet["case_record"]
             assert case["availability"] == "candidate_capacity"
             assert case["authority_purpose"] == "candidate_only"
+            assert case["measurement_basis"] == {
+                "mode": "assumptions_only",
+                "measured_input_count": 0,
+                "assumed_input_count": len(_VALUES),
+                "equation_derivation": "not_established",
+                "source_currentness": "not_established",
+            }
+            for invalid in (
+                {"mode": "declared_inputs_matched"},
+                {"measured_input_count": 1},
+                {"assumed_input_count": 0},
+                {"assumed_input_count": True},
+                {"assumed_input_count": -1},
+                {"source_currentness": "recomputed"},
+                {"equation_derivation": "established"},
+            ):
+                with pytest.raises(ValueError):
+                    CapacityCandidateRunPaperCase.model_validate(
+                        {**case, "measurement_basis": {**case["measurement_basis"], **invalid}}
+                    )
             assert "snapshot_derivation_not_established" in case["comparison"]["limits"]
             missing = deepcopy(case)
             missing["comparison"]["limits"].remove("snapshot_derivation_not_established")

@@ -4,6 +4,7 @@ import type {
 } from "@/features/runs/api/useRunPaper";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/i18n/formatters/number";
+import { AuthoredText } from "@/shared/ui/authored-text";
 
 const limitLabels: Record<string, string> = {
   conditional_model_capacity:
@@ -18,6 +19,18 @@ const limitLabels: Record<string, string> = {
     "pages.runs.report.paper.capacity.limitCodes.no_implementation_cost",
   no_decision_or_publication_authority:
     "pages.runs.report.paper.capacity.limitCodes.no_decision_or_publication_authority",
+};
+
+const measurementBasisDescriptions: Record<
+  CandidateCapacityCase["measurement_basis"]["mode"],
+  string
+> = {
+  assumptions_only:
+    "pages.runs.report.paper.capacity.measurementBasis.assumptionsOnly",
+  author_assignment:
+    "pages.runs.report.paper.capacity.measurementBasis.authorAssignment",
+  declared_inputs_matched:
+    "pages.runs.report.paper.capacity.measurementBasis.declaredInputsMatched",
 };
 
 function CapacityAlternative({
@@ -104,7 +117,7 @@ function CapacityAlternative({
   );
 }
 
-/** Display the verified, candidate-only capacity projection for one run. */
+/** Display the candidate-only capacity projection and its measurement basis. */
 export function CandidateCapacity({
   caseRecord,
 }: {
@@ -112,6 +125,9 @@ export function CandidateCapacity({
 }) {
   const { locale, t } = useI18n();
   const comparison = caseRecord.comparison;
+  const measurementBasis = caseRecord.measurement_basis;
+  const number = (value: number) =>
+    formatNumber(value, { maximumSignificantDigits: 17 }, locale);
 
   return (
     <section
@@ -180,6 +196,64 @@ export function CandidateCapacity({
           </dd>
         </div>
       </dl>
+      <section
+        aria-labelledby="capacity-measurement-basis-heading"
+        className="space-y-2"
+        data-testid="capacity-measurement-basis"
+      >
+        <h3 className="font-semibold" id="capacity-measurement-basis-heading">
+          {t("pages.runs.report.paper.capacity.measurementBasis.title")}
+        </h3>
+        <AuthoredText author={null} className="text-sm">
+          {t(measurementBasisDescriptions[measurementBasis.mode])}
+        </AuthoredText>
+        <dl className="grid gap-2 sm:grid-cols-2">
+          <div>
+            <dt>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.replayedInputs",
+              )}
+            </dt>
+            <dd className="font-mono text-sm">
+              {number(measurementBasis.measured_input_count)}
+            </dd>
+          </div>
+          <div>
+            <dt>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.assumedInputs",
+              )}
+            </dt>
+            <dd className="font-mono text-sm">
+              {number(measurementBasis.assumed_input_count)}
+            </dd>
+          </div>
+          <div>
+            <dt>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.equationDerivation",
+              )}
+            </dt>
+            <dd>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.notEstablished",
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.sourceCurrentness",
+              )}
+            </dt>
+            <dd>
+              {t(
+                "pages.runs.report.paper.capacity.measurementBasis.notEstablished",
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
       <CapacityAlternative
         outcomePath={comparison.outcome_path}
         protectedMinimum={comparison.protected_minimum}

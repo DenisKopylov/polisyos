@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts import ArtifactRef, resolve_manifest_by_profile
@@ -83,6 +83,24 @@ class CapacityCandidateSelection(_Record):
 
     search_ref: ArtifactRef
     selected_program_id: _Digest
+
+
+class CapacityMeasurementBasis(_Record):
+    """Distinguish historical cells from assumed values after replaying the search."""
+
+    mode: Literal["assumptions_only", "author_assignment", "declared_inputs_matched"]
+    measured_input_count: int = Field(strict=True, ge=0, le=24)
+    assumed_input_count: int = Field(strict=True, ge=0)
+    equation_derivation: Literal["not_established"]
+    source_currentness: Literal["not_established"]
+
+    @model_validator(mode="after")
+    def _require_consistent_counts(self) -> Self:
+        if (self.measured_input_count == 0) != (
+            self.mode == "assumptions_only"
+        ) or self.measured_input_count + self.assumed_input_count == 0:
+            raise ValueError("capacity_candidate_measurement_basis_inconsistent")
+        return self
 
 
 class CapacityCandidateComparison(_Record):
@@ -396,6 +414,27 @@ def resolve_capacity_candidate_comparison(
     cell_id: str,
 ) -> CapacityCandidateComparison:
     """Reconcile one source-bound search and check its arm against the selected frame."""
+    comparison, _ = _resolve_comparison_and_basis(
+        store,
+        selection=selection,
+        framing=framing,
+        snapshot_ref=snapshot_ref,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+    return comparison
+
+
+def _resolve_comparison_and_basis(
+    store: ArtifactStore,
+    *,
+    selection: CapacityCandidateSelection,
+    framing: ProblemFramingSelectionRequest,
+    snapshot_ref: ArtifactRef,
+    tenant_id: str,
+    cell_id: str,
+) -> tuple[CapacityCandidateComparison, CapacityMeasurementBasis]:
+    """Use one replay for both the persisted comparison and the served input counts."""
     _require_exact(selection.search_ref, _SEARCH_KIND)
     request = read_search_scale_request(store, selection.search_ref)
     profile = request.profile
@@ -418,6 +457,22 @@ def resolve_capacity_candidate_comparison(
         key: Decimal(str(value)) for key, value in arm.do.items()
     }:
         raise ValueError("capacity_candidate_arm_scope_changed")
+    if frame.capacity_profile is None:
+        raise ValueError("capacity_candidate_frame_parameters_missing")
+    measured = len(profile.observations)
+    basis = CapacityMeasurementBasis(
+        mode=(
+            "assumptions_only"
+            if not measured
+            else "declared_inputs_matched"
+            if frame.capacity_profile.input_ports_ref is not None
+            else "author_assignment"
+        ),
+        measured_input_count=measured,
+        assumed_input_count=len(profile.evidence) - measured,
+        equation_derivation="not_established",
+        source_currentness="not_established",
+    )
     return CapacityCandidateComparison(
         selected=arm,
         alternatives=tuple(trajectories.values()),
@@ -426,7 +481,7 @@ def resolve_capacity_candidate_comparison(
         world_scope=profile.world_scope,
         protected_minimum=profile.protected_minimum,
         limits=_LIMITS,
-    )
+    ), basis
 
 
 def _selected_proposal_frame(
@@ -590,6 +645,14 @@ def read_capacity_candidate_handoff(
     store: ArtifactStore, terminal: TerminalCoreRunSource, ref: ArtifactRef
 ) -> CapacityCandidateHandoffRecord:
     """Independently reopen the proposal, exact scope, and the numerical source."""
+    record, _ = read_capacity_candidate_projection(store, terminal, ref)
+    return record
+
+
+def read_capacity_candidate_projection(
+    store: ArtifactStore, terminal: TerminalCoreRunSource, ref: ArtifactRef
+) -> tuple[CapacityCandidateHandoffRecord, CapacityMeasurementBasis]:
+    """Read the bound record and derive its presentation from the same verified inputs."""
     record = read_capacity_candidate_binding(store, terminal, ref)
     framing = ProblemFramingSelectionRequest(
         revision_ref=record.framing_revision_ref,
@@ -600,7 +663,7 @@ def read_capacity_candidate_handoff(
         store, record, record.proposal_ref, framing
     ):
         raise ValueError("capacity_candidate_framing_selection_changed")
-    comparison = resolve_capacity_candidate_comparison(
+    comparison, basis = _resolve_comparison_and_basis(
         store,
         framing=framing,
         snapshot_ref=record.data_snapshot_ref,
@@ -615,4 +678,4 @@ def read_capacity_candidate_handoff(
     # Reconcile every numerical field before exposing today's interpretation.
     if comparison.model_copy(update={"limits": record.comparison.limits}) != record.comparison:
         raise ValueError("capacity_candidate_comparison_changed")
-    return record.model_copy(update={"comparison": comparison})
+    return record.model_copy(update={"comparison": comparison}), basis

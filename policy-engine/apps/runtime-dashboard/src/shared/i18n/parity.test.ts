@@ -1364,6 +1364,15 @@ const MIGRATION_HISTORY_GOVERNANCE_KEYS = new Set([
 
 const PRESENTATION_ADDITIONS = new Set([
   ...MIGRATION_HISTORY_LOCALE_ADDITIONS,
+  "pages.runs.report.paper.capacity.measurementBasis.assumedInputs",
+  "pages.runs.report.paper.capacity.measurementBasis.assumptionsOnly",
+  "pages.runs.report.paper.capacity.measurementBasis.authorAssignment",
+  "pages.runs.report.paper.capacity.measurementBasis.declaredInputsMatched",
+  "pages.runs.report.paper.capacity.measurementBasis.equationDerivation",
+  "pages.runs.report.paper.capacity.measurementBasis.notEstablished",
+  "pages.runs.report.paper.capacity.measurementBasis.replayedInputs",
+  "pages.runs.report.paper.capacity.measurementBasis.sourceCurrentness",
+  "pages.runs.report.paper.capacity.measurementBasis.title",
   "causal.canvas.canvas2dAccessibleName",
   "causal.canvas.nodeList",
   "causal.canvas.selectNode",
@@ -4757,7 +4766,7 @@ describe("locale catalogs", () => {
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
     expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
-      "f3f08fecfc91bbc22201f39f5cc6d615e1ab11cb2dbb2a624a770984493fcef2",
+      "0f9488980f959b0da27e4058bee336f8db91e27b6622cd14d39eaf790b7c34ff",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "54cccf4433a27440fb7c8d124dbea19b261e72a5348b8a19e1862280e25a7029",

@@ -551,6 +551,14 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
             assert case["availability"] == "candidate_capacity"
             assert case["authority_purpose"] == "candidate_only"
             assert case["comparison"] == handoff.comparison.model_dump(mode="json")
+            assert case["measurement_basis"] == {
+                "mode": "declared_inputs_matched" if ports_ref is not None else "author_assignment",
+                "measured_input_count": 1,
+                "assumed_input_count": 1,
+                "equation_derivation": "not_established",
+                "source_currentness": "not_established",
+            }
+            assert str(occurrence_ref.artifact_id) not in served.text
             assert case["capacity_handoff_ref"] == handoff_ref.model_dump(mode="json")
             if pins is not None:
                 assert packet["replay_pins"] == pins

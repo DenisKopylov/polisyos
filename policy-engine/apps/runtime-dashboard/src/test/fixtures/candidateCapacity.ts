@@ -36,6 +36,13 @@ export function candidateCapacityCaseFixture(): CandidateCapacityCase {
       media_type: "application/json",
     },
     selected_program_id: digest("6"),
+    measurement_basis: {
+      mode: "assumptions_only",
+      measured_input_count: 0,
+      assumed_input_count: 2,
+      equation_derivation: "not_established",
+      source_currentness: "not_established",
+    },
     comparison: {
       selected: {
         request_key: digest("7"),

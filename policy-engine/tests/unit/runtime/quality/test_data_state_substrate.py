@@ -109,6 +109,129 @@ def test_acquired_fabric_retries_keep_exact_separate_worlds(tmp_path: Path) -> N
     assert not (workspace / "fabric-world.duckdb").exists()
 
 
+@pytest.mark.parametrize("confined", [False, True], ids=["local", "split-root"])
+def test_observed_world_replay_requires_exact_rows_and_preserves_both_heads(
+    tmp_path: Path, confined: bool
+) -> None:
+    """Two builds may share a workspace without inheriting rows or moving the head."""
+    from polisyos.fabric import resolve_world_snapshot
+
+    def publish(identifier: str, digest: str, agents: int) -> Path:
+        return data_state_substrate_module._write_fabric_world_snapshot(
+            workspace_dir=tmp_path,
+            snapshot_id=identifier,
+            payload_hash=digest,
+            stats={"bound_agent_count": agents},
+            confine_outputs=confined,
+        )
+
+    first = ("initial", "sha256:" + "a" * 64, 16)
+    second = ("updated", "sha256:" + "b" * 64, 17)
+    world = publish(*first)
+    branch = world / "branches/observed.json"
+    original = branch.read_bytes()
+    first_db = world / "snapshots/initial.duckdb"
+    first_bytes = first_db.read_bytes()
+    assert publish(*first) == world
+    assert original == branch.read_bytes()
+    assert publish(*second) == world
+    current = branch.read_bytes()
+    assert current != original
+    assert first_bytes == first_db.read_bytes()
+    for identifier, digest, agents in (second, first):
+        assert publish(identifier, digest, agents) == world
+        record = resolve_world_snapshot(world, snapshot_id=identifier)
+        with duckdb.connect(record.snapshot_path, read_only=True) as db:
+            assert db.execute("SELECT artifact_id FROM world.world_nodes").fetchall() == [(digest,)]
+            assert sorted(
+                db.execute("SELECT predicate_id, object_value FROM world.world_facts").fetchall()
+            ) == [
+                ("data_state.bound_agent_count", str(agents)),
+                ("data_state.payload_hash", digest),
+            ]
+    assert resolve_world_snapshot(world, branch_name="observed").snapshot_id == second[0]
+    assert branch.read_bytes() == current
+    for changed in ((first[0], first[1], 17), (first[0], second[1], 16)):
+        with pytest.raises(DataStateSubstrateError, match="native_recipe_mismatch"):
+            publish(*changed)
+    assert first_bytes == first_db.read_bytes()
+
+    # Legacy records can retain the base without an explicit creation event.
+    legacy = json.loads(current)
+    assert legacy["base_snapshot_id"] == first[0]
+    legacy.pop("governance_events")
+    branch.write_text(json.dumps(legacy), encoding="utf-8")
+    assert publish(*first) == world
+    assert json.loads(branch.read_bytes()) == legacy
+    branch.write_bytes(current)
+
+    # An old branch event is not a licence to recreate missing files.
+    metadata = world / "metadata/initial.json"
+    retained = metadata.read_bytes()
+    payload = json.loads(retained)
+    payload["as_of_tx_time"] = "2026-05-02T00:00:00+00:00"
+    metadata.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(DataStateSubstrateError, match="observed_world_snapshot_identity_mismatch"):
+        publish(*first)
+    assert json.loads(metadata.read_bytes()) == payload
+    metadata.unlink()
+    first_db.unlink()
+    with pytest.raises(DataStateSubstrateError, match="snapshot_incomplete"):
+        publish(*first)
+    assert not metadata.exists() and not first_db.exists()
+    metadata.write_bytes(retained)
+    first_db.write_bytes(first_bytes)
+
+    # Losing the branch event or changing native rows invalidates an apparent retry.
+    branch.write_bytes(original)
+    with pytest.raises(DataStateSubstrateError, match="snapshot_incomplete"):
+        publish(*second)
+    assert branch.read_bytes() == original
+    branch.write_bytes(current)
+    with duckdb.connect(str(first_db)) as db:
+        db.execute("UPDATE world.world_facts SET object_value = 'wrong'")
+    changed_bytes = first_db.read_bytes()
+    with pytest.raises(DataStateSubstrateError, match="native_recipe_mismatch"):
+        publish(*first)
+    assert first_db.read_bytes() == changed_bytes
+    assert branch.read_bytes() == current
+
+
+def test_replay_holds_fabric_state_lock_through_both_native_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A concurrent writer cannot acquire Fabric's lock during either table read."""
+    import polisyos.fabric as fabric
+    from polisyos.fabric.world import WorldBranchRecord
+
+    fcntl = pytest.importorskip("fcntl")
+
+    def publish() -> Path:
+        return data_state_substrate_module._write_fabric_world_snapshot(
+            workspace_dir=tmp_path,
+            snapshot_id="retained",
+            payload_hash="sha256:" + "a" * 64,
+            stats={"bound_agent_count": 16},
+        )
+
+    world = publish()
+    state = WorldBranchRecord.state_lock_path(world)
+    query = fabric.execute_world_query
+    checks = []
+
+    def checked_query(*args: Any, **kwargs: Any) -> Any:
+        with state.open("r+b") as writer, pytest.raises(BlockingIOError):
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        checks.append(True)
+        return query(*args, **kwargs)
+
+    monkeypatch.setattr(fabric, "execute_world_query", checked_query)
+    assert publish() == world
+    assert len(checks) == 2
+    with state.open("r+b") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def test_missing_catalog_and_unlisted_variable_have_distinct_owner_outcomes(
     tmp_path: Path,
 ) -> None:

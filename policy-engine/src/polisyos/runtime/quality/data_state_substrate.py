@@ -30,7 +30,11 @@ if TYPE_CHECKING:
         CanonicalAcquisitionAuthority,
         CanonicalAcquisitionObservation,
     )
-    from polisyos.fabric.world import WorldSnapshotFactWrite, WorldSnapshotNodeWrite
+    from polisyos.fabric.world import (
+        WorldSnapshotFactWrite,
+        WorldSnapshotNodeWrite,
+        WorldSnapshotWriteRequest,
+    )
     from polisyos.foundry.contracts.state import GlobalState
     from polisyos.runtime.quality.acquisition_executor import (
         ActivatedSemanticEpochAdmissionReceipt,
@@ -3546,8 +3550,8 @@ def _verify_actual_acquired_native_world(
         payload_hash=payload_hash,
         transaction_time=transaction_time,
     )
-    _verify_acquired_fabric_snapshot_rows(
-        Path(ref.snapshot_root), ref.snapshot_id, node=node, facts=facts
+    _verify_fabric_snapshot_rows(
+        Path(ref.snapshot_root), ref.snapshot_id, nodes=(node,), facts=facts
     )
     if (
         ref.branch != "candidate"
@@ -3557,22 +3561,23 @@ def _verify_actual_acquired_native_world(
         raise DataStateSubstrateError("acquisition_world_native_scope_mismatch")
 
 
-def _verify_acquired_fabric_snapshot_rows(
+def _verify_fabric_snapshot_rows(
     snapshot_root: Path,
     snapshot_id: str,
     *,
-    node: WorldSnapshotNodeWrite,
+    nodes: tuple[WorldSnapshotNodeWrite, ...],
     facts: tuple[WorldSnapshotFactWrite, ...],
+    scope: str = "acquisition_world",
 ) -> None:
-    """Verify the complete published Fabric rows for one acquisition snapshot."""
+    """Match both complete native tables by row identity, independent of storage order."""
     import polisyos.fabric as fabric
     from polisyos.fabric.world import WorldSnapshotFactWrite, WorldSnapshotNodeWrite
     from polisyos.runtime.quality.world_model_record import _json_scalar
 
     with fabric.SimulationDB(db_path=":memory:") as database:
-        for table, model, expected in (
-            ("world_nodes", WorldSnapshotNodeWrite, (node,)),
-            ("world_facts", WorldSnapshotFactWrite, facts),
+        for table, model, key, expected in (
+            ("world_nodes", WorldSnapshotNodeWrite, "node_id", nodes),
+            ("world_facts", WorldSnapshotFactWrite, "fact_id", facts),
         ):
             frame = fabric.execute_world_query(
                 database,
@@ -3581,6 +3586,7 @@ def _verify_acquired_fabric_snapshot_rows(
                     columns=tuple(model.model_fields),
                     snapshot_root=snapshot_root,
                     snapshot_id=snapshot_id,
+                    order_by=(key,),
                     limit=len(expected) + 1,
                 ),
             )
@@ -3591,8 +3597,8 @@ def _verify_acquired_fabric_snapshot_rows(
                     if name in values and isinstance(values[name], str):
                         values[name] = json.loads(values[name])
                 rows.append(model.model_validate(values))
-            if tuple(rows) != expected:
-                raise DataStateSubstrateError("acquisition_world_native_recipe_mismatch")
+            if rows != sorted(expected, key=lambda row: getattr(row, key)):
+                raise DataStateSubstrateError(f"{scope}_native_recipe_mismatch")
 
 
 def read_acquired_observation_world_semantic_values(
@@ -5132,33 +5138,9 @@ def _write_fabric_world_snapshot(
         WorldSnapshotFactWrite,
         WorldSnapshotNodeWrite,
         WorldSnapshotWriteRequest,
-        write_world_snapshot,
     )
 
     snapshot_root = workspace_dir / "fabric-world"
-    native_db_root = workspace_dir / "fabric-world-db"
-    if confine_outputs:
-        snapshot_root = _require_workspace_output_tree(workspace_dir, snapshot_root)
-        native_db_root = _require_workspace_output_tree(workspace_dir, native_db_root)
-        db_path = native_db_root / "fabric-world.duckdb"
-    else:
-        db_path = workspace_dir / "fabric-world.duckdb"
-    temp_root = db_path.with_name(db_path.name + ".tmp")
-    if confine_outputs:
-        temp_root = _require_workspace_output_tree(workspace_dir, temp_root)
-    snapshot_root.mkdir(parents=True, exist_ok=True)
-    if confine_outputs:
-        native_db_root.mkdir(parents=True, exist_ok=True)
-        native_db_root = _require_workspace_output_tree(workspace_dir, native_db_root)
-        temp_root = _require_workspace_output_tree(workspace_dir, temp_root)
-        temp_root.mkdir(parents=True, exist_ok=True)
-        temp_root = _require_workspace_output_tree(workspace_dir, temp_root)
-        # The entire physical database parent is the preflight boundary. This
-        # catches WAL and future sidecars before SimulationDB opens anything.
-        native_db_root = _require_workspace_output_tree(workspace_dir, native_db_root)
-        db_path = _require_workspace_output_path(workspace_dir, db_path)
-    else:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
     node_id = f"world.data_state.{snapshot_id}"
     world_node = WorldSnapshotNodeWrite(
         node_id=node_id,
@@ -5205,16 +5187,9 @@ def _write_fabric_world_snapshot(
         nodes=(world_node,),
         facts=(bound_agent_count_fact, payload_hash_fact),
     )
-    if confine_outputs:
-        _require_workspace_output_tree(workspace_dir, snapshot_root)
-        _require_workspace_output_tree(workspace_dir, native_db_root)
-        write_world_snapshot(db_path, request, temp_directory=temp_root)
-        _require_workspace_output_tree(workspace_dir, native_db_root)
-        _require_workspace_output_tree(workspace_dir, snapshot_root)
-        _require_workspace_output_path(workspace_dir, db_path)
-    else:
-        write_world_snapshot(db_path, request)
-    return snapshot_root
+    return _publish_data_state_snapshot(
+        workspace_dir=workspace_dir, request=request, confine_outputs=confine_outputs
+    )
 
 
 def _acquired_candidate_fabric_rows(
@@ -5268,12 +5243,8 @@ def _write_acquired_candidate_fabric_snapshot(
     source_kind: Literal["native_acquisition", "derived_model_input"] = "native_acquisition",
 ) -> Path:
     """Publish one exact acquired world from a private Fabric database."""
-    from polisyos.core.canon import to_canonical_bytes
-    from polisyos.fabric import file_lock, get_world_branch, resolve_world_snapshot
-    from polisyos.fabric.world import WorldSnapshotWriteRequest, write_world_snapshot
+    from polisyos.fabric.world import WorldSnapshotWriteRequest
 
-    if not snapshot_id or snapshot_id in {".", ".."} or Path(snapshot_id).name != snapshot_id:
-        raise DataStateSubstrateError("acquisition_world_snapshot_id_invalid")
     node, facts = _acquired_candidate_fabric_rows(
         snapshot_id=snapshot_id,
         payload_hash=payload_hash,
@@ -5300,60 +5271,94 @@ def _write_acquired_candidate_fabric_snapshot(
         nodes=(node,),
         facts=facts,
     )
-    identity = hashlib.sha256(
-        to_canonical_bytes(request.model_dump(mode="json", exclude={"snapshot_root"}))
-    ).hexdigest()
+    return _publish_data_state_snapshot(workspace_dir=workspace_dir, request=request)
+
+
+def _publish_data_state_snapshot(
+    *,
+    workspace_dir: Path,
+    request: WorldSnapshotWriteRequest,
+    confine_outputs: bool = False,
+) -> Path:
+    """Reopen a verified publication or create one isolated, whole-database snapshot."""
+    from polisyos.fabric import file_lock, get_world_branch, resolve_world_snapshot
+    from polisyos.fabric.world import WorldBranchRecord, write_world_snapshot
+
+    scope = "acquisition_world" if request.branch_name == "candidate" else "observed_world"
+    snapshot_id = request.snapshot_id
+    if snapshot_id in {"", ".", ".."} or Path(snapshot_id).name != snapshot_id:
+        raise DataStateSubstrateError(f"{scope}_snapshot_id_invalid")
     workspace_dir.mkdir(parents=True, exist_ok=True)
     workspace = workspace_dir.resolve(strict=True)
+    retained = workspace / "fabric-world"
+    if request.snapshot_root.resolve() != retained:
+        raise DataStateSubstrateError(f"{scope}_publish_path_alias", str(retained))
     lock = workspace / "fabric-world.publish.lock"
     if _require_workspace_output_path(workspace, lock) != lock:
-        raise DataStateSubstrateError("acquisition_world_publish_path_alias", str(lock))
+        raise DataStateSubstrateError(f"{scope}_publish_path_alias", str(lock))
     with file_lock(lock):
-        retained = workspace / "fabric-world"
+        staging_parent = workspace
+        if confine_outputs:
+            _require_workspace_output_tree(workspace, retained)
+            # Validate the whole directory before opening DuckDB, including
+            # WAL and temp sidecars left by older builds.
+            staging_parent = _require_workspace_output_tree(
+                workspace, workspace / "fabric-world-db"
+            )
+            staging_parent.mkdir(parents=True, exist_ok=True)
+            _require_workspace_output_tree(workspace, staging_parent)
         metadata = retained / "metadata" / f"{snapshot_id}.json"
         snapshot_file = retained / "snapshots" / f"{snapshot_id}.duckdb"
-        branch = retained / "branches" / "candidate.json"
-        for path in (metadata, snapshot_file, branch):
+        branch = retained / "branches" / f"{request.branch_name}.json"
+        state_lock = WorldBranchRecord.state_lock_path(retained)
+        for path in (metadata, snapshot_file, branch, state_lock):
             if _require_workspace_output_path(workspace, path) != path:
-                raise DataStateSubstrateError("acquisition_world_publish_path_alias", str(path))
-        if metadata.exists() or snapshot_file.exists():
-            try:
-                saved = resolve_world_snapshot(snapshot_root, snapshot_id=snapshot_id)
-                published_branch = get_world_branch(snapshot_root, request.branch_name)
-            except FileNotFoundError as exc:
-                raise DataStateSubstrateError("acquisition_world_snapshot_incomplete") from exc
-            if (
-                published_branch.branch_name != request.branch_name
-                or published_branch.deleted_at is not None
-                or (
-                    published_branch.head_snapshot_id != snapshot_id
-                    and not any(
-                        event.event_kind in {"branch_created", "branch_head_updated"}
-                        and event.target_branch == request.branch_name
-                        and event.target_snapshot_id == snapshot_id
-                        for event in published_branch.governance_events
-                    )
+                raise DataStateSubstrateError(f"{scope}_publish_path_alias", str(path))
+
+        # Guard the entire replay against branch updates, deletion and GC.
+        # A new publication takes this lock inside the Fabric writer.
+        with file_lock(state_lock):
+            published = get_world_branch(retained, request.branch_name) if branch.exists() else None
+            recorded = published is not None and published.has_accepted_snapshot(snapshot_id)
+            if published is not None and (
+                published.branch_name != request.branch_name or published.deleted_at is not None
+            ):
+                raise DataStateSubstrateError(f"{scope}_snapshot_incomplete")
+            if recorded or metadata.exists() or snapshot_file.exists():
+                if not recorded or not metadata.is_file() or not snapshot_file.is_file():
+                    raise DataStateSubstrateError(f"{scope}_snapshot_incomplete")
+                saved = resolve_world_snapshot(retained, snapshot_id=snapshot_id)
+                if (
+                    saved.snapshot_id != snapshot_id
+                    or Path(saved.snapshot_path).resolve() != snapshot_file
+                    or saved.branch_name != request.branch_name
+                    or saved.as_of_tx_time != request.as_of_tx_time
+                    or saved.as_of_valid_time != request.as_of_valid_time
+                    or saved.provenance != request.provenance
+                    or saved.base_snapshot_id is not None
+                    or saved.storage_adapter != "duckdb_native_file_copy"
+                    or saved.adapter_config
+                ):
+                    raise DataStateSubstrateError(f"{scope}_snapshot_identity_mismatch")
+                _verify_fabric_snapshot_rows(
+                    retained, snapshot_id, nodes=request.nodes, facts=request.facts, scope=scope
                 )
-            ):
-                raise DataStateSubstrateError("acquisition_world_snapshot_incomplete")
-            if (
-                saved.snapshot_id != snapshot_id
-                or Path(saved.snapshot_path).resolve() != snapshot_file
-                or saved.branch_name != request.branch_name
-                or saved.as_of_tx_time != request.as_of_tx_time
-                or saved.as_of_valid_time != request.as_of_valid_time
-                or saved.provenance != request.provenance
-            ):
-                raise DataStateSubstrateError("acquisition_world_snapshot_identity_mismatch")
-            _verify_acquired_fabric_snapshot_rows(
-                snapshot_root, snapshot_id, node=node, facts=facts
-            )
-            return snapshot_root
-        # The retained file is a whole-database checkpoint. A fresh private
-        # database has only this request's rows, even when a retry shares its workspace.
-        with TemporaryDirectory(prefix=f".fabric-world-{identity}-", dir=workspace) as staging:
-            write_world_snapshot(Path(staging) / "fabric-world.duckdb", request)
-    return snapshot_root
+                return request.snapshot_root
+
+        # The checkpoint covers the entire database. Never seed a different
+        # edition with rows from a previous request in the same workspace.
+        with TemporaryDirectory(prefix=".fabric-world-", dir=staging_parent) as staging:
+            db_path = Path(staging) / "fabric-world.duckdb"
+            if confine_outputs:
+                _require_workspace_output_tree(workspace, staging_parent)
+                temp_root = _require_workspace_output_path(workspace, Path(staging) / "spill")
+                temp_root.mkdir()
+                write_world_snapshot(db_path, request, temp_directory=temp_root)
+                _require_workspace_output_tree(workspace, staging_parent)
+                _require_workspace_output_tree(workspace, retained)
+            else:
+                write_world_snapshot(db_path, request)
+    return request.snapshot_root
 
 
 def _production_skg_ref(repo_root: Path, *, snapshot_id: str) -> SkgCausalPriorRef:

@@ -237,6 +237,20 @@ class WorldBranchRecord:
     head_revision: int = 1
     verified_head_required: bool = False
 
+    @staticmethod
+    def state_lock_path(snapshot_root: Path) -> Path:
+        """Return the shared lock for coherent branch and snapshot reads."""
+        return _state_lock_path(snapshot_root)
+
+    def has_accepted_snapshot(self, snapshot_id: str) -> bool:
+        """Check the retained base, current head or an accepted transition on this branch."""
+        return snapshot_id in (self.base_snapshot_id, self.head_snapshot_id) or any(
+            event.event_kind in _ACCEPTED_BRANCH_HEAD_EVENTS
+            and event.target_branch == self.branch_name
+            and event.target_snapshot_id == snapshot_id
+            for event in self.governance_events
+        )
+
 
 class WorldBranchHeadConflictError(ValueError):
     """A head proposal that was refused and recorded for branch review."""

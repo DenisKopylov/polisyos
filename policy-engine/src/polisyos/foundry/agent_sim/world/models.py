@@ -121,6 +121,43 @@ class SamplingDesignSpec(BaseModel):
     calibrate_weights: bool = True
 
 
+class ParticipantResponseSpec(BaseModel):
+    """Synthetic offers, availability, participant thresholds, groups, and shared capacity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    offer_by_region: tuple[float | None, ...]
+    available_by_region: tuple[bool, ...]
+    minimum_support_by_region: tuple[float | None, ...]
+    group_by_region: tuple[str, ...]
+    priority_by_region: tuple[int, ...] = ()
+    capacity: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_region_rows(self) -> ParticipantResponseSpec:
+        """Require one explicit response row per region and valid finite thresholds."""
+        size = len(self.offer_by_region)
+        if size == 0 or any(
+            len(values) != size
+            for values in (
+                self.available_by_region,
+                self.minimum_support_by_region,
+                self.group_by_region,
+            )
+        ):
+            raise ValueError("participant_response_region_rows_mismatch")
+        if self.priority_by_region and len(self.priority_by_region) != size:
+            raise ValueError("participant_response_priority_rows_mismatch")
+        if any(
+            value is not None and (not np.isfinite(value) or value < 0.0)
+            for value in (*self.offer_by_region, *self.minimum_support_by_region)
+        ):
+            raise ValueError("participant_response_support_must_be_finite_non_negative")
+        if any(not group or group != group.strip() for group in self.group_by_region):
+            raise ValueError("participant_response_group_id_invalid")
+        return self
+
+
 class InterventionSpec(BaseModel):
     """Declare intervention assignment and time bounds.
 
@@ -137,6 +174,7 @@ class InterventionSpec(BaseModel):
     treatment_cancellation_time: float | None = Field(default=None, ge=0.0)
     instrument_strength: float = Field(default=0.5, ge=0.0, le=10.0)
     mediation_strength: float = Field(default=0.25, ge=0.0, le=10.0)
+    participant_response: ParticipantResponseSpec | None = None
 
 
 class TruthSpec(BaseModel):
@@ -205,7 +243,15 @@ class SyntheticWorldDGP(BaseModel):
 
     @model_validator(mode="after")
     def _validate_treatment_cancellation(self) -> SyntheticWorldDGP:
-        """Keep cancellation times inside a supported spatio-temporal treatment interval."""
+        """Validate cancellation and participant assignment against the world dimensions."""
+        response = self.intervention.participant_response
+        if response is not None:
+            if self.family is not WorldFamily.SPATIO_TEMPORAL:
+                raise ValueError("participant_response_requires_spatio_temporal_world")
+            if len(response.offer_by_region) != self.n_regions:
+                raise ValueError("participant_response_region_count_mismatch")
+            if tuple(int(part) for part in self.world_spec_version.split(".")) < (1, 1, 0):
+                raise ValueError("participant_response_requires_world_spec_version_1_1")
         cancellation_time = self.intervention.treatment_cancellation_time
         if cancellation_time is None:
             return self
@@ -223,6 +269,8 @@ class SyntheticWorldDGP(BaseModel):
         payload = self.model_dump(mode="python", exclude={"seed"})
         if payload["intervention"].get("treatment_cancellation_time") is None:
             payload["intervention"].pop("treatment_cancellation_time", None)
+        if payload["intervention"].get("participant_response") is None:
+            payload["intervention"].pop("participant_response", None)
         canonical = to_canonical_bytes(payload, spec=CanonSpec(forbid_floats=False))
         return content_hash(canonical, prefix=True)
 

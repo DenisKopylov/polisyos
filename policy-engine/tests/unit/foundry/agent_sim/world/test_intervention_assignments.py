@@ -9,9 +9,115 @@ from polisyos.foundry.agent_sim.world.models import (
     WorldFamily,
 )
 from polisyos.foundry.agent_sim.world.operators import (
+    allocate_participant_responses,
     survey_unit_treatment_assignments,
     survey_wave_treatment_assignments,
 )
+
+
+def test_participant_response_separates_offer_acceptance_and_capacity_limited_service() -> None:
+    base = {
+        "available_by_region": (True,) * 5,
+        "group_by_region": ("north", "north", "north", "south", "south"),
+        "capacity": 3,
+        "priority_by_region": (0, 1, 2, 3, 4),
+    }
+    at_three = allocate_participant_responses(
+        offer_by_region=(3.0,) * 5,
+        minimum_support_by_region=(1.0, 2.0, 4.0, 5.0, 7.0),
+        **base,
+    )
+    assert at_three.response_status_by_region == (
+        "accepted",
+        "accepted",
+        "declined",
+        "declined",
+        "declined",
+    )
+    assert at_three.service_status_by_region == (
+        "served",
+        "served",
+        "not_applicable",
+        "not_applicable",
+        "not_applicable",
+    )
+    assert at_three.group_served_counts == (("north", 2), ("south", 0))
+
+    at_five_five = allocate_participant_responses(
+        offer_by_region=(5.5,) * 5,
+        minimum_support_by_region=(1.0, 2.0, 4.0, 5.0, 7.0),
+        **base,
+    )
+    assert at_five_five.response_status_by_region.count("accepted") == 4
+    assert at_five_five.service_status_by_region == (
+        "served",
+        "served",
+        "served",
+        "capacity_limited",
+        "not_applicable",
+    )
+    assert at_five_five.group_served_counts == (("north", 3), ("south", 0))
+
+    raised_thresholds = allocate_participant_responses(
+        offer_by_region=(5.5,) * 5,
+        minimum_support_by_region=(2.0, 3.0, 5.0, 6.0, 8.0),
+        **base,
+    )
+    assert raised_thresholds.response_status_by_region.count("accepted") == 3
+    assert raised_thresholds.group_served_counts == (("north", 3), ("south", 0))
+
+
+def test_participant_response_distinguishes_no_offer_unavailable_acceptance_and_decline() -> None:
+    result = allocate_participant_responses(
+        offer_by_region=(3.0, 3.0, None, 3.0),
+        available_by_region=(False, True, True, True),
+        minimum_support_by_region=(1.0, 1.0, 0.0, 4.0),
+        group_by_region=("a", "a", "b", "b"),
+        priority_by_region=(0, 1, 2, 3),
+        capacity=1,
+    )
+
+    assert result.response_status_by_region == (
+        "unavailable",
+        "accepted",
+        "not_offered",
+        "declined",
+    )
+    assert result.service_status_by_region == (
+        "not_applicable",
+        "served",
+        "not_applicable",
+        "not_applicable",
+    )
+    assert result.group_served_counts == (("a", 1), ("b", 0))
+
+
+def test_participant_response_refuses_unknown_answers_and_cutoff_ties() -> None:
+    common = {
+        "offer_by_region": (5.5,) * 4,
+        "available_by_region": (True,) * 4,
+        "group_by_region": ("north", "north", "south", "south"),
+        "capacity": 2,
+    }
+    unknown = allocate_participant_responses(
+        minimum_support_by_region=(1.0, None, 4.0, 5.0),
+        priority_by_region=(0, 1, 2, 3),
+        **common,
+    )
+    assert unknown.status == "not_established"
+    assert unknown.limitation_code == "participant_response_not_established"
+    assert unknown.group_served_counts is None
+
+    tie = allocate_participant_responses(
+        minimum_support_by_region=(1.0, 1.0, 1.0, 1.0),
+        priority_by_region=(0, 0, 0, 0),
+        **common,
+    )
+    assert tie.status == "not_established"
+    assert tie.limitation_code == "allocation_priority_tie_unresolved"
+    assert tie.group_served_counts is None
+
+
 from polisyos.foundry.agent_sim.world.templates.survey_repeated_cs import (
     materialize_survey_repeated_cross_section_world,
 )

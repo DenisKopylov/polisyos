@@ -2,7 +2,145 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
 import numpy as np
+
+
+@dataclass(frozen=True)
+class ParticipantResponseAllocation:
+    """Resolved synthetic responses and service, or a typed unresolved limitation."""
+
+    response_status_by_region: tuple[
+        Literal["not_offered", "unavailable", "accepted", "declined", "response_unknown"], ...
+    ]
+    service_status_by_region: (
+        tuple[Literal["not_applicable", "served", "capacity_limited"], ...] | None
+    )
+    group_served_counts: tuple[tuple[str, int], ...] | None
+    status: Literal["resolved", "not_established"]
+    limitation_code: (
+        Literal["participant_response_not_established", "allocation_priority_tie_unresolved"] | None
+    ) = None
+
+
+def allocate_participant_responses(
+    *,
+    offer_by_region: Sequence[float | None],
+    available_by_region: Sequence[bool],
+    minimum_support_by_region: Sequence[float | None],
+    group_by_region: Sequence[str],
+    capacity: int | None,
+    priority_by_region: Sequence[int] = (),
+) -> ParticipantResponseAllocation:
+    """Apply known participant thresholds and a declared shared capacity queue.
+
+    ``None`` is no offer in the offer vector and an unknown response threshold in
+    the threshold vector. Equal priority is safe when every tied request can be
+    served or rejected together. A tie that crosses the last available place is
+    unresolved and cannot be turned into a region-id tiebreak.
+    """
+    offers = tuple(offer_by_region)
+    availability = tuple(available_by_region)
+    thresholds = tuple(minimum_support_by_region)
+    groups = tuple(group_by_region)
+    size = len(offers)
+    if size == 0 or any(len(values) != size for values in (availability, thresholds, groups)):
+        raise ValueError("participant_response_region_rows_mismatch")
+    if priority_by_region and len(priority_by_region) != size:
+        raise ValueError("participant_response_priority_rows_mismatch")
+    if capacity is not None and (
+        isinstance(capacity, bool) or not isinstance(capacity, (int, np.integer)) or capacity < 0
+    ):
+        raise ValueError("participant_response_capacity_invalid")
+    priorities = tuple(priority_by_region) if priority_by_region else (0,) * size
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, np.integer)) for value in priorities
+    ):
+        raise ValueError("participant_response_priority_invalid")
+
+    statuses: list[
+        Literal["not_offered", "unavailable", "accepted", "declined", "response_unknown"]
+    ] = []
+    eligible: list[int] = []
+    unknown = False
+    for index, (offer, available, threshold, group) in enumerate(
+        zip(offers, availability, thresholds, groups, strict=True)
+    ):
+        if not isinstance(available, (bool, np.bool_)) or not group or group != group.strip():
+            raise ValueError("participant_response_row_invalid")
+        if offer is None:
+            statuses.append("not_offered")
+            continue
+        if (
+            isinstance(offer, bool)
+            or not isinstance(offer, (int, float, np.number))
+            or not np.isfinite(offer)
+            or offer < 0
+        ):
+            raise ValueError("participant_response_offer_invalid")
+        if not available:
+            statuses.append("unavailable")
+            continue
+        if threshold is None:
+            statuses.append("response_unknown")
+            unknown = True
+            continue
+        if (
+            isinstance(threshold, bool)
+            or not isinstance(threshold, (int, float, np.number))
+            or not np.isfinite(threshold)
+            or threshold < 0
+        ):
+            raise ValueError("participant_response_threshold_invalid")
+        accepted = float(offer) >= float(threshold)
+        statuses.append("accepted" if accepted else "declined")
+        if accepted:
+            eligible.append(index)
+
+    if unknown:
+        return ParticipantResponseAllocation(
+            response_status_by_region=tuple(statuses),
+            service_status_by_region=None,
+            group_served_counts=None,
+            status="not_established",
+            limitation_code="participant_response_not_established",
+        )
+
+    limit = len(eligible) if capacity is None else min(int(capacity), len(eligible))
+    ordered = sorted(eligible, key=lambda index: (priorities[index], index))
+    if 0 < limit < len(ordered):
+        cutoff = priorities[ordered[limit - 1]]
+        before = sum(priorities[index] < cutoff for index in ordered)
+        tied = sum(priorities[index] == cutoff for index in ordered)
+        seats_at_cutoff = limit - before
+        if 0 < seats_at_cutoff < tied:
+            return ParticipantResponseAllocation(
+                response_status_by_region=tuple(statuses),
+                service_status_by_region=None,
+                group_served_counts=None,
+                status="not_established",
+                limitation_code="allocation_priority_tie_unresolved",
+            )
+
+    served = set(ordered[:limit])
+    service_status = tuple(
+        "not_applicable"
+        if response not in {"accepted", "response_unknown"}
+        else ("served" if index in served else "capacity_limited")
+        for index, response in enumerate(statuses)
+    )
+    group_counts = dict.fromkeys(sorted(set(groups)), 0)
+    for index in served:
+        group_counts[groups[index]] += 1
+    return ParticipantResponseAllocation(
+        response_status_by_region=tuple(statuses),
+        service_status_by_region=service_status,
+        group_served_counts=tuple(sorted(group_counts.items())),
+        status="resolved",
+    )
 
 
 def _sigmoid(value: np.ndarray | float) -> np.ndarray:

@@ -1,6 +1,8 @@
 """Observation and intervention operators for synthetic worlds."""
 
 from .interventions import (
+    ParticipantResponseAllocation,
+    allocate_participant_responses,
     dynamic_treatment_assignments,
     spatial_intervention_assignments,
     spatial_treatment_exposure_by_period,
@@ -14,6 +16,8 @@ from .sampling import SamplingOutcome, apply_entity_sampling, apply_survey_sampl
 
 __all__ = [
     "SamplingOutcome",
+    "ParticipantResponseAllocation",
+    "allocate_participant_responses",
     "apply_entity_sampling",
     "apply_measurement_error",
     "apply_missingness",

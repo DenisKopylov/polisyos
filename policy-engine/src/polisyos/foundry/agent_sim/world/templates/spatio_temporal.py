@@ -8,6 +8,7 @@ import numpy as np
 
 from polisyos.foundry.agent_sim.world.models import SyntheticWorldDGP
 from polisyos.foundry.agent_sim.world.operators import (
+    allocate_participant_responses,
     apply_entity_sampling,
     apply_measurement_error,
     apply_missingness,
@@ -65,6 +66,12 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
         cancellation_time=cancellation_time,
     )
     treatment_exposure_fraction = np.zeros((n_regions, n_periods), dtype=float)
+    participant_spec = spec.intervention.participant_response
+    if participant_spec is not None:
+        participant_offers = np.full((n_regions, n_periods), np.nan, dtype=float)
+        participant_available = np.zeros((n_regions, n_periods), dtype=bool)
+        participant_responses = np.full((n_regions, n_periods), "not_offered", dtype="<U24")
+        participant_service = np.full((n_regions, n_periods), "not_applicable", dtype="<U24")
 
     for period in range(n_periods):
         previous = state[:, period - 1] if period > 0 else np.zeros(n_regions, dtype=float)
@@ -77,13 +84,43 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
             + shock
             + rng.normal(scale=spec.noise_scale, size=n_regions)
         )
-        assigned_treatment = spatial_intervention_assignments(
-            n_regions=n_regions,
-            period=period,
-            treatment_start_period=treatment_start,
-        )
-        intervention[:, period] = assigned_treatment * int(period_exposure[period] > 0.0)
-        treatment_exposure_fraction[:, period] = assigned_treatment * period_exposure[period]
+        if participant_spec is None:
+            assigned_treatment = spatial_intervention_assignments(
+                n_regions=n_regions,
+                period=period,
+                treatment_start_period=treatment_start,
+            )
+            intervention[:, period] = assigned_treatment * int(period_exposure[period] > 0.0)
+            treatment_exposure_fraction[:, period] = assigned_treatment * period_exposure[period]
+        else:
+            active_offers = (
+                participant_spec.offer_by_region
+                if period_exposure[period] > 0.0
+                else (None,) * n_regions
+            )
+            allocation = allocate_participant_responses(
+                offer_by_region=active_offers,
+                available_by_region=participant_spec.available_by_region,
+                minimum_support_by_region=participant_spec.minimum_support_by_region,
+                group_by_region=participant_spec.group_by_region,
+                capacity=participant_spec.capacity,
+                priority_by_region=participant_spec.priority_by_region,
+            )
+            if allocation.status != "resolved" or allocation.service_status_by_region is None:
+                raise ValueError(
+                    allocation.limitation_code or "participant_allocation_not_established"
+                )
+            participant_offers[:, period] = [
+                np.nan if offer is None else offer for offer in active_offers
+            ]
+            participant_available[:, period] = participant_spec.available_by_region
+            participant_responses[:, period] = allocation.response_status_by_region
+            participant_service[:, period] = allocation.service_status_by_region
+            assigned_treatment = np.asarray(
+                [status == "served" for status in allocation.service_status_by_region], dtype=int
+            )
+            intervention[:, period] = assigned_treatment
+            treatment_exposure_fraction[:, period] = assigned_treatment * period_exposure[period]
         outcome[:, period] = (
             state[:, period]
             + region_effect * treatment_exposure_fraction[:, period]
@@ -114,6 +151,19 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
         ),
         "base_weight": np.repeat(sampling.base_weight[sampled_regions], n_periods),
     }
+    if participant_spec is not None:
+        latent_table.update(
+            {
+                "participant_offer": participant_offers[sampled_regions].reshape(-1),
+                "participant_available": participant_available[sampled_regions].reshape(-1),
+                "participant_response_status": participant_responses[sampled_regions].reshape(-1),
+                "participant_service_status": participant_service[sampled_regions].reshape(-1),
+                "participant_group": np.repeat(
+                    np.asarray(participant_spec.group_by_region, dtype=str)[sampled_regions],
+                    n_periods,
+                ),
+            }
+        )
     observed_table = {
         name: values
         for name, values in latent_table.items()
@@ -179,11 +229,18 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
             unit_ids=sampled_regions,
         )
     )
+    distributional_groups = (
+        np.asarray(participant_spec.group_by_region, dtype=str)[sampled_regions]
+        if participant_spec is not None
+        else (intervention[sampled_regions, -1] > 0).astype(int)
+    )
     truth_registry.update(
         register_distributional_targets(
             sample=outcome[sampled_regions, -1],
-            subgroup_ids=(intervention[sampled_regions, -1] > 0).astype(int),
-            subgroup_name="treated_region",
+            subgroup_ids=distributional_groups,
+            subgroup_name=(
+                "participant_group" if participant_spec is not None else "treated_region"
+            ),
         )
     )
     truth_registry.update(

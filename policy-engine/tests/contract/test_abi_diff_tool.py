@@ -104,6 +104,7 @@ def _write_scientist_breaking_pair(
     *,
     priority: str,
     current_version: str,
+    abi_key: str = "propagation_report_v1_3",
 ) -> None:
     base_schema = {
         "type": "object",
@@ -124,7 +125,7 @@ def _write_scientist_breaking_pair(
             "scientist",
             [
                 {
-                    "abi_key": "propagation_report_v1_3",
+                    "abi_key": abi_key,
                     "schema": schema,
                     "schema_version": version,
                     "priority": priority,
@@ -334,6 +335,35 @@ def test_scientist_p1_breaking_change_is_reported_as_warning(tmp_path: Path) -> 
     assert exit_code == 0
     assert report["verdict"] == "WARN"
     assert report["version_errors"] == []
+    assert any(
+        change["module"] == "scientist"
+        and change["kind"] == "property_type_changed"
+        and change["breaking"]
+        for change in report["changes"]
+    )
+    assert any("priority p1" in warning for warning in report["warnings"])
+
+
+def test_propagation_report_v14_breaking_change_uses_its_versioned_abi_key(
+    tmp_path: Path,
+) -> None:
+    baseline = tmp_path / "baseline"
+    current = tmp_path / "current"
+    _write_scientist_breaking_pair(
+        baseline,
+        current,
+        priority="p1",
+        current_version="2.0",
+        abi_key="propagation_report_v1_4",
+    )
+
+    exit_code, report = _run_abi_diff_cli(tmp_path, baseline, current)
+
+    assert exit_code == 0
+    assert report["verdict"] == "WARN"
+    assert report["version_errors"] == []
+    assert report["baseline_versions"] == {"scientist:propagation_report_v1_4": "1.0"}
+    assert report["current_versions"] == {"scientist:propagation_report_v1_4": "2.0"}
     assert any(
         change["module"] == "scientist"
         and change["kind"] == "property_type_changed"

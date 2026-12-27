@@ -179,6 +179,23 @@ def test_generated_reference_catalog_is_current() -> None:
     assert result.returncode == 0, result.stderr or result.stdout
 
 
+def test_propagation_report_v14_is_registered_as_a_scientist_abi_snapshot() -> None:
+    from polisyos.schemas.abi_models import ABI_MODELS, Priority, SchemaMode
+
+    entries = [entry for entry in ABI_MODELS if entry.abi_key == "propagation_report_v1_4"]
+
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.fqn == (
+        "polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection."
+        "PropagationReportV14"
+    )
+    assert entry.module == "scientist"
+    assert entry.schema_file == "propagation_report_v1_4.schema.json"
+    assert entry.priority is Priority.P1
+    assert entry.schema_mode is SchemaMode.SERIALIZATION
+
+
 def test_pre_move_abi_pickle_loads_before_the_live_catalog_consumer() -> None:
     from polisyos.foundry.methods.api import compute_source_fingerprint, compute_source_hash
     from polisyos.schemas import abi_models
@@ -248,6 +265,7 @@ def test_pre_move_abi_pickle_loads_before_the_live_catalog_consumer() -> None:
     )
     assert entry in ABI_MODELS
     additive_abi_keys = {
+        "causal_sensitivity_result_v1_1",
         "calibration_validation_bundle_v1_2",
         "federation_fetch_audit",
         "ate_inference_basis",
@@ -257,6 +275,7 @@ def test_pre_move_abi_pickle_loads_before_the_live_catalog_consumer() -> None:
         "propagation_report_v1_1",
         "propagation_report_v1_2",
         "propagation_report_v1_3",
+        "propagation_report_v1_4",
         "retained_skg_snapshot_v1_1",
     }
     assert additive_abi_keys <= {model.abi_key for model in ABI_MODELS}

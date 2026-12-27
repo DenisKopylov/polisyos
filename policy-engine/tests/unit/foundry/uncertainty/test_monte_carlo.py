@@ -13,6 +13,8 @@ from polisyos.foundry.uncertainty.monte_carlo import MonteCarloPropagator
 from polisyos.ir.analytics.uncertainty import (
     DistributionFamily,
     IntervalSemantics,
+    NumericPolicySpec,
+    NumericToleranceMode,
     ParametricFitCarrier,
     PosteriorSamplesCarrier,
     PropagationMethod,
@@ -83,6 +85,211 @@ def _envelope_sha256(envelope: UncertaintyEnvelope) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return hashlib.sha256(wire).hexdigest()
+
+
+@pytest.mark.parametrize("enable_x64", [False, True], ids=["float32", "float64"])
+@pytest.mark.parametrize(
+    "family",
+    [
+        DistributionFamily.NORMAL,
+        DistributionFamily.UNIFORM,
+        DistributionFamily.TRIANGULAR,
+    ],
+    ids=["normal", "uniform", "triangular"],
+)
+def test_mc_narrow_independent_draws_keep_their_profile_and_output_rows(
+    enable_x64: bool, family: DistributionFamily
+) -> None:
+    """Preserve a narrow scalar signal and bind the random source precision."""
+    import jax
+
+    center = 0.5
+    envelope = _normal_env(center, 1e-8).model_copy(update={"distribution_family": family})
+    envelope = UncertaintyEnvelope.model_validate_json(envelope.model_dump_json())
+    seen: list[float] = []
+
+    def simulation(x: float) -> dict[str, float]:
+        seen.append(x)
+        return {"y": 4.0 * x - 2.0}
+
+    with jax.experimental.enable_x64(enable_x64):
+        result = MonteCarloPropagator(
+            PropagationConfig(
+                mc_n_samples=128,
+                mc_batch_size=64,
+                mc_seed=193,
+                compute_sensitivity=False,
+            )
+        ).propagate(simulation, {"x": center}, {"x": envelope}, ["y"])[0]
+
+    draws = _output_samples(result)
+    sampled_inputs = np.asarray(seen[-128:], dtype=np.float64)
+    assert sampled_inputs.shape == (128,)
+    assert np.unique(sampled_inputs).size > 1
+    assert np.unique(draws).size > 1
+    npt.assert_array_equal(
+        draws,
+        np.asarray([np.float32(4.0 * x - 2.0) for x in sampled_inputs], dtype=np.float64),
+    )
+
+    recipe = result.diagnostics["draw_outcome_provenance"]["sampling_recipe"]
+    profile = recipe["independent_numeric_profile"]
+    assert profile["transform"] == "jax_standard_host_binary64_v1"
+    assert profile["parameter_names"] == ["x"]
+    assert profile["source_dtype"] == ("float64" if enable_x64 else "float32")
+
+
+def test_flat_opaque_response_preserves_rows_but_cannot_establish_invariance() -> None:
+    """A callback may erase real variation before the backend sees any range."""
+
+    def opaque(x: float) -> dict[str, float]:
+        return {"flat": float(np.float32(2.0 + x * 1e-12)), "visible": x}
+
+    propagated = MonteCarloPropagator(
+        PropagationConfig(mc_n_samples=100, mc_batch_size=50, compute_sensitivity=False)
+    )
+    flat, visible = propagated.propagate(
+        opaque, {"x": 0.0}, {"x": _normal_env(0.0, 1.0)}, ["flat", "visible"]
+    )
+    assert flat.diagnostics["n_valid"] == 100
+    assert flat.diagnostics["output_coverage_complete"]
+    assert set(_output_samples(flat)) == {2.0}
+    assert not flat.envelope.gate_eligible
+    assert flat.envelope.interval_semantics is IntervalSemantics.HEURISTIC_RANGE
+    assert flat.diagnostics["response_invariance"] == "not_established"
+    reopened = UncertaintyEnvelope.model_validate_json(flat.envelope.model_dump_json())
+    assert reopened.metadata["response_invariance"] == "not_established"
+    assert not reopened.gate_eligible
+    assert len(set(_output_samples(visible))) > 1
+    assert visible.envelope.gate_eligible
+    assert "response_invariance" not in visible.diagnostics
+    point = propagated.propagate(opaque, {"x": 0.0}, {"x": _normal_env(0.0, 0.0)}, ["flat"])[0]
+    assert "response_invariance" not in point.envelope.metadata
+    assert point.envelope.gate_eligible
+
+
+@pytest.mark.parametrize("typed", [True, False])
+def test_historical_point_with_nonzero_scale_evidence_refuses_before_sampling(typed: bool) -> None:
+    """A stored zero is insufficient when the original diagnostic contradicts it."""
+    env = _normal_env(1.0, 0.0).model_copy(
+        update={
+            "metadata": {"std": 1e-18},
+            "distribution_payload": (
+                ParametricFitCarrier(
+                    family=DistributionFamily.NORMAL, parameters={"mean": 1.0, "std": 0.0}
+                )
+                if typed
+                else None
+            ),
+        }
+    )
+    calls: list[float] = []
+
+    def simulate(x: float) -> dict[str, float]:
+        calls.append(x)
+        return {"y": x}
+
+    result = MonteCarloPropagator(
+        PropagationConfig(mc_n_samples=100, mc_batch_size=50, compute_sensitivity=False)
+    ).propagate(simulate, {"x": 1.0}, {"x": env}, ["y"])[0]
+    assert not calls
+    assert not result.envelope.gate_eligible
+    assert result.envelope.metadata["failure"] == "unsupported_parametric_fit"
+
+
+def test_affine_callback_loses_signal_before_output_cast_but_real_cancellation_survives() -> None:
+    """A known nonzero response is distinguishable from exact cancellation."""
+    import jax
+
+    def simulation(x: float, y: float) -> dict[str, float]:
+        return {"lost": float(jax.numpy.float32(1.0 + x * 1e-9)), "cancel": 1.0 + (x - y)}
+
+    simulation._sensitivity_mapping_source = "execute_response_matrix"
+    simulation._sensitivity_map = {"lost": {"x": 1e-9}, "cancel": {"x": 1.0, "y": -1.0}}
+    inputs = _joint_normal_inputs({"x": 0.0, "y": 0.0}, np.ones((2, 2)), ["x", "y"])
+    with jax.experimental.enable_x64(False):
+        lost, constant = MonteCarloPropagator(
+            PropagationConfig(mc_n_samples=100, mc_batch_size=50, compute_sensitivity=False),
+            capture_draw_outcome_ledger=True,
+        ).propagate(simulation, {"x": 0.0, "y": 0.0}, inputs, ["lost", "cancel"])
+    ledger = lost.diagnostics["draw_outcome_ledger"]
+    assert len(set(ledger["input_values_by_name"]["x"])) > 1
+    assert ledger["input_values_by_name"]["x"] == ledger["input_values_by_name"]["y"]
+    assert lost.diagnostics["n_valid"] == 0
+    assert lost.envelope.gate_eligible is False
+    failures = lost.diagnostics["draw_outcome_provenance"]["failure_records"]
+    assert len(failures) == 100
+    assert all(
+        row["output_outcomes"]
+        == [
+            {
+                "output_metric_id": "lost",
+                "outcome_code": "numeric_resolution_lost",
+                "error_type": "affine_response_spread_not_established",
+            }
+        ]
+        for row in failures
+    )
+    assert constant.diagnostics["n_valid"] == 100
+    assert set(_output_samples(constant)) == {1.0}
+
+
+@pytest.mark.parametrize("method", ["random", "sobol", "halton"])
+@pytest.mark.parametrize("joint", [False, True])
+@pytest.mark.parametrize("std", [1e-18, 0.0])
+def test_mc_distinguishes_lost_input_spread_from_point_law(
+    joint: bool, std: float, method: str
+) -> None:
+    """Do not report a constant result when positive input spread is unrepresentable."""
+    import jax
+
+    envelope = _normal_env(0.5, 0.0).model_copy(
+        update={
+            "numeric_policy": NumericPolicySpec(mode=NumericToleranceMode.DECIMAL_EXACT),
+            "distribution_payload": ParametricFitCarrier(
+                family=DistributionFamily.NORMAL,
+                parameters={"mean": 0.5, "std": std},
+            ),
+            "metadata": {"covariance_params": ["x"], "covariance_row": [std**2]} if joint else {},
+        }
+    )
+    envelope = UncertaintyEnvelope.model_validate_json(envelope.model_dump_json())
+    assert isinstance(envelope.distribution_payload, ParametricFitCarrier)
+    assert envelope.distribution_payload.parameters["std"] == std
+    seen: list[float] = []
+
+    def simulation(x: float) -> dict[str, float]:
+        seen.append(x)
+        return {"y": 4.0 * x - 2.0}
+
+    with jax.experimental.enable_x64(True):
+        result = MonteCarloPropagator(
+            PropagationConfig(
+                mc_n_samples=100,
+                mc_batch_size=100,
+                mc_sampling_method=method,
+                mc_qmc_replicates=2 if method != "random" else 1,
+                mc_seed=193,
+                compute_sensitivity=False,
+            )
+        ).propagate(simulation, {"x": 0.5}, {"x": envelope}, ["y"])[0]
+
+    assert seen[-100:] == [0.5] * 100
+    provenance = result.diagnostics["draw_outcome_provenance"]
+    failures = provenance["failure_records"]
+    if std == 0.0:
+        assert not failures
+        assert result.diagnostics["n_valid"] == 100
+        assert set(_output_samples(result)) == {0.0}
+        return
+    assert provenance["schema_version"] == "1.3"
+    assert not result.envelope.gate_eligible
+    family = "gaussian" if joint else ("independent" if method == "random" else "qmc")
+    assert len(failures) == 100
+    assert {
+        outcome["error_type"] for failure in failures for outcome in failure["output_outcomes"]
+    } == {f"{family}_draw_spread_not_established"}
+    assert result.envelope.metadata["failure"] == "insufficient_valid_samples"
 
 
 @pytest.mark.parametrize("sampling_method", ["random", "sobol", "halton"])

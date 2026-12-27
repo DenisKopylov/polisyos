@@ -47,6 +47,23 @@ def _normal_env(
 
 
 class TestExtractStd:
+    @pytest.mark.parametrize("typed", [True, False])
+    def test_contradictory_point_law_cannot_supply_zero_covariance(self, typed: bool) -> None:
+        envelope = _normal_env(1.0, 0.0).model_copy(update={"metadata": {"std": 1e-18}})
+        if typed:
+            envelope = envelope.model_copy(
+                update={
+                    "distribution_payload": ParametricFitCarrier(
+                        family=DistributionFamily.NORMAL, parameters={"mean": 1.0, "std": 0.0}
+                    )
+                }
+            )
+        with pytest.raises(ValueError, match="point mass"):
+            extract_std(envelope)
+        with pytest.raises(ValueError, match="point mass"):
+            build_covariance_matrix(["x"], {"x": envelope}, use_full_covariance=True, jitter=0.0)
+        assert extract_std(_normal_env(1.0, 0.0)) == 0.0
+
     def test_extract_std_normal_known_level(self) -> None:
         env = _normal_env(10.0, 2.0, level=0.95)
         recovered_std = extract_std(env)

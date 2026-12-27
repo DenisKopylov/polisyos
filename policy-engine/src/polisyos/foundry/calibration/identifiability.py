@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from enum import Enum
 from hashlib import sha256
-from math import isfinite
+from math import fsum, isfinite
 from numbers import Real
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -1628,11 +1628,45 @@ class _ResponseReplay(BaseModel):
     override: ExecuteResponseSourceIdentity
 
 
+_ACTIVE_AGENT_SUM_PREFIX = "aggregate.active_sum_v1."
+
+
+class ActiveAgentSumBinding(BaseModel):
+    """Bind one per-agent state slot to a cross-sectional active-position sum."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    source_slot_id: str = Field(min_length=1)
+    state_path: str = Field(min_length=1)
+    unit_id: str = Field(min_length=1)
+    reducer: Literal["sum"] = "sum"
+    population: Literal["active_positions_per_snapshot_v1"] = "active_positions_per_snapshot_v1"
+    active_count: int = Field(ge=1)
+    capacity: int = Field(ge=1)
+    active_mask_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @property
+    def subject_id(self) -> str:
+        """Return the canonical derived response subject identifier."""
+        return f"{_ACTIVE_AGENT_SUM_PREFIX}{self.source_slot_id}"
+
+    @model_validator(mode="after")
+    def validate_population(self) -> ActiveAgentSumBinding:
+        if self.active_count > self.capacity:
+            raise ValueError("active count must not exceed the snapshot capacity")
+        if not self.state_path.startswith("agents."):
+            raise ValueError("active-position aggregation requires an agents state path")
+        return self
+
+
 class _ResponseBasis(BaseModel):
     """Local numerical provenance, never scientific or runtime gate authority."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    profile: Literal["execute_scalar_state_response_v1"] = "execute_scalar_state_response_v1"
+    profile: Literal["execute_scalar_state_response_v1", "execute_aggregate_state_response_v1"] = (
+        "execute_scalar_state_response_v1"
+    )
     gate_eligible: Literal[False] = False
     source_inputs: dict[str, ExecuteResponseSourceIdentity]
     parameter_names: tuple[str, ...]
@@ -1645,10 +1679,25 @@ class _ResponseBasis(BaseModel):
     moment_unit_ids: dict[str, str]
     response_slots: dict[str, str]
     state_paths: dict[str, str]
+    aggregate_bindings: dict[str, ActiveAgentSumBinding] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     center: dict[str, float]
     config: IdentifiabilityDiagnosticConfig
     execution_config: FoundryExecConfig = FoundryExecConfig()
     replays: tuple[_ResponseReplay, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_response_bindings(self) -> _ResponseBasis:
+        _validate_response_aggregate_bindings(
+            profile=self.profile,
+            moment_names=self.moment_names,
+            response_slots=self.response_slots,
+            state_paths=self.state_paths,
+            moment_unit_ids=self.moment_unit_ids,
+            aggregate_bindings=self.aggregate_bindings,
+        )
+        return self
 
 
 class ExecuteResponseBasisCandidate(BaseModel):
@@ -1663,6 +1712,12 @@ class ExecuteResponseBasisCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     schema_version: Literal["1.0"] = "1.0"
+    response_profile: Literal[
+        "execute_scalar_state_response_v1", "execute_aggregate_state_response_v1"
+    ] = Field(
+        default="execute_scalar_state_response_v1",
+        exclude_if=lambda value: value == "execute_scalar_state_response_v1",
+    )
     evidence_grade: Literal["candidate"] = "candidate"
     gate_eligible: Literal[False] = False
     selected_simulation_result_ref: SimulationResultRef
@@ -1682,6 +1737,9 @@ class ExecuteResponseBasisCandidate(BaseModel):
     moment_unit_ids: dict[str, str]
     response_slots: dict[str, str]
     state_paths: dict[str, str]
+    aggregate_bindings: dict[str, ActiveAgentSumBinding] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     parameter_center: dict[str, float]
     fitted_moments: dict[str, float]
 
@@ -1717,7 +1775,52 @@ class ExecuteResponseBasisCandidate(BaseModel):
             raise ValueError("candidate response slots must identify unique state subjects")
         if set(self.fitted_moments) != set(self.moment_names):
             raise ValueError("candidate fitted moments must cover the ordered moment axis")
+        _validate_response_aggregate_bindings(
+            profile=self.response_profile,
+            moment_names=self.moment_names,
+            response_slots=self.response_slots,
+            state_paths=self.state_paths,
+            moment_unit_ids=self.moment_unit_ids,
+            aggregate_bindings=self.aggregate_bindings,
+        )
         return self
+
+
+def _validate_response_aggregate_bindings(
+    *,
+    profile: str,
+    moment_names: Sequence[str],
+    response_slots: Mapping[str, str],
+    state_paths: Mapping[str, str],
+    moment_unit_ids: Mapping[str, str],
+    aggregate_bindings: Mapping[str, ActiveAgentSumBinding],
+) -> None:
+    """Require every reserved aggregate subject to carry its complete binding."""
+    aggregate_moments = {
+        moment
+        for moment, slot_id in response_slots.items()
+        if slot_id.startswith(_ACTIVE_AGENT_SUM_PREFIX)
+    }
+    if aggregate_moments != set(aggregate_bindings):
+        raise ValueError("aggregate response slots and typed bindings must match exactly")
+    expected_profile = (
+        "execute_aggregate_state_response_v1"
+        if aggregate_bindings
+        else "execute_scalar_state_response_v1"
+    )
+    if profile != expected_profile:
+        raise ValueError("response profile does not match its aggregation bindings")
+    if set(response_slots) != set(moment_names):
+        raise ValueError("response slots must cover the ordered moment axis")
+    if set(state_paths) != set(moment_names) or set(moment_unit_ids) != set(moment_names):
+        raise ValueError("response paths and units must cover the ordered moment axis")
+    for moment, binding in aggregate_bindings.items():
+        if response_slots[moment] != binding.subject_id:
+            raise ValueError("aggregate response subject differs from its source slot binding")
+        if state_paths[moment] != binding.state_path:
+            raise ValueError("aggregate response path differs from its source slot binding")
+        if moment_unit_ids[moment] != binding.unit_id:
+            raise ValueError("aggregate response unit differs from its source slot binding")
 
 
 def _response_identity(store: FileSystemCAS, ref: ArtifactRef) -> ExecuteResponseSourceIdentity:
@@ -1957,18 +2060,74 @@ def _response_context(
     paths = {}
     units = {}
     unit_ids = {}
-    for name, slot_id in slots.items():
-        slot = registry.slot_registry.slots.get(slot_id)
-        if slot is None or slot.scope.value != "global" or not slot.state_path or slot.unit is None:
-            raise ValueError(f"unsupported scalar state response slot: {slot_id}")
+    aggregate_bindings: dict[str, ActiveAgentSumBinding] = {}
+    bound_state: Any = None
+    for name, response_slot_id in slots.items():
+        is_aggregate = response_slot_id.startswith(_ACTIVE_AGENT_SUM_PREFIX)
+        source_slot_id = (
+            response_slot_id[len(_ACTIVE_AGENT_SUM_PREFIX) :] if is_aggregate else response_slot_id
+        )
+        if not source_slot_id or source_slot_id.startswith(_ACTIVE_AGENT_SUM_PREFIX):
+            raise ValueError(f"invalid response slot identifier: {response_slot_id}")
+        slot = registry.slot_registry.slots.get(source_slot_id)
+        if slot is None or not slot.state_path or slot.unit is None:
+            raise ValueError(
+                f"unsupported scalar or aggregate state response slot: {response_slot_id}"
+            )
         unit = registry.units_registry.units.get(slot.unit.unit_id)
         if unit is None:
-            raise ValueError(f"response slot has no declared unit: {slot_id}")
+            raise ValueError(f"response slot has no declared unit: {source_slot_id}")
+        if is_aggregate:
+            merge_rule = registry.merge_registry.rules.get(slot.merge_rule.rule_id)
+            if (
+                slot.scope.value != "per_agent"
+                or slot.kind.value != "flow"
+                or slot.value_type.value != "decimal"
+                or not slot.state_path.startswith("agents.")
+                or merge_rule is None
+                or merge_rule.kind.value != "sum"
+                or merge_rule.commutativity is not True
+                or merge_rule.associativity is not True
+                or (
+                    merge_rule.allowed_value_types is not None
+                    and slot.value_type.value not in merge_rule.allowed_value_types
+                )
+                or getattr(unit.kind, "value", unit.kind) != "money"
+                or not isinstance(getattr(unit, "currency", None), str)
+                or not unit.currency
+            ):
+                raise ValueError(
+                    f"unsupported active-agent additive monetary response slot: {source_slot_id}"
+                )
+            if bound_state is None:
+                from polisyos.foundry.execute.executor import load_state_snapshot
+
+                bound_state = load_state_snapshot(
+                    store, snapshot_ref=bindings.bound_state_snapshot_ref
+                )
+            _, capacity, active_count, mask_digest = _active_agent_sum_descriptor(
+                bound_state, slot.state_path
+            )
+            aggregate_bindings[name] = ActiveAgentSumBinding(
+                source_slot_id=source_slot_id,
+                state_path=slot.state_path,
+                unit_id=slot.unit.unit_id,
+                active_count=active_count,
+                capacity=capacity,
+                active_mask_sha256=mask_digest,
+            )
+        elif slot.scope.value != "global":
+            raise ValueError(f"unsupported scalar state response slot: {response_slot_id}")
         paths[name] = slot.state_path
         units[name] = unit.model_dump(mode="json")
         unit_ids[name] = slot.unit.unit_id
     return (
         _ResponseBasis(
+            profile=(
+                "execute_aggregate_state_response_v1"
+                if aggregate_bindings
+                else "execute_scalar_state_response_v1"
+            ),
             source_inputs={role: _response_identity(store, ref) for role, ref in refs.items()},
             parameter_names=tuple(center),
             moment_names=names,
@@ -1980,6 +2139,7 @@ def _response_context(
             moment_unit_ids=unit_ids,
             response_slots=dict(slots),
             state_paths=paths,
+            aggregate_bindings=aggregate_bindings,
             center=dict(center),
             config=config,
             execution_config=base_request.exec_config,
@@ -2026,16 +2186,87 @@ def _response_replay(store: FileSystemCAS, ref: ArtifactRef) -> SimulationResult
     return normalized
 
 
+def _active_agent_sum_descriptor(state: Any, state_path: str) -> tuple[float, int, int, str]:
+    """Read one finite per-agent vector and bind its active-position population."""
+    from polisyos.foundry.contracts.state import GlobalState
+
+    if not isinstance(state, GlobalState):
+        raise ValueError("active-agent aggregation requires a Foundry GlobalState snapshot")
+    parts = state_path.split(".")
+    if len(parts) < 2 or parts[0] != "agents" or any(not part for part in parts):
+        raise ValueError("active-agent aggregation path must select an agents state field")
+    active = np.asarray(state.agents.active)
+    if active.ndim != 1 or not np.issubdtype(active.dtype, np.bool_):
+        raise ValueError("active-agent population mask must be a one-dimensional boolean array")
+    vector: Any = state.agents
+    try:
+        for component in parts[1:]:
+            vector = getattr(vector, component)
+    except AttributeError as error:
+        raise ValueError("active-agent aggregation path is absent from the state") from error
+    values = np.asarray(vector)
+    if (
+        values.ndim != 1
+        or values.shape != active.shape
+        or not np.issubdtype(values.dtype, np.number)
+        or np.issubdtype(values.dtype, np.bool_)
+        or not np.isrealobj(values)
+        or not np.isfinite(values).all()
+    ):
+        raise ValueError("active-agent source vector must align and contain only finite reals")
+    capacity = int(active.size)
+    active_count = int(np.count_nonzero(active))
+    if capacity < 1 or active_count < 1:
+        raise ValueError("active-agent aggregation requires a nonempty active population")
+    mask_bytes = np.asarray(active, dtype=np.uint8).tobytes(order="C")
+    digest = (
+        "sha256:"
+        + sha256(
+            b"policyos.active_agent_mask.v1\0"
+            + capacity.to_bytes(8, byteorder="big", signed=False)
+            + mask_bytes
+        ).hexdigest()
+    )
+    try:
+        total = fsum(float(value) for value in values[active])
+    except (OverflowError, ValueError) as error:
+        raise ValueError("active-agent aggregate is not finite") from error
+    if not isfinite(total):
+        raise ValueError("active-agent aggregate is not finite")
+    return total, capacity, active_count, digest
+
+
+def _active_agent_sum_value(state: Any, binding: ActiveAgentSumBinding) -> float:
+    """Recompute and verify an aggregate binding against one persisted snapshot."""
+    total, capacity, active_count, mask_digest = _active_agent_sum_descriptor(
+        state, binding.state_path
+    )
+    if (
+        capacity != binding.capacity
+        or active_count != binding.active_count
+        or mask_digest != binding.active_mask_sha256
+    ):
+        raise ValueError("active-agent aggregation population differs from its bound snapshot")
+    return total
+
+
 def _response_state_values(
-    store: FileSystemCAS, simulation: SimulationResult, paths: Mapping[str, str]
+    store: FileSystemCAS,
+    simulation: SimulationResult,
+    paths: Mapping[str, str],
+    aggregate_bindings: Mapping[str, ActiveAgentSumBinding] | None = None,
 ) -> dict[str, float]:
     from polisyos.foundry.execute.executor import load_state_snapshot
 
     if simulation.state_snapshot_ref is None:
         raise ValueError("response replay has no persisted state")
     state = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
+    bindings = aggregate_bindings or {}
     values = {}
     for name, path in paths.items():
+        if name in bindings:
+            values[name] = _active_agent_sum_value(state, bindings[name])
+            continue
         value = state
         for component in path.split("."):
             value = getattr(value, component)
@@ -2112,7 +2343,12 @@ class _ExecuteResponseEvaluator:
         ):
             raise ValueError("state response replay differs from its admitted source view")
         replay = _response_replay(self.store, result.simulation_result_ref)
-        values = _response_state_values(self.store, replay, self.context.state_paths)
+        values = _response_state_values(
+            self.store,
+            replay,
+            self.context.state_paths,
+            self.context.aggregate_bindings,
+        )
         self.records.append(
             _ResponseReplay(
                 theta=dict(theta),
@@ -2344,7 +2580,9 @@ def _load_execute_response_matrix(
     load_state_snapshot(store, snapshot_ref=expected.source_inputs["bound_state"].ref)
     replay_values_by_record = []
     for replay in replay_sources:
-        state_values = _response_state_values(store, replay, expected.state_paths)
+        state_values = _response_state_values(
+            store, replay, expected.state_paths, expected.aggregate_bindings
+        )
         replay_values_by_record.append([state_values[name] for name in expected.moment_names])
     samples = np.asarray(replay_values_by_record, dtype=float)
     n = len(seeds)
@@ -2501,7 +2739,12 @@ def load_execute_response_basis_candidate(
         if replay.theta != response_basis.center or replay.seed != seed:
             raise ValueError("execute response basis center replay roster is invalid")
         replay_result = _response_replay(store, replay.result.ref)
-        values = _response_state_values(store, replay_result, response_basis.state_paths)
+        values = _response_state_values(
+            store,
+            replay_result,
+            response_basis.state_paths,
+            response_basis.aggregate_bindings,
+        )
         center_rows.append([values[name] for name in response_basis.moment_names])
     actual_fitted_moments = _vector_to_mapping(
         response_basis.moment_names,
@@ -2514,6 +2757,7 @@ def load_execute_response_basis_candidate(
         selected_simulation_result_ref=selected_ref,
         source_simulation_result_ref=source_ref,
         source_inputs=response_basis.source_inputs,
+        response_profile=response_basis.profile,
         diagnostic_ref=selected_diagnostic_ref,
         sensitivity_matrix_ref=matrix_ref,
         diagnostic_status=diagnostic.status,
@@ -2530,6 +2774,7 @@ def load_execute_response_basis_candidate(
         moment_unit_ids=response_basis.moment_unit_ids,
         response_slots=response_basis.response_slots,
         state_paths=response_basis.state_paths,
+        aggregate_bindings=response_basis.aggregate_bindings,
         parameter_center=response_basis.center,
         fitted_moments=actual_fitted_moments,
     )

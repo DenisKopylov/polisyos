@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import struct
@@ -78,6 +79,7 @@ from polisyos.ir.analytics.calibration import (
     TrainableParamRef,
 )
 from polisyos.ir.analytics.uncertainty import (
+    PosteriorSamplesCarrier,
     load_simulation_result_subject_uncertainty_projection,
 )
 from polisyos.ir.governance.policy_spec import PolicySpec
@@ -105,6 +107,7 @@ def _native_fixture(
     tmp_path,
     *,
     reported_income=(2.0, 2.0),
+    income=(10.0, 10.0),
     store=None,
     return_selected_profile=True,
     feedback=False,
@@ -118,7 +121,7 @@ def _native_fixture(
     state = state.replace(
         agents=state.agents.replace(
             active=jnp.asarray([True, True]),
-            income=jnp.asarray([10.0, 10.0]),
+            income=jnp.asarray(income),
             reported_income=jnp.asarray(reported_income),
         ),
         government_balance=jnp.asarray(-2.0),
@@ -1149,6 +1152,81 @@ def test_real_changed_source_ref_is_not_old_response_basis(response_case, tmp_pa
         _read(response_case, source_ref=other)
 
 
+def test_aggregate_reads_only_active_positions_and_rejects_drift_with_same_count(response_case):
+    """Reopen actual changed snapshots, keeping the selected row count constant."""
+    from polisyos.foundry.calibration.identifiability import (
+        ActiveAgentSumBinding,
+        _response_state_values,
+    )
+
+    path, store, source, _, _ = response_case
+    simulation = SimulationResult.model_validate(from_canonical_bytes(store.get_bytes(source)))
+    state = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
+    selected_positions = bytes([1, 0])
+    digest = hashlib.sha256(
+        b"policyos.active_agent_mask.v1\0" + (2).to_bytes(8, "big") + selected_positions
+    ).hexdigest()
+    binding = ActiveAgentSumBinding(
+        source_slot_id="agents.income",
+        state_path="agents.income",
+        unit_id="usd",
+        capacity=2,
+        active_count=1,
+        active_mask_sha256="sha256:" + digest,
+    )
+
+    def observe(mask, income):
+        changed = state.replace(
+            agents=state.agents.replace(active=jnp.asarray(mask), income=jnp.asarray(income))
+        )
+        ref = put_state_snapshot(store, state=changed, step=1, return_selected_profile=True)
+        persisted = simulation.model_copy(
+            update={"state_snapshot_ref": StateSnapshotRef.model_validate(ref.model_dump())}
+        )
+        return _response_state_values(
+            FileSystemCAS(path / "cas"),
+            persisted,
+            {"value": binding.state_path},
+            {"value": binding},
+        )
+
+    assert observe([True, False], [3.5, 900.0]) == {"value": 3.5}
+    assert observe([True, False], [2.0, -800.0]) == {"value": 2.0}
+    with pytest.raises(ValueError, match="population differs"):
+        observe([False, True], [3.5, 3.5])
+    with pytest.raises(ValueError, match="nonempty active population"):
+        observe([False, False], [3.5, 3.5])
+    with pytest.raises(ValueError, match="source vector must align"):
+        observe([True, False], [3.5])
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [
+        "agents.income",
+        "aggregate.active_sum_v1.government.balance",
+        "aggregate.active_sum_v1.agents.reported_income",
+        "aggregate.active_sum_v1.aggregate.active_sum_v1.agents.income",
+    ],
+)
+def test_unbound_or_nonadditive_aggregate_does_not_reach_execute(response_case, monkeypatch, slot):
+    _, store, source, parameter, _ = response_case
+
+    def no_execute(*args, **kwargs):
+        pytest.fail("unresolved aggregate reached execute")
+
+    monkeypatch.setattr("polisyos.foundry.execute.api.execute", no_execute)
+    with pytest.raises(ValueError, match="unsupported|invalid response slot"):
+        identifiability_diagnostic(
+            store,
+            simulation_result_ref=source,
+            observed_moment_bundle={"balance": 0.0, "total": 0.0},
+            parameter_center={parameter: 0.5},
+            response_slots={"balance": "government.balance", "total": slot},
+            config=IdentifiabilityDiagnosticConfig(bootstrap_reps=0, profile_grid_size=0),
+        )
+
+
 def test_unknown_partial_response_refuses_without_dropping_known_slots(response_case, monkeypatch):
     _, store, source, parameter, _ = response_case
 
@@ -1615,6 +1693,10 @@ def _reselect_with_ledger(store, output_simulation_ref, new_edge):
     assert (
         altered_report_ref.manifest_profile_sha256 != propagated_report_ref.manifest_profile_sha256
     )
+    return _reselect_report(store, output_simulation_ref, output_simulation, altered_report_ref)
+
+
+def _reselect_report(store, output_simulation_ref, output_simulation, altered_report_ref):
     simulation_manifest = store.get_manifest(output_simulation_ref)
     selected = output_simulation.model_copy(update={"propagation_report_ref": altered_report_ref})
     return store.put_json(
@@ -1643,11 +1725,12 @@ def _assert_joint_state_slot_replay(
         load_science_simulation_result_subject_uncertainty_projection,
     )
 
-    slots = {"balance": "government.balance", "rate": "global.tax_rate"}
+    income = "aggregate.active_sum_v1.agents.income"
+    slots = {"balance": "government.balance", "rate": "global.tax_rate", "disposable": income}
     diagnostic = identifiability_diagnostic(
         store,
         simulation_result_ref=source_simulation_ref,
-        observed_moment_bundle={"balance": 0.0, "rate": 0.125},
+        observed_moment_bundle={"balance": 0.0, "rate": 0.125, "disposable": 0.0},
         parameter_center={parameter: 0.5},
         response_slots=slots,
         config=IdentifiabilityDiagnosticConfig(
@@ -1663,6 +1746,35 @@ def _assert_joint_state_slot_replay(
         simulation_result_ref=source_simulation_ref,
         diagnostic_ref=diagnostic.diagnostic_ref,
     )
+
+    case = (tmp_path, store, source_simulation_ref, parameter, diagnostic.sensitivity_matrix_ref)
+    candidate = load_execute_response_basis_candidate(FileSystemCAS(tmp_path / "cas"), selected)
+    binding = candidate.aggregate_bindings["disposable"]
+    assert binding.source_slot_id == "agents.income"
+    assert binding.subject_id == income
+    assert binding.capacity == binding.active_count == 2
+    assert binding.unit_id == "usd" and binding.state_path == "agents.income"
+    assert binding.population == "active_positions_per_snapshot_v1"
+    assert binding.reducer == "sum"
+    assert candidate.fitted_moments["disposable"] == 0.0
+    assert candidate.jacobian[candidate.moment_names.index("disposable")][0] == pytest.approx(
+        -4.0, rel=2e-5
+    )
+    for field, replacement in (
+        ("active_mask_sha256", "sha256:" + "0" * 64),
+        ("active_count", 1),
+        ("unit_id", "ratio"),
+        ("state_path", "agents.reported_income"),
+        ("source_slot_id", "agents.reported_income"),
+    ):
+        changed_matrix = _changed_matrix(
+            case,
+            lambda data, change={field: replacement}: data["response_basis"]["aggregate_bindings"][
+                "disposable"
+            ].update(change),
+        )
+        with pytest.raises(ValueError, match="aggregate|response basis"):
+            _read(case, matrix=changed_matrix, response_slots=slots)
 
     def read(ref, subject="government.balance"):
         return load_science_simulation_result_subject_uncertainty_projection(
@@ -1692,6 +1804,33 @@ def _assert_joint_state_slot_replay(
         assert len(set(samples["government.balance"])) > 1
         assert set(samples["global.tax_rate"]) == {0.125}
         assert all(len(column) == 100 for column in samples.values())
+        aggregate_column = view.joint_columns[order.index(income)]
+        assert aggregate_column.aggregation == binding
+        assert view.joint_columns[order.index("government.balance")].aggregation is None
+        assert len(set(samples[income])) > 1
+        # This specific transfer conserves money row by row. The reported
+        # cross-moment must agree with an independent centered calculation.
+        deposits = np.asarray(samples["government.balance"])
+        incomes = np.asarray(samples[income])
+        np.testing.assert_allclose(incomes, -deposits, atol=0.0, rtol=2e-5)
+        matrix = np.asarray(view.joint_population_covariance)
+        np.testing.assert_allclose(
+            matrix, np.cov([samples[key] for key in order], bias=True), atol=0.0, rtol=1e-12
+        )
+        covariance = matrix[order.index(income), order.index("government.balance")]
+        assert covariance < 0.0
+        shifted = np.roll(incomes, 1)
+        assert sorted(shifted) == sorted(incomes)
+        assert not np.allclose(shifted, -deposits, atol=0.0, rtol=2e-5)
+        assert not np.isclose(
+            np.cov(shifted, deposits, bias=True)[0, 1], covariance, atol=0.0, rtol=1e-12
+        )
+        aggregate_view = read(result_ref, income)
+        assert isinstance(aggregate_view, VerifiedStateSlotDrawProjection)
+        assert aggregate_view.envelope.metadata["uncertainty_subject"]["aggregation"] == (
+            binding.model_dump(mode="json")
+        )
+        assert aggregate_view.joint_population_covariance == view.joint_population_covariance
         if prior is not None:
             assert prior == samples
         prior = samples
@@ -1700,6 +1839,54 @@ def _assert_joint_state_slot_replay(
         assert peer.draw_ledger_ref == view.draw_ledger_ref
         assert peer.joint_columns == view.joint_columns
         assert view.draw_ledger_ref.manifest_profile_sha256 is not None
+
+    # An authentic Gaussian draw ledger keeps its own schema version. Replacing
+    # only the aggregate descriptor must invalidate the pair, even for a reader
+    # selecting the unmodified scalar balance.
+    simulation = SimulationResult.model_validate(from_canonical_bytes(store.get_bytes(result_ref)))
+    selected_report = simulation.propagation_report_ref
+    report_manifest = store.get_manifest(selected_report)
+    assert report_manifest.artifact_schema.version == "1.4"
+    for mutation in ("drop", "population", "ledger"):
+        raw_report = from_canonical_bytes(store.get_bytes(selected_report))
+        assert raw_report["draw_outcome_provenance"]["schema_version"] == "1.1"
+        assert raw_report["state_aggregates"] == {income: binding.model_dump(mode="json")}
+        if mutation == "drop":
+            raw_report.pop("state_aggregates")
+        elif mutation == "population":
+            raw_report["state_aggregates"][income]["active_count"] = 1
+        else:
+            raw_report["draw_outcome_provenance"]["schema_version"] = "1.0"
+        substituted_report = store.put_json(
+            raw_report,
+            PutOptions(
+                kind=report_manifest.kind,
+                media_type=report_manifest.media_type,
+                schema=report_manifest.artifact_schema,
+                producer=report_manifest.producer,
+                inputs=report_manifest.inputs,
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        changed = _reselect_report(store, result_ref, simulation, substituted_report)
+        for subject in ("government.balance", income):
+            refused = read(changed, subject)
+            assert not isinstance(refused, VerifiedStateSlotDrawProjection)
+            assert not refused.gate_eligible
+            if mutation != "population":
+                assert refused.limitation_codes == ("source_owner_validation_refused",)
+                assert refused.envelope is None
+            elif subject == income:
+                assert (
+                    "state_slot_projection_chain_invalid:envelope:aggregation"
+                    in refused.limitation_codes
+                )
+                assert refused.envelope is None
+            else:
+                assert "draw_basis_revalidation_refused" in refused.limitation_codes
+                assert refused.envelope == view.envelope
+    assert read(result_ref) == view
 
     # Keep the selected envelope and simulation payload unchanged. Remove,
     # redirect or add only a different output's manifest edge.
@@ -1774,7 +1961,10 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
     tmp_path, monkeypatch, scoped_subset
 ):
     store, source_simulation_ref, parameter = _native_fixture(
-        tmp_path, unrelated_point=scoped_subset
+        tmp_path,
+        unrelated_point=scoped_subset,
+        # Center both flow and balance so binary32 can resolve the narrow calibration.
+        income=(1.0, 1.0) if scoped_subset else (10.0, 10.0),
     )
     diagnostic = _diagnostic(store, source_simulation_ref, parameter)
     assert diagnostic.diagnostic_ref is not None
@@ -1992,17 +2182,51 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
     assert projected_source["state_response_moment"] == "balance"
     assert projection.envelope.metadata["candidate_only"] is True
     assert projection.envelope.gate_eligible is False
+    assert float(base_state.tax_rate) == 0.125
+    assert isinstance(projection.envelope.distribution_payload, PosteriorSamplesCarrier)
+    report_manifest = store.get_manifest(propagated_report_ref)
+    ledger_edge = next(
+        edge for edge in report_manifest.inputs if edge.role == "draw_outcome_ledger"
+    )
+    assert ledger_edge.manifest_profile_sha256 is not None
+    draw_ledger_ref = ArtifactRef(
+        artifact_id=ledger_edge.artifact_id,
+        kind="foundry.monte_carlo_draw_outcome_ledger",
+        media_type="application/json",
+        manifest_profile_sha256=ledger_edge.manifest_profile_sha256,
+    )
+    draw_ledger = get_json_artifact(
+        ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas")), draw_ledger_ref
+    )
+    assert draw_ledger["evaluator_input_names"] == [parameter]
+    rate_draws = draw_ledger["input_values_by_name"][parameter]
+    assert len(rate_draws) == 100
+    assert len(set(rate_draws)) > 1
+    draw_indices = draw_ledger["output_success_draw_indices_by_metric"]["government.balance"]
+    assert draw_indices == list(range(100))
+    outcome_draws = projection.envelope.distribution_payload.samples
+    assert len(outcome_draws) == len(draw_indices)
+    assert len(set(outcome_draws)) > 1
+    expected_balance_draws = tuple(float(np.float32(4.0 * rate - 2.0)) for rate in rate_draws)
+    # In the f32 simulator the finite-difference slope is slightly below
+    # four. Keep an independent bound against the law and an exact row check
+    # against the actually recorded slope. No absolute tolerance at zero.
+    np.testing.assert_allclose(
+        outcome_draws,
+        [expected_balance_draws[index] for index in draw_indices],
+        rtol=16 * np.finfo(np.float32).eps,
+        atol=0,
+    )
+    slope = response.jacobian[0][0]
+    assert outcome_draws == tuple(
+        float(np.float32(slope * (rate_draws[index] - 0.5))) for index in draw_indices
+    )
     if scoped_subset:
         from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
             VerifiedStateSlotDrawProjection,
             load_science_simulation_result_subject_uncertainty_projection,
         )
 
-        report_manifest = store.get_manifest(propagated_report_ref)
-        ledger_edge = next(
-            edge for edge in report_manifest.inputs if edge.role == "draw_outcome_ledger"
-        )
-        assert ledger_edge.manifest_profile_sha256 is not None
         fresh = FileSystemCAS(tmp_path / "cas")
         verified = load_science_simulation_result_subject_uncertainty_projection(
             fresh,
@@ -2029,13 +2253,8 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
             tmp_path, store, source_simulation_ref, parameter, report_ref, execute_node
         )
 
-        source_ledger_ref = ArtifactRef(
-            artifact_id=ledger_edge.artifact_id,
-            kind="foundry.monte_carlo_draw_outcome_ledger",
-            media_type="application/json",
-            manifest_profile_sha256=ledger_edge.manifest_profile_sha256,
-        )
-        ledger = get_json_artifact(ensure_ir_artifact_store(fresh), source_ledger_ref)
+        source_ledger_ref = draw_ledger_ref
+        ledger = draw_ledger
         assert ledger["attempted_draw_count"] == 100
         assert ledger["output_success_draw_indices_by_metric"]["government.balance"] == list(
             range(100)

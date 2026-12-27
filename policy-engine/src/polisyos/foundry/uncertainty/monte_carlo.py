@@ -177,6 +177,7 @@ class _SampleBuffers:
     capacity: int
     physical_attempts: list[tuple[MonteCarloPhysicalAttempt, ...]]
     capture_draw_outcome_ledger: bool
+    raw_ranges: dict[str, tuple[float, float]]
 
 
 @dataclass(frozen=True)
@@ -698,6 +699,140 @@ def _evaluate_posterior_outputs(
     return values, failures
 
 
+def _affine_variation_expected(
+    buffers: _SampleBuffers,
+    metric: str,
+    attempted: int,
+    callback: Callable[..., Mapping[str, float]],
+    nominal_params: Mapping[str, float],
+    nominal_outputs: Mapping[str, float] | None,
+) -> bool:
+    """Detect loss inside a known affine callback, respecting joint cancellation.
+
+    Compare centered changes only, without adding the potentially large base.
+    No inference is possible from an opaque callback with no response map.
+    """
+    source = getattr(callback, "_sensitivity_mapping_source", None)
+    if source not in ("caller_parameters", "execute_response_matrix"):
+        return False
+    mapping = getattr(callback, "_sensitivity_map", {})
+    coefficients = mapping.get(metric, {}) if isinstance(mapping, Mapping) else {}
+    if not coefficients or not isinstance(coefficients, Mapping):
+        return False
+    # The selected nonzero baseline in the relative path multiplies every
+    # term by one common factor. The absolute state projection never rescales.
+    relative = source == "caller_parameters" and (nominal_outputs or {}).get(metric, 0.0) != 0.0
+    axes = [
+        (
+            buffers.input_samples[key],
+            float(coefficient),
+            max(abs(nominal_params[key]), 1.0) if relative else 1.0,
+        )
+        for key, coefficient in coefficients.items()
+        if key in buffers.input_samples and key in nominal_params and coefficient
+    ]
+    if not axes:
+        return False
+    valid = np.flatnonzero(np.isfinite(buffers.values[metric][:attempted]))
+    for i in valid[1:]:
+        if (
+            math.fsum(
+                coefficient * ((float(samples[i]) - float(samples[valid[0]])) / scale)
+                for samples, coefficient, scale in axes
+            )
+            != 0.0
+        ):
+            return True
+    return False
+
+
+def _reconcile_numeric_support(
+    buffers: _SampleBuffers,
+    *,
+    attempted: int,
+    param_names: list[str],
+    continuous_names: tuple[str, ...],
+    use_qmc: bool,
+    gaussian_spec: _GaussianJointSpec | None,
+    callback: Callable[..., Mapping[str, float]],
+    nominal_params: Mapping[str, float],
+    nominal_outputs: Mapping[str, float] | None,
+    inputs: Mapping[str, UncertaintyEnvelope],
+    failures: list[_DrawOutcomeRecord],
+) -> None:
+    """Account for erased variation before computing any success denominator."""
+    if attempted < 2:
+        return
+    # One observed value from a continuous input with positive spread cannot
+    # establish a constant response, even after a host binary64 transform.
+    input_loss = None
+    for index, name in enumerate(continuous_names):
+        rows = buffers.input_samples[name][:attempted]
+        if np.min(rows) != np.max(rows):
+            continue
+        env = inputs[name]
+        if env.distribution_family == DistributionFamily.NORMAL:
+            fit = _normal_parametric_fit(env)
+            nonconstant = (extract_std(env) if fit is None else fit[1]) > 0.0
+        else:
+            lo, hi = env.confidence_interval
+            nonconstant = hi > lo
+        if gaussian_spec is not None and np.any(gaussian_spec.factor[index]):
+            nonconstant = True
+        if nonconstant:
+            input_loss = (
+                "gaussian_draw_spread_not_established"
+                if gaussian_spec is not None
+                else "qmc_draw_spread_not_established"
+                if use_qmc
+                else "independent_draw_spread_not_established"
+            )
+            break
+    lost: dict[str, str] = {}
+    for metric, (lo, hi) in buffers.raw_ranges.items():
+        if input_loss:
+            lost[metric] = input_loss
+        elif lo == hi and _affine_variation_expected(
+            buffers, metric, attempted, callback, nominal_params, nominal_outputs
+        ):
+            lost[metric] = "affine_response_spread_not_established"
+        elif lo != hi and np.float32(lo) == np.float32(hi):
+            # Conversion is monotone: equal rounded extrema cover every valid row.
+            lost[metric] = "float32_projection_range_collapse"
+    if not lost:
+        return
+    by_index = {record.draw_index: record for record in failures}
+    for i in range(attempted):
+        previous = by_index.get(i)
+        outcomes = list(previous.output_outcomes) if previous is not None else []
+        added = False
+        for metric, reason in lost.items():
+            if not math.isfinite(buffers.values[metric][i]):
+                continue
+            buffers.values[metric][i] = np.nan
+            outcomes.append(
+                _DrawOutputOutcome(
+                    output_metric_id=metric,
+                    outcome_code=_DrawOutcomeCode.NUMERIC_RESOLUTION_LOST,
+                    error_type=reason,
+                )
+            )
+            added = True
+        if added:
+            by_index[i] = _DrawOutcomeRecord(
+                draw_index=i,
+                sampled_input_sha256=(
+                    previous.sampled_input_sha256
+                    if previous is not None
+                    else _sampled_input_digest(
+                        {key: float(buffers.input_samples[key][i]) for key in param_names}
+                    )
+                ),
+                output_outcomes=tuple(sorted(outcomes, key=lambda item: item.output_metric_id)),
+            )
+    failures[:] = [by_index[i] for i in sorted(by_index)]
+
+
 def _sampled_input_digest(params: Mapping[str, Any]) -> str:
     """Hash all exact numeric inputs for one attempted draw."""
     digest = hashlib.sha256()
@@ -915,6 +1050,8 @@ def _normal_parametric_fit(env: UncertaintyEnvelope) -> tuple[float, float] | No
     std = float(raw_std)
     if not math.isfinite(mean) or not math.isfinite(std) or std < 0.0:
         raise ValueError("normal parametric fit parameters must be finite and non-negative")
+    if std == 0.0:
+        env.require_consistent_point_mass()
     return mean, std
 
 
@@ -1002,6 +1139,11 @@ def _build_empirical_joint_spec(
             continue
         if payload is not None:
             return None, "unsupported_distribution_payload"
+        if envelope.distribution_family is DistributionFamily.NORMAL:
+            try:
+                extract_std(envelope)
+            except (TypeError, ValueError):
+                return None, "unsupported_parametric_fit"
         if envelope.distribution_family not in {
             DistributionFamily.NORMAL,
             DistributionFamily.UNIFORM,
@@ -1696,6 +1838,25 @@ class MonteCarloPropagator:
             )
             stopped_early = adaptive.enabled and actual_n_samples < n_samples
 
+        continuous_names = tuple(
+            name
+            for name in param_names
+            if empirical_spec is None or name not in empirical_spec.names
+        )
+        independent_names = () if use_qmc or gaussian_spec is not None else continuous_names
+        _reconcile_numeric_support(
+            sample_buffers,
+            attempted=actual_n_samples,
+            param_names=param_names,
+            continuous_names=continuous_names,
+            use_qmc=use_qmc,
+            gaussian_spec=gaussian_spec,
+            callback=simulation_fn,
+            nominal_params=nominal_params,
+            nominal_outputs=nominal_outputs,
+            inputs=input_envelopes,
+            failures=draw_outcomes,
+        )
         results = self._build_results(
             sample_buffers.values,
             sample_buffers.input_samples,
@@ -1723,6 +1884,7 @@ class MonteCarloPropagator:
             joint_sample_id=(
                 empirical_spec.joint_sample_id if empirical_spec is not None else None
             ),
+            independent_names=independent_names,
             parametric_fit_names=_parametric_fit_names(input_envelopes),
             declared_gaussian_joint=gaussian_spec is not None,
             gaussian_spec=gaussian_spec,
@@ -2072,9 +2234,13 @@ class MonteCarloPropagator:
             if gaussian_spec is not None:
                 rng, joint_key = jrandom.split(rng)
                 standard = jrandom.normal(joint_key, shape=(this_batch, len(param_names)))
-                factor = jnp.asarray(gaussian_spec.factor.T)
-                means = jnp.asarray(gaussian_spec.means)
-                joint = standard @ factor + means
+                # Keep the configured PRNG lattice. A small but real covariance
+                # can disappear when the shift by the mean is rounded in f32.
+                with jax.experimental.enable_x64(True):
+                    factor = jnp.asarray(gaussian_spec.factor.T, dtype=jnp.float64)
+                    means = jnp.asarray(gaussian_spec.means, dtype=jnp.float64)
+                    joint = standard.astype(jnp.float64) @ factor + means
+                    host_joint = np.asarray(joint, dtype=np.float64)
                 if gaussian_trace is not None:
                     gaussian_trace.batches.append(
                         {
@@ -2090,7 +2256,7 @@ class MonteCarloPropagator:
                             "replicate_seed": None,
                         }
                     )
-                batch_samples.update({name: joint[:, i] for i, name in enumerate(param_names)})
+                batch_samples.update({name: host_joint[:, i] for i, name in enumerate(param_names)})
             shared_indices: np.ndarray | None = None
             if empirical_spec is not None:
                 rng, shared_key = jrandom.split(rng)
@@ -2276,6 +2442,8 @@ class MonteCarloPropagator:
                 continue
             # The stopping rule, ledger, and emitted carrier now observe the
             # same selected float32 value, including representable subnormals.
+            lo, hi = sample_buffers.raw_ranges.get(mid, (value, value))
+            sample_buffers.raw_ranges[mid] = (min(lo, value), max(hi, value))
             parsed_values[mid] = projected
 
         for mid, value in parsed_values.items():
@@ -2359,6 +2527,7 @@ class MonteCarloPropagator:
             },
             capacity=n_samples,
             physical_attempts=[],
+            raw_ranges={},
             capture_draw_outcome_ledger=capture_draw_outcome_ledger,
         )
 
@@ -2389,6 +2558,7 @@ class MonteCarloPropagator:
         qmc_summary: _QMCExecutionSummary | None,
         sample_axis: str = "draw",
         joint_sample_id: str | None = None,
+        independent_names: tuple[str, ...] = (),
         parametric_fit_names: tuple[str, ...] = (),
         declared_gaussian_joint: bool = False,
         gaussian_spec: _GaussianJointSpec | None = None,
@@ -2469,6 +2639,15 @@ class MonteCarloPropagator:
             "sample_axis": sample_axis,
             "joint_sample_id": joint_sample_id,
         }
+        if independent_names:
+            sampling_recipe["independent_numeric_profile"] = {
+                "transform": "jax_standard_host_binary64_v1",
+                "parameter_names": list(independent_names),
+                "source_dtype": str(jnp.asarray(0.0).dtype),
+                "prng_implementation": str(jrandom.key_impl(jrandom.PRNGKey(self._config.mc_seed))),
+                "jax_version": jax.__version__,
+                "jaxlib_version": jaxlib.__version__,
+            }
         output_corpus_digest: bytes | None = None
         output_mask_digests: dict[str, bytes] = {}
         if (
@@ -2569,9 +2748,21 @@ class MonteCarloPropagator:
             for record in draw_outcomes
             for outcome in record.output_outcomes
         )
+        precision_profile = bool(independent_names) or any(
+            outcome.outcome_code is _DrawOutcomeCode.NUMERIC_RESOLUTION_LOST
+            and outcome.error_type != "float32_projection_underflow"
+            for record in draw_outcomes
+            for outcome in record.output_outcomes
+        )
         draw_outcome_provenance: dict[str, Any] = {
             "schema_version": (
-                "1.2" if has_output_resolution_loss else "1.1" if declared_gaussian_joint else "1.0"
+                "1.3"
+                if precision_profile
+                else "1.2"
+                if has_output_resolution_loss
+                else "1.1"
+                if declared_gaussian_joint
+                else "1.0"
             ),
             "requested_draw_count": requested_n_samples,
             "attempted_draw_count": actual_n_samples,
@@ -2588,7 +2779,7 @@ class MonteCarloPropagator:
             "draw_identity_basis": "sampling_recipe+draw_index+sampled_input_sha256",
             "failure_records": [item.model_dump(mode="json") for item in draw_outcomes],
         }
-        if has_output_resolution_loss:
+        if precision_profile or has_output_resolution_loss:
             draw_outcome_provenance["output_numeric_profile"] = "float32_finite_support_v1"
         draw_outcome_ledger = (
             _build_monte_carlo_draw_outcome_ledger(
@@ -2606,6 +2797,9 @@ class MonteCarloPropagator:
             )
             if self._capture_draw_outcome_ledger
             else None
+        )
+        varied_inputs = actual_n_samples > 1 and any(
+            np.any(samples[1:actual_n_samples] != samples[0]) for samples in input_samples.values()
         )
         for metric_id in output_metric_ids:
             arr = jnp.asarray(values[metric_id][:actual_n_samples], dtype=jnp.float32)
@@ -2637,7 +2831,13 @@ class MonteCarloPropagator:
                 scope = ("expectation_bv",)
             if qmc_method is None and actual_n_samples <= 0:
                 scope = ("expectation", "bounds")
-            if has_incomplete_draws:
+            # A successful row proves a returned number, not that the response
+            # is invariant. Even a supplied sensitivity map is not an independent
+            # proof of a constant function. Preserve rows and limit the claim.
+            response_limits = {}
+            if varied_inputs and n_valid and np.all(np.asarray(valid) == float(valid[0])):
+                response_limits["response_invariance"] = "not_established"
+            if has_incomplete_draws or response_limits:
                 interval_semantics = IntervalSemantics.HEURISTIC_RANGE
                 confidence_level = None
                 gate_eligible = False
@@ -2807,6 +3007,7 @@ class MonteCarloPropagator:
                     hi = point
 
                 metadata: dict[str, Any] = {
+                    **response_limits,
                     "joint_dependency_assurance": dependency_assurance,
                     "covariance_jitter_requested": self._config.delta_covariance_jitter,
                     "covariance_jitter_applied_to_input_law": False,
@@ -2933,6 +3134,7 @@ class MonteCarloPropagator:
                         math.log(2.0 / max(1.0 - level, 1e-12)) / (2.0 * max(n_valid, 1))
                     )
                 notes = {
+                    **response_limits,
                     "mc_sampling_method": self._config.mc_sampling_method,
                     "covariance_jitter_requested": self._config.delta_covariance_jitter,
                     "covariance_jitter_applied_to_input_law": False,
@@ -3021,6 +3223,7 @@ class MonteCarloPropagator:
                         "executor_failed_batches": failed,
                         "stopped_early": stopped_early,
                         "output_coverage_complete": not has_incomplete_draws,
+                        **response_limits,
                         "qmc_method": qmc_method,
                         "qmc_scrambled": qmc_scrambled if qmc_method is not None else None,
                         "qmc_replicates": qmc_replicates if qmc_method is not None else None,
@@ -3090,35 +3293,32 @@ class MonteCarloPropagator:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _sample_from_envelope(rng: jax.Array, env: UncertaintyEnvelope, n: int) -> jnp.ndarray:
+    def _sample_from_envelope(rng: jax.Array, env: UncertaintyEnvelope, n: int) -> np.ndarray:
+        """Retain the JAX key stream and apply the independent law in binary64."""
         point = float(env.point_estimate)
-        lo, hi = env.confidence_interval
-        lo = float(lo)
-        hi = float(hi)
+        lo, hi = (float(bound) for bound in env.confidence_interval)
 
         if env.distribution_family == DistributionFamily.NORMAL:
             fit = _normal_parametric_fit(env)
-            if fit is None:
-                mean = point
-                std = extract_std(env)
-            else:
-                mean, std = fit
+            mean, std = (point, extract_std(env)) if fit is None else fit
             if std == 0.0:
-                return jnp.full((n,), mean)
-            return mean + std * jrandom.normal(rng, shape=(n,))
+                return np.full(n, mean, dtype=np.float64)
+            standard = np.asarray(jrandom.normal(rng, shape=(n,)), dtype=np.float64)
+            return mean + std * standard
 
         if env.distribution_family == DistributionFamily.UNIFORM:
-            return jrandom.uniform(rng, shape=(n,), minval=lo, maxval=hi)
+            u = np.asarray(jrandom.uniform(rng, shape=(n,)), dtype=np.float64)
+            return (1.0 - u) * lo + u * hi
 
         if env.distribution_family == DistributionFamily.TRIANGULAR:
             if hi <= lo:
-                return jnp.full((n,), point)
+                return np.full(n, point, dtype=np.float64)
             mode = min(max(point, lo), hi)
-            u = jrandom.uniform(rng, shape=(n,))
+            u = np.asarray(jrandom.uniform(rng, shape=(n,)), dtype=np.float64)
             frac = (mode - lo) / (hi - lo)
-            left = lo + jnp.sqrt(u * (hi - lo) * (mode - lo))
-            right = hi - jnp.sqrt((1.0 - u) * (hi - lo) * (hi - mode))
-            return jnp.where(u < frac, left, right)
+            left = lo + np.sqrt(u * (hi - lo) * (mode - lo))
+            right = hi - np.sqrt((1.0 - u) * (hi - lo) * (hi - mode))
+            return np.where(u < frac, left, right)
 
         raise ValueError(f"unsupported distribution family: {env.distribution_family}")
 

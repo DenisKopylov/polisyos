@@ -12,15 +12,15 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1706`.
-- Public/root-or-package facade types: `709`.
+- Total IR types: `1712`.
+- Public/root-or-package facade types: `711`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
 | `polisyos.ir` | 553 |
-| `polisyos.ir.analytics` | 347 |
+| `polisyos.ir.analytics` | 351 |
 | `polisyos.ir.kernel` | 81 |
 | `polisyos.ir.loading` | 14 |
 | `polisyos.ir.model_layer` | 6 |
@@ -31,18 +31,18 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1048 | 361 | 46 |
+| `analytics` | 1048 | 363 | 46 |
 | `artifacts` | 30 | 3 | 0 |
-| `governance` | 105 | 27 | 8 |
+| `governance` | 107 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
 | `linker` | 7 | 2 | 0 |
 | `migrations` | 13 | 0 | 0 |
-| `observation` | 142 | 63 | 30 |
+| `observation` | 145 | 63 | 30 |
 | `trinity` | 2 | 1 | 1 |
 | `world` | 32 | 32 | 12 |
 | `connectors` | 24 | 6 | 0 |
 | `data` | 7 | 0 | 0 |
-| `loading` | 25 | 19 | 6 |
+| `loading` | 26 | 19 | 6 |
 | `model_layer` | 31 | 17 | 1 |
 | `passes` | 16 | 0 | 0 |
 | `registry` | 158 | 131 | 0 |
@@ -22291,9 +22291,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.uncertainty.UncertaintyCompatibilityError` { #polisyos-ir-analytics-uncertainty-uncertaintycompatibilityerror }
 
 - Kind: `class`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:UncertaintyCompatibilityError`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
@@ -22352,9 +22352,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.uncertainty.UncertaintyJoinSource` { #polisyos-ir-analytics-uncertainty-uncertaintyjoinsource }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:UncertaintyJoinSource`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.uncertainty.MethodOutputBindingIdentity`, `polisyos.ir.registry.refs.UncertaintyEnvelopeRef`
@@ -24224,6 +24224,49 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `temporal_constraints` | `list[polisyos.ir.governance.temporal_logic.TemporalPolicyConstraint]` | `no` | `—` | `polisyos.ir.governance.temporal_logic.TemporalPolicyConstraint` |
 | `version_tag` | `str \| NoneType` | `no` | `—` | — |
 
+### `polisyos.ir.governance.policy_spec.SyntheticDTRAction` { #polisyos-ir-governance-policy-spec-syntheticdtraction }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Choose the binary assignment used by a synthetic temporal DTR scaffold.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `action_id` | `str` | `yes` | `—` | — |
+| `treatment_assignment` | `Literal[0, 1]` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule` { #polisyos-ir-governance-policy-spec-synthetictemporaladaptationrule }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.policy_spec.SyntheticDTRAction`
+- Summary: Apply one predeclared signal rule at an explicit knowledge cutoff.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `assignment_scope` | `Literal[sequence, intervention]` | `no` | `'sequence'` | — |
+| `comparison` | `Literal[gt, gte, lt, lte]` | `yes` | `—` | — |
+| `decision_at` | `AwareDatetime` | `yes` | `—` | — |
+| `decision_deadline` | `AwareDatetime` | `yes` | `—` | — |
+| `max_signal_age_seconds` | `int` | `yes` | `—` | — |
+| `observed_metric` | `str` | `yes` | `—` | — |
+| `on_missing` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` | `yes` | `—` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` |
+| `on_no_trigger` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` | `yes` | `—` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` |
+| `on_trigger` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` | `yes` | `—` | `polisyos.ir.governance.policy_spec.SyntheticDTRAction` |
+| `rule_id` | `str` | `yes` | `—` | — |
+| `rule_version` | `str` | `yes` | `—` | — |
+| `threshold` | `float` | `yes` | `—` | — |
+| `unit` | `str` | `yes` | `—` | — |
+
 ### `polisyos.ir.governance.policy_spec.TemporalInterventionSequence` { #polisyos-ir-governance-policy-spec-temporalinterventionsequence }
 
 - Kind: `pydantic_model`
@@ -24254,11 +24297,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:TemporalInterventionStep`
 - ABI snapshot: `temporal_intervention_step` / `schemas/snapshots/ir/temporal_intervention_step.schema.json`
 - Compatibility mode: `—`
-- References: —
+- References: `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule`
 - Summary: Declare one activation point in a sequential intervention program.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `adaptation_rule` | `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule \| NoneType` | `no` | `—` | `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule` |
 | `effective_date` | `str` | `yes` | `—` | — |
 | `intervention_id` | `str` | `yes` | `—` | — |
 | `notes` | `list[str]` | `no` | `—` | — |
@@ -27921,6 +27965,30 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 | `temporal_results` | `list[polisyos.ir.observation.causal_execution.TemporalDTRExecutionEntry]` | `no` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRExecutionEntry` |
 
+### `polisyos.ir.observation.causal_execution.TemporalDTRAdaptiveDecision` { #polisyos-ir-observation-causal-execution-temporaldtradaptivedecision }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule`, `polisyos.ir.observation.causal_execution.TemporalDTRObservation`
+- Summary: Persist the selected synthetic action and its exact source observations.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `action_id` | `str` | `yes` | `—` | — |
+| `branch` | `Literal[triggered, not_triggered, missing]` | `yes` | `—` | — |
+| `decision_at` | `AwareDatetime` | `yes` | `—` | — |
+| `decision_deadline` | `AwareDatetime` | `yes` | `—` | — |
+| `fallback_reason` | `str \| NoneType` | `no` | `—` | — |
+| `rule_id` | `str` | `yes` | `—` | — |
+| `rule_snapshot` | `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule` | `yes` | `—` | `polisyos.ir.governance.policy_spec.SyntheticTemporalAdaptationRule` |
+| `rule_version` | `str` | `yes` | `—` | — |
+| `step_id` | `str` | `yes` | `—` | — |
+| `used_observations` | `list[polisyos.ir.observation.causal_execution.TemporalDTRObservation]` | `no` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRObservation` |
+
 ### `polisyos.ir.observation.causal_execution.TemporalDTRExecutionEntry` { #polisyos-ir-observation-causal-execution-temporaldtrexecutionentry }
 
 - Kind: `pydantic_model`
@@ -27929,21 +27997,61 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:TemporalDTRExecutionEntry`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.registry.refs.DynamicTreatmentRegimeRef`, `polisyos.ir.registry.refs.EffectTrajectoryBundleRef`
+- References: `polisyos.ir.observation.causal_execution.TemporalDTRAdaptiveDecision`, `polisyos.ir.observation.causal_execution.TemporalDTRProgramTrajectory`, `polisyos.ir.registry.refs.DynamicTreatmentRegimeRef`, `polisyos.ir.registry.refs.EffectTrajectoryBundleRef`
 - Summary: Store one dynamic-treatment execution result and its artifact refs.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `adaptive_decisions` | `list[polisyos.ir.observation.causal_execution.TemporalDTRAdaptiveDecision] \| NoneType` | `no` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRAdaptiveDecision` |
 | `dtr_method` | `Literal[q_learning, a_learning, owl, dr_dtr]` | `yes` | `—` | — |
 | `dynamic_intervention_id` | `str \| NoneType` | `no` | `—` | — |
 | `dynamic_treatment_regime_ref` | `polisyos.ir.registry.refs.DynamicTreatmentRegimeRef \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.DynamicTreatmentRegimeRef` |
 | `effect_trajectory_bundle_ref` | `polisyos.ir.registry.refs.EffectTrajectoryBundleRef \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.EffectTrajectoryBundleRef` |
 | `metadata` | `dict[str, Any]` | `no` | `—` | — |
+| `program_trajectory` | `polisyos.ir.observation.causal_execution.TemporalDTRProgramTrajectory \| NoneType` | `no` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRProgramTrajectory` |
 | `sequence_id` | `str \| NoneType` | `no` | `—` | — |
 | `status` | `Literal[ok, blocked]` | `yes` | `—` | — |
 | `task_id` | `str` | `yes` | `—` | — |
 | `value_estimate` | `float \| NoneType` | `no` | `—` | — |
 | `warnings` | `list[str]` | `no` | `—` | — |
+
+### `polisyos.ir.observation.causal_execution.TemporalDTRObservation` { #polisyos-ir-observation-causal-execution-temporaldtrobservation }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: One source observation with event time and actual availability time.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `available_at` | `AwareDatetime` | `yes` | `—` | — |
+| `event_at` | `AwareDatetime` | `yes` | `—` | — |
+| `metric` | `str` | `yes` | `—` | — |
+| `observation_id` | `str` | `yes` | `—` | — |
+| `source` | `str` | `yes` | `—` | — |
+| `unit` | `str` | `yes` | `—` | — |
+| `value` | `float` | `yes` | `—` | — |
+
+### `polisyos.ir.observation.causal_execution.TemporalDTRProgramTrajectory` { #polisyos-ir-observation-causal-execution-temporaldtrprogramtrajectory }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.policy_spec.TemporalInterventionSequence`, `polisyos.ir.observation.causal_execution.TemporalDTRObservation`
+- Summary: Record active members after each synthetic step, including explicit holds.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `active_intervention_ids_by_step` | `list[list[str]]` | `yes` | `—` | — |
+| `observations` | `list[polisyos.ir.observation.causal_execution.TemporalDTRObservation]` | `yes` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRObservation` |
+| `sequence` | `polisyos.ir.governance.policy_spec.TemporalInterventionSequence` | `yes` | `—` | `polisyos.ir.governance.policy_spec.TemporalInterventionSequence` |
 
 ### `polisyos.ir.observation.causal_execution.TemporalDTRTask` { #polisyos-ir-observation-causal-execution-temporaldtrtask }
 
@@ -27953,7 +28061,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:TemporalDTRTask`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.analytics.dynamic_regime.ContinuousTimeQuery`, `polisyos.ir.analytics.dynamic_regime.TemporalInterventionTrajectory`, `polisyos.ir.governance.policy_spec.TemporalInterventionSequence`, `polisyos.ir.observation.bundles.DTRTreatmentSequenceBundleManifest`, `polisyos.ir.observation.contracts.IdentificationMode`, `polisyos.ir.observation.contracts.StrategicResponseChannel`
+- References: `polisyos.ir.analytics.dynamic_regime.ContinuousTimeQuery`, `polisyos.ir.analytics.dynamic_regime.TemporalInterventionTrajectory`, `polisyos.ir.governance.policy_spec.TemporalInterventionSequence`, `polisyos.ir.observation.bundles.DTRTreatmentSequenceBundleManifest`, `polisyos.ir.observation.causal_execution.TemporalDTRObservation`, `polisyos.ir.observation.contracts.IdentificationMode`, `polisyos.ir.observation.contracts.StrategicResponseChannel`
 - Summary: Executable dynamic treatment regime task for sequential interventions.
 
 | Field | Type | Required | Default | IR refs |
@@ -27970,6 +28078,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `metadata` | `dict[str, Any]` | `no` | `—` | — |
 | `n_units` | `int` | `no` | `10` | — |
 | `notes` | `list[str]` | `no` | `—` | — |
+| `observations` | `list[polisyos.ir.observation.causal_execution.TemporalDTRObservation]` | `no` | `—` | `polisyos.ir.observation.causal_execution.TemporalDTRObservation` |
 | `outcome` | `list[float] \| NoneType` | `no` | `—` | — |
 | `params` | `dict[str, Any]` | `no` | `—` | — |
 | `sequence_id` | `str \| NoneType` | `no` | `—` | — |
@@ -31435,6 +31544,17 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `required_policies` | `list[str]` | `no` | `—` | — |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 | `total_budget_constraint` | `float \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioBenefitValidationError` { #polisyos-ir-loading-portfolio-portfoliobenefitvalidationerror }
+
+- Kind: `class`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: A benefit value or computed portfolio benefit cannot support scoring.
 
 ## Model_Layer
 

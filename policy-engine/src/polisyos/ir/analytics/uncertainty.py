@@ -959,56 +959,68 @@ class CompositionProvenance(BaseModel):
 
 
 def _canonicalize_distribution_payload(
-    payload: dict[str, Any] | BaseModel | None,
+    payload: object,
     policy: NumericPolicySpec,
-) -> dict[str, Any] | None:
+) -> object:
     if payload is None:
         return None
     if isinstance(payload, BaseModel):
         payload = payload.model_dump(mode="python", round_trip=True)
+    if not isinstance(payload, dict):
+        return payload
     carrier_type = payload.get("carrier_type")
     normalized = dict(payload)
     if carrier_type == "posterior_samples":
-        normalized["samples"] = [
-            policy.canonicalize(float(sample)) for sample in normalized.get("samples", ())
-        ]
-        if normalized.get("weights") is not None:
-            normalized["weights"] = [
-                policy.canonicalize(float(weight)) for weight in normalized["weights"]
-            ]
+        samples = normalized.get("samples", ())
+        if isinstance(samples, (tuple, list)):
+            normalized["samples"] = [policy.canonicalize(float(sample)) for sample in samples]
+        weights = normalized.get("weights")
+        if isinstance(weights, (tuple, list)):
+            normalized["weights"] = [policy.canonicalize(float(weight)) for weight in weights]
     elif carrier_type == "quantile_summary":
-        normalized["quantiles"] = {
-            str(key): policy.canonicalize(float(value))
-            for key, value in sorted(
-                normalized.get("quantiles", {}).items(),
-                key=lambda entry: float(entry[0]),
-            )
-        }
+        quantiles = normalized.get("quantiles")
+        if isinstance(quantiles, dict):
+            normalized["quantiles"] = {
+                str(key): policy.canonicalize(float(value))
+                for key, value in sorted(quantiles.items(), key=lambda entry: float(entry[0]))
+            }
     elif carrier_type == "parametric_fit":
-        normalized["parameters"] = {
-            str(key): policy.canonicalize(float(value))
-            for key, value in sorted(normalized.get("parameters", {}).items())
-        }
-        if normalized.get("support") is not None:
-            lo, hi = normalized["support"]
+        parameters = normalized.get("parameters")
+        if isinstance(parameters, dict):
+            normalized["parameters"] = {
+                str(key): policy.canonicalize(float(value))
+                for key, value in sorted(parameters.items())
+            }
+        support = normalized.get("support")
+        if isinstance(support, (tuple, list)) and len(support) == 2:
+            lo, hi = support
             normalized["support"] = (
                 policy.canonicalize(float(lo)),
                 policy.canonicalize(float(hi)),
             )
     elif carrier_type == "mixture_distribution":
-        components = []
-        for component in normalized.get("components", ()):
-            components.append(
-                {
-                    **component,
-                    "weight": policy.canonicalize(float(component["weight"])),
-                    "parameters": {
-                        str(key): policy.canonicalize(float(value))
-                        for key, value in sorted(component.get("parameters", {}).items())
-                    },
-                }
-            )
-        normalized["components"] = components
+        raw_components = normalized.get("components", ())
+        if isinstance(raw_components, (tuple, list)) and all(
+            isinstance(component, dict) for component in raw_components
+        ):
+            components = []
+            for component in raw_components:
+                parameters = component.get("parameters")
+                components.append(
+                    {
+                        **component,
+                        "weight": policy.canonicalize(float(component["weight"]))
+                        if "weight" in component
+                        else component.get("weight"),
+                        "parameters": {
+                            str(key): policy.canonicalize(float(value))
+                            for key, value in sorted(parameters.items())
+                        }
+                        if isinstance(parameters, dict)
+                        else parameters,
+                    }
+                )
+            normalized["components"] = components
     return normalized
 
 
@@ -1029,10 +1041,153 @@ def _canonicalize_nested_numbers(value: object, policy: NumericPolicySpec) -> ob
     return value
 
 
-def _canonicalize_composition_provenance(
-    payload: dict[str, Any] | BaseModel | None,
+def _rounding_collapses_distinct_values(values: Sequence[float], policy: NumericPolicySpec) -> bool:
+    return len(set(values)) > len({policy.canonicalize(value) for value in values})
+
+
+def _rounding_erases_nonzero_values(values: Sequence[float], policy: NumericPolicySpec) -> bool:
+    return any(value != 0.0 and policy.canonicalize(value) == 0.0 for value in values)
+
+
+def _policy_preserving_distribution_support(
     policy: NumericPolicySpec,
-) -> dict[str, Any] | None:
+    envelope_payload: dict[str, Any],
+) -> NumericPolicySpec:
+    """Keep support and parameter distinctions through numeric canonicalization."""
+    if policy.mode is NumericToleranceMode.DECIMAL_EXACT:
+        return policy
+    exact_policy = policy.model_copy(update={"mode": NumericToleranceMode.DECIMAL_EXACT})
+
+    interval = envelope_payload.get("confidence_interval")
+    raw_point = envelope_payload.get("point_estimate")
+    if isinstance(interval, (list, tuple)) and len(interval) == 2:
+        lower, upper = (float(value) for value in interval)
+        if lower > upper or _rounding_collapses_distinct_values((lower, upper), policy):
+            return exact_policy
+        if raw_point is not None:
+            point = float(raw_point)
+            if lower <= upper and not lower <= point <= upper:
+                canonical_point = policy.canonicalize(point)
+                canonical_lower = policy.canonicalize(lower)
+                canonical_upper = policy.canonicalize(upper)
+                if canonical_lower <= canonical_point <= canonical_upper:
+                    return exact_policy
+
+    raw_distribution = envelope_payload.get("distribution_payload")
+    if isinstance(raw_distribution, BaseModel):
+        raw_distribution = raw_distribution.model_dump(mode="python", round_trip=True)
+    if not isinstance(raw_distribution, dict):
+        return policy
+
+    carrier_type = raw_distribution.get("carrier_type")
+    if carrier_type == "posterior_samples":
+        raw_samples = raw_distribution.get("samples", ())
+        if not isinstance(raw_samples, (list, tuple)):
+            return policy
+        samples = tuple(float(value) for value in raw_samples)
+        if _rounding_collapses_distinct_values(samples, policy):
+            return exact_policy
+        weights = raw_distribution.get("weights")
+        if isinstance(weights, (list, tuple)):
+            raw_weights = tuple(float(weight) for weight in weights)
+            if _rounding_erases_nonzero_values(raw_weights, policy) or (
+                _rounding_collapses_distinct_values(raw_weights, policy)
+            ):
+                return exact_policy
+    elif carrier_type == "quantile_summary":
+        quantiles = raw_distribution.get("quantiles", {})
+        if not isinstance(quantiles, dict):
+            return policy
+        values = tuple(float(value) for value in quantiles.values())
+        if _rounding_collapses_distinct_values(values, policy):
+            return exact_policy
+    elif carrier_type == "parametric_fit":
+        parameters = raw_distribution.get("parameters", {})
+        if not isinstance(parameters, dict):
+            return policy
+        raw_parameters = {name: float(value) for name, value in parameters.items()}
+        if _rounding_erases_nonzero_values(tuple(raw_parameters.values()), policy):
+            return exact_policy
+        aliases = (
+            ("mean", "mu"),
+            ("std", "sigma", "scale"),
+            ("low", "lower", "ci_lower"),
+            ("high", "upper", "ci_upper"),
+        )
+        for names in aliases:
+            values = tuple(raw_parameters[name] for name in names if name in raw_parameters)
+            if _rounding_collapses_distinct_values(values, policy):
+                return exact_policy
+        if raw_point is not None:
+            diagnostics = tuple(
+                raw_parameters[name]
+                for name in ("mean", "mu", "low", "lower", "ci_lower", "high", "upper", "ci_upper")
+                if name in raw_parameters
+            )
+            values = (float(raw_point), *diagnostics)
+            if _rounding_collapses_distinct_values(values, policy):
+                return exact_policy
+        support = raw_distribution.get("support")
+        if isinstance(support, (list, tuple)) and len(support) == 2:
+            lower, upper = (float(value) for value in support)
+            if lower > upper or _rounding_collapses_distinct_values((lower, upper), policy):
+                return exact_policy
+    elif carrier_type == "mixture_distribution":
+        components = raw_distribution.get("components", ())
+        if not isinstance(components, (list, tuple)) or any(
+            not isinstance(component, dict) for component in components
+        ):
+            return policy
+        weights = tuple(
+            float(component["weight"]) for component in components if "weight" in component
+        )
+        if _rounding_erases_nonzero_values(weights, policy) or (
+            _rounding_collapses_distinct_values(weights, policy)
+        ):
+            return exact_policy
+
+        parameter_values: dict[str, list[float]] = {}
+        parameter_alias_values: dict[tuple[str, ...], list[float]] = {}
+        alias_groups = (
+            ("mean", "mu"),
+            ("std", "sigma", "scale"),
+            ("low", "lower", "ci_lower"),
+            ("high", "upper", "ci_upper"),
+        )
+        for component in components:
+            parameters = component.get("parameters", {})
+            if not isinstance(parameters, dict):
+                return policy
+            raw_parameters = {name: float(value) for name, value in parameters.items()}
+            if _rounding_erases_nonzero_values(tuple(raw_parameters.values()), policy):
+                return exact_policy
+            for name, value in raw_parameters.items():
+                parameter_values.setdefault(name, []).append(value)
+            for names in alias_groups:
+                values = tuple(raw_parameters[name] for name in names if name in raw_parameters)
+                parameter_alias_values.setdefault(names, []).extend(values)
+                if _rounding_collapses_distinct_values(values, policy):
+                    return exact_policy
+            for lower_name in ("low", "lower", "ci_lower"):
+                for upper_name in ("high", "upper", "ci_upper"):
+                    if lower_name in raw_parameters and upper_name in raw_parameters:
+                        bounds = (raw_parameters[lower_name], raw_parameters[upper_name])
+                        if bounds[0] > bounds[1] or _rounding_collapses_distinct_values(
+                            bounds, policy
+                        ):
+                            return exact_policy
+        if any(
+            _rounding_collapses_distinct_values(tuple(values), policy)
+            for values in (*parameter_values.values(), *parameter_alias_values.values())
+        ):
+            return exact_policy
+    return policy
+
+
+def _canonicalize_composition_provenance(
+    payload: object,
+    policy: NumericPolicySpec,
+) -> object:
     if payload is None:
         return None
     mapping = (
@@ -1040,6 +1195,8 @@ def _canonicalize_composition_provenance(
         if isinstance(payload, BaseModel)
         else payload
     )
+    if not isinstance(mapping, dict):
+        return mapping
     return {key: _canonicalize_nested_numbers(value, policy) for key, value in mapping.items()}
 
 
@@ -1392,14 +1549,39 @@ def _require_consistent_point_mass(envelope: UncertaintyEnvelope) -> None:
     point = envelope.point_estimate
     if envelope.confidence_interval != (point, point):
         raise UncertaintyCompatibilityError("zero scale disagrees with the point mass interval")
-    declared_std = envelope.metadata.get("std")
-    if isinstance(declared_std, (int, float)) and declared_std > 0.0:
-        raise UncertaintyCompatibilityError("zero scale disagrees with the point mass diagnostic")
+    for name in ("std", "sigma", "scale"):
+        if name in envelope.metadata:
+            declared_scale = envelope.metadata[name]
+            if (
+                isinstance(declared_scale, bool)
+                or not isinstance(declared_scale, (int, float))
+                or not math.isfinite(declared_scale)
+                or declared_scale != 0.0
+            ):
+                raise UncertaintyCompatibilityError(
+                    "zero scale disagrees with the point mass diagnostic"
+                )
     payload = envelope.distribution_payload
-    if isinstance(payload, ParametricFitCarrier) and payload.family is DistributionFamily.NORMAL:
-        mean = payload.parameters.get("mean", payload.parameters.get("mu", 0.0))
-        alternate_scales = (payload.parameters.get(name, 0.0) for name in ("std", "sigma", "scale"))
-        if mean != point or any(scale != 0.0 for scale in alternate_scales):
+    if isinstance(payload, ParametricFitCarrier):
+        if payload.support is not None and payload.support != (point, point):
+            raise UncertaintyCompatibilityError(
+                "zero scale disagrees with the point mass fit support"
+            )
+        if payload.family is DistributionFamily.NORMAL:
+            means = tuple(
+                payload.parameters[name] for name in ("mean", "mu") if name in payload.parameters
+            ) or (0.0,)
+            if any(mean != point for mean in means):
+                raise UncertaintyCompatibilityError("zero scale disagrees with the point mass fit")
+        if any(
+            payload.parameters[name] != point
+            for name in ("low", "lower", "ci_lower", "high", "upper", "ci_upper")
+            if name in payload.parameters
+        ):
+            raise UncertaintyCompatibilityError(
+                "zero scale disagrees with the point mass fit bounds"
+            )
+        if any(payload.parameters.get(name, 0.0) != 0.0 for name in ("std", "sigma", "scale")):
             raise UncertaintyCompatibilityError("zero scale disagrees with the point mass fit")
 
 
@@ -1423,7 +1605,7 @@ def _std_from_envelope(envelope: UncertaintyEnvelope) -> float:
         )
         std = envelope.ci_width / (2.0 * (z if z > 0.0 else 2.0))
     if std == 0.0:
-        _require_consistent_point_mass(envelope)
+        envelope.require_consistent_point_mass()
     return std
 
 
@@ -1628,6 +1810,7 @@ class UncertaintyEnvelope(BaseModel):
             return value
         payload = dict(value)
         policy = NumericPolicySpec.model_validate(payload.get("numeric_policy", {}))
+        policy = _policy_preserving_distribution_support(policy, payload)
         payload["numeric_policy"] = policy.model_dump(mode="python")
         if "point_estimate" in payload:
             payload["point_estimate"] = policy.canonicalize(float(payload["point_estimate"]))
@@ -1648,6 +1831,15 @@ class UncertaintyEnvelope(BaseModel):
             policy,
         )
         return payload
+
+    def require_consistent_point_mass(self) -> None:
+        """Validate that the interval, diagnostics, and fitted scale describe one point.
+
+        Consumers call this when interpreting an envelope's scale as zero. A
+        positive or invalid scale declaration, or a non-singleton interval,
+        raises ``UncertaintyCompatibilityError``.
+        """
+        _require_consistent_point_mass(self)
 
     @model_validator(mode="after")
     def _validate_fields(self) -> UncertaintyEnvelope:
@@ -3052,6 +3244,29 @@ def _check_state_slot_report_projection(
         or metadata_subject.get("unit_id") != unit_id
     ):
         limitations.append("state_slot_projection_chain_invalid:envelope:subject_identity")
+    aggregate_map = report_payload.get("state_aggregates", {})
+    derived_subjects = {
+        key for key in projection_map if isinstance(key, str) and key.startswith("aggregate.")
+    }
+    if derived_subjects:
+        provenance = report_payload.get("draw_outcome_provenance")
+        if (
+            report_payload.get("schema_version") != "1.4"
+            or not isinstance(provenance, dict)
+            or provenance.get("schema_version") not in ("1.1", "1.2", "1.3")
+        ):
+            limitations.append("state_slot_projection_chain_invalid:report:aggregate_ledger")
+    aggregate = aggregate_map.get(subject_id) if isinstance(aggregate_map, dict) else None
+    derived = subject_id.startswith("aggregate.")
+    if (
+        not isinstance(aggregate_map, dict)
+        or derived_subjects != set(aggregate_map)
+        or (derived and not isinstance(aggregate, dict))
+        or not isinstance(metadata_subject, dict)
+        or ("aggregation" in metadata_subject) != derived
+        or metadata_subject.get("aggregation") != aggregate
+    ):
+        limitations.append("state_slot_projection_chain_invalid:envelope:aggregation")
     if envelope.gate_eligible:
         limitations.append("state_slot_projection_chain_invalid:envelope:gate_eligible")
 
@@ -3373,7 +3588,7 @@ def _check_propagation_report_version(
     """Keep the selected report schema and payload versions bound."""
     schema = getattr(manifest, "artifact_schema", None)
     manifest_version = getattr(schema, "version", None)
-    if manifest_version not in ("1.1", "1.2", "1.3"):
+    if manifest_version not in ("1.1", "1.2", "1.3", "1.4"):
         limitations.append("propagation_report_schema_version_mismatch")
     if report.get("schema_version") != manifest_version:
         limitations.append("propagation_report_payload_version_mismatch")
@@ -3412,7 +3627,7 @@ def _check_propagation_report(
     provenance = report.get("draw_outcome_provenance")
     report_version = report.get("schema_version")
     ledger_version = (
-        {"1.1": "1.0", "1.2": "1.1", "1.3": "1.2"}.get(report_version)
+        {"1.1": "1.0", "1.2": "1.1", "1.3": "1.2", "1.4": "1.3"}.get(report_version)
         if isinstance(report_version, str)
         else None
     )

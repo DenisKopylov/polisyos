@@ -870,7 +870,7 @@ def test_joint_gaussian_failure_ledger_survives_fresh_consumer(
     draws = observed[1:]
     assert len(draws) == 100
     assert {entry[2] for entry in draws} == {"exception", "mixed", "rare_missing", "all"}
-    assert {entry[3] for entry in draws} == {"float64" if enable_x64 else "float32"}
+    assert {entry[3] for entry in draws} == {"float64"}
 
     simulation_ref = produced.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]
     simulation = SimulationResult.model_validate(
@@ -917,12 +917,14 @@ def test_joint_gaussian_failure_ledger_survives_fresh_consumer(
             assert batch["first_draw"] == len(recreated)
             assert batch["device"] == "cpu"
             assert batch["source_dtype"] == ("float64" if enable_x64 else "float32")
-            assert batch["factor_dtype"] == batch["source_dtype"]
-            assert batch["joint_dtype"] == batch["source_dtype"]
+            assert batch["factor_dtype"] == batch["mean_dtype"] == batch["joint_dtype"] == "float64"
             rng, key = jax.random.split(rng)
             assert batch["prng_implementation"] == str(jax.random.key_impl(key))
             standard = jax.random.normal(key, shape=(batch["draw_count"], 2))
-            values = standard @ jax.numpy.asarray(factor.T) + jax.numpy.asarray(means)
+            with jax.experimental.enable_x64(True):
+                values = standard.astype(jax.numpy.float64) @ jax.numpy.asarray(
+                    factor.T
+                ) + jax.numpy.asarray(means)
             recreated.extend(np.asarray(values, dtype=np.float64).tolist())
     np.testing.assert_array_equal(np.asarray(recreated), np.asarray([row[:2] for row in draws]))
 
@@ -1556,7 +1558,8 @@ def test_real_node_persists_aggregate_draw_report_and_exact_missing_set(
     assert outcome.status == "ok"
     report_ref = outcome.state.artifacts_index["propagation_report_ref"]
     report = from_canonical_bytes(store.get_bytes(report_ref.artifact_id))
-    assert report["schema_version"] == "1.1"
+    assert report["schema_version"] == "1.4"
+    assert report["draw_outcome_provenance"]["schema_version"] == "1.3"
     assert report["missing_output_metric_ids"] == ["y"]
     assert report["incomplete_output_metric_ids"] == ["y", "z"]
     shared_provenance = report["draw_outcome_provenance"]
@@ -2225,6 +2228,7 @@ def test_numeric_resolution_ledger_reaches_fresh_science_reader(
     from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
         PropagationReportV11,
         PropagationReportV13,
+        PropagationReportV14,
         _load_validated_uncertainty_source_read,
         load_science_simulation_result_uncertainty_admission,
     )
@@ -2262,11 +2266,12 @@ def test_numeric_resolution_ledger_reaches_fresh_science_reader(
     simulation_ref = produced.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]
     fresh_store = FileSystemCAS(tmp_path)
     projection = _load_validated_uncertainty_source_read(fresh_store, simulation_ref)
-    assert type(projection.propagation_report) is PropagationReportV13
+    assert type(projection.propagation_report) is PropagationReportV14
     report = projection.propagation_report.model_dump(mode="json")
-    assert report["schema_version"] == "1.3"
+    assert report["schema_version"] == "1.4"
     ledger = report["draw_outcome_provenance"]
-    assert ledger["schema_version"] == "1.2"
+    assert ledger["schema_version"] == "1.3"
+    assert ledger["sampling_recipe"]["independent_numeric_profile"]["parameter_names"] == ["x"]
     assert ledger["output_numeric_profile"] == "float32_finite_support_v1"
     assert ledger["successful_draw_count"] == 50
     assert len(ledger["failure_records"]) == 50
@@ -2295,12 +2300,145 @@ def test_numeric_resolution_ledger_reaches_fresh_science_reader(
     assert "propagation_report_schema_version_mismatch" not in admission.limitation_codes
     assert "propagation_report_payload_version_mismatch" not in admission.limitation_codes
 
-    downgraded = deepcopy(report)
+    legacy = deepcopy(report)
+    legacy["schema_version"] = "1.3"
+    legacy["draw_outcome_provenance"]["schema_version"] = "1.2"
+    with pytest.raises(ValidationError):
+        PropagationReportV13.model_validate(legacy)
+    legacy["draw_outcome_provenance"]["sampling_recipe"].pop("independent_numeric_profile")
+    assert PropagationReportV13.model_validate(legacy).schema_version == "1.3"
+    downgraded = deepcopy(legacy)
     downgraded["schema_version"] = "1.1"
     downgraded["draw_outcome_provenance"]["schema_version"] = "1.0"
     downgraded["draw_outcome_provenance"].pop("output_numeric_profile")
     with pytest.raises(ValidationError):
         PropagationReportV11.model_validate(downgraded)
+
+
+def test_numeric_resolution_collapse_reaches_fresh_reader_with_per_metric_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retain the real failed subset and block nonzero float32 range collapse."""
+    from polisyos.foundry.uncertainty.monte_carlo import MonteCarloDrawOutcomeLedger
+    from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
+        PropagationReportV14,
+        _load_validated_uncertainty_source_read,
+        load_science_simulation_result_uncertainty_admission,
+    )
+
+    draws, offset = _install_fixed_symmetric_draws(monkeypatch)
+    config = _config(mc_n_samples=100, mc_batch_size=100, mc_min_valid_samples=10)
+    raw_y_values: list[float] = []
+
+    def evaluate(x: float) -> dict[str, float]:
+        if x < -0.9:
+            raise RuntimeError("input-dependent solver refusal")
+        y = 1.0 + float(x) * 1e-8
+        raw_y_values.append(y)
+        return {"y": y, "constant": 2.0, "varying": float(x)}
+
+    direct = MonteCarloPropagator(config, capture_draw_outcome_ledger=True).propagate(
+        evaluate,
+        {"x": 0.0},
+        {"x": _normal_env(0.0, 1.0)},
+        ["y", "constant", "varying"],
+    )
+    assert len(set(raw_y_values)) > 1
+    assert set(np.asarray(raw_y_values, dtype=np.float32)) == {np.float32(1.0)}
+    direct_ledger = MonteCarloDrawOutcomeLedger.model_validate_json(
+        json.dumps(direct[0].diagnostics["draw_outcome_ledger"], allow_nan=False),
+        strict=True,
+    )
+    assert direct_ledger.attempted_draw_count == 100
+    assert direct_ledger.outcome_denominator_complete is True
+    assert direct_ledger.output_success_draw_indices_by_metric["y"] == ()
+    assert direct_ledger.output_failure_draw_indices_by_metric["y"] == tuple(range(100))
+    assert direct_ledger.output_success_draw_indices_by_metric["constant"] == tuple(range(5, 100))
+    assert direct_ledger.output_failure_draw_indices_by_metric["constant"] == tuple(range(5))
+    assert direct_ledger.output_success_draw_indices_by_metric["varying"] == tuple(range(5, 100))
+    assert direct_ledger.output_failure_draw_indices_by_metric["varying"] == tuple(range(5))
+    assert direct[0].diagnostics["n_valid"] == 0
+    assert direct[0].diagnostics["n_failed"] == 100
+    assert direct[1].diagnostics["n_valid"] == direct[2].diagnostics["n_valid"] == 95
+
+    direct_failures = direct[0].diagnostics["draw_outcome_provenance"]["failure_records"]
+    assert [failure["draw_index"] for failure in direct_failures] == list(range(100))
+    assert all(len(failure["sampled_input_sha256"]) == 64 for failure in direct_failures)
+    original_failure = [
+        {
+            "output_metric_id": metric,
+            "outcome_code": "simulation_exception",
+            "error_type": "RuntimeError",
+        }
+        for metric in ("constant", "varying", "y")
+    ]
+    range_collapse = [
+        {
+            "output_metric_id": "y",
+            "outcome_code": "numeric_resolution_lost",
+            "error_type": "float32_projection_range_collapse",
+        }
+    ]
+    assert all(failure["output_outcomes"] == original_failure for failure in direct_failures[:5])
+    assert all(failure["output_outcomes"] == range_collapse for failure in direct_failures[5:])
+
+    store, ctx, state = _build_node_context(
+        tmp_path / "fresh-reader",
+        run_id="R_b194_float32_nonzero_range_collapse",
+        metric_values={"y": 0, "constant": 2, "varying": 0},
+        propagation_config={
+            "preferred_method": "monte_carlo",
+            "mc_n_samples": 100,
+            "mc_batch_size": 100,
+            "mc_min_valid_samples": 10,
+            "mc_seed": 194,
+            "compute_sensitivity": False,
+        },
+        propagation_sensitivity={"y": {"x": 1.0}, "constant": {"x": 0.0}, "varying": {"x": 1.0}},
+    )
+
+    def build_fn(params, *, base_metric_values, nominal_params):
+        del params, base_metric_values, nominal_params
+        return evaluate, {"x"}
+
+    monkeypatch.setattr(node_module, "_build_propagation_fn", build_fn)
+    offset[0] = 0
+    produced = PropagateUncertaintyNode().execute(ctx, state)
+    assert produced.status == "ok"
+    assert offset == [100]
+    simulation_ref = produced.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]
+    projection = _load_validated_uncertainty_source_read(
+        FileSystemCAS(tmp_path / "fresh-reader"), simulation_ref
+    )
+    assert type(projection.propagation_report) is PropagationReportV14
+    report = projection.propagation_report.model_dump(mode="json")
+    assert report["schema_version"] == "1.4"
+    provenance = report["draw_outcome_provenance"]
+    assert provenance["schema_version"] == "1.3"
+    assert provenance["output_numeric_profile"] == "float32_finite_support_v1"
+    assert provenance["attempted_draw_count"] == 100
+    assert provenance["outcome_denominator_complete"] is True
+    failures = provenance["failure_records"]
+    assert len(failures) == 100
+    assert [failure["draw_index"] for failure in failures] == list(range(100))
+    assert all(len(failure["sampled_input_sha256"]) == 64 for failure in failures)
+    assert all(failure["output_outcomes"] == original_failure for failure in failures[:5])
+    assert all(failure["output_outcomes"] == range_collapse for failure in failures[5:])
+    fresh_ir = _ensure_ir_artifact_store(FileSystemCAS(tmp_path / "fresh-reader"))
+    y = load_uncertainty_envelope(fresh_ir, projection.simulation_result.uncertainty_envelopes["y"])
+    constant = load_uncertainty_envelope(
+        fresh_ir, projection.simulation_result.uncertainty_envelopes["constant"]
+    )
+    varying = load_uncertainty_envelope(
+        fresh_ir, projection.simulation_result.uncertainty_envelopes["varying"]
+    )
+    assert y.metadata["failure"] == "insufficient_valid_samples"
+    assert constant.sample_size == varying.sample_size == 95
+    admission = load_science_simulation_result_uncertainty_admission(
+        FileSystemCAS(tmp_path / "fresh-reader"), simulation_ref, "y"
+    )
+    assert admission.admitted is False
+    assert "propagation_metric_has_failed_draws" in admission.limitation_codes
 
 
 def test_numeric_resolution_ledger_preserves_gaussian_recipe(tmp_path: Path) -> None:

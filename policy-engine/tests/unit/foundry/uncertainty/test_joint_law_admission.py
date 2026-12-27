@@ -94,6 +94,15 @@ def _refused_law(kind: str) -> tuple[dict[str, UncertaintyEnvelope], str]:
         return {"a": _empirical(), "b": _normal()}, "incompatible_joint_law"
     if kind == "unknown_dependency":
         return {name: _normal({"dependency": "unknown"}) for name in ("a", "b")}, kind
+    if kind == "contradictory_point":
+        fit = _normal().model_copy(
+            update={
+                "distribution_payload": ParametricFitCarrier(
+                    family=DistributionFamily.NORMAL, parameters={"mean": 0.0, "std": 0.0}
+                )
+            }
+        )
+        return {"a": fit, "b": _normal()}, "unsupported_parametric_fit"
     if kind == "unsupported_fit":
         fit = _normal().model_copy(
             update={
@@ -188,6 +197,7 @@ def _evaluator_and_binding(
         "empirical_weights",
         "empirical_mixed",
         "unknown_dependency",
+        "contradictory_point",
         "unsupported_fit",
         "unsupported_payload",
         "unsupported_family",
@@ -799,7 +809,10 @@ def test_mutated_parametric_parameters_cannot_change_the_prepared_marginal_law(
     payload = ParametricFitCarrier(
         family=DistributionFamily.NORMAL, parameters={"mean": 0.0, "std": 0.0}
     )
-    envelope = _normal().model_copy(update={"distribution_payload": payload})
+    # This control needs a genuine point mass so evaluator effects are reached.
+    envelope = _normal().model_copy(
+        update={"confidence_interval": (0.0, 0.0), "distribution_payload": payload}
+    )
     calls: list[float] = []
 
     def mutate() -> None:

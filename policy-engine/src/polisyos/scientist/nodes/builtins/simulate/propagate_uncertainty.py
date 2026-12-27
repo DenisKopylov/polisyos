@@ -354,6 +354,17 @@ class PropagateUncertaintyNode:
             output_metric_ids = sorted(metric_values.keys())
 
         nominal_params = {name: env.point_estimate for name, env in input_envelopes.items()}
+        selected_aggregate = response_candidate is not None and any(
+            response_candidate.response_slots[moment] in output_metric_ids
+            for moment in response_candidate.aggregate_bindings
+        )
+        replay_supported = response_candidate is not None and _supports_response_draw_replay(
+            config, inputs=len(input_envelopes), outputs=len(output_metric_ids)
+        )
+        if selected_aggregate and not replay_supported:
+            return _response_basis_failure(
+                state, _InvalidResponseBasis("aggregate responses require bounded draw replay")
+            )
         response_status_by_metric: dict[str, str] = {}
         missing_response_parameters: list[str] = []
         try:
@@ -385,12 +396,7 @@ class PropagateUncertaintyNode:
             return _response_basis_failure(state, exc)
         results = PropagationDispatcher(
             config,
-            capture_draw_outcome_ledger=(
-                response_candidate is not None
-                and _supports_response_draw_replay(
-                    config, inputs=len(input_envelopes), outputs=len(output_metric_ids)
-                )
-            ),
+            capture_draw_outcome_ledger=replay_supported,
         ).propagate(
             simulation_fn=simulation_fn,
             nominal_params=nominal_params,
@@ -406,6 +412,17 @@ class PropagateUncertaintyNode:
                 events=[NodeEvent(level="info", message="Propagation yielded no results")],
             )
 
+        if selected_aggregate and (
+            results[0].diagnostics.get(_DRAW_LEDGER_ROLE) is None
+            or not all(
+                isinstance(provenance := item.diagnostics.get("draw_outcome_provenance"), Mapping)
+                and provenance.get("schema_version") in ("1.1", "1.2", "1.3")
+                for item in results
+            )
+        ):
+            return _response_basis_failure(
+                state, _InvalidResponseBasis("aggregate response draw basis is not established")
+            )
         sensitivity_map = getattr(simulation_fn, "_sensitivity_map", {})
         unmapped_metric_ids = [
             metric_id for metric_id in output_metric_ids if not sensitivity_map.get(metric_id)
@@ -1616,12 +1633,14 @@ def _mark_state_slot_projection(
 ) -> UncertaintyEnvelope:
     """Persist a candidate-only output tied to one verified state-slot row."""
     slot_id = result.metric_id
-    subject = {
+    subject: dict[str, Any] = {
         "kind": "state_slot",
         "id": slot_id,
         "state_path": candidate.state_paths[moment_name],
         "unit_id": candidate.moment_unit_ids[moment_name],
     }
+    if moment_name in candidate.aggregate_bindings:
+        subject["aggregation"] = candidate.aggregate_bindings[moment_name].model_dump(mode="json")
     source_identity = {
         "response_diagnostic_ref": candidate.diagnostic_ref.model_dump(mode="json"),
         "sensitivity_matrix_ref": candidate.sensitivity_matrix_ref.model_dump(mode="json"),
@@ -1857,21 +1876,17 @@ def _persist_report(
         item.diagnostics.get("draw_outcome_provenance") is shared_provenance for item in results
     ):
         shared_provenance = None
-    has_gaussian_ledger = any(
-        isinstance(ledger := item.diagnostics.get("draw_outcome_provenance"), Mapping)
-        and ledger.get("schema_version") == "1.1"
-        for item in results
-    )
-    has_numeric_resolution_ledger = any(
-        isinstance(ledger := item.diagnostics.get("draw_outcome_provenance"), Mapping)
-        and ledger.get("schema_version") == "1.2"
-        for item in results
-    )
-    if (has_gaussian_ledger or has_numeric_resolution_ledger) and shared_provenance is None:
-        raise ValueError("versioned propagation report requires one shared draw ledger")
-    report_version = (
-        "1.3" if has_numeric_resolution_ledger else "1.2" if has_gaussian_ledger else "1.1"
-    )
+    version_map = {"1.0": "1.1", "1.1": "1.2", "1.2": "1.3", "1.3": "1.4"}
+    report_version = "1.1"
+    for item in results:
+        ledger = item.diagnostics.get("draw_outcome_provenance")
+        if ledger is None:
+            continue
+        if not isinstance(ledger, Mapping) or ledger.get("schema_version") not in version_map:
+            raise ValueError("unsupported Monte Carlo draw ledger version")
+        if ledger["schema_version"] != "1.0" and shared_provenance is None:
+            raise ValueError("versioned propagation report requires one shared draw ledger")
+        report_version = version_map[ledger["schema_version"]]
 
     diagnostics: list[dict[str, Any]] = []
     for item in results:
@@ -1945,6 +1960,17 @@ def _persist_report(
             "limitation_codes": list(response_source.limitation_codes),
             "missing_parameter_envelopes": sorted(missing_response_parameters or []),
         }
+        aggregates = {
+            slot_id: response_candidate.aggregate_bindings[moment].model_dump(mode="json")
+            for slot_id, moment in response_projection.items()
+            if moment in response_candidate.aggregate_bindings
+        }
+        if aggregates:
+            # The aggregate descriptor versions the report independently of the
+            # underlying sampler. Preserve the exact selected Gaussian ledger.
+            report_version = "1.4"
+            payload["schema_version"] = report_version
+            payload["state_aggregates"] = aggregates
         payload["state_slot_outputs"] = {
             slot_id: {
                 "subject_kind": "state_slot",

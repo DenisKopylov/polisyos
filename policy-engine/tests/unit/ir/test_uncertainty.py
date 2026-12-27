@@ -246,6 +246,139 @@ def test_numeric_policy_canonicalizes_bounded_floats() -> None:
     assert env.confidence_interval[1] == pytest.approx(2.345679)
 
 
+def test_default_numeric_policy_preserves_tiny_normal_scale_through_roundtrip(
+    tmp_path: Path,
+) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.0,
+        confidence_interval=(-2e-18, 2e-18),
+        source=UncertaintySource.CALIBRATION,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": 0.0, "std": 1e-18},
+        ),
+    )
+
+    assert env.numeric_policy.mode is NumericToleranceMode.DECIMAL_EXACT
+    assert env.confidence_interval == (-2e-18, 2e-18)
+    assert isinstance(env.distribution_payload, ParametricFitCarrier)
+    assert env.distribution_payload.parameters["std"] == 1e-18
+
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    ref = persist_uncertainty_envelope(store, env)
+    restored = load_uncertainty_envelope(_ensure_ir_artifact_store(FileSystemCAS(tmp_path)), ref)
+
+    assert restored.numeric_policy.mode is NumericToleranceMode.DECIMAL_EXACT
+    assert restored.confidence_interval == (-2e-18, 2e-18)
+    assert isinstance(restored.distribution_payload, ParametricFitCarrier)
+    assert restored.distribution_payload.parameters["std"] == 1e-18
+
+
+@pytest.mark.parametrize(
+    "distribution_payload",
+    [
+        PosteriorSamplesCarrier(samples=(0.1, 0.1000000000004)),
+        QuantileSummaryCarrier(quantiles={"0.05": 0.1, "0.95": 0.1000000000004}),
+        ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": 0.5, "std": 0.1},
+            support=(0.1, 0.1000000000004),
+        ),
+        MixtureDistributionCarrier(
+            components=(
+                MixtureComponent(
+                    weight=1.0 - 1e-13,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5, "std": 0.1},
+                ),
+                MixtureComponent(
+                    weight=1e-13,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5, "std": 0.1},
+                ),
+            )
+        ),
+    ],
+    ids=["posterior-samples", "quantiles", "parametric-support", "mixture-weight"],
+)
+def test_default_numeric_policy_preserves_non_gaussian_distribution_support(
+    distribution_payload: object,
+) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.5,
+        confidence_interval=(0.0, 1.0),
+        source=UncertaintySource.CALIBRATION,
+        distribution_payload=distribution_payload,
+    )
+
+    assert env.numeric_policy.mode is NumericToleranceMode.DECIMAL_EXACT
+
+
+def test_default_numeric_policy_preserves_parameter_differences_across_mixture_components() -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.5000000000002,
+        confidence_interval=(0.4, 0.6),
+        source=UncertaintySource.CALIBRATION,
+        distribution_payload=MixtureDistributionCarrier(
+            components=(
+                MixtureComponent(
+                    weight=0.5,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5, "std": 0.1},
+                ),
+                MixtureComponent(
+                    weight=0.5,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5000000000004, "std": 0.1},
+                ),
+            )
+        ),
+    )
+
+    assert env.numeric_policy.mode is NumericToleranceMode.DECIMAL_EXACT
+    assert isinstance(env.distribution_payload, MixtureDistributionCarrier)
+    first, second = env.distribution_payload.components
+    assert first.parameters["mean"] != second.parameters["mean"]
+
+
+def test_default_numeric_policy_preserves_tiny_mixture_component_scales() -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.5,
+        confidence_interval=(0.4, 0.6),
+        source=UncertaintySource.CALIBRATION,
+        distribution_payload=MixtureDistributionCarrier(
+            components=(
+                MixtureComponent(
+                    weight=0.5,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5, "std": 1e-13},
+                ),
+                MixtureComponent(
+                    weight=0.5,
+                    family=DistributionFamily.NORMAL,
+                    parameters={"mean": 0.5, "std": 1e-13},
+                ),
+            )
+        ),
+    )
+
+    assert env.numeric_policy.mode is NumericToleranceMode.DECIMAL_EXACT
+    assert isinstance(env.distribution_payload, MixtureDistributionCarrier)
+    assert all(
+        component.parameters["std"] == 1e-13 for component in env.distribution_payload.components
+    )
+
+
+def test_default_numeric_policy_does_not_round_reversed_ci_into_a_point() -> None:
+    with pytest.raises(ValidationError, match="confidence_interval lower"):
+        UncertaintyEnvelope(
+            point_estimate=0.25,
+            confidence_interval=(0.2500000000004, 0.2500000000001),
+            source=UncertaintySource.CALIBRATION,
+        )
+
+
 def test_combine_envelopes_conservative_union() -> None:
     left = UncertaintyEnvelope(
         point_estimate=1.0,
@@ -648,6 +781,75 @@ def test_historical_normal_zero_scale_refuses_contradictory_dispersion(
     else:
         with pytest.raises(UncertaintyCompatibilityError, match="zero scale.*point mass"):
             compress_envelope(restored, target="particles")
+
+
+@pytest.mark.parametrize(
+    ("parameters", "metadata", "support"),
+    [
+        ({"mean": 0.25, "std": 0.0, "sigma": 1e-13}, {}, None),
+        ({"mean": 0.25, "mu": 0.25, "std": 0.0}, {"sigma": 1e-13}, None),
+        ({"mean": 0.25, "std": 0.0}, {"scale": -1e-13}, None),
+        ({"mean": 0.25, "std": 0.0}, {"sigma": True}, None),
+        ({"mean": 0.25, "std": 0.0}, {"scale": "0"}, None),
+        ({"mean": 0.25, "mu": 0.2500000000004, "std": 0.0}, {}, None),
+        ({"mean": 0.25, "std": 0.0, "low": 0.2499999999996}, {}, None),
+        ({"mean": 0.25, "std": 0.0}, {}, (0.24, 0.26)),
+    ],
+    ids=[
+        "alternate-fit-scale",
+        "alternate-diagnostic-scale",
+        "invalid-diagnostic-scale",
+        "boolean-diagnostic-scale",
+        "string-diagnostic-scale",
+        "rounded-away-mu",
+        "rounded-away-lower-bound",
+        "non-point-fit-support",
+    ],
+)
+def test_point_mass_validation_rejects_contradictory_scale_aliases(
+    parameters: dict[str, float],
+    metadata: dict[str, object],
+    support: tuple[float, float] | None,
+) -> None:
+    env = UncertaintyEnvelope(
+        point_estimate=0.25,
+        confidence_interval=(0.25, 0.25),
+        source=UncertaintySource.CALIBRATION,
+        distribution_family=DistributionFamily.NORMAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters=parameters,
+            support=support,
+        ),
+        metadata=metadata,
+    )
+
+    with pytest.raises(UncertaintyCompatibilityError, match="zero scale.*point mass"):
+        env.require_consistent_point_mass()
+
+    with pytest.raises(UncertaintyCompatibilityError, match="zero scale.*point mass"):
+        compress_envelope(env, target="particles")
+
+
+@pytest.mark.parametrize(
+    "distribution_payload",
+    [
+        {"carrier_type": "quantile_summary", "quantiles": []},
+        {"carrier_type": "parametric_fit", "family": "normal", "parameters": []},
+        {"carrier_type": "mixture_distribution", "components": 1},
+    ],
+    ids=["quantiles-list", "parameters-list", "components-scalar"],
+)
+def test_malformed_distribution_shape_raises_validation_error(
+    distribution_payload: object,
+) -> None:
+    with pytest.raises(ValidationError):
+        UncertaintyEnvelope(
+            point_estimate=0.5,
+            confidence_interval=(0.0, 1.0),
+            source=UncertaintySource.CALIBRATION,
+            distribution_payload=distribution_payload,
+        )
 
 
 def test_push_forward_gaussian_preserves_representable_tiny_output_or_refuses_absorption() -> None:

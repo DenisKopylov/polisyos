@@ -34,7 +34,10 @@ from polisyos.core.contracts import (
     SimulationResultRef,
     UncertaintyEnvelopeRef,
 )
-from polisyos.foundry.calibration.identifiability import ExecuteResponseSourceIdentity
+from polisyos.foundry.calibration.identifiability import (
+    ActiveAgentSumBinding,
+    ExecuteResponseSourceIdentity,
+)
 from polisyos.foundry.uncertainty.config import PropagationConfig
 from polisyos.ir.analytics.uncertainty import (
     PersistedUncertaintyAdmission,
@@ -54,7 +57,9 @@ class _ValidatedUncertaintySourceRead:
     simulation_result_ref: ArtifactRefModel
     simulation_result: SimulationResult
     propagation_report_ref: ArtifactRefModel
-    propagation_report: PropagationReportV11 | PropagationReportV12 | PropagationReportV13
+    propagation_report: (
+        PropagationReportV11 | PropagationReportV12 | PropagationReportV13 | PropagationReportV14
+    )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -65,6 +70,7 @@ class ReplayedStateSlotColumn:
     unit_id: str
     envelope_ref: UncertaintyEnvelopeRef
     samples: tuple[float, ...]
+    aggregation: ActiveAgentSumBinding | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,6 +80,9 @@ class VerifiedStateSlotDrawProjection(PersistedUncertaintySubjectProjection):
     draw_ledger_ref: ArtifactRefModel
     joint_draw_indices: tuple[int, ...] = ()
     joint_columns: tuple[ReplayedStateSlotColumn, ...] = ()
+    # Population covariance of these exact rows, in joint_columns order.
+    # This is not a parameter covariance or an external uncertainty certificate.
+    joint_population_covariance: tuple[tuple[float, ...], ...] = ()
     draw_basis_verification: Literal["recomputed"] = "recomputed"
 
 
@@ -392,6 +401,98 @@ class _ReportDrawOutcomeProvenanceV13(_ReportDrawOutcomeFields):
         return self
 
 
+class _IndependentProfile(BaseModel):
+    """Freeze the source of standard draws separately from the host transform."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    transform: Literal["jax_standard_host_binary64_v1"]
+    parameter_names: list[StrictStr] = Field(min_length=1)
+    source_dtype: Literal["float32", "float64"]
+    prng_implementation: StrictStr = Field(min_length=1)
+    jax_version: StrictStr = Field(min_length=1)
+    jaxlib_version: StrictStr = Field(min_length=1)
+
+
+class _IndependentRecipe(_ReportSamplingRecipe):
+    independent_numeric_profile: _IndependentProfile
+
+    @model_validator(mode="after")
+    def validate_selected_axes(self) -> _IndependentRecipe:
+        """Reject a profile attached to unrelated, duplicated or reordered inputs."""
+        names = self.independent_numeric_profile.parameter_names
+        selected = set(names)
+        if (
+            self.config.mc_sampling_method != "random"
+            or len(selected) != len(names)
+            or self.input_param_names != sorted(set(self.input_param_names))
+            or set(self.input_envelope_sha256) != set(self.input_param_names)
+            or [key for key in self.input_param_names if key in selected] != names
+        ):
+            raise ValueError("independent numeric profile does not bind its sampled inputs")
+        return self
+
+
+class _SpreadLossOutcome(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    output_metric_id: StrictStr = Field(min_length=1)
+    outcome_code: Literal["numeric_resolution_lost"]
+    error_type: Literal[
+        "float32_projection_range_collapse",
+        "independent_draw_spread_not_established",
+        "qmc_draw_spread_not_established",
+        "gaussian_draw_spread_not_established",
+        "affine_response_spread_not_established",
+    ]
+
+
+class _ReportDrawFailureV14(_ReportDrawFailureFields):
+    output_outcomes: list[
+        _ReportDrawOutputOutcome | _ReportNumericResolutionOutcome | _SpreadLossOutcome
+    ] = Field(min_length=1)
+
+
+class _ReportDrawOutcomeProvenanceV14(_ReportDrawOutcomeFields):
+    """Keep the range-loss and transform fields out of historical schemas."""
+
+    schema_version: Literal["1.3"]
+    sampling_recipe: _IndependentRecipe | _ReportSamplingRecipeV12 | _ReportSamplingRecipe
+    failure_records: list[_ReportDrawFailureV14]
+    output_numeric_profile: Literal["float32_finite_support_v1"]
+
+    @model_validator(mode="after")
+    def validate_draw_profile(self) -> _ReportDrawOutcomeProvenanceV14:
+        """Require a matching numeric profile or a recorded output collapse."""
+        recipe = self.sampling_recipe
+        reasons = {
+            item.error_type
+            for record in self.failure_records
+            for item in record.output_outcomes
+            if isinstance(item, _SpreadLossOutcome)
+        }
+        if not isinstance(recipe, _IndependentRecipe) and (
+            not reasons or "independent_draw_spread_not_established" in reasons
+        ):
+            raise ValueError("independent numeric profile is missing")
+        if "qmc_draw_spread_not_established" in reasons and (
+            recipe.config.mc_sampling_method not in {"sobol", "halton"}
+            or isinstance(recipe, (_IndependentRecipe, _ReportSamplingRecipeV12))
+        ):
+            raise ValueError("QMC input resolution loss requires a marginal QMC recipe")
+        if "gaussian_draw_spread_not_established" in reasons and not isinstance(
+            recipe, _ReportSamplingRecipeV12
+        ):
+            raise ValueError("Gaussian numeric profile is missing")
+        if (
+            isinstance(recipe, _ReportSamplingRecipeV12)
+            and sum(batch.draw_count for batch in recipe.gaussian_numeric_profile.draw_batches)
+            != self.attempted_draw_count
+        ):
+            raise ValueError("Gaussian batch trace does not cover attempted draws")
+        return self
+
+
 class _PropagationReportFields(BaseModel):
     """Shared fields of Science-owned propagation reports."""
 
@@ -441,6 +542,43 @@ class PropagationReportV13(_PropagationReportFields):
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.3"
     schema_version: Literal["1.3"]
     draw_outcome_provenance: _ReportDrawOutcomeProvenanceV13
+
+
+class PropagationReportV14(_PropagationReportFields):
+    """Bind independent binary64 transforms and erased ranges to the actual draws."""
+
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.4"
+    schema_version: Literal["1.4"]
+    draw_outcome_provenance: (
+        _ReportDrawOutcomeProvenanceV14
+        | _ReportDrawOutcomeProvenanceV13
+        | _ReportDrawOutcomeProvenanceV12
+    )
+    state_aggregates: dict[StrictStr, ActiveAgentSumBinding] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def validate_aggregate_subjects(self) -> PropagationReportV14:
+        """Require a distinct bound descriptor for every selected derived subject."""
+        outputs = self.state_slot_outputs or {}
+        derived = {key for key in outputs if key.startswith("aggregate.")}
+        if not derived and not isinstance(
+            self.draw_outcome_provenance, _ReportDrawOutcomeProvenanceV14
+        ):
+            raise ValueError("a scalar 1.4 report requires the 1.3 sampling ledger")
+        if derived != set(self.state_aggregates):
+            raise ValueError("state aggregate roster differs from the selected derived subjects")
+        for key, binding in self.state_aggregates.items():
+            output = outputs[key]
+            if (
+                binding.subject_id != key
+                or output.subject_id != key
+                or binding.state_path != output.state_path
+                or binding.unit_id != output.unit_id
+            ):
+                raise ValueError("state aggregate differs from the selected subject or unit")
+        return self
 
 
 def _simulation_result_ref(selector: object) -> SimulationResultRef:
@@ -493,7 +631,9 @@ def _load_validated_uncertainty_source_read(
     report_version = (
         None if report_manifest.artifact_schema is None else report_manifest.artifact_schema.version
     )
-    report: PropagationReportV11 | PropagationReportV12 | PropagationReportV13
+    report: (
+        PropagationReportV11 | PropagationReportV12 | PropagationReportV13 | PropagationReportV14
+    )
     if report_version == "1.1":
         report = validate_core_model_json_artifact(
             PropagationReportV11,
@@ -511,6 +651,13 @@ def _load_validated_uncertainty_source_read(
     elif report_version == "1.3":
         report = validate_core_model_json_artifact(
             PropagationReportV13,
+            store,
+            selected_report_ref,
+            manifest_profile_sha256=selected_report_ref.manifest_profile_sha256,
+        )
+    elif report_version == "1.4":
+        report = validate_core_model_json_artifact(
+            PropagationReportV14,
             store,
             selected_report_ref,
             manifest_profile_sha256=selected_report_ref.manifest_profile_sha256,
@@ -758,10 +905,12 @@ def _verify_state_slot_draws(
         or report.mapping_status != claim.mapping_status
     ):
         raise ValueError("draw outcome ledger mapping differs from the selected response")
+    aggregates = report.state_aggregates if isinstance(report, PropagationReportV14) else {}
     for slot, output in outputs.items():
         moment = output.response_moment
         if (
             candidate.response_slots.get(moment) != slot
+            or aggregates.get(slot) != candidate.aggregate_bindings.get(moment)
             or output.state_path != candidate.state_paths[moment]
             or output.unit_id != candidate.moment_unit_ids[moment]
             or claim.state_slot_to_moment[slot] != moment
@@ -836,8 +985,16 @@ def _verify_state_slot_draws(
                     unit_id=output.unit_id,
                     envelope_ref=member.envelope_ref,
                     samples=payload.samples,
+                    aggregation=aggregates.get(slot),
                 )
             )
+    covariance: tuple[tuple[float, ...], ...] = ()
+    if paired:
+        from polisyos.foundry.uncertainty.empirical import empirical_weighted_moments
+
+        rows = tuple(zip(*(column.samples for column in columns), strict=True))
+        _, moments = empirical_weighted_moments(rows, (1.0,) * len(rows))
+        covariance = tuple(tuple(float(value) for value in row) for row in moments)
     retained = [code for code in result.limitation_codes if code not in _DRAW_REPLAY_GAPS]
     return VerifiedStateSlotDrawProjection(
         subject_kind=result.subject_kind,
@@ -848,6 +1005,7 @@ def _verify_state_slot_draws(
         draw_ledger_ref=_neutral_ref(ledger_ref),
         joint_draw_indices=ledger.draw_indices if paired else (),
         joint_columns=tuple(columns),
+        joint_population_covariance=covariance,
     )
 
 
@@ -925,6 +1083,7 @@ __all__ = [
     "PropagationReportV11",
     "PropagationReportV12",
     "PropagationReportV13",
+    "PropagationReportV14",
     "ReplayedStateSlotColumn",
     "VerifiedStateSlotDrawProjection",
     "load_science_simulation_result_subject_uncertainty_projection",

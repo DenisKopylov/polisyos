@@ -103,6 +103,8 @@ def extract_std(env: UncertaintyEnvelope) -> float:
                 raise ValueError(
                     "normal parametric fit standard deviation must be finite and non-negative"
                 )
+            if std == 0.0:
+                env.require_consistent_point_mass()
             return std
         if payload.family is DistributionFamily.UNIFORM:
             support = payload.support
@@ -140,6 +142,8 @@ def extract_std(env: UncertaintyEnvelope) -> float:
     if env.distribution_family is DistributionFamily.TRIANGULAR:
         return _triangular_std(float(lo), float(env.point_estimate), float(hi))
     width = max(float(hi - lo), 0.0)
+    if env.distribution_family is DistributionFamily.NORMAL and width == 0.0:
+        env.require_consistent_point_mass()
     level = env.confidence_level
     if (
         env.distribution_family == DistributionFamily.NORMAL
@@ -218,11 +222,16 @@ def build_covariance_matrix(
             marginal_stds.append(extract_std(envelope))
             continue
         if (
-            not isinstance(declared_std, (int, float))
+            isinstance(declared_std, bool)
+            or not isinstance(declared_std, (int, float))
             or not math.isfinite(float(declared_std))
             or declared_std < 0
         ):
             raise ValueError(f"declared std is invalid for parameter {name!r}")
+        if envelope.distribution_family is DistributionFamily.NORMAL and (
+            declared_std == 0.0 or envelope.ci_width == 0.0
+        ):
+            envelope.require_consistent_point_mass()
         marginal_stds.append(declared_std)
     stds = _real_float64(marginal_stds)
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):

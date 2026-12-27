@@ -246,6 +246,15 @@ def test_world_model_correction_invalidates_only_packets_bound_to_previous_snaps
         lineage_key="lineage.independent",
         snapshot_ref=independent_snapshot_ref,
     )
+    historical_evaluation_refs: dict[str, str] = {}
+    for ref in (*dependent_packet_refs, alternate_profile_packet_ref, independent_packet_ref):
+        state = service._state.load_packet(str(ref.artifact_id))
+        assert state is not None and state.evaluation_ref is not None
+        historical_evaluation_refs[str(ref.artifact_id)] = state.evaluation_ref
+        historical = service._load_evaluation(state.evaluation_ref)
+        assert historical is not None
+        assert historical.status is DecisionValidityStatus.ACTIVE
+
     event = DecisionDependencyEvent(
         event_id="world-correction.dependent-consumers",
         dedupe_key="world-correction.dependent-consumers",
@@ -313,6 +322,12 @@ def test_world_model_correction_invalidates_only_packets_bound_to_previous_snaps
         fresh.read_current_projection(str(independent_packet_ref.artifact_id)).status
         is DecisionValidityStatus.ACTIVE
     )
+    for ref in (*dependent_packet_refs, alternate_profile_packet_ref, independent_packet_ref):
+        packet_ref = str(ref.artifact_id)
+        historical = fresh._load_evaluation(historical_evaluation_refs[packet_ref])
+        assert historical is not None
+        assert historical.decision_packet_ref == packet_ref
+        assert historical.status is DecisionValidityStatus.ACTIVE
     for ref in dependent_packet_refs:
         state = fresh._state.load_packet(str(ref.artifact_id))
         assert state is not None

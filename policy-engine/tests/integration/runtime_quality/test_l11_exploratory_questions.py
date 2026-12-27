@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -307,6 +308,7 @@ def _look_request(
     keys: dict[str, KeyPair],
     *,
     omitted_pair: tuple[str, int] | None = None,
+    balanced_fluctuation: bool = False,
 ) -> ExploratoryMonitoringRequest:
     refs = {}
     for side in ("reference", "current"):
@@ -323,7 +325,11 @@ def _look_request(
                 PairedOutcome(
                     hypothesis_id=hypothesis.hypothesis_id,
                     pair_id=f"look-{number}-{hypothesis.hypothesis_id}-{pair_index}",
-                    value=int(side == "current"),
+                    value=(
+                        int((pair_index % 2 == 0) == (side == "current"))
+                        if balanced_fluctuation
+                        else int(side == "current")
+                    ),
                 )
                 for hypothesis in plan.hypotheses
                 for pair_index in range(plan.pairs_per_hypothesis)
@@ -346,6 +352,49 @@ def _look_request(
             }
         }
     )
+
+
+def test_balanced_exploratory_fluctuations_open_no_candidate_or_posterior(
+    tmp_path: Path,
+) -> None:
+    """Equal paired movement stays diagnostic across the complete registered family."""
+    store = FileSystemCAS(tmp_path / "cas")
+    plan, plan_ref, trust, keys = _new_case(store)
+    registration_ref = execute_exploratory_monitoring(
+        store,
+        ExploratoryMonitoringRequest.model_validate(
+            {"operation": {"kind": "register", "plan_ref": plan_ref}}
+        ),
+        trust=trust,
+    )
+
+    look_ref = execute_exploratory_monitoring(
+        store,
+        _look_request(
+            store,
+            plan,
+            plan_ref,
+            1,
+            keys,
+            balanced_fluctuation=True,
+        ),
+        trust=trust,
+    )
+    readback = read_exploratory_monitoring(store, look_ref, trust=trust)
+
+    assert readback.result_ref == look_ref
+    assert readback.prior_ref == registration_ref
+    assert readback.planned_test_denominator == len(plan.hypotheses) * len(plan.windows) == 8
+    assert readback.observed_test_denominator == len(plan.hypotheses) == 4
+    assert len(readback.hypotheses) == len(plan.hypotheses)
+    assert all(row.increases == row.decreases == 6 for row in readback.hypotheses)
+    assert all(Fraction(row.p_value_fraction) == 1 for row in readback.hypotheses)
+    assert all(not row.candidate for row in readback.hypotheses)
+    assert readback.question_accounting is not None
+    assert readback.question_accounting.candidate_occurrences == 0
+    assert readback.hypothesis_ledger is None
+    assert readback.hypothesis_ledger_ref is None
+    assert readback.cumulative_candidates == 0
 
 
 def test_o2_cas_consumer_refuses_a_missing_preregistered_pair_denominator(

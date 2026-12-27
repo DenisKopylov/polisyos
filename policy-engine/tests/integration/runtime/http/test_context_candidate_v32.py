@@ -1002,6 +1002,11 @@ def test_context_reading_materializes_only_unverified_exact_source_claim_candida
         reading = reading_response.json()
         assert reading["status"] == "candidate_unverified"
         assert reading["authoritative_for"] == []
+        assert reading["audit"]["operation_binding_status"] == "bound"
+        assert reading["audit"]["model"] == model
+        assert reading["audit"]["profile_id"] == case.selected_operation.profile_id
+        assert reading["audit"]["confirmation_sha256"]
+        assert reading["audit"]["candidate_sha256"]
         expected_citation_bindings = (
             # Calculation operands are materialized first, preserving source order.
             "span-3",
@@ -1063,20 +1068,37 @@ def test_context_reading_materializes_only_unverified_exact_source_claim_candida
             "The current source grant does not permit storing this claim candidate."
         )
 
-        wrong_population = assertion.model_copy(update={"population": "all households"})
-        wrong_candidate = client.post(
-            _SOURCE_CLAIM_CANDIDATE,
-            params=_response_ref(produced.json()),
-            headers=headers,
-            json={
-                "claim_id": "census-meter-access-wrong-population",
-                "revision": 1,
-                "citation_id": "span-1",
-                "assertion": wrong_population.model_dump(mode="json"),
-            },
-        )
-        assert wrong_candidate.status_code == 200, wrong_candidate.text
-        wrong_candidate_ref = ArtifactRef.model_validate(wrong_candidate.json()["candidate_ref"])
+        wrong_assertions = {
+            "wrong-population": assertion.model_copy(update={"population": "all households"}),
+            "wrong-number": assertion.model_copy(update={"numerator": 39}),
+            "wrong-negation": assertion.model_copy(
+                update={"measure": "No registered households had meter access"}
+            ),
+            "wrong-year": assertion.model_copy(
+                update={
+                    "observation_window": SourceDateWindow(
+                        start=date(2024, 1, 1), end=date(2024, 12, 31)
+                    )
+                }
+            ),
+        }
+        wrong_candidate_refs = {}
+        for difference, wrong_assertion in wrong_assertions.items():
+            wrong_candidate = client.post(
+                _SOURCE_CLAIM_CANDIDATE,
+                params=_response_ref(produced.json()),
+                headers=headers,
+                json={
+                    "claim_id": f"census-meter-access-{difference}",
+                    "revision": 1,
+                    "citation_id": "span-1",
+                    "assertion": wrong_assertion.model_dump(mode="json"),
+                },
+            )
+            assert wrong_candidate.status_code == 200, wrong_candidate.text
+            wrong_candidate_refs[difference] = ArtifactRef.model_validate(
+                wrong_candidate.json()["candidate_ref"]
+            )
 
     store = cas.for_tenant(local.tenant, local.cell)
     assert json.loads(store.get_bytes(candidate_ref))["candidate_submitter_id"] == _READERS[0]
@@ -1154,30 +1176,37 @@ def test_context_reading_materializes_only_unverified_exact_source_claim_candida
     assert reviewed.support_status is ClaimSupportStatus.SUPPORTED
     assert scoped == assertion
 
-    wrong_review_ref = persist_source_claim_review(
-        store,
-        SourceClaimReview(
-            candidate_ref=wrong_candidate_ref,
-            reviewer_id=reviewer_id,
-            verdict="support",
-            observed=assertion,
-        ),
-        signer=Ed25519Signer(review_key),
-        rights=rights,
-        scope=scope,
-    )
-    refuted, scoped = read_source_claim_view(
-        store,
-        wrong_candidate_ref,
-        review_ref=wrong_review_ref,
-        rights=rights,
-        scope=scope,
-        verifier=verifier,
-        appointments=(appointment,),
-        target=target,
-    )
-    assert refuted.support_status is ClaimSupportStatus.REFUTED
-    assert scoped is None
+    for difference, wrong_candidate_ref in wrong_candidate_refs.items():
+        wrong_review_ref = persist_source_claim_review(
+            store,
+            SourceClaimReview(
+                candidate_ref=wrong_candidate_ref,
+                reviewer_id=reviewer_id,
+                verdict="support",
+                observed=assertion,
+            ),
+            signer=Ed25519Signer(review_key),
+            rights=rights,
+            scope=scope,
+        )
+        refuted, scoped = read_source_claim_view(
+            store,
+            wrong_candidate_ref,
+            review_ref=wrong_review_ref,
+            rights=rights,
+            scope=scope,
+            verifier=verifier,
+            appointments=(appointment,),
+            target=target,
+        )
+        expected_status = (
+            ClaimSupportStatus.NOT_EVALUABLE
+            if difference == "wrong-year"
+            else ClaimSupportStatus.REFUTED
+        )
+        assert refuted.support_status is expected_status, difference
+        assert scoped is None, difference
+        assert "applied_source_semantics" not in refuted.metadata, difference
 
 
 def test_unbound_context_candidate_refuses_any_external_model_call(

@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ExploratoryFamilyReading:
-    """A paired comparison adjusted for every hypothesis and scheduled look."""
+    """An exploratory paired comparison with a family-wise adjusted p-value."""
 
     hypothesis_id: str
     pairs: int
@@ -34,9 +34,10 @@ def evaluate_exploratory_family(
 ) -> tuple[ExploratoryFamilyReading, ...]:
     """Compare every supplied hypothesis within its preregistered risk family.
 
-    The caller binds the hypothesis IDs and pairs to the signed plan. The
-    Bonferroni union bound controls family-wise error across looks, so the
-    false discovery rate is no greater than the same family alpha.
+    The caller binds every hypothesis ID and pair to the signed plan. The
+    Bonferroni union bound controls family-wise error across hypotheses and
+    scheduled looks, which also bounds the false discovery rate by the same
+    family alpha. A candidate remains an exploratory result.
     """
     if not 1 <= look_number <= planned_looks:
         raise ValueError("exploratory look outside its finite risk family")

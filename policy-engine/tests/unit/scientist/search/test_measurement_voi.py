@@ -255,6 +255,68 @@ def _independent_gross_value(
     return current - expected_after
 
 
+def test_perfect_and_noisy_measurements_match_independent_13_08_loss_table(
+    store: FileSystemCAS,
+) -> None:
+    state_law = {"H": 0.5, "L": 0.5}
+    action_losses = {
+        "A": {"H": 0, "L": 60},
+        "B": {"H": 60, "L": 0},
+        "contingent": {"H": 60, "L": 60},
+        "trial": {"H": 60, "L": 60},
+        "wait": {"H": 60, "L": 60},
+    }
+    base = _basis()
+    basis = base.model_copy(
+        update={
+            "group_loss_ceilings": {"all": 100},
+            "alternatives": {
+                key: alternative.model_copy(
+                    update={
+                        "loss_by_state_and_group": {
+                            state: {"all": action_losses[key][state]} for state in state_law
+                        }
+                    }
+                )
+                for key, alternative in base.alternatives.items()
+            },
+        }
+    )
+    signal_laws = {
+        "perfect": {"H": {"h": 1, "l": 0}, "L": {"h": 0, "l": 1}},
+        "noisy": {
+            "H": {"h": 8 / 15, "l": 7 / 15},
+            "L": {"h": 7 / 15, "l": 8 / 15},
+        },
+    }
+    expected_gross = {"perfect": 30, "noisy": 2}
+
+    for name, law in signal_laws.items():
+        assert _independent_gross_value(state_law, action_losses, law) == pytest.approx(
+            expected_gross[name]
+        )
+        experiment = MeasurementExperiment(
+            decision_id=basis.decision_id,
+            scope=basis.scope,
+            source=_source(store, f"13.08-{name}"),
+            source_addressee="teaching fixture source",
+            access="feasible",
+            required_precision=1,
+            deliver_by=datetime(2026, 4, 10, tzinfo=UTC),
+            on_time_probability=1,
+            signal_probabilities=law,
+        )
+        objective = _projection(store, basis, experiment, total_cost=11)["objectives"][0]
+
+        assert objective["evpi"] == pytest.approx(30)
+        assert objective["gross_evsi"] == pytest.approx(expected_gross[name])
+        assert objective["net_value"] == pytest.approx(expected_gross[name] - 11)
+        assert objective["next_action"] == (
+            "request_measurement" if name == "perfect" else "continue_current"
+        )
+        assert (objective["request"] is not None) is (name == "perfect")
+
+
 def test_joint_portfolio_changes_choice_after_full_cost_and_reaches_reader(
     store: FileSystemCAS,
 ) -> None:

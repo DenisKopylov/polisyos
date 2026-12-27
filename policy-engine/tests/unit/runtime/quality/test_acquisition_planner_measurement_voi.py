@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts import input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.data_requirement import (
     DataQualityMinimums,
@@ -190,6 +191,76 @@ def _persist_measurement(
             objective_id="decision_loss",
         ),
         persisted,
+    )
+
+
+def _persist_bound_measurement(
+    store: FileSystemCAS,
+    *,
+    basis: MeasurementDecisionBasis,
+    experiment: MeasurementExperiment,
+    total_cost: float,
+    run_id: str,
+    gap: AcquisitionGap,
+    objective_id: str = "decision_loss",
+) -> MeasurementVOIRankingBinding:
+    strategy = AcquisitionStrategy.ACADEMIC_RETRIEVAL
+    target_digest = MeasurementVOIRankingBinding.target_digest(
+        run_id=run_id,
+        gap=gap,
+        strategy=strategy,
+        objective_id=objective_id,
+    )
+    bound_basis = basis.model_copy(update={"acquisition_target_digest": target_digest})
+    basis_ref = persist_measurement_input(store, bound_basis)
+    experiment_ref = persist_measurement_input(store, experiment)
+    cost_ref = persist_measurement_input(
+        store,
+        MeasurementCostBasis(
+            experiment_ref=experiment_ref,
+            unit="loss points",
+            access=total_cost,
+            delivery_work=0,
+            delay=0,
+            opportunity=0,
+            mitigation=0,
+            cost_ceiling=total_cost,
+        ),
+    )
+    draft = VOIRunReport(
+        run_id=run_id,
+        total_expected_cost=0,
+        calibration_status="owner_supplied_conditional_inputs",
+    )
+    persisted = append_measurement_decision(
+        store,
+        draft,
+        basis_ref=basis_ref,
+        experiment_ref=experiment_ref,
+        cost_ref=cost_ref,
+    )
+    report_ref = persist_voi_run_report(store, persisted)
+    return MeasurementVOIRankingBinding(
+        store=store,
+        report_ref=report_ref,
+        gap_id=gap.gap_id,
+        strategy=strategy,
+        objective_id=objective_id,
+    )
+
+
+def _portfolio_source(store: FileSystemCAS, components: dict[str, Any]) -> Any:
+    return store.put_json(
+        {"components": sorted(components)},
+        PutOptions(
+            kind="scientist.measurement_portfolio_source",
+            media_type="application/json",
+            inputs=[
+                input_ref_from_artifact_ref(components[name], role=f"component:{name}")
+                for name in sorted(components)
+            ],
+        ),
+        return_selected_profile=True,
     )
 
 
@@ -441,3 +512,234 @@ def test_producer_pipeline_reopens_binding_through_its_existing_voi_input(
     assert revised_gap.gap_id == binding.gap_id
     assert revised_gap.claim_ref == compiled.claim_ref
     _assert_unranked(_ranked_record(binding, gap=revised_gap, run_id=run_id))
+
+
+def test_planner_reopens_joint_measurement_only_when_the_pair_changes_the_choice(
+    store: FileSystemCAS,
+) -> None:
+    run_id = "run:measurement-pair"
+    gap = _gap("gap:measurement-pair")
+    basis = _basis("decision:measurement-pair")
+    components = {
+        "first": _source(store, "pair-first"),
+        "second": _source(store, "pair-second"),
+    }
+    signal_components = {
+        "00": {"first": "0", "second": "0"},
+        "11": {"first": "1", "second": "1"},
+        "01": {"first": "0", "second": "1"},
+        "10": {"first": "1", "second": "0"},
+    }
+    experiment = MeasurementExperiment(
+        decision_id=basis.decision_id,
+        scope=_scope(),
+        source=_portfolio_source(store, components),
+        source_addressee="teaching portfolio source",
+        access="feasible",
+        required_precision=1,
+        deliver_by=_DELIVER_BY,
+        on_time_probability=1,
+        signal_probabilities={
+            "high": {"00": 0.5, "11": 0.5, "01": 0, "10": 0},
+            "low": {"00": 0, "11": 0, "01": 0.5, "10": 0.5},
+        },
+        component_sources=components,
+        component_scopes={name: _scope() for name in components},
+        signal_components=signal_components,
+    )
+    binding = _persist_bound_measurement(
+        store,
+        basis=basis,
+        experiment=experiment,
+        total_cost=1.25,
+        run_id=run_id,
+        gap=gap,
+    )
+
+    record = _ranked_record(binding, gap=gap, run_id=run_id)
+    measured = next(row for row in record.strategy_records if row.strategy == "academic_retrieval")
+
+    assert measured.voi_expected_value == pytest.approx(0.25)
+    assert measured.voi_expected_cost == pytest.approx(1.25)
+    (retained,) = load_voi_run_report(store, binding.report_ref).decisions
+    assert measured.voi_decision_ref == f"{retained.decision_id}:decision_loss"
+    assert record.voi_ranking_ref == str(binding.report_ref.artifact_id)
+
+
+def test_planner_rechecks_sequential_measurement_after_first_signal(
+    store: FileSystemCAS,
+) -> None:
+    run_id_unresolved = "run:measurement-unresolved"
+    run_id_resolved = "run:measurement-resolved"
+    gap = _gap("gap:measurement-sequential")
+    base = _basis("decision:measurement-sequential")
+    losses = {
+        "act": {"high": 0, "low": 8},
+        "status_quo": {"high": 8, "low": 0},
+        "contingent": {"high": 8, "low": 8},
+        "trial": {"high": 8, "low": 8},
+        "wait": {"high": 8, "low": 8},
+    }
+    base = base.model_copy(
+        update={
+            "alternatives": {
+                name: alternative.model_copy(
+                    update={
+                        "loss_by_state_and_group": {
+                            state: {"all": losses[name][state]} for state in ("high", "low")
+                        }
+                    }
+                )
+                for name, alternative in base.alternatives.items()
+            }
+        }
+    )
+    first_signal_law = {
+        "high": {"resolved_high": 0.5, "unresolved": 0.5, "resolved_low": 0},
+        "low": {"resolved_high": 0, "unresolved": 0.5, "resolved_low": 0.5},
+    }
+    branch_probabilities = {
+        signal: sum(
+            base.state_probabilities[state] * first_signal_law[state][signal]
+            for state in base.state_probabilities
+        )
+        for signal in first_signal_law["high"]
+    }
+    resolved_probability = sum(
+        branch_probabilities[name] for name in ("resolved_high", "resolved_low")
+    )
+    assert resolved_probability == pytest.approx(0.5)
+    assert branch_probabilities["unresolved"] == pytest.approx(0.5)
+    resolved_high_posterior = {
+        state: base.state_probabilities[state]
+        * first_signal_law[state]["resolved_high"]
+        / branch_probabilities["resolved_high"]
+        for state in base.state_probabilities
+    }
+    resolved_low_posterior = {
+        state: base.state_probabilities[state]
+        * first_signal_law[state]["resolved_low"]
+        / branch_probabilities["resolved_low"]
+        for state in base.state_probabilities
+    }
+    unresolved_posterior = {
+        state: base.state_probabilities[state]
+        * first_signal_law[state]["unresolved"]
+        / branch_probabilities["unresolved"]
+        for state in base.state_probabilities
+    }
+    assert resolved_high_posterior == {"high": 1, "low": 0}
+    assert resolved_low_posterior == {"high": 0, "low": 1}
+    assert unresolved_posterior == {"high": 0.5, "low": 0.5}
+    assert min(
+        sum(base.state_probabilities[state] * losses[action][state] for state in losses[action])
+        for action in losses
+    ) == pytest.approx(4)
+
+    first_source = _source(store, "first-free-signal")
+    experiment = MeasurementExperiment(
+        decision_id=base.decision_id,
+        scope=_scope(),
+        source=_source(store, "second-exact-signal"),
+        source_addressee="teaching sequential source",
+        access="feasible",
+        required_precision=1,
+        deliver_by=_DELIVER_BY,
+        on_time_probability=1,
+        signal_probabilities={
+            "high": {"high": 1, "low": 0},
+            "low": {"high": 0, "low": 1},
+        },
+    )
+    unresolved_basis = base.model_copy(update={"current_evidence": (first_source,)})
+    resolved_basis = base.model_copy(
+        update={
+            "state_probabilities": {"high": 1, "low": 0},
+            "current_evidence": (first_source,),
+        }
+    )
+    unresolved_binding = _persist_bound_measurement(
+        store,
+        basis=unresolved_basis,
+        experiment=experiment,
+        total_cost=1,
+        run_id=run_id_unresolved,
+        gap=gap,
+    )
+    resolved_binding = _persist_bound_measurement(
+        store,
+        basis=resolved_basis,
+        experiment=experiment,
+        total_cost=1,
+        run_id=run_id_resolved,
+        gap=gap,
+    )
+
+    unresolved = _ranked_record(unresolved_binding, gap=gap, run_id=run_id_unresolved)
+    resolved = _ranked_record(resolved_binding, gap=gap, run_id=run_id_resolved)
+    second_measurement = next(
+        row for row in unresolved.strategy_records if row.strategy == "academic_retrieval"
+    )
+
+    assert second_measurement.voi_expected_value == pytest.approx(3)
+    mandatory_second_spend = second_measurement.voi_expected_cost
+    assert mandatory_second_spend == pytest.approx(1)
+    _assert_unranked(resolved)
+    adaptive_second_spend = (
+        branch_probabilities["unresolved"] * second_measurement.voi_expected_cost
+    )
+    assert adaptive_second_spend == pytest.approx(0.5)
+    assert adaptive_second_spend < mandatory_second_spend
+    assert second_measurement.voi_expected_cost == pytest.approx(1)
+
+
+def test_planner_does_not_rank_refused_or_already_available_measurements(
+    store: FileSystemCAS,
+) -> None:
+    gap = _gap("gap:measurement-availability")
+    source = _source(store, "already-available-measurement")
+    basis = _basis("decision:measurement-availability").model_copy(
+        update={"current_evidence": (source,)}
+    )
+    available_experiment = MeasurementExperiment(
+        decision_id=basis.decision_id,
+        scope=_scope(),
+        source=source,
+        source_addressee="already admitted source",
+        access="feasible",
+        required_precision=1,
+        deliver_by=_DELIVER_BY,
+        on_time_probability=1,
+        signal_probabilities={
+            "high": {"ready": 1, "delayed": 0},
+            "low": {"ready": 0, "delayed": 1},
+        },
+    )
+    available_binding = _persist_bound_measurement(
+        store,
+        basis=basis,
+        experiment=available_experiment,
+        total_cost=1,
+        run_id="run:measurement-available",
+        gap=gap,
+    )
+    _assert_unranked(_ranked_record(available_binding, gap=gap, run_id="run:measurement-available"))
+
+    refused_basis = _basis("decision:measurement-refused")
+    refused_experiment = available_experiment.model_copy(
+        update={
+            "decision_id": refused_basis.decision_id,
+            "source": _source(store, "refused-measurement"),
+            "source_addressee": "source that declined access",
+            "access": "denied",
+        }
+    )
+    refused_binding = _persist_bound_measurement(
+        store,
+        basis=refused_basis,
+        experiment=refused_experiment,
+        total_cost=1,
+        run_id="run:measurement-refused",
+        gap=gap,
+    )
+    _assert_unranked(_ranked_record(refused_binding, gap=gap, run_id="run:measurement-refused"))

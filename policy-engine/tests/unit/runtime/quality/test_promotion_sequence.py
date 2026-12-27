@@ -6567,6 +6567,33 @@ def test_promotion_context_cannot_supply_open_world_gate(
 
 
 @pytest.mark.parametrize("legacy_field", ["admissibility", "effective_independence"])
+def test_verified_batch_reaches_and_refuses_caller_gate_predicate(legacy_field: str) -> None:
+    """Exercise the actual context owner without relying on a production issuer."""
+    from tests.unit.runtime.quality.test_generation_cycle import _problem
+
+    problem = _problem(f"verification_context_{legacy_field}_{uuid4().hex}")
+    binding = N9DesignProblemBinding.from_problem(problem)
+    summary = _summary()
+    calls = []
+
+    def provide_context(candidate, owning_problem):
+        calls.append((candidate, owning_problem))
+        return {legacy_field: True}
+
+    with pytest.raises(ValueError, match="promotion_context_cannot_supply_gate_predicate"):
+        promotion_sequence_module._run_n9_promotion_port_batch(
+            problem=problem,
+            problem_binding=binding,
+            summaries=(summary,),
+            context_provider=provide_context,
+            promotion_runtime=None,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=_verification_ledger_session(binding=binding),
+        )
+    assert calls == [(summary, problem)]
+
+
+@pytest.mark.parametrize("legacy_field", ["admissibility", "effective_independence"])
 def test_promotion_context_cannot_supply_legacy_gate_predicate(
     legacy_field: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -6589,19 +6616,30 @@ def test_promotion_context_cannot_supply_legacy_gate_predicate(
         problem=problem,
         summaries=(_summary(),),
     )
+    calls = []
+
+    def provide_context(summary, owner_problem):
+        calls.append((summary, owner_problem))
+        return {legacy_field: (summary, owner_problem)}
+
     port = CanonicalN9PromotionPort(
-        context_provider=lambda summary, owner_problem: {legacy_field: (summary, owner_problem)},
+        context_provider=provide_context,
         promotion_runtime=runtime,
         epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
         repo_root=REPO_ROOT,
     )
 
-    with pytest.raises(ValueError, match="promotion_context_cannot_supply_gate_predicate"):
-        port(
+    def submit_context() -> None:
+        result = port(
             admitted_batch=admitted_batch,
             problem=problem,
             deployment_identity=_canonical_loaded_deployment_identity(),
         )
+        pytest.fail(f"gate check not reached: calls={len(calls)}, result={result.reason}")
+
+    with pytest.raises(ValueError, match="promotion_context_cannot_supply_gate_predicate"):
+        submit_context()
+    assert len(calls) == 1
 
 
 def test_absent_open_world_runtime_freezes_production_promotion(

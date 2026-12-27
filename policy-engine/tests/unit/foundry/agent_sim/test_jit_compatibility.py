@@ -215,6 +215,10 @@ def test_hybrid_planner_consumes_joint_candidate_as_local_signal(
     assert tuple(sorted(candidate.source_samples[1])) == tuple(
         sorted(control_candidate.source_samples[1])
     )
+    assert sum(candidate.joint_effect_samples) / len(candidate.joint_effect_samples) == sum(
+        control_candidate.joint_effect_samples
+    ) / len(control_candidate.joint_effect_samples)
+    assert sum(candidate.joint_effect_samples) / len(candidate.joint_effect_samples) == 4.0
     assert candidate.joint_effect_spread == 8.0
     assert control_candidate.joint_effect_spread == 0.0
     assert decision.signal is not None
@@ -225,6 +229,7 @@ def test_hybrid_planner_consumes_joint_candidate_as_local_signal(
     assert float(control_decision.signal) == control_candidate.joint_effect_spread == 0.0
     assert bool(control_decision.signal_available)
     assert not bool(control_decision.mpc_selected)
+    assert not bool(jnp.allclose(decision.action, control_decision.action))
 
 
 def test_hybrid_planner_keeps_unknown_joint_candidate_unavailable(simple_state) -> None:

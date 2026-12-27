@@ -835,40 +835,133 @@ def test_numeric_case_answer_must_match_selected_candidate_frame(tmp_path) -> No
         )
 
 
-def test_selection_rejects_stale_scope_after_constraint_change(tmp_path) -> None:
+def test_selected_version_rejects_removed_source_constraint_until_reader_reselection(
+    tmp_path,
+) -> None:
+    question = (
+        "Increase timely appointment access to 50% from 40% without hiring new staff; "
+        "confirm the eligible-resident denominator."
+    )
     payload = _single_frame_payload(
-        question="How can the district improve access without subsidies?",
+        question=question,
         constraints=[
             {
-                "constraint_id": "no_subsidies",
-                "description": "without subsidies",
+                "constraint_id": "no_new_hiring",
+                "description": "without hiring new staff",
                 "hard": True,
                 "admissibility_basis": "request_text",
-                "source_text": "without subsidies",
+                "source_text": "without hiring new staff",
             }
         ],
     )
-    payload["frames"][0]["source_excerpt"] = "without subsidies"
+    payload["frames"][0]["source_excerpt"] = "without hiring new staff"
+    payload["frames"][0]["objectives"] = [
+        {
+            "objective_id": "timely_access",
+            "description": "Increase timely appointment access from 40% to 50%.",
+            "metric_id": "timely_access_rate",
+            "direction": "maximize",
+        }
+    ]
+    payload["frames"][0]["evidence_needs"] = [
+        {
+            "need_id": "eligible_denominator",
+            "question": "How many residents are eligible for appointments?",
+            "required_for": "Interpret the timely-access rate against the eligible population.",
+        }
+    ]
+    payload["frames"][0]["unknowns"] = [
+        {
+            "unknown_id": "eligible_denominator",
+            "question": "How many residents are eligible for appointments?",
+            "next_work": "Verify the current eligibility denominator before comparing rates.",
+            "resolution_kind": "external_fact",
+            "hard": False,
+            "evidence_need_id": "eligible_denominator",
+            "affected_scope_ids": ["outcome"],
+        }
+    ]
     submission = ProblemFramingSubmission.model_validate(payload)
     repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
     scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
     author = {"actor_subject": "analyst-a"}
     saved = repo.submit(submission, **scope, **author)
-    selection = ProblemFramingSelectionRequest(
+    frame = saved.revision.submission.frames[0]
+    original_selection = ProblemFramingSelectionRequest(
         revision_ref=saved.revision_ref,
-        frame_id=submission.frames[0].frame_id,
-        frame_scope_ref="sha256:" + "0" * 64,
+        frame_id=frame.frame_id,
+        frame_scope_ref=saved.frame_scope_refs[frame.frame_id],
     )
+    original_problem = repo.resolve_for_n4(
+        original_selection,
+        question=question,
+        **scope,
+        **author,
+        job_id="job-original",
+        run_id="run-original",
+    )
+    original_binding = original_problem.nl_provenance.source_context["policy_problem_framing"]
+    assert original_problem.nl_provenance.raw_request == question
+    assert original_binding["source_excerpt"] == "without hiring new staff"
+    assert original_problem.objectives == list(frame.objectives)
+    assert [constraint.constraint_id for constraint in original_problem.constraints] == [
+        "no_new_hiring"
+    ]
+    assert original_binding["constraints"] == [frame.constraints[0].model_dump(mode="json")]
+    assert original_binding["unknowns"][0]["unknown_id"] == "eligible_denominator"
+    assert original_problem.evidence_acquisition_needs.needs == list(frame.evidence_needs)
 
+    changed_question = (
+        "Increase timely appointment access to 50% from 40%, with hiring allowed; "
+        "confirm the eligible-resident denominator."
+    )
+    changed_payload = deepcopy(payload)
+    changed_payload["question"] = changed_question
+    changed_payload["previous_revision_ref"] = saved.revision_ref.model_dump(mode="json")
+    changed_payload["frames"][0]["source_excerpt"] = "with hiring allowed"
+    changed_payload["frames"][0]["constraints"] = []
+    changed_submission = ProblemFramingSubmission.model_validate(changed_payload)
+    changed = repo.submit(changed_submission, **scope, **author)
+    changed_frame = changed.revision.submission.frames[0]
+    assert changed.revision.change == "changed_scope"
+    assert changed.revision.original_question == question
+    assert changed.revision.submission.question == changed_question
+    assert changed_frame.frame_id == frame.frame_id
+    assert changed.frame_scope_refs[frame.frame_id] != saved.frame_scope_refs[frame.frame_id]
+
+    stale_selection = original_selection.model_copy(update={"revision_ref": changed.revision_ref})
     with pytest.raises(DesignProblemAuthorityError, match="scope_changed"):
         repo.resolve_for_n4(
-            selection,
-            question=submission.question,
+            stale_selection,
+            question=changed_question,
             **scope,
             **author,
-            job_id="job-a",
-            run_id="run-a",
+            job_id="job-stale",
+            run_id="run-stale",
         )
+
+    selected = repo.resolve_for_n4(
+        ProblemFramingSelectionRequest(
+            revision_ref=changed.revision_ref,
+            frame_id=changed_frame.frame_id,
+            frame_scope_ref=changed.frame_scope_refs[changed_frame.frame_id],
+        ),
+        question=changed_question,
+        **scope,
+        **author,
+        job_id="job-current",
+        run_id="run-current",
+    )
+    framing = selected.nl_provenance.source_context["policy_problem_framing"]
+    assert selected.nl_provenance.raw_request == changed_question
+    assert framing["original_question"] == question
+    assert framing["source_excerpt"] == "with hiring allowed"
+    assert selected.objectives == original_problem.objectives
+    assert selected.constraints == []
+    assert framing["constraints"] == []
+    assert framing["unknowns"] == original_binding["unknowns"]
+    assert selected.evidence_acquisition_needs == original_problem.evidence_acquisition_needs
+    assert repo.read_for_actor(saved.revision_ref, **scope, **author) == saved
 
 
 def test_validate_selection_checks_without_persisting_a_receipt(tmp_path, monkeypatch) -> None:

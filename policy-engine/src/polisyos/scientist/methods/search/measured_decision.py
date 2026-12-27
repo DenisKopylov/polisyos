@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from collections.abc import Mapping
 from datetime import date
 from decimal import Context, Decimal, InvalidOperation
 from fractions import Fraction
@@ -470,25 +471,32 @@ def _read_measurements(
 def check_measured_hard_bound(
     required: ConstraintSpec,
     attached: ConstraintSpec | None,
-    measurements: dict[str, Decimal],
+    measurements: Mapping[str, Decimal | Fraction],
     *,
     group_matches: bool,
 ) -> MeasuredBoundReading:
-    """Evaluate an attached hard bound against a same-scope exact measurement."""
+    """Compare a same-scope bound, retaining count ratios as fractions until display."""
     return _check_bound(required, attached, measurements, group_matches=group_matches, counts=None)
 
 
 def _check_bound(
     required: ConstraintSpec,
     attached: ConstraintSpec | None,
-    measurements: dict[str, Decimal],
+    measurements: Mapping[str, Decimal | Fraction],
     *,
     group_matches: bool,
     counts: dict[str, tuple[int, int]] | None,
 ) -> MeasuredBoundReading:
     key = required.slot_id or ""
-    value = measurements.get(key)
-    threshold = _threshold(required, exact=counts is not None)
+    observed = measurements.get(key)
+    comparison: Fraction | Decimal | None
+    if isinstance(observed, Fraction):
+        value = _ratio_display(observed)
+        comparison = observed
+    else:
+        value = observed
+        comparison = Fraction(*counts[key]) if counts is not None and value is not None else value
+    threshold = _threshold(required, exact=isinstance(comparison, Fraction))
     status: _BoundStatus = "unknown"
     if (
         attached is None
@@ -496,11 +504,15 @@ def _check_bound(
         or not group_matches
     ):
         reason = "obligatory_condition_unattached_or_scope_mismatched"
-    elif value is None or not value.is_finite() or threshold is None or required.operator is None:
-        reason = "constraint_measurement_unavailable"
-    elif _COMPARATORS[required.operator](
-        value if counts is None else Fraction(*counts[key]), threshold
+    elif (
+        comparison is None
+        or value is None
+        or not value.is_finite()
+        or threshold is None
+        or required.operator is None
     ):
+        reason = "constraint_measurement_unavailable"
+    elif _COMPARATORS[required.operator](comparison, threshold):
         status, reason = "compliant", "bound_satisfied"
     else:
         status, reason = "violated", "bound_violated"
@@ -535,7 +547,7 @@ def _exact_score(
     return total
 
 
-def _score_display(score: Fraction) -> Decimal:
+def _ratio_display(score: Fraction) -> Decimal:
     """Render a stable decimal while retaining the exact comparison basis."""
     return Context(prec=34).divide(Decimal(score.numerator), Decimal(score.denominator))
 
@@ -633,7 +645,7 @@ def _search(
             if exact_score is not None:
                 ranking[alternative] = exact_score
                 score_ratio = exact_score.as_integer_ratio()
-                score = _score_display(exact_score)
+                score = _ratio_display(exact_score)
         rows.append(
             MeasuredAlternativeResult(
                 alternative_id=alternative,

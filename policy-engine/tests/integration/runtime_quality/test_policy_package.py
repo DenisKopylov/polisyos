@@ -218,6 +218,32 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
 
     main = results["capacity_clash"]
     assert main.capacity_limit == 100
+    from polisyos.runtime.quality.design_search_portfolio import (
+        _portfolio_inputs,
+        _PortfolioRecord,
+        _put,
+        read_design_search_portfolio,
+    )
+
+    search = read_design_search_portfolio(store, main.request.search_ref, trust=trust.search_trust)
+    resource_metric = main.request.resource_metric_id
+    assert search.measurement_counts
+    assert main.baseline.measurement_counts[resource_metric] == (0, 121)
+    assert main.full.measurement_counts[resource_metric] == (120, 121)
+    assert main.residual.measurement_counts[resource_metric] == (80, 121)
+
+    historical_search = _PortfolioRecord(
+        request=search.request,
+        run=search.run,
+        rule_version="policyos.runtime.design_search_portfolio.v1",
+    )
+    historical_ref = _put(store, historical_search, _portfolio_inputs(historical_search))
+    historical_request = requests["capacity_clash"].model_copy(
+        update={"search_ref": historical_ref}
+    )
+    with pytest.raises(ValueError, match="design_search_historical_portfolio_requires_reissue"):
+        execute_policy_package(store, historical_request, trust=trust)
+
     assert tuple(arm.service_slots_used for arm in main.singletons) == (40,) * 3
     assert tuple(arm.service_slots_used for arm in main.pairs) == (80,) * 3
     assert all(arm.status == "admissible" for arm in (*main.singletons, *main.pairs))

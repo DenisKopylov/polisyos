@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
@@ -48,6 +49,7 @@ from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     CandidateMechanism,
     CandidateMechanismExclusion,
+    ExploratoryProgramProjection,
     read_candidate_mechanism_registry,
 )
 from polisyos.runtime.quality.design_axes.executed_composition import (
@@ -85,10 +87,17 @@ if TYPE_CHECKING:
     from polisyos.pdc import WorldModelRecord
     from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredDecisionResult
 
-_VERSION = "policyos.runtime.design_search_portfolio.v1"
+_PortfolioVersion = Literal[
+    "policyos.runtime.design_search_portfolio.v1",
+    "policyos.runtime.design_search_portfolio.v2",
+]
+_VERSION: _PortfolioVersion = "policyos.runtime.design_search_portfolio.v2"
+type _ModelCounts = dict[str, dict[str, tuple[int, int]]]
+type _PortfolioCounts = dict[str, _ModelCounts]
 _KIND = "runtime.quality.design_search_portfolio"
 _TRIAL_KIND = "runtime.quality.design_search_joint_trial"
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
+_EXACT_PRODUCER = ProducerInfo(component=__name__, version="2.0")
 _CANON = CanonSpec(forbid_floats=False, exclude_none=False)
 _ID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_:-]{1,120}$")]
 _Text = Annotated[str, Field(min_length=1)]
@@ -275,9 +284,10 @@ class _PortfolioRecord(_Record):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.DesignSearchPortfolio"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "2.0"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0")
 
-    rule_version: Literal["policyos.runtime.design_search_portfolio.v1"] = _VERSION
+    rule_version: _PortfolioVersion = _VERSION
     request: DesignSearchRequest
     run: FiniteProgramRun
 
@@ -286,11 +296,16 @@ class DesignSearchRead(_Record):
     """Fresh candidate comparison on exact selected worlds and ordinary native results."""
 
     search_ref: ArtifactRef
+    rule_version: _PortfolioVersion
+    measurement_counts: _PortfolioCounts = Field(
+        description="Threshold hits and selected population per candidate, model and metric.",
+    )
     request: DesignSearchRequest
     axes: tuple[FiniteProgramAxis, ...]
     model_ids: tuple[str, ...]
     trials: tuple[FiniteProgramTrial, ...]
     candidate_exclusions: tuple[CandidateMechanismExclusion, ...]
+    model_projection: ExploratoryProgramProjection | None = None
     frontier_ids: tuple[str, ...]
     frontier_exactness: Literal["exact_for_requested_programs", "observed_subset_only"] = Field(
         description=(
@@ -336,6 +351,21 @@ class DesignSearchRead(_Record):
         "multi_period_effect_or_capacity_feasibility",
     )
 
+    def frontier_without(self, excluded: frozenset[str]) -> tuple[str, ...]:
+        """Repeat the same bounded comparison after removing reviewed candidates."""
+        if not excluded <= {row.candidate_id for row in self.trials}:
+            raise ValueError("design_search_unknown_candidate_exclusion")
+        return _portfolio_frontier(
+            self.request,
+            self.model_ids,
+            tuple(trial for trial in self.trials if trial.candidate_id not in excluded),
+        )[0]
+
+    def require_current_comparison(self) -> None:
+        """Require a reissued comparison before reusing a rounded historical frontier."""
+        if self.rule_version != _VERSION:
+            raise ValueError("design_search_historical_portfolio_requires_reissue")
+
     @field_validator("value_sets", mode="before")
     @classmethod
     def _replay_value_sets(cls, value: object) -> object:
@@ -358,6 +388,30 @@ class DesignSearchRead(_Record):
             raise ValueError("design_search_frontier_trial_denominator_mismatch")
         if self.trials != self.run.trials:
             raise ValueError("design_search_frontier_run_trial_mismatch")
+        expected_counts = {
+            metric.metric_id
+            for metric in self.request.metrics
+            if metric.threshold is not None and self.rule_version == _VERSION
+        }
+        counted_rows = {
+            row.candidate_id for row in self.trials if row.model_values and expected_counts
+        }
+        if self.measurement_counts.keys() != counted_rows:
+            raise ValueError("design_search_count_candidate_mismatch")
+        for row in self.trials:
+            if row.candidate_id not in counted_rows:
+                continue
+            by_model = self.measurement_counts[row.candidate_id]
+            if by_model.keys() != row.model_values.keys():
+                raise ValueError("design_search_count_model_mismatch")
+            for model, measures in by_model.items():
+                if measures.keys() != expected_counts or any(
+                    not 0 <= hits <= size
+                    or not size
+                    or hits / size != row.model_values[model].get(metric)
+                    for metric, (hits, size) in measures.items()
+                ):
+                    raise ValueError("design_search_count_observation_mismatch")
         expected_unassessed = tuple(
             sorted(
                 row.candidate_id
@@ -406,6 +460,7 @@ class _PreparedPortfolio:
     programs: tuple[FiniteProgramCandidate, ...]
     decision: MeasuredDecisionResult
     registry_exclusions: tuple[CandidateMechanismExclusion, ...]
+    model_projection: ExploratoryProgramProjection | None
     required_bounds: dict[str, ConstraintSpec]
     attached_bounds: dict[str, ConstraintSpec]
     planned: dict[str, dict[str, _PreparedCompile]]
@@ -415,15 +470,18 @@ class _PreparedPortfolio:
 def _put(
     store: FileSystemCAS, value: _JointTrial | _PortfolioRecord, inputs: list[InputRef]
 ) -> ArtifactRef:
+    portfolio = isinstance(value, _PortfolioRecord)
+    exact = isinstance(value, _PortfolioRecord) and value.rule_version == _VERSION
     return store.put_json(
         value.model_dump(mode="json"),
         PutOptions(
             kind=value.ARTIFACT_KIND,
             media_type=value.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
-                name=value.ARTIFACT_SCHEMA_NAME, version=value.ARTIFACT_SCHEMA_VERSION
+                name=value.ARTIFACT_SCHEMA_NAME,
+                version="1.0" if portfolio and not exact else value.ARTIFACT_SCHEMA_VERSION,
             ),
-            producer=_PRODUCER,
+            producer=_EXACT_PRODUCER if exact else _PRODUCER,
             inputs=inputs,
         ),
         canon_spec=_CANON,
@@ -431,9 +489,20 @@ def _put(
     )
 
 
-def _verify_inputs(store: FileSystemCAS, ref: ArtifactRef, inputs: list[InputRef]) -> None:
+def _verify_inputs(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    inputs: list[InputRef],
+    *,
+    portfolio_rule: _PortfolioVersion | None = None,
+) -> None:
     manifest = store.get_manifest(ref)
-    if manifest.producer != _PRODUCER or sorted(
+    producer = _EXACT_PRODUCER if portfolio_rule == _VERSION else _PRODUCER
+    if portfolio_rule is not None and manifest.artifact_schema != SchemaInfo(
+        name=_PortfolioRecord.ARTIFACT_SCHEMA_NAME, version=producer.version
+    ):
+        raise ValueError("design_search_portfolio_rule_schema_mismatch")
+    if manifest.producer != producer or sorted(
         manifest.inputs, key=lambda edge: edge.role
     ) != sorted(inputs, key=lambda edge: edge.role):
         raise ValueError("design_search_selected_producer_or_lineage_mismatch")
@@ -869,6 +938,7 @@ def _prepare(
         programs=tuple(programs),
         decision=decision,
         registry_exclusions=registry.excluded,
+        model_projection=registry.model_projection,
         required_bounds=required,
         attached_bounds=attached,
         planned=planned,
@@ -881,7 +951,7 @@ def _measure(
     world: WorldModelRecord,
     snapshot_ref: StateSnapshotRef,
     metric: DesignSearchMetric,
-) -> float:
+) -> tuple[float, tuple[int, int] | None]:
     slot = world.slot_binding(metric.slot_id)
     if slot is None:
         raise ValueError("design_search_state_slot_missing")
@@ -894,15 +964,39 @@ def _measure(
         raise ValueError("design_search_population_axis_has_no_selected_members")
     chosen = vector[list(metric.population_positions)] if metric.population_positions else vector
     if metric.threshold is not None:
-        return float(np.mean(chosen >= metric.threshold))
-    return float(np.mean(chosen))
+        hits = chosen >= metric.threshold
+        return float(np.mean(hits)), (int(np.count_nonzero(hits)), len(chosen))
+    return float(np.mean(chosen)), None
+
+
+def _measure_program(
+    store: FileSystemCAS,
+    world: WorldModelRecord,
+    snapshot: StateSnapshotRef,
+    metrics: tuple[DesignSearchMetric, ...],
+    *,
+    rule_version: _PortfolioVersion,
+) -> tuple[dict[str, float], dict[str, tuple[int, int]]]:
+    """Compute displayed native means and the exact threshold counts from one selection."""
+    measured = {source.metric_id: _measure(store, world, snapshot, source) for source in metrics}
+    return (
+        {key: value for key, (value, _) in measured.items()},
+        {
+            key: pair
+            for key, (_, pair) in measured.items()
+            if pair is not None and rule_version == _VERSION
+        },
+    )
 
 
 def _checks(
-    prepared: _PreparedPortfolio, metrics: dict[str, float]
+    prepared: _PreparedPortfolio, metrics: dict[str, float], counts: dict[str, tuple[int, int]]
 ) -> tuple[MeasuredBoundReading, ...]:
     rule = prepared.decision.controlling_rule
-    values = {key: Decimal(str(value)) for key, value in metrics.items()}
+    values: dict[str, Decimal | Fraction] = {
+        key: Fraction(*counts[key]) if key in counts else Decimal(str(value))
+        for key, value in metrics.items()
+    }
     checks = []
     for identity, required in sorted(prepared.required_bounds.items()):
         group = rule.protected_groups.get(identity) if rule is not None else None
@@ -947,12 +1041,15 @@ def _read_trial(
     prepared: _PreparedPortfolio,
     program: DesignSearchProgram,
     ref: ArtifactRef,
-) -> FiniteProgramOutcome:
+    *,
+    rule_version: _PortfolioVersion,
+) -> tuple[FiniteProgramOutcome, _ModelCounts]:
     trial = _load_joint_trial(store, ref)
     _verify_inputs(store, ref, _trial_inputs(trial))
     if not _joint_trial_matches_selected_scope(trial, request, program, tuple(prepared.worlds)):
         raise ValueError("design_search_joint_trial_scope_mismatch")
     values = {}
+    model_counts: _ModelCounts = {}
     reasons: list[str] = []
     performed = 0
     violated = False
@@ -1021,15 +1118,16 @@ def _read_trial(
             reasons.append(f"{model}:composition_gate:{certificate.coupling_gate.verdict}")
             continue
         try:
-            results = {
-                source.metric_id: _measure(store, world, snapshot, source)
-                for source in request.metrics
-            }
+            results, counts = _measure_program(
+                store, world, snapshot, request.metrics, rule_version=rule_version
+            )
         except (KeyError, ValueError):
             reasons.append(f"{model}:native_measurement_unavailable")
             continue
+        if counts:
+            model_counts[model] = counts
         values[model] = results
-        for verdict in _checks(prepared, results):
+        for verdict in _checks(prepared, results, counts):
             if verdict.status != "compliant":
                 reasons.append(f"{model}:{verdict.constraint_id}:{verdict.reason}")
                 violated = violated or verdict.status == "violated"
@@ -1041,7 +1139,7 @@ def _read_trial(
         model_values=values,
         work_units=performed,
         reasons=tuple(reasons),
-    )
+    ), model_counts
 
 
 def execute_design_search_portfolio(
@@ -1116,7 +1214,8 @@ def execute_design_search_portfolio(
             attempts=tuple(attempts),
         )
         ref = _put(store, trial, _trial_inputs(trial))
-        return _read_trial(store, request, prepared, program, ref)
+        outcome, _ = _read_trial(store, request, prepared, program, ref, rule_version=_VERSION)
+        return outcome
 
     native_run = run_finite_program_search(
         prepared.programs, request.budget, request.strategy, evaluate
@@ -1127,7 +1226,8 @@ def execute_design_search_portfolio(
 
 def _check_trial_replay(
     store: FileSystemCAS, prepared: _PreparedPortfolio, record: _PortfolioRecord
-) -> None:
+) -> _PortfolioCounts:
+    counts: _PortfolioCounts = {}
     request, run = record.request, record.run
     expected_order, expected_schedule = finite_program_schedule(
         prepared.programs, request.budget, request.strategy
@@ -1160,9 +1260,16 @@ def _check_trial_replay(
             ):
                 raise ValueError("design_search_replay_missing_required_trial")
             continue
-        actual = _read_trial(
-            store, request, prepared, programs[row.candidate_id], row.joint_result_ref
+        actual, model_counts = _read_trial(
+            store,
+            request,
+            prepared,
+            programs[row.candidate_id],
+            row.joint_result_ref,
+            rule_version=record.rule_version,
         )
+        if model_counts:
+            counts[row.candidate_id] = model_counts
         if (
             row.status != actual.status
             or row.model_values != actual.model_values
@@ -1193,6 +1300,7 @@ def _check_trial_replay(
         )
     ):
         raise ValueError("design_search_replay_dispatch_or_budget_mismatch")
+    return counts
 
 
 def _value_set(row: FiniteProgramTrial, request: DesignSearchRequest) -> ValueOuterSet:
@@ -1224,17 +1332,20 @@ def _value_set(row: FiniteProgramTrial, request: DesignSearchRequest) -> ValueOu
     )
 
 
-def read_design_search_portfolio(
-    store: FileSystemCAS, ref: ArtifactRef, *, trust: CurrentPolicyTrust
-) -> DesignSearchRead:
-    """Reopen actual joined Foundry outputs, and recompute the bounded frontier and counts."""
-    record = validate_core_model_json_artifact(_PortfolioRecord, store, ref)
-    _verify_inputs(store, ref, _portfolio_inputs(record))
-    request = record.request
-    prepared = _prepare(store, request, trust)
-    _check_trial_replay(store, prepared, record)
-    trials = record.run.trials
-    models = tuple(prepared.worlds)
+def _portfolio_frontier(
+    request: DesignSearchRequest,
+    models: tuple[str, ...],
+    trials: tuple[FiniteProgramTrial, ...],
+) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    """Require complete trial evidence before projecting just the comparison axes."""
+    all_metrics = {source.metric_id for source in request.metrics}
+    if any(
+        set(observed) != all_metrics
+        for trial in trials
+        if trial.status == "feasible"
+        for observed in trial.model_values.values()
+    ):
+        raise ValueError("design_search_portfolio_measurement_denominator_mismatch")
     # Constraint-only measurements stay on the trial for bound checks; Pareto vectors
     # contain exactly the declared objective axes.
     frontier_trials = tuple(
@@ -1250,7 +1361,21 @@ def read_design_search_portfolio(
         else row
         for row in trials
     )
-    frontier, dominated = frontier_for_trials(request.axes, models, frontier_trials)
+    return frontier_for_trials(request.axes, models, frontier_trials)
+
+
+def read_design_search_portfolio(
+    store: FileSystemCAS, ref: ArtifactRef, *, trust: CurrentPolicyTrust
+) -> DesignSearchRead:
+    """Reopen actual joined Foundry outputs, and recompute the bounded frontier and counts."""
+    record = validate_core_model_json_artifact(_PortfolioRecord, store, ref)
+    _verify_inputs(store, ref, _portfolio_inputs(record), portfolio_rule=record.rule_version)
+    request = record.request
+    prepared = _prepare(store, request, trust)
+    counts = _check_trial_replay(store, prepared, record)
+    trials = record.run.trials
+    models = tuple(prepared.worlds)
+    frontier, dominated = _portfolio_frontier(request, models, trials)
     feasible = [row for row in trials if row.status == "feasible"]
     first = min(feasible, key=lambda row: row.completed_ns or 0) if feasible else None
     attempted = {
@@ -1265,11 +1390,14 @@ def read_design_search_portfolio(
     tariff = request.local_tariff_per_work_unit
     return DesignSearchRead(
         search_ref=ref,
+        rule_version=record.rule_version,
+        measurement_counts=counts,
         request=request,
         axes=request.axes,
         model_ids=models,
         trials=trials,
         candidate_exclusions=prepared.registry_exclusions,
+        model_projection=prepared.model_projection,
         frontier_ids=frontier,
         frontier_exactness=(
             "observed_subset_only" if unassessed_candidate_ids else "exact_for_requested_programs"
@@ -1288,6 +1416,7 @@ def read_design_search_portfolio(
         value_sets={row.candidate_id: _value_set(row, request) for row in feasible},
         coverage="open_selected_finite_space"
         if prepared.registry_exclusions
+        or prepared.model_projection is not None
         or any(row.status in {"open", "limited", "excluded"} for row in trials)
         else "complete_selected_finite_space",
         temporal_scope="single_native_step_only",
@@ -1317,7 +1446,8 @@ def read_design_search_portfolio(
         },
         checked_constraints={
             row.candidate_id: {
-                name: _checks(prepared, vals) for name, vals in row.model_values.items()
+                name: _checks(prepared, vals, counts.get(row.candidate_id, {}).get(name, {}))
+                for name, vals in row.model_values.items()
             }
             for row in trials
             if row.model_values

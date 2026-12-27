@@ -189,6 +189,23 @@ def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_pa
     locator.write_text(produced.search_ref.model_dump_json(), encoding="utf-8")
     fresh = _cli(case, tmp_path, "--read", locator)
     assert fresh == produced
+    assert fresh.rule_version == "policyos.runtime.design_search_portfolio.v2"
+    assert fresh.measurement_counts
+    legacy_record = _PortfolioRecord(
+        request=fresh.request,
+        run=fresh.run,
+        rule_version="policyos.runtime.design_search_portfolio.v1",
+    )
+    legacy_ref = _put(case.store, legacy_record, _portfolio_inputs(legacy_record))
+    legacy = read_design_search_portfolio(case.store, legacy_ref, trust=case.trust)
+    assert legacy.rule_version == legacy_record.rule_version
+    assert legacy.measurement_counts == {}
+    assert legacy.frontier_ids == fresh.frontier_ids
+    # Even when exact and rounded decisions agree, changing only the version
+    # on the original bytes must not select a different replay algorithm.
+    mixed = _reput(case.store, fresh.search_ref, legacy_record.model_dump(mode="json"))
+    with pytest.raises(ValueError, match="design_search_portfolio_rule_schema_mismatch"):
+        read_design_search_portfolio(case.store, mixed, trust=case.trust)
     assert fresh.temporal_scope == "single_native_step_only"
     assert "multi_period_effect_or_capacity_feasibility" in fresh.may_not_use_for
     assert tuple(row.candidate_id for row in fresh.trials) == tuple(
@@ -235,6 +252,11 @@ def test_native_portfolio_replays_exact_frontier_budget_and_joint_removal(tmp_pa
     for label, incomes in _oracle().items():
         candidate = case.ids[label]
         assert by_id[candidate].model_values == {"controlled": points[label]}
+        assert fresh.measurement_counts[candidate]["controlled"] == {
+            ACCESS: (sum(income >= Fraction(108, 10) for income in incomes), len(incomes)),
+            BURDEN: (int(incomes[0] >= Fraction(108, 10)), 1),
+            FLOOR: (int(incomes[0] >= Fraction(96, 10)), 1),
+        }
         result = admit_execution_source(
             case.store, fresh.native_result_refs[candidate]["controlled"]
         )

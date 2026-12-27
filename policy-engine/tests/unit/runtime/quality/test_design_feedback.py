@@ -17,23 +17,30 @@ from polisyos.core.artifacts import (
     Ed25519Signer,
     FileSystemCAS,
     KeyPair,
+    ProducerInfo,
     PutOptions,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import SelectedVariableBindingRef
+from polisyos.ir.governance import ConstraintSpec
 from polisyos.ir.kernel import RateValue
 from polisyos.runtime.quality.design_feedback import (
     DesignFeedbackRead,
     DesignFeedbackRequest,
     DesignFeedbackTrust,
     DesignObjection,
+    _check_observation_bound,
+    _feedback_basis,
     execute_design_feedback,
     persist_design_objection,
     read_design_feedback,
 )
 from polisyos.runtime.quality.design_search_portfolio import (
+    _portfolio_inputs,
+    _PortfolioRecord,
+    _put,
     execute_design_search_portfolio,
     read_design_search_portfolio,
 )
@@ -186,6 +193,51 @@ def _run_cli(
     return DesignFeedbackRead.model_validate_json(process.stdout)
 
 
+def test_observation_bound_uses_exact_cohort_counts_at_a_decimal_boundary() -> None:
+    """Separate the exact 2/3 cohort from its rounded decimal display at the gate."""
+    rounded_two_thirds = Decimal("0.6666666666666666666666666667")
+    exact_boundary = ConstraintSpec(
+        constraint_id="two_thirds_or_more",
+        slot_id="resident.coverage",
+        operator=">=",
+        value=rounded_two_thirds,
+    )
+    legacy = _check_observation_bound(
+        exact_boundary,
+        exact_boundary,
+        "resident.coverage",
+        2,
+        3,
+        rounded_two_thirds,
+        use_exact_counts=False,
+    )
+    exact = _check_observation_bound(
+        exact_boundary,
+        exact_boundary,
+        "resident.coverage",
+        2,
+        3,
+        rounded_two_thirds,
+        use_exact_counts=True,
+    )
+    assert legacy.status == "compliant"
+    assert exact.status == "violated"
+
+    just_below = exact_boundary.model_copy(
+        update={"value": Decimal("0.6666666666666666666666666666")}
+    )
+    accepted = _check_observation_bound(
+        just_below,
+        just_below,
+        "resident.coverage",
+        2,
+        3,
+        rounded_two_thirds,
+        use_exact_counts=True,
+    )
+    assert accepted.status == "compliant"
+
+
 def test_objection_replays_n7_and_revises_only_the_bound_n6_branch(tmp_path: Path) -> None:
     case = build_design_search_case(tmp_path)
     store = case.store
@@ -256,6 +308,25 @@ def test_objection_replays_n7_and_revises_only_the_bound_n6_branch(tmp_path: Pat
         as_of=at,
         followup_budget_usd=Decimal("15.00"),
     )
+    legacy_record = _PortfolioRecord(
+        request=search.request,
+        run=search.run,
+        rule_version="policyos.runtime.design_search_portfolio.v1",
+    )
+    legacy_search_ref = _put(store, legacy_record, _portfolio_inputs(legacy_record))
+    legacy_search = read_design_search_portfolio(store, legacy_search_ref, trust=case.trust)
+    legacy_objection = objection.model_copy(update={"search_ref": legacy_search_ref})
+    legacy_request = request.model_copy(
+        update={"objection_ref": _signed(store, legacy_objection, key)}
+    )
+    with pytest.raises(ValueError, match="design_search_historical_portfolio_requires_reissue"):
+        _feedback_basis(
+            store,
+            legacy_request,
+            legacy_objection,
+            trust,
+            verified_search=legacy_search,
+        )
     with pytest.raises(ValueError, match="design_feedback_objection_signature_unverified"):
         execute_design_feedback(
             store,
@@ -275,6 +346,26 @@ def test_objection_replays_n7_and_revises_only_the_bound_n6_branch(tmp_path: Pat
     fresh = _run_cli(store, trust_path, "--read", locator)
     assert fresh == produced
     assert fresh.review.status == "counterexample"
+    feedback_manifest = store.get_manifest(fresh.feedback_ref)
+    assert feedback_manifest.producer == ProducerInfo(
+        component="polisyos.runtime.quality.design_feedback", version="1.1"
+    )
+    legacy_feedback_ref = store.put_json(
+        load_core_json_artifact(store, fresh.feedback_ref),
+        PutOptions(
+            kind=fresh.feedback_ref.kind,
+            media_type=fresh.feedback_ref.media_type,
+            schema=feedback_manifest.artifact_schema,
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.design_feedback", version="1.0"
+            ),
+            inputs=list(feedback_manifest.inputs),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    legacy_replay = read_design_feedback(store, legacy_feedback_ref, trust=trust)
+    assert legacy_replay.review == fresh.review
     assert (fresh.review.observed_count, fresh.review.denominator) == (
         initial_count,
         initial_denominator,

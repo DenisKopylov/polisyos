@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+from fractions import Fraction
+
 import pytest
 
 from polisyos.core.artifacts import ArtifactRef
+from polisyos.ir.governance import ConstraintSpec
 from polisyos.ir.governance.schedule import ScheduleSpec
+from polisyos.ir.kernel import RateValue
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchProgram,
     DesignSearchRequest,
@@ -14,7 +19,10 @@ from polisyos.runtime.quality.design_search_portfolio import (
     _ModelAttempt,
     _supports_single_native_step,
 )
-from polisyos.scientist.methods.search.measured_decision import MeasuredDecisionResultRef
+from polisyos.scientist.methods.search.measured_decision import (
+    MeasuredDecisionResultRef,
+    check_measured_hard_bound,
+)
 
 
 @pytest.mark.parametrize(
@@ -118,3 +126,73 @@ def test_schedule_spec_mapping_matches_declared_single_native_step_boundary(
     schedule: ScheduleSpec, supported: bool
 ) -> None:
     assert _supports_single_native_step((schedule.model_dump(mode="json"),)) is supported
+
+
+def test_hard_bound_compares_native_ratio_without_float_rounding() -> None:
+    """Keep a count-backed two-thirds result on its exact side of a decimal bound."""
+    upper = ConstraintSpec(
+        constraint_id="upper_coverage",
+        slot_id="coverage",
+        operator="<=",
+        value=RateValue(value=Decimal("0.66666666666666665")),
+    )
+    lower = upper.model_copy(update={"constraint_id": "lower_coverage", "operator": ">="})
+    displayed_float = Decimal(str(float(Fraction(2, 3))))
+
+    exact_upper = check_measured_hard_bound(
+        upper, upper, {"coverage": Fraction(2, 3)}, group_matches=True
+    )
+    rounded_upper = check_measured_hard_bound(
+        upper, upper, {"coverage": displayed_float}, group_matches=True
+    )
+    exact_lower = check_measured_hard_bound(
+        lower, lower, {"coverage": Fraction(2, 3)}, group_matches=True
+    )
+    rounded_lower = check_measured_hard_bound(
+        lower, lower, {"coverage": displayed_float}, group_matches=True
+    )
+
+    assert exact_upper.status == "violated"
+    assert rounded_upper.status == "compliant"
+    assert exact_lower.status == "compliant"
+    assert rounded_lower.status == "violated"
+
+
+def test_hard_bound_compares_exact_ratio_with_percent_threshold() -> None:
+    """Convert a long percent threshold without rounding its exact boundary."""
+    requirement = ConstraintSpec(
+        constraint_id="minimum_coverage",
+        slot_id="coverage",
+        operator=">=",
+        value=RateValue(value=Decimal("66.666666666666665"), base="percent"),
+    )
+
+    reading = check_measured_hard_bound(
+        requirement, requirement, {"coverage": Fraction(2, 3)}, group_matches=True
+    )
+
+    assert reading.status == "compliant"
+    assert reading.threshold == Decimal("0.66666666666666665")
+
+
+@pytest.mark.parametrize(
+    ("missing_attachment", "group_matches"),
+    [(True, True), (False, False)],
+)
+def test_exact_hard_bound_stays_unknown_without_matching_scope(
+    missing_attachment: bool, group_matches: bool
+) -> None:
+    requirement = ConstraintSpec(
+        constraint_id="minimum_coverage",
+        slot_id="coverage",
+        operator=">=",
+        value=RateValue(value=Decimal("0.5")),
+    )
+    attached = None if missing_attachment else requirement
+
+    reading = check_measured_hard_bound(
+        requirement, attached, {"coverage": Fraction(2, 3)}, group_matches=group_matches
+    )
+
+    assert reading.status == "unknown"
+    assert reading.reason == "obligatory_condition_unattached_or_scope_mismatched"

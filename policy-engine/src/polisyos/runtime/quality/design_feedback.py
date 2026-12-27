@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
@@ -49,20 +50,22 @@ from polisyos.scientist.policy_design import (
     MeasuredBoundReading,
     MeasuredDecisionResultRef,
     check_measured_hard_bound,
-    frontier_for_trials,
     read_measured_decision,
     resolve_measurement_source_ancestry,
 )
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.ir.governance import ConstraintSpec
     from polisyos.runtime.quality.design_search_portfolio import DesignSearchRead
 
 _OBJECTION_KIND = "runtime.quality.design_objection"
 _ROUTING_KIND = "runtime.quality.design_feedback_routing"
 _FEEDBACK_KIND = "runtime.quality.design_feedback"
 _CANON = CanonSpec(forbid_floats=False)
-_PRODUCER = ProducerInfo(component="polisyos.runtime.quality.design_feedback", version="1.0")
+_PRODUCER_COMPONENT = "polisyos.runtime.quality.design_feedback"
+_LEGACY_PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="1.0")
+_PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="1.1")
 _AVAILABLE_AT = TypeAdapter(AwareDatetime)
 _Name = Annotated[str, Field(min_length=1, max_length=400, pattern=r"\S")]
 _USD = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=4, allow_inf_nan=False)]
@@ -289,11 +292,41 @@ def _load[T: BaseModel](store: FileSystemCAS, ref: ArtifactRef, kind: str, model
     if (
         ref.kind != kind
         or manifest.artifact_schema != _schema(kind)
-        or manifest.producer != _PRODUCER
+        or manifest.producer not in (_LEGACY_PRODUCER, _PRODUCER)
         or not store.verify(ref).ok
     ):
         raise ValueError("design_feedback_exact_artifact_mismatch")
     return model.model_validate(load_core_json_artifact(store, ref))
+
+
+def _check_observation_bound(
+    required: ConstraintSpec,
+    attached: ConstraintSpec,
+    metric: str,
+    numerator: int,
+    denominator: int,
+    rate: Decimal,
+    *,
+    use_exact_counts: bool,
+) -> MeasuredBoundReading:
+    """Check a measured rate from its counts while retaining a decimal display value."""
+    measurement: Decimal | Fraction = Fraction(numerator, denominator) if use_exact_counts else rate
+    return check_measured_hard_bound(
+        required,
+        attached,
+        {metric: measurement},
+        group_matches=True,
+    )
+
+
+def _uses_exact_counts(store: FileSystemCAS, ref: ArtifactRef) -> bool:
+    """Select the bound rule recorded by one persisted feedback producer version."""
+    producer = store.get_manifest(ref).producer
+    if producer == _PRODUCER:
+        return True
+    if producer == _LEGACY_PRODUCER:
+        return False
+    raise ValueError("design_feedback_exact_artifact_mismatch")
 
 
 def _read_objection(
@@ -429,6 +462,8 @@ def _assessment(
     ref: ArtifactRef,
     objection: DesignObjection,
     as_of: AwareDatetime,
+    *,
+    use_exact_counts: bool = True,
 ) -> tuple[DesignFeedbackScope, _Evidence]:
     trial = next((row for row in search.trials if row.candidate_id == objection.candidate_id), None)
     if (
@@ -545,7 +580,15 @@ def _assessment(
         )
         return scope, _Evidence(objection, reading, None, rejected, rejected, vintage)
     sample = frozenset(read_windowed_cohort_members(store, objection.observation_ref))
-    bound = check_measured_hard_bound(required, attached, {metric: value.rate}, group_matches=True)
+    bound = _check_observation_bound(
+        required,
+        attached,
+        metric,
+        value.numerator,
+        value.denominator,
+        value.rate,
+        use_exact_counts=use_exact_counts,
+    )
     status: _Admission = "new_observation"
     if bound.status == "violated":
         status = "counterexample"
@@ -647,6 +690,8 @@ def _feedback_basis(
     objection: DesignObjection,
     trust: DesignFeedbackTrust,
     verified_search: DesignSearchRead | None = None,
+    *,
+    use_exact_counts: bool = True,
 ) -> _FeedbackBasis:
     from polisyos.runtime.quality.design_search_portfolio import read_design_search_portfolio
 
@@ -656,18 +701,28 @@ def _feedback_basis(
         raise ValueError("design_feedback_revision_scope_or_budget_changed")
     else:
         search = verified_search
+    if use_exact_counts:
+        search.require_current_comparison()
     if (
         request.preferred_candidate_id not in search.frontier_ids
         or request.followup_budget_usd > trust.followup_limit_usd
     ):
         raise ValueError("design_feedback_original_choice_or_budget_unbound")
-    scope, assessment = _assessment(store, search, request.objection_ref, objection, request.as_of)
+    scope, assessment = _assessment(
+        store,
+        search,
+        request.objection_ref,
+        objection,
+        request.as_of,
+        use_exact_counts=use_exact_counts,
+    )
     prior = None
     history = []
     if request.previous_feedback_ref is not None:
         retained, _, _ = _read_result(
             store, request.previous_feedback_ref, trust, request.as_of, verified_search=search
         )
+        previous_use_exact_counts = _uses_exact_counts(store, request.previous_feedback_ref)
         prior = retained.decision
         if (
             retained.decision.scope.search_ref != scope.search_ref
@@ -677,7 +732,14 @@ def _feedback_basis(
             raise ValueError("design_feedback_revision_scope_or_budget_changed")
         for prior_ref in prior.active_objections:
             previous = _read_objection(store, prior_ref, trust, retained.request.as_of)
-            _, evidence = _assessment(store, search, prior_ref, previous, retained.request.as_of)
+            _, evidence = _assessment(
+                store,
+                search,
+                prior_ref,
+                previous,
+                retained.request.as_of,
+                use_exact_counts=previous_use_exact_counts,
+            )
             history.append(evidence)
     review, active = _review_active(assessment, history)
     question = (
@@ -715,11 +777,7 @@ def _reassess(
     before = prior.revised_frontier_ids if prior is not None else search.frontier_ids
     before_choice = prior.revised_choice_id if prior is not None else request.preferred_candidate_id
     if rerun:
-        revised, _ = frontier_for_trials(
-            search.axes,
-            search.model_ids,
-            tuple(trial for trial in search.trials if trial.candidate_id not in exclusions),
-        )
+        revised = search.frontier_without(frozenset(exclusions))
         preferred = request.preferred_candidate_id
         choice = preferred if preferred in revised else revised[0] if len(revised) == 1 else None
         active_refs = tuple(item.review.objection_ref for item in basis.active)
@@ -809,6 +867,7 @@ def _read_result(
     *,
     verified_search: DesignSearchRead | None = None,
 ) -> tuple[_FeedbackArtifact, DesignFeedbackRouting, AcquisitionPlannerReport]:
+    use_exact_counts = _uses_exact_counts(store, ref)
     retained = _load(store, ref, _FEEDBACK_KIND, _FeedbackArtifact)
     if before is not None and retained.request.as_of >= before:
         raise ValueError("design_feedback_revision_time_not_increasing")
@@ -818,7 +877,12 @@ def _read_result(
     if list(store.get_manifest(ref).inputs) != _feedback_inputs(retained, objection):
         raise ValueError("design_feedback_manifest_inputs_changed")
     basis = _feedback_basis(
-        store, retained.request, objection, trust, verified_search=verified_search
+        store,
+        retained.request,
+        objection,
+        trust,
+        verified_search=verified_search,
+        use_exact_counts=use_exact_counts,
     )
     routing = _read_routing(
         store,

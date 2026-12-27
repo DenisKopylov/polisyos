@@ -40,7 +40,7 @@ from polisyos.runtime.quality.design_axes.executed_composition import (
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchMetric,
     _checks,
-    _measure,
+    _measure_program,
     _prepare,
     read_design_search_portfolio,
 )
@@ -65,7 +65,10 @@ from polisyos.scientist.policy_design import (
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
     from polisyos.core.contracts import FoundryExecutionInputBasis, StateSnapshotRef
-    from polisyos.runtime.quality.design_search_portfolio import _PreparedPortfolio
+    from polisyos.runtime.quality.design_search_portfolio import (
+        _PortfolioVersion,
+        _PreparedPortfolio,
+    )
     from polisyos.runtime.quality.world_model_record import WorldModelRecord
 
 _RULE = "local_selected_package.v1"
@@ -341,6 +344,7 @@ class PackageArmReading(_Record):
     resource_state: Literal["within_limit", "exceeded", "unavailable"]
     hard_bounds: tuple[MeasuredBoundReading, ...]
     objective_values: dict[str, FiniteFloat] = Field(default_factory=dict)
+    measurement_counts: dict[str, tuple[int, int]] = Field(default_factory=dict)
     unresolved_prerequisites: dict[str, _Selection]
     reasons: tuple[str, ...]
     composition_ref: ArtifactRef | None = None
@@ -559,6 +563,7 @@ class _MandateProfileReceipt(_Record):
 
 @dataclass(frozen=True)
 class _Basis:
+    search_rule: _PortfolioVersion
     prepared: _PreparedPortfolio
     world: WorldModelRecord
     case_id: str
@@ -823,9 +828,15 @@ def _legal_reading(
 
 
 def _basis(
-    store: FileSystemCAS, request: PolicyPackageRequest, trust: PolicyPackageTrust
+    store: FileSystemCAS,
+    request: PolicyPackageRequest,
+    trust: PolicyPackageTrust,
+    *,
+    historical_read: bool = False,
 ) -> _Basis:
     search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
+    if not historical_read:
+        search.require_current_comparison()
     ref = search.native_result_refs.get(request.candidate_id, {}).get(request.model_id)
     if ref is None:
         raise ValueError("package_requires_observed_design_search_result")
@@ -881,6 +892,7 @@ def _basis(
         store, request, prepared.decision.case_id, world.region_or_jurisdiction
     )
     return _Basis(
+        search_rule=search.rule_version,
         prepared=prepared,
         world=world,
         case_id=prepared.decision.case_id,
@@ -1036,7 +1048,10 @@ def _arm_reading(
     completed = None
     objective_values: dict[str, float] = {}
     nodes = ()
+    counts: dict[str, tuple[int, int]] = {}
     limits = []
+    if basis.search_rule == "policyos.runtime.design_search_portfolio.v1":
+        limits.append("design_search_historical_portfolio_requires_reissue")
     if missing:
         limits.append("mandatory_execution_prerequisites_unselected")
     elif actual is None or baseline is None:
@@ -1044,13 +1059,10 @@ def _arm_reading(
     else:
         composition, snapshot = actual
         nodes = tuple(row.node_id for row in composition.participants)
-        measured = {
-            item.metric_id: _measure(store, basis.world, snapshot, item) for item in basis.metrics
-        }
-        checks = _checks(
-            basis.prepared,
-            measured,
+        measured, counts = _measure_program(
+            store, basis.world, snapshot, basis.metrics, rule_version=basis.search_rule
         )
+        checks = _checks(basis.prepared, measured, counts)
         objective_ids = {item.metric_id for item in basis.prepared.decision.objectives}
         objective_values = {name: measured[name] for name in sorted(objective_ids)}
         size, reached = _completions(store, basis, snapshot)
@@ -1073,6 +1085,7 @@ def _arm_reading(
         resource_state=resource,
         hard_bounds=checks,
         objective_values=objective_values,
+        measurement_counts=counts,
         unresolved_prerequisites=missing,
         composition_ref=arm.composition_ref,
         active_plan_nodes=nodes,
@@ -1166,7 +1179,7 @@ def read_policy_package(
     if manifest.producer != _PRODUCER or list(manifest.inputs) != _inputs(receipt):
         raise ValueError("package_selected_receipt_owner_or_inputs_mismatch")
     request = receipt.request
-    basis = _basis(store, request, trust)
+    basis = _basis(store, request, trust, historical_read=True)
     arms = {row.measures: row for row in receipt.arms}
     fixed = _denominator(basis, request)
     if (
@@ -1315,6 +1328,7 @@ def read_restricted_policy_package_choice(
     request = PolicyPackageChoiceRequest.model_validate(request)
     trust = PolicyPackageTrust.model_validate(trust)
     search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
+    search.require_current_comparison()
     prepared = _prepare(store, search.request, trust.search_trust)
     declared_weights = {item.metric_id: str(item.weight) for item in prepared.decision.objectives}
     if len(declared_weights) != len(prepared.decision.objectives) or set(declared_weights) != {

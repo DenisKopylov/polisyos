@@ -518,7 +518,7 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
         )
         assert history_client is not None
         try:
-            await history_client.generate(user=public_prompt, max_tokens=12)
+            history_reply = await history_client.generate(user=public_prompt, max_tokens=12)
         finally:
             await history_client.aclose()
         (history_dispatch,) = history_trace
@@ -534,7 +534,19 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
         )
         assert history_signed.receipt.provider_route == alternate_url
         assert history_signed.receipt.payload_sha256 == history_dispatch.payload_sha256
+        assert history_reply.physical_attempt_id == history_attempt
+        assert history_reply.physical_payload_sha256 == history_dispatch.payload_sha256
+        assert history_reply.settlement.event.physical_attempt_id == history_attempt
+        assert (
+            history_reply.settlement.event.physical_payload_sha256
+            == history_dispatch.payload_sha256
+        )
+        assert history_reply.settlement.event.operation_binding is None
+        assert (
+            history_signed.receipt.attempt_id == history_reply.settlement.event.physical_attempt_id
+        )
         history_budget.settle(history_signed)
+        assert history_budget.read_settled(history_attempt) == history_signed
         after_history = FileBudgetLedger(ledger_path).snapshot()
         assert set(after_history.compute_reservations) == {
             f"gateway:{started.attempt_id}",

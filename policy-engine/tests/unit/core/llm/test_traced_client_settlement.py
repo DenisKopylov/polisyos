@@ -402,6 +402,26 @@ async def test_bound_unmanaged_response_exposes_observed_physical_attempt() -> N
 
 
 @pytest.mark.asyncio
+async def test_unbound_unmanaged_response_does_not_trust_provider_physical_identity() -> None:
+    provider = _PhysicalProvider(
+        cost=0.25,
+        physical_attempt_id="1" * 32,
+        physical_payload_sha256="e" * 64,
+    )
+    client = TracedLLMClient(
+        provider,
+        model_name="fixture-model",
+        tracer=_Tracer(),
+        metrics=_Metrics(),
+    )
+
+    response = await client.generate(user="policy question")
+
+    assert response.settlement.event.physical_attempt_id is None
+    assert response.settlement.event.physical_payload_sha256 is None
+
+
+@pytest.mark.asyncio
 async def test_bound_response_payload_mismatch_is_persisted_unknown(
     tmp_path: Path,
 ) -> None:

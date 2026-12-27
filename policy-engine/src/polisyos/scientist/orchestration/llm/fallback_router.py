@@ -15,7 +15,7 @@ from enum import Enum
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal
 
-from polisyos.core.llm import LLMSettlementOwnershipError
+from polisyos.core.llm import LLMSettlementOwnershipError, TracedLLMClient
 from polisyos.scientist.orchestration.engine.error_semantics import emit_degraded_path
 
 from .gateway_client import GatewayLLMClient, GatewayLLMResponse
@@ -845,6 +845,11 @@ class FallbackRouter:
                         )
                     ):
                         raise RuntimeError("gateway_operation_tool_call_not_admitted")
+                else:
+                    TracedLLMClient.record_managed_dispatch(
+                        dispatched.attempt_id,
+                        dispatched.payload_sha256,
+                    )
                 return replace(
                     result,
                     response=replace(

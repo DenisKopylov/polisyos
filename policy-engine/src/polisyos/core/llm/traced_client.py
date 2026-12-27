@@ -169,6 +169,7 @@ class _ProducerSettlementRoute:
     metrics: Any | None
     call_observer: Any | None
     intent: Any | None = None
+    physical_dispatch_identity: tuple[str, str] | None = None
     readback_record: Any | None = None
     settlement: LLMProducerSettlement | None = None
     managed_prepared_delegate: tuple[TracedLLMClient, PreparedLLMInput] | None = None
@@ -943,22 +944,44 @@ class TracedLLMClient:
             self._producer_intents_by_event[event_id] = intent
         return intent
 
+    @staticmethod
+    def record_managed_dispatch(physical_attempt_id: str, physical_payload_sha256: str) -> None:
+        """Bind a local gateway dispatch to its active producer settlement route."""
+        if (
+            not isinstance(physical_attempt_id, str)
+            or len(physical_attempt_id) != 32
+            or any(character not in "0123456789abcdef" for character in physical_attempt_id)
+            or not isinstance(physical_payload_sha256, str)
+            or len(physical_payload_sha256) != 64
+            or any(character not in "0123456789abcdef" for character in physical_payload_sha256)
+        ):
+            raise LLMSettlementIntegrityError("producer_physical_dispatch_identity_invalid")
+        route = _ACTIVE_PRODUCER_ROUTE.get()
+        if route is None:
+            return
+        identity = (physical_attempt_id, physical_payload_sha256)
+        if (
+            route.physical_dispatch_identity is not None
+            and route.physical_dispatch_identity != identity
+        ):
+            raise LLMSettlementIntegrityError("producer_physical_dispatch_identity_conflict")
+        route.physical_dispatch_identity = identity
+
     def _settle_provider_response(
         self, event_id: str, request_digest: str, response: Any
     ) -> LLMProducerSettlement:
         parsed = extract_llm_response_data(response)
         intent = self._producer_intent_for_event(event_id)
         operation_binding = self._take_producer_operation_binding(event_id)
-        physical_attempt_id = (
-            getattr(response, "physical_attempt_id", None)
-            if operation_binding is not None
-            else None
+        route = _ACTIVE_PRODUCER_ROUTE.get()
+        trusted_dispatch_identity = (
+            route.physical_dispatch_identity if route is not None and route.owner is self else None
         )
-        physical_payload_sha256 = (
-            getattr(response, "physical_payload_sha256", None)
-            if operation_binding is not None
-            else None
-        )
+        if operation_binding is not None:
+            physical_attempt_id = getattr(response, "physical_attempt_id", None)
+            physical_payload_sha256 = getattr(response, "physical_payload_sha256", None)
+        else:
+            physical_attempt_id, physical_payload_sha256 = trusted_dispatch_identity or (None, None)
         if operation_binding is not None and (
             not isinstance(physical_attempt_id, str)
             or len(physical_attempt_id) != 32
@@ -1009,7 +1032,6 @@ class TracedLLMClient:
             physical_attempt_id=physical_attempt_id,
             physical_payload_sha256=physical_payload_sha256,
         )
-        route = _ACTIVE_PRODUCER_ROUTE.get()
         settlement = self._persist_producer_event(event, route=route)
         self._observe_provider_settlement(parsed, settlement, route=route)
         return settlement
@@ -1644,6 +1666,22 @@ class TracedLLMClient:
                 kind="reuse" if parsed.cache_hit else "provider",
                 origin_event_id=parsed.origin_event_id if parsed.cache_hit else None,
                 operation_binding=self._producer_operation_binding_for_event(event_id),
+                physical_attempt_id=(
+                    route.physical_dispatch_identity[0]
+                    if provider_call
+                    and route is not None
+                    and route.owner is self
+                    and route.physical_dispatch_identity is not None
+                    else None
+                ),
+                physical_payload_sha256=(
+                    route.physical_dispatch_identity[1]
+                    if provider_call
+                    and route is not None
+                    and route.owner is self
+                    and route.physical_dispatch_identity is not None
+                    else None
+                ),
             )
         )
         if prior is not None and self._producer_operation_binding is not None:

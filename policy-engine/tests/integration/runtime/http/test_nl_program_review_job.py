@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 from polisyos.core.security import tenant_scope
 from polisyos.runtime.http import dev_identity_middleware
+from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.security import build_fixture_identity_claims
 from polisyos.runtime.http.services.adapters.core_run import (
     load_completed_control_job_core_run_source,
@@ -275,6 +277,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         client = app_env["client"]
         queue = service._control_store
         store = FileSystemCAS(cas_root).for_tenant(principal.tenant_id, principal.cell_id)
+        reopen_rows: list[dict[str, object]] = []
 
         with client:
             for case in cases:
@@ -408,6 +411,9 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     changed = submit_choice("question", choice, question=raw_request + " Revised.")
                     assert changed.status_code == 422, changed.text
                     child_id = None
+                    selected_children: list[
+                        tuple[str, dict[str, object], list[dict[str, object]]]
+                    ] = []
                     for option_index, member_ids in enumerate(selected_options):
                         selected_choice = {**choice, "member_ids": list(member_ids)}
                         key = f"selected-option-{option_index}"
@@ -462,6 +468,13 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             )
                         )
                         child_id = selected_child_id
+                        selected_children.append(
+                            (
+                                selected_child_id,
+                                selected_choice,
+                                child_progress["program_selection_levers"],
+                            )
+                        )
                     assert queue.get_job(job_id) == job
                     if case["case_id"] == "all-of":
                         # Loss between successful POST and worker lease must not
@@ -598,6 +611,172 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             == projected["program_review_ref"]
                         )
 
+                    if not case["complete_options"]:
+                        continue
+                    reopen_rows.append(
+                        {
+                            "case": case,
+                            "job_id": job_id,
+                            "raw_request": raw_request,
+                            "review_ref": progress["program_review_ref"],
+                            "options": projected["program_review_options"],
+                            "option_spans": projected.get("program_review_option_spans"),
+                            "children": selected_children,
+                        }
+                    )
+
+        assert compiler_requests == [str(case["request"]) for case in cases]
+        if reopen_rows:
+            assert env is not None
+            close_runtime_api_env(env)
+            env = None
+            reopened_app = create_runtime_api_app(
+                cas_root=cas_root,
+                core_runs_root=cas_root / "runs",
+                repo_root=_PROJECT_ROOT,
+                allow_fixture_identity=True,
+            )
+            reopened_env: dict[str, object] = {"app": reopened_app, "client": None}
+            try:
+                with TestClient(reopened_app) as reopened_client:
+                    reopened_env["client"] = reopened_client
+                    reopened_service = reopened_app.state._control_service
+                    assert reopened_service._control_store.backend == "sqlite"
+                    reopened_store = FileSystemCAS(cas_root).for_tenant(
+                        principal.tenant_id, principal.cell_id
+                    )
+                    jobs_before_reopen_checks = {
+                        job_id: reopened_service._control_store.get_job(job_id)
+                        for row in reopen_rows
+                        for job_id in (
+                            str(row["job_id"]),
+                            *(child_id for child_id, _choice, _levers in row["children"]),
+                        )
+                    }
+                    compiled_before_reopen_checks = len(compiler_requests)
+
+                    for row in reopen_rows:
+                        case = row["case"]
+                        assert isinstance(case, dict)
+                        parent_job_id = str(row["job_id"])
+                        parent = reopened_service._control_store.get_job(parent_job_id)
+                        assert parent is not None and parent.state == "completed"
+                        served_parent = reopened_client.get(f"/api/v1/control/jobs/{parent_job_id}")
+                        assert served_parent.status_code == 200, served_parent.text
+                        parent_progress = served_parent.json()["progress"]
+                        assert parent_progress["program_review_ref"] == row["review_ref"]
+                        assert parent_progress["program_review_status"] == "candidate_relation"
+                        assert parent_progress["program_review_relation"] == case["relation"]
+                        assert parent_progress["program_review_options"] == row["options"]
+                        assert (
+                            parent_progress.get("program_review_option_spans")
+                            == row["option_spans"]
+                        )
+                        if row["option_spans"] is not None:
+                            proposal = case["proposal"]
+                            assert isinstance(proposal, dict)
+                            option_proposals = proposal["options"]
+                            assert isinstance(option_proposals, list)
+                            assert [
+                                str(row["raw_request"])[span["start"] : span["end"]]
+                                for span in row["option_spans"]
+                            ] == [option["source_quote"] for option in option_proposals]
+                        assert parent_progress["n4_status"] == "not_run"
+                        assert parent_progress["n5_status"] == "not_run"
+
+                        children = row["children"]
+                        assert isinstance(children, list) and children
+                        for child_id, selected_choice, expected_levers in children:
+                            child = reopened_service._control_store.get_job(child_id)
+                            assert child is not None and child.state == "completed"
+                            served_child = reopened_client.get(f"/api/v1/control/jobs/{child_id}")
+                            assert served_child.status_code == 200, served_child.text
+                            child_progress = served_child.json()["progress"]
+                            assert (
+                                child_progress["program_selection_status"]
+                                == "selected_for_planning"
+                            )
+                            assert child_progress["program_selection_choice"] == selected_choice
+                            assert child_progress["program_selection_authority_purpose"] == (
+                                "candidate_planning_only"
+                            )
+                            assert child_progress["program_selection_levers"] == expected_levers
+                            assert all(
+                                child_progress[f"{stage}_status"] == "not_run"
+                                for stage in ("n4", "n5", "n8", "n9", "s8", "simulation")
+                            )
+
+                        review_ref = ArtifactRef.model_validate(row["review_ref"])
+                        body_path = reopened_store._paths(review_ref.artifact_id)[0]
+                        held = body_path.with_name(body_path.name + ".reopened-held")
+                        body_path.rename(held)
+                        try:
+                            withdrawn_parent = reopened_client.get(
+                                f"/api/v1/control/jobs/{parent_job_id}"
+                            )
+                            assert withdrawn_parent.status_code == 200
+                            withdrawn = withdrawn_parent.json()["progress"]
+                            assert withdrawn["program_review_status"] == "not_established"
+                            assert "program_review_options" not in withdrawn
+                            assert "program_review_option_spans" not in withdrawn
+                            for child_id, selected_choice, _expected_levers in children:
+                                withdrawn_child = reopened_client.get(
+                                    f"/api/v1/control/jobs/{child_id}"
+                                )
+                                assert withdrawn_child.status_code == 200
+                                cut = withdrawn_child.json()["progress"]
+                                assert cut["program_selection_status"] == "not_established"
+                                assert "program_selection_choice" not in cut
+                                assert "program_selection_levers" not in cut
+                                refused = reopened_client.post(
+                                    _LAUNCH,
+                                    headers={
+                                        "Idempotency-Key": f"d15-reopened-withdrawn-{child_id}"
+                                    },
+                                    json={
+                                        **_ordinary_request(selected_snapshot),
+                                        "request": row["raw_request"],
+                                        "context": {"program_review_choice": selected_choice},
+                                    },
+                                )
+                                assert refused.status_code == 422, refused.text
+                                assert "nl_program_choice_not_admitted" in refused.text
+                        finally:
+                            held.rename(body_path)
+
+                        restored_parent = reopened_client.get(
+                            f"/api/v1/control/jobs/{parent_job_id}"
+                        )
+                        assert restored_parent.status_code == 200
+                        restored_progress = restored_parent.json()["progress"]
+                        assert restored_progress["program_review_ref"] == row["review_ref"]
+                        assert restored_progress["program_review_options"] == row["options"]
+                        assert (
+                            restored_progress.get("program_review_option_spans")
+                            == row["option_spans"]
+                        )
+                        for child_id, selected_choice, expected_levers in children:
+                            restored_child = reopened_client.get(f"/api/v1/control/jobs/{child_id}")
+                            assert restored_child.status_code == 200
+                            restored_selection = restored_child.json()["progress"]
+                            assert (
+                                restored_selection["program_selection_status"]
+                                == "selected_for_planning"
+                            )
+                            assert restored_selection["program_selection_choice"] == selected_choice
+                            assert restored_selection["program_selection_levers"] == expected_levers
+
+                    assert len(compiler_requests) == compiled_before_reopen_checks
+                    assert {
+                        job_id: reopened_service._control_store.get_job(job_id)
+                        for row in reopen_rows
+                        for job_id in (
+                            str(row["job_id"]),
+                            *(child_id for child_id, _choice, _levers in row["children"]),
+                        )
+                    } == jobs_before_reopen_checks
+            finally:
+                close_runtime_api_env(reopened_env)
         assert compiler_requests == [str(case["request"]) for case in cases]
     finally:
         if env is not None:

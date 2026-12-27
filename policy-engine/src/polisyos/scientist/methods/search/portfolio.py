@@ -12,7 +12,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from polisyos.core import canon
-from polisyos.ir.loading.portfolio import PolicyPortfolio
+from polisyos.ir.loading.portfolio import PolicyPortfolio, PortfolioBenefitValidationError
 
 
 class PortfolioSearchMode(str, Enum):
@@ -21,6 +21,36 @@ class PortfolioSearchMode(str, Enum):
     ENUMERATE = "enumerate"
     SAMPLE = "sample"
     GREEDY = "greedy"
+
+
+PortfolioCoverageReason = Literal[
+    "sampling_requested",
+    "greedy_requested",
+    "enumeration_limit_exceeded",
+    "combination_limit_exceeded",
+    "parameter_grid_empty",
+    "parameter_grid_limit_exceeded",
+    "portfolio_cost_evidence_missing",
+    "portfolio_policy_references_unresolved",
+    "portfolio_roster_not_established",
+    "portfolio_required_set_not_feasible",
+    "portfolio_definition_changed",
+    "portfolio_benefit_basis_incomplete",
+    "portfolio_benefit_basis_foreign",
+    "portfolio_benefit_values_invalid",
+    "portfolio_benefit_total_nonfinite",
+    "coverage_not_recorded",
+]
+
+
+class PortfolioSearchUnsupportedError(ValueError):
+    """Refuse a portfolio search whose inputs cannot support its result."""
+
+    def __init__(self, reasons: tuple[PortfolioCoverageReason, ...]) -> None:
+        if not reasons:
+            raise ValueError("portfolio search refusal requires a reason")
+        self.reasons = reasons
+        super().__init__("portfolio search unsupported: " + ", ".join(reasons))
 
 
 class _PortfolioEnumerationLimitExceeded(ValueError):
@@ -104,6 +134,7 @@ class PortfolioSweepConfig:
     max_combinations: int = 100
     enumeration_limit: int = 10_000
     parameter_grid: Mapping[str, list[Any]] | None = None
+    base_benefits: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
         if type(self.max_combinations) is not int or self.max_combinations < 1:
@@ -120,18 +151,7 @@ class PortfolioSweepReport:
     best_result: PortfolioEvaluationResult | None
     all_results: tuple[PortfolioEvaluationResult, ...]
     coverage: Literal["complete_selected_space", "open_selected_space"] = "open_selected_space"
-    coverage_reasons: tuple[
-        Literal[
-            "sampling_requested",
-            "greedy_requested",
-            "enumeration_limit_exceeded",
-            "combination_limit_exceeded",
-            "parameter_grid_empty",
-            "parameter_grid_limit_exceeded",
-            "coverage_not_recorded",
-        ],
-        ...,
-    ] = ("coverage_not_recorded",)
+    coverage_reasons: tuple[PortfolioCoverageReason, ...] = ("coverage_not_recorded",)
     searched_combinations: int = 0
     # An optional policy can introduce extra axes only when it is active.
     # A single factor is undefined if selected combinations differ in size.
@@ -150,6 +170,7 @@ class PortfolioSearchSpace:
     ) -> None:
         self.portfolio = portfolio
         self.enumeration_limit = max(1, int(enumeration_limit))
+        self._portfolio_state = deepcopy(portfolio.model_dump(mode="python"))
         self._all_ids = list(portfolio.policy_ids)
         self._required = set(portfolio.required_policies)
         self._excluded = {frozenset(pair) for pair in portfolio.excluded_pairs}
@@ -157,7 +178,56 @@ class PortfolioSearchSpace:
             policy_id for policy_id in self._all_ids if policy_id not in self._required
         ]
 
+    @property
+    def unsupported_reasons(self) -> tuple[PortfolioCoverageReason, ...]:
+        """Return limitations that prevent an evidence-backed portfolio search."""
+        if self._definition_changed():
+            return ("portfolio_definition_changed",)
+        reasons: list[PortfolioCoverageReason] = []
+        if not self._all_ids and not self.portfolio.policy_refs:
+            reasons.append("portfolio_roster_not_established")
+        if self.portfolio.total_budget_constraint is not None:
+            reasons.append("portfolio_cost_evidence_missing")
+        if self.portfolio.policy_refs:
+            reasons.append("portfolio_policy_references_unresolved")
+        required_is_valid = (
+            self._required <= set(self._all_ids)
+            and (
+                self.portfolio.max_active_policies is None
+                or len(self._required) <= self.portfolio.max_active_policies
+            )
+            and not any(pair <= self._required for pair in self._excluded)
+        )
+        if not self.portfolio.policy_refs and not required_is_valid:
+            reasons.append("portfolio_required_set_not_feasible")
+        return tuple(reasons)
+
+    def _definition_changed(self) -> bool:
+        return self.portfolio.model_dump(mode="python") != self._portfolio_state
+
+    def _benefit_basis_reasons(
+        self, base_benefits: Mapping[str, float]
+    ) -> tuple[PortfolioCoverageReason, ...]:
+        policy_ids = set(self._all_ids)
+        reasons: list[PortfolioCoverageReason] = []
+        if set(base_benefits) - policy_ids:
+            reasons.append("portfolio_benefit_basis_foreign")
+        if policy_ids - set(base_benefits):
+            reasons.append("portfolio_benefit_basis_incomplete")
+        if not reasons:
+            try:
+                self.portfolio.normalize_benefit_basis(base_benefits)
+            except PortfolioBenefitValidationError as exc:
+                reasons.append(exc.reason)
+        return tuple(reasons)
+
+    def _require_searchable(self) -> None:
+        reasons = self.unsupported_reasons
+        if reasons:
+            raise PortfolioSearchUnsupportedError(reasons)
+
     def enumerate_combinations(self) -> list[PortfolioCombination]:
+        self._require_searchable()
         max_optional = len(self._optional)
         if self.portfolio.max_active_policies is not None:
             max_optional = min(
@@ -179,6 +249,7 @@ class PortfolioSearchSpace:
                 if not self._is_valid(active):
                     continue
                 combinations.append(PortfolioCombination(active_policy_ids=frozenset(active)))
+        self._require_searchable()
         return combinations
 
     def sample_combinations(
@@ -187,6 +258,7 @@ class PortfolioSearchSpace:
         *,
         rng_seed: int = 42,
     ) -> list[PortfolioCombination]:
+        self._require_searchable()
         n = max(1, int(n))
         rng = random.Random(rng_seed)
 
@@ -197,8 +269,10 @@ class PortfolioSearchSpace:
                 pass
             else:
                 if len(all_combinations) <= n:
+                    self._require_searchable()
                     return all_combinations
                 rng.shuffle(all_combinations)
+                self._require_searchable()
                 return all_combinations[:n]
 
         sampled: dict[str, PortfolioCombination] = {}
@@ -216,6 +290,7 @@ class PortfolioSearchSpace:
             combination = PortfolioCombination(active_policy_ids=frozenset(active))
             sampled[combination.combination_key] = combination
 
+        self._require_searchable()
         return list(sampled.values())
 
     def greedy_combinations(
@@ -224,8 +299,25 @@ class PortfolioSearchSpace:
         base_benefits: Mapping[str, float],
         max_combinations: int,
     ) -> list[PortfolioCombination]:
+        self._require_searchable()
+        benefit_basis = dict(base_benefits)
+        benefit_reasons = self._benefit_basis_reasons(benefit_basis)
+        if benefit_reasons:
+            raise PortfolioSearchUnsupportedError(benefit_reasons)
         max_combinations = max(1, int(max_combinations))
         active = set(self._required)
+        if not self._is_valid(active):
+            raise PortfolioSearchUnsupportedError(("portfolio_required_set_not_feasible",))
+
+        def score(active_ids: set[str]) -> float:
+            try:
+                return self.portfolio.total_benefit(benefit_basis, active_policy_ids=active_ids)
+            except PortfolioBenefitValidationError as exc:
+                self._require_searchable()
+                raise PortfolioSearchUnsupportedError((exc.reason,)) from exc
+
+        # Even a required-only portfolio or a one-cell budget must pass scoring.
+        score(active)
         yielded: list[PortfolioCombination] = [
             PortfolioCombination(active_policy_ids=frozenset(active))
         ]
@@ -233,21 +325,18 @@ class PortfolioSearchSpace:
         remaining = [policy_id for policy_id in self._optional if policy_id not in active]
         while remaining and len(yielded) < max_combinations:
             best_policy: str | None = None
-            best_delta = float("-inf")
+            best_score = float("-inf")
 
             for candidate in remaining:
                 candidate_active = set(active)
                 candidate_active.add(candidate)
                 if not self._is_valid(candidate_active):
                     continue
-                current = self.portfolio.total_benefit(base_benefits, active_policy_ids=active)
-                proposed = self.portfolio.total_benefit(
-                    base_benefits,
-                    active_policy_ids=candidate_active,
-                )
-                delta = proposed - current
-                if delta > best_delta:
-                    best_delta = delta
+                # The baseline is common to every extension. Comparing proposed
+                # totals directly avoids overflow in subtraction.
+                proposed = score(candidate_active)
+                if proposed > best_score:
+                    best_score = proposed
                     best_policy = candidate
 
             if best_policy is None:
@@ -256,6 +345,7 @@ class PortfolioSearchSpace:
             remaining.remove(best_policy)
             yielded.append(PortfolioCombination(active_policy_ids=frozenset(active)))
 
+        self._require_searchable()
         return yielded[:max_combinations]
 
     def _is_valid(self, active: set[str]) -> bool:
@@ -273,6 +363,21 @@ class PortfolioSweep:
     def __init__(self, config: PortfolioSweepConfig) -> None:
         self.config = config
 
+    @staticmethod
+    def _open_report(
+        reasons: tuple[PortfolioCoverageReason, ...],
+    ) -> PortfolioSweepReport:
+        return PortfolioSweepReport(
+            total_evaluations=0,
+            best_result=None,
+            all_results=(),
+            coverage="open_selected_space",
+            coverage_reasons=reasons,
+            searched_combinations=0,
+            parameter_variants_per_combination=None,
+            parameter_variant_counts=(),
+        )
+
     def run(
         self,
         evaluator: Callable[[PortfolioCombination], PortfolioEvaluationResult],
@@ -280,7 +385,20 @@ class PortfolioSweep:
         search_space = PortfolioSearchSpace(
             self.config.portfolio, enumeration_limit=self.config.enumeration_limit
         )
-        reasons: list[str] = []
+        unsupported = search_space.unsupported_reasons
+        benefit_basis = (
+            None if self.config.base_benefits is None else deepcopy(dict(self.config.base_benefits))
+        )
+        if self.config.combination_mode is PortfolioSearchMode.GREEDY:
+            benefit_reasons = (
+                ("portfolio_benefit_basis_incomplete",)
+                if benefit_basis is None and search_space._all_ids
+                else search_space._benefit_basis_reasons(benefit_basis or {})
+            )
+            unsupported = (*unsupported, *benefit_reasons)
+        if unsupported:
+            return self._open_report(unsupported)
+        reasons: list[PortfolioCoverageReason] = []
 
         if self.config.combination_mode is PortfolioSearchMode.ENUMERATE:
             try:
@@ -293,10 +411,13 @@ class PortfolioSweep:
             combinations = search_space.sample_combinations(self.config.max_combinations)
         else:
             reasons.append("greedy_requested")
-            combinations = search_space.greedy_combinations(
-                base_benefits={},
-                max_combinations=self.config.max_combinations,
-            )
+            try:
+                combinations = search_space.greedy_combinations(
+                    base_benefits=benefit_basis or {},
+                    max_combinations=self.config.max_combinations,
+                )
+            except PortfolioSearchUnsupportedError as exc:
+                return self._open_report(exc.reasons)
 
         if len(combinations) > self.config.max_combinations:
             reasons.append("combination_limit_exceeded")
@@ -323,6 +444,7 @@ class PortfolioSweep:
             counts.append((combination.combination_key, len(expanded)))
             cells = set()
             for overrides in expanded:
+                search_space._require_searchable()
                 combo = PortfolioCombination(
                     active_policy_ids=combination.active_policy_ids,
                     parameter_overrides=overrides,
@@ -331,7 +453,9 @@ class PortfolioSweep:
                     raise ValueError("portfolio parameter grid repeats a selected cell")
                 cells.add(combo.combination_key)
                 results.append(_evaluate_combination(combo, evaluator))
+                search_space._require_searchable()
 
+        search_space._require_searchable()
         factors = {count for _, count in counts}
         results.sort(key=lambda item: item.objective_value, reverse=True)
         best = results[0] if results else None
@@ -379,7 +503,9 @@ class PortfolioSweep:
 
 __all__ = [
     "PortfolioCombination",
+    "PortfolioCoverageReason",
     "PortfolioEvaluationResult",
+    "PortfolioSearchUnsupportedError",
     "PortfolioSearchMode",
     "PortfolioSearchSpace",
     "PortfolioSweep",

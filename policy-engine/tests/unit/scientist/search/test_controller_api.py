@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
+from polisyos.ir.governance.policy_spec import PolicySpec
+from polisyos.ir.loading.portfolio import PolicyPortfolio
 from polisyos.scientist.methods.search.controller import (
     SearchConfig,
     SearchController,
     SearchEvaluatorPorts,
 )
 from polisyos.scientist.methods.search.objective import BudgetDeficitObjective, CompositeObjective
+from polisyos.scientist.methods.search.portfolio import PortfolioSearchUnsupportedError
 from polisyos.scientist.methods.search.stopping import MaxIterations
 
 
@@ -70,3 +75,123 @@ def test_search_controller_uses_facade_default_metrics_binding(monkeypatch) -> N
     )
 
     assert controller._metrics is metrics
+
+
+def test_portfolio_search_refusal_is_typed_recorded_and_does_not_evaluate() -> None:
+    class RecordingMetrics:
+        portfolio_calls: list[dict[str, Any]]
+        degraded_calls: list[dict[str, Any]]
+
+        def __init__(self) -> None:
+            self.portfolio_calls = []
+            self.degraded_calls = []
+
+        def record_portfolio_search(self, **kwargs: Any) -> None:
+            self.portfolio_calls.append(kwargs)
+
+        def record_degraded_path(self, **kwargs: Any) -> None:
+            self.degraded_calls.append(kwargs)
+
+    metrics = RecordingMetrics()
+    controller = SearchController(
+        SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        evaluators=SearchEvaluatorPorts(
+            stage_a=lambda _candidate, _context: (0.0, True),
+            stage_b=_budget_result,
+        ),
+        metrics=metrics,
+    )
+    portfolio = PolicyPortfolio(
+        portfolio_id="unresolved_refs",
+        policy_refs=["sha256:" + "a" * 64],
+    )
+    evaluator_calls = 0
+
+    def evaluator(_combination: Any, _context: dict[str, Any]) -> float:
+        nonlocal evaluator_calls
+        evaluator_calls += 1
+        return 1.0
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as raised:
+        controller.run_portfolio_search(portfolio=portfolio, evaluator=evaluator)
+
+    assert raised.value.reasons == ("portfolio_policy_references_unresolved",)
+    assert evaluator_calls == 0
+    assert metrics.portfolio_calls == [
+        {
+            "portfolio_id": "unresolved_refs",
+            "combinations_evaluated": 0,
+            "best_objective": None,
+        }
+    ]
+    assert metrics.degraded_calls == [
+        {
+            "component": "scientist_search",
+            "operation": "portfolio_search",
+            "reason": "portfolio_policy_references_unresolved",
+            "error_type": "PortfolioSearchUnsupportedError",
+        }
+    ]
+
+
+def test_portfolio_search_discards_results_when_evaluator_changes_definition() -> None:
+    class RecordingMetrics:
+        def __init__(self) -> None:
+            self.portfolio_calls: list[dict[str, Any]] = []
+            self.degraded_calls: list[dict[str, Any]] = []
+
+        def record_portfolio_search(self, **kwargs: Any) -> None:
+            self.portfolio_calls.append(kwargs)
+
+        def record_degraded_path(self, **kwargs: Any) -> None:
+            self.degraded_calls.append(kwargs)
+
+    metrics = RecordingMetrics()
+    controller = SearchController(
+        SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        evaluators=SearchEvaluatorPorts(
+            stage_a=lambda _candidate, _context: (0.0, True),
+            stage_b=_budget_result,
+        ),
+        metrics=metrics,
+    )
+    portfolio = PolicyPortfolio(
+        portfolio_id="mutable_roster",
+        policies=[PolicySpec(policy_id="a"), PolicySpec(policy_id="b")],
+    )
+    evaluator_calls = 0
+
+    def mutate_definition(_combination: Any, _context: dict[str, Any]) -> float:
+        nonlocal evaluator_calls
+        evaluator_calls += 1
+        portfolio.policies.append(PolicySpec(policy_id="c"))
+        return 100.0
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as raised:
+        controller.run_portfolio_search(portfolio=portfolio, evaluator=mutate_definition)
+
+    assert raised.value.reasons == ("portfolio_definition_changed",)
+    assert evaluator_calls == 1
+    assert metrics.portfolio_calls == [
+        {
+            "portfolio_id": "mutable_roster",
+            "combinations_evaluated": 1,
+            "best_objective": None,
+        }
+    ]
+    assert metrics.degraded_calls == [
+        {
+            "component": "scientist_search",
+            "operation": "portfolio_search",
+            "reason": "portfolio_definition_changed",
+            "error_type": "PortfolioSearchUnsupportedError",
+        }
+    ]

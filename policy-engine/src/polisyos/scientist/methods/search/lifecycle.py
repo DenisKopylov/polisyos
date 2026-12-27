@@ -2375,6 +2375,7 @@ class _SearchLifecycleOwner:
             PortfolioEvaluationResult,
             PortfolioSearchMode,
             PortfolioSearchSpace,
+            PortfolioSearchUnsupportedError,
             _evaluate_combination,
             _PortfolioEnumerationLimitExceeded,
         )
@@ -2384,41 +2385,82 @@ class _SearchLifecycleOwner:
         if type(max_evaluations) is not int or max_evaluations < 1:
             raise ValueError("portfolio max_evaluations must be a positive integer")
 
-        search_space = PortfolioSearchSpace(portfolio)
         search_mode = PortfolioSearchMode(mode)
-        if search_mode is PortfolioSearchMode.ENUMERATE:
-            try:
-                combinations = search_space.enumerate_combinations()
-            except _PortfolioEnumerationLimitExceeded as exc:
-                controller_logger.warning(
-                    "Portfolio enumeration capped ({}). Falling back to sampling mode.",
-                    exc,
+        evaluations_attempted = 0
+
+        def record_refusal(exc: PortfolioSearchUnsupportedError) -> None:
+            portfolio_id = str(getattr(portfolio, "portfolio_id", "portfolio"))
+            reason = ",".join(exc.reasons)
+            helper = getattr(self._metrics, "record_portfolio_search", None)
+            if callable(helper):
+                helper(
+                    portfolio_id=portfolio_id,
+                    combinations_evaluated=evaluations_attempted,
+                    best_objective=None,
                 )
+            else:
+                counter = getattr(self._metrics, "portfolio_combinations_evaluated", None)
+                if counter is not None and hasattr(counter, "add"):
+                    counter.add(evaluations_attempted, {"portfolio_id": portfolio_id})
+            degraded = getattr(self._metrics, "record_degraded_path", None)
+            if callable(degraded):
+                degraded(
+                    component="scientist_search",
+                    operation="portfolio_search",
+                    reason=reason,
+                    error_type=type(exc).__name__,
+                )
+            controller_logger.warning("Portfolio search refused for {} ({})", portfolio_id, reason)
+
+        try:
+            search_space = PortfolioSearchSpace(portfolio)
+            if search_mode is PortfolioSearchMode.ENUMERATE:
+                try:
+                    combinations = search_space.enumerate_combinations()
+                except _PortfolioEnumerationLimitExceeded as exc:
+                    controller_logger.warning(
+                        "Portfolio enumeration capped ({}). Falling back to sampling mode.",
+                        exc,
+                    )
+                    combinations = search_space.sample_combinations(max_evaluations)
+            elif search_mode is PortfolioSearchMode.SAMPLE:
                 combinations = search_space.sample_combinations(max_evaluations)
-        elif search_mode is PortfolioSearchMode.SAMPLE:
-            combinations = search_space.sample_combinations(max_evaluations)
-        else:
-            combinations = search_space.greedy_combinations(
-                base_benefits=base,
-                max_combinations=max_evaluations,
-            )
-
-        def evaluate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
-            raw = evaluator(combination, context)
-            if isinstance(raw, PortfolioEvaluationResult):
-                return raw
-            if isinstance(raw, dict):
-                if "objective_value" not in raw:
-                    raise ValueError("portfolio evaluator omitted objective_value")
-                return PortfolioEvaluationResult(
-                    combination=combination, objective_value=raw["objective_value"], metrics=raw
+            else:
+                combinations = search_space.greedy_combinations(
+                    base_benefits=base,
+                    max_combinations=max_evaluations,
                 )
-            return PortfolioEvaluationResult(combination=combination, objective_value=raw)
 
-        results = [
-            _evaluate_combination(combination, evaluate)
-            for combination in combinations[:max_evaluations]
-        ]
+            def require_current_definition() -> None:
+                reasons = search_space.unsupported_reasons
+                if reasons:
+                    raise PortfolioSearchUnsupportedError(reasons)
+
+            def evaluate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+                nonlocal evaluations_attempted
+                require_current_definition()
+                evaluations_attempted += 1
+                raw = evaluator(combination, context)
+                require_current_definition()
+                if isinstance(raw, PortfolioEvaluationResult):
+                    return raw
+                if isinstance(raw, dict):
+                    if "objective_value" not in raw:
+                        raise ValueError("portfolio evaluator omitted objective_value")
+                    return PortfolioEvaluationResult(
+                        combination=combination, objective_value=raw["objective_value"], metrics=raw
+                    )
+                return PortfolioEvaluationResult(combination=combination, objective_value=raw)
+
+            results = [
+                _evaluate_combination(combination, evaluate)
+                for combination in combinations[:max_evaluations]
+            ]
+            require_current_definition()
+        except PortfolioSearchUnsupportedError as exc:
+            record_refusal(exc)
+            raise
+
         results.sort(key=lambda item: item.objective_value, reverse=True)
 
         portfolio_id = str(getattr(portfolio, "portfolio_id", "portfolio"))

@@ -17,6 +17,7 @@ from polisyos.scientist.methods.search.portfolio import (
     PortfolioEvaluationResult,
     PortfolioSearchMode,
     PortfolioSearchSpace,
+    PortfolioSearchUnsupportedError,
     PortfolioSweep,
     PortfolioSweepConfig,
     PortfolioSweepReport,
@@ -90,6 +91,120 @@ def test_portfolio_search_space_filters_constraints() -> None:
     assert "a|b" in keys
     assert "a|c" in keys
     assert "a|b|c" not in keys
+
+
+@pytest.mark.parametrize("mutation", ["policy_roster", "required_policies", "excluded_pairs"])
+def test_search_space_refuses_in_place_portfolio_changes(mutation: str) -> None:
+    portfolio = _portfolio()
+    space = PortfolioSearchSpace(portfolio, enumeration_limit=20)
+    assert space.unsupported_reasons == ()
+
+    if mutation == "policy_roster":
+        portfolio.policies.append(PolicySpec(policy_id="d"))
+    elif mutation == "required_policies":
+        portfolio.required_policies[:] = ["b"]
+    else:
+        portfolio.excluded_pairs.append(("a", "b"))
+
+    assert space.unsupported_reasons == ("portfolio_definition_changed",)
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        space.enumerate_combinations()
+    assert exc_info.value.reasons == ("portfolio_definition_changed",)
+
+
+def test_search_distinguishes_an_unestablished_roster_from_empty_selection() -> None:
+    absent_roster = PolicyPortfolio(portfolio_id="absent_roster")
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        PortfolioSearchSpace(absent_roster).enumerate_combinations()
+    assert exc_info.value.reasons == ("portfolio_roster_not_established",)
+
+    resolved_roster = PolicyPortfolio(
+        portfolio_id="resolved_roster",
+        policies=[PolicySpec(policy_id="a"), PolicySpec(policy_id="b")],
+    )
+    combinations = PortfolioSearchSpace(resolved_roster).enumerate_combinations()
+    assert frozenset() in {combo.active_policy_ids for combo in combinations}
+
+
+def test_portfolio_greedy_search_starts_from_the_empty_mandatory_set() -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="greedy_baseline",
+        policies=[PolicySpec(policy_id="a"), PolicySpec(policy_id="b")],
+    )
+
+    assert portfolio.total_benefit({"a": 2.0, "b": 5.0}, active_policy_ids=set()) == 0.0
+    combinations = PortfolioSearchSpace(portfolio).greedy_combinations(
+        base_benefits={"a": 2.0, "b": 5.0},
+        max_combinations=2,
+    )
+
+    assert combinations[0].active_policy_ids == frozenset()
+    assert combinations[1].active_policy_ids == frozenset({"b"})
+
+
+def test_portfolio_greedy_search_refuses_an_infeasible_initial_required_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    space = PortfolioSearchSpace(_portfolio())
+    monkeypatch.setattr(space, "_is_valid", lambda _active: False)
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        space.greedy_combinations(base_benefits={"a": 1.0, "b": 2.0, "c": 3.0}, max_combinations=3)
+    assert exc_info.value.reasons == ("portfolio_required_set_not_feasible",)
+
+
+@pytest.mark.parametrize(
+    ("base_benefits", "reason"),
+    [
+        ({"a": 1.0, "b": 2.0}, "portfolio_benefit_basis_incomplete"),
+        (
+            {"a": 1.0, "b": 2.0, "c": 3.0, "foreign": 4.0},
+            "portfolio_benefit_basis_foreign",
+        ),
+    ],
+)
+def test_portfolio_greedy_search_requires_a_complete_local_benefit_basis(
+    base_benefits: dict[str, float], reason: str
+) -> None:
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        PortfolioSearchSpace(_portfolio()).greedy_combinations(
+            base_benefits=base_benefits,
+            max_combinations=3,
+        )
+
+    assert exc_info.value.reasons == (reason,)
+
+
+@pytest.mark.parametrize(
+    "benefit",
+    [
+        pytest.param(True, id="boolean"),
+        pytest.param("1.0", id="numeric-string"),
+        pytest.param(float("nan"), id="nan"),
+        pytest.param(float("inf"), id="infinity"),
+        pytest.param(10**1000, id="unrepresentable-integer"),
+    ],
+)
+def test_portfolio_greedy_search_refuses_invalid_benefit_values(benefit: object) -> None:
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        PortfolioSearchSpace(_portfolio()).greedy_combinations(
+            base_benefits={"a": benefit, "b": 2.0, "c": 3.0},
+            max_combinations=3,
+        )
+
+    assert exc_info.value.reasons == ("portfolio_benefit_values_invalid",)
+
+
+def test_removing_a_foreign_benefit_restores_greedy_search() -> None:
+    base_benefits = {"a": 1.0, "b": 2.0, "c": 3.0, "foreign": 4.0}
+    search_space = PortfolioSearchSpace(_portfolio())
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        search_space.greedy_combinations(base_benefits=base_benefits, max_combinations=2)
+    assert exc_info.value.reasons == ("portfolio_benefit_basis_foreign",)
+
+    del base_benefits["foreign"]
+    assert search_space.greedy_combinations(base_benefits=base_benefits, max_combinations=2)
 
 
 def test_combination_key_binds_parameter_overrides_without_becoming_an_evaluation_key() -> None:
@@ -168,6 +283,49 @@ def test_search_controller_portfolio_mode() -> None:
     assert results
     assert results[0].objective_value >= results[-1].objective_value
     assert len(results[0].combination.active_policy_ids) == 2
+
+
+@pytest.mark.parametrize(
+    ("portfolio_kwargs", "reason"),
+    [
+        ({"total_budget_constraint": 0.0}, "portfolio_cost_evidence_missing"),
+        (
+            {"policy_refs": ["sha256:" + "a" * 64]},
+            "portfolio_policy_references_unresolved",
+        ),
+    ],
+)
+def test_legacy_controller_refuses_unsupported_portfolios(
+    portfolio_kwargs: dict[str, object], reason: str
+) -> None:
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([_NoopObjective()]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {
+            "simulation_results": {"v": 0.0},
+            "feedback": {"verdict": "APPROVE"},
+        },
+    )
+    portfolio = PolicyPortfolio(
+        portfolio_id="legacy_unsupported_portfolio",
+        policies=[PolicySpec(policy_id="a")],
+        **portfolio_kwargs,
+    )
+    calls: list[PortfolioCombination] = []
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        controller.run_portfolio_search(
+            portfolio=portfolio,
+            evaluator=lambda combination, context: calls.append(combination),
+            mode=PortfolioSearchMode.ENUMERATE.value,
+        )
+
+    assert exc_info.value.reasons == (reason,)
+    assert calls == []
 
 
 def test_search_controller_portfolio_falls_back_to_sampling_on_cap() -> None:
@@ -460,6 +618,9 @@ def test_non_exhaustive_modes_keep_open_coverage(mode: PortfolioSearchMode, reas
             combination_mode=mode,
             max_combinations=2,
             enumeration_limit=20,
+            base_benefits=(
+                {"a": 1.0, "b": 2.0, "c": 3.0} if mode is PortfolioSearchMode.GREEDY else None
+            ),
         )
     ).run(_sweep_evaluator)
 
@@ -467,6 +628,111 @@ def test_non_exhaustive_modes_keep_open_coverage(mode: PortfolioSearchMode, reas
     assert report.coverage_reasons == (reason,)
     assert report.searched_combinations == 2
     assert report.total_evaluations == 2
+
+
+def test_greedy_sweep_without_a_benefit_basis_stays_open_without_evaluation() -> None:
+    calls: list[PortfolioCombination] = []
+
+    def evaluator(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+        calls.append(combination)
+        return _sweep_evaluator(combination)
+
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            combination_mode=PortfolioSearchMode.GREEDY,
+        )
+    ).run(evaluator)
+
+    assert calls == []
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_benefit_basis_incomplete",)
+    assert report.searched_combinations == 0
+    assert report.total_evaluations == 0
+    assert report.best_result is None
+
+
+def test_sweep_marks_absent_policy_roster_open_without_evaluation() -> None:
+    calls: list[PortfolioCombination] = []
+    report = PortfolioSweep(
+        PortfolioSweepConfig(portfolio=PolicyPortfolio(portfolio_id="absent_roster"))
+    ).run(lambda combination: calls.append(combination))
+
+    assert calls == []
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_roster_not_established",)
+    assert report.searched_combinations == 0
+    assert report.total_evaluations == 0
+    assert report.best_result is None
+
+
+def test_greedy_sweep_invalid_basis_stays_open_without_evaluation() -> None:
+    calls: list[PortfolioCombination] = []
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            combination_mode=PortfolioSearchMode.GREEDY,
+            base_benefits={"a": True, "b": 2.0, "c": 3.0},
+        )
+    ).run(lambda combination: calls.append(combination))
+
+    assert calls == []
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_benefit_values_invalid",)
+    assert report.total_evaluations == 0
+    assert report.best_result is None
+
+
+def test_greedy_refuses_overflow_even_if_only_the_required_set_fits() -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="all_required",
+        policies=[PolicySpec(policy_id=name) for name in ("a", "b")],
+        required_policies=["a", "b"],
+    )
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            combination_mode=PortfolioSearchMode.GREEDY,
+            max_combinations=1,
+            base_benefits={"a": 1e308, "b": 1e308},
+        )
+    ).run(lambda _: pytest.fail("nonfinite required baseline was evaluated"))
+    assert report.coverage_reasons == ("portfolio_benefit_total_nonfinite",)
+    assert report.best_result is None and report.total_evaluations == 0
+
+
+def test_greedy_sweep_nonfinite_total_stays_open_without_evaluation() -> None:
+    calls: list[PortfolioCombination] = []
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            combination_mode=PortfolioSearchMode.GREEDY,
+            base_benefits={"a": 1e308, "b": 1e308, "c": 3.0},
+        )
+    ).run(lambda combination: calls.append(combination))
+
+    assert calls == []
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_benefit_total_nonfinite",)
+    assert report.total_evaluations == 0
+    assert report.best_result is None
+
+
+def test_sweep_refuses_portfolio_definition_mutated_by_evaluator() -> None:
+    portfolio = _portfolio()
+    sweep = PortfolioSweep(PortfolioSweepConfig(portfolio=portfolio))
+    changed = False
+
+    def mutate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+        nonlocal changed
+        if not changed:
+            portfolio.excluded_pairs.append(("a", "b"))
+            changed = True
+        return _sweep_evaluator(combination)
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        sweep.run(mutate)
+    assert exc_info.value.reasons == ("portfolio_definition_changed",)
 
 
 def test_empty_parameter_grid_has_no_complete_coverage_claim() -> None:
@@ -484,6 +750,75 @@ def test_empty_parameter_grid_has_no_complete_coverage_claim() -> None:
     assert report.searched_combinations == 3
     assert report.parameter_variants_per_combination == 0
     assert report.total_evaluations == 0
+
+
+@pytest.mark.parametrize(
+    ("portfolio_kwargs", "reason"),
+    [
+        ({"total_budget_constraint": 0.0}, "portfolio_cost_evidence_missing"),
+        (
+            {"policy_refs": ["sha256:" + "a" * 64]},
+            "portfolio_policy_references_unresolved",
+        ),
+    ],
+)
+def test_portfolio_sweep_keeps_unverifiable_constraints_open_without_evaluation(
+    portfolio_kwargs: dict[str, object], reason: str
+) -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="unsupported_portfolio",
+        policies=[PolicySpec(policy_id="a")],
+        **portfolio_kwargs,
+    )
+    calls: list[PortfolioCombination] = []
+
+    def evaluator(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+        calls.append(combination)
+        return PortfolioEvaluationResult(combination=combination, objective_value=1.0)
+
+    report = PortfolioSweep(PortfolioSweepConfig(portfolio=portfolio)).run(evaluator)
+
+    assert calls == []
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == (reason,)
+    assert report.searched_combinations == 0
+    assert report.total_evaluations == 0
+    assert report.best_result is None
+    assert report.all_results == ()
+
+
+@pytest.mark.parametrize(
+    ("portfolio_kwargs", "reason"),
+    [
+        ({"total_budget_constraint": 0.0}, "portfolio_cost_evidence_missing"),
+        (
+            {"policy_refs": ["sha256:" + "a" * 64]},
+            "portfolio_policy_references_unresolved",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "method_name", ["enumerate_combinations", "sample_combinations", "greedy_combinations"]
+)
+def test_direct_portfolio_search_refuses_unresolved_budget_or_policy_references(
+    portfolio_kwargs: dict[str, object], reason: str, method_name: str
+) -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="unsupported_portfolio",
+        policies=[PolicySpec(policy_id="a")],
+        **portfolio_kwargs,
+    )
+    method = getattr(PortfolioSearchSpace(portfolio), method_name)
+    args: tuple[object, ...] = ()
+    kwargs: dict[str, object] = {}
+    if method_name == "sample_combinations":
+        args = (1,)
+    elif method_name == "greedy_combinations":
+        kwargs = {"base_benefits": {}, "max_combinations": 1}
+
+    with pytest.raises(PortfolioSearchUnsupportedError) as exc_info:
+        method(*args, **kwargs)
+    assert exc_info.value.reasons == (reason,)
 
 
 def test_legacy_portfolio_report_construction_has_unknown_open_coverage() -> None:

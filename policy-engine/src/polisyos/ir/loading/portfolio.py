@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from enum import Enum
-from functools import cached_property
-from typing import TYPE_CHECKING
+from math import isfinite
+from numbers import Real
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, model_validator
 
@@ -39,6 +41,20 @@ class InteractionMode(str, Enum):
 
     PAIRWISE_ADDITIVE = "pairwise_additive"
     MULTIPLICATIVE = "multiplicative"
+
+
+PortfolioBenefitCoverageReason = Literal[
+    "portfolio_benefit_values_invalid",
+    "portfolio_benefit_total_nonfinite",
+]
+
+
+class PortfolioBenefitValidationError(ValueError):
+    """A benefit value or computed portfolio benefit cannot support scoring."""
+
+    def __init__(self, reason: PortfolioBenefitCoverageReason, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
 
 
 class PolicyInteraction(KernelModel):
@@ -82,8 +98,9 @@ class InteractionMatrix(KernelModel):
         description="Upper clamp for legacy multiplicative interaction mode.",
     )
 
-    @cached_property
+    @property
     def _interaction_index(self) -> dict[tuple[str, str], PolicyInteraction]:
+        """Build the index from current mutable interaction records."""
         index: dict[tuple[str, str], PolicyInteraction] = {}
         for interaction in self.interactions:
             key = (interaction.policy_a_id, interaction.policy_b_id)
@@ -97,7 +114,15 @@ class InteractionMatrix(KernelModel):
         return self._interaction_index.get((policy_a_id, policy_b_id))
 
     def get_coefficient(self, policy_a_id: str, policy_b_id: str) -> float:
-        interaction = self.get_interaction(policy_a_id, policy_b_id)
+        return self._lookup_coefficient(self._interaction_index, policy_a_id, policy_b_id)
+
+    def _lookup_coefficient(
+        self,
+        index: Mapping[tuple[str, str], PolicyInteraction],
+        policy_a_id: str,
+        policy_b_id: str,
+    ) -> float:
+        interaction = index.get((policy_a_id, policy_b_id))
         if interaction is None:
             return self.default_coefficient
         return interaction.coefficient
@@ -116,7 +141,10 @@ class InteractionMatrix(KernelModel):
         """
 
         coefficient = self.get_coefficient(policy_a_id, policy_b_id)
-        average_base = 0.5 * (float(base_a) + float(base_b))
+        return self._clamped_delta(coefficient, base_a, base_b)
+
+    def _clamped_delta(self, coefficient: float, base_a: float, base_b: float) -> float:
+        average_base = 0.5 * float(base_a) + 0.5 * float(base_b)
         raw_delta = (coefficient - 1.0) * average_base
 
         cap = self.max_pairwise_relative_effect * abs(average_base)
@@ -208,6 +236,11 @@ class PolicyPortfolio(KernelModel):
         if len(unique_ids) != len(policy_ids):
             raise ValueError("policies contain duplicate policy_id")
 
+        required = set(self.required_policies)
+        excluded = [frozenset(pair) for pair in self.excluded_pairs]
+        if any(pair <= required for pair in excluded):
+            raise ValueError("required_policies conflict with excluded_pairs")
+
         if (
             self.max_active_policies is not None
             and len(self.required_policies) > self.max_active_policies
@@ -239,22 +272,55 @@ class PolicyPortfolio(KernelModel):
     def policy_ids(self) -> list[str]:
         return [policy.policy_id for policy in self.policies]
 
-    @cached_property
+    def normalize_benefit_basis(self, base_benefits: Mapping[str, object]) -> dict[str, float]:
+        """Validate and normalize the supplied finite numeric benefit basis."""
+        policy_ids = set(self.policy_ids)
+        if set(base_benefits) - policy_ids:
+            raise ValueError("base_benefits reference unknown policy")
+
+        normalized: dict[str, float] = {}
+        for policy_id, value in base_benefits.items():
+            if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
+                raise PortfolioBenefitValidationError(
+                    "portfolio_benefit_values_invalid",
+                    "base_benefits values must be finite real numbers",
+                )
+            try:
+                numeric_value = float(value)
+            except (OverflowError, TypeError, ValueError) as exc:
+                raise PortfolioBenefitValidationError(
+                    "portfolio_benefit_values_invalid",
+                    "base_benefits values must be finite real numbers",
+                ) from exc
+            if not isfinite(numeric_value):
+                raise PortfolioBenefitValidationError(
+                    "portfolio_benefit_values_invalid",
+                    "base_benefits values must be finite real numbers",
+                )
+            normalized[policy_id] = numeric_value
+        return normalized
+
+    @property
     def _excluded_pair_set(self) -> set[frozenset[str]]:
+        """Return the current exclusion set without caching mutable model lists."""
         return {frozenset(pair) for pair in self.excluded_pairs}
 
     def is_valid_combination(self, active_policy_ids: set[str]) -> bool:
-        if (
-            self.max_active_policies is not None
-            and len(active_policy_ids) > self.max_active_policies
-        ):
+        active = set(active_policy_ids)
+        policy_ids = set(self.policy_ids)
+        required = set(self.required_policies)
+        excluded_pairs = self._excluded_pair_set
+        if self.policy_refs or self.total_budget_constraint is not None:
+            return False
+        if not active <= policy_ids:
+            return False
+        if self.max_active_policies is not None and len(active) > self.max_active_policies:
             return False
 
-        for req in self.required_policies:
-            if req not in active_policy_ids:
-                return False
+        if not required <= active:
+            return False
 
-        return all(not pair.issubset(active_policy_ids) for pair in self._excluded_pair_set)
+        return all(not pair <= active for pair in excluded_pairs)
 
     def total_benefit(
         self,
@@ -263,8 +329,14 @@ class PolicyPortfolio(KernelModel):
         active_policy_ids: set[str] | None = None,
         interaction_mode: InteractionMode | str = InteractionMode.PAIRWISE_ADDITIVE,
     ) -> float:
-        active = set(active_policy_ids or self.policy_ids)
-        filtered_active = [policy_id for policy_id in sorted(active) if policy_id in base_benefits]
+        active = set(self.policy_ids if active_policy_ids is None else active_policy_ids)
+        policy_ids = set(self.policy_ids)
+        if active - policy_ids:
+            raise ValueError("active_policy_ids reference unknown policy")
+        normalized_benefits = self.normalize_benefit_basis(base_benefits)
+        if active - set(normalized_benefits):
+            raise ValueError("base_benefits missing active policy")
+        filtered_active = sorted(active)
         try:
             mode = (
                 interaction_mode
@@ -276,19 +348,28 @@ class PolicyPortfolio(KernelModel):
                 "interaction_mode must be one of: pairwise_additive, multiplicative"
             ) from exc
 
+        # Rebuild once per score. The exposed interaction list can change
+        # between scores, but it must not be rescanned for every pair.
+        matrix = self.interaction_matrix
+        index = matrix._interaction_index
         if mode is InteractionMode.PAIRWISE_ADDITIVE:
-            base_total = sum(float(base_benefits[policy_id]) for policy_id in filtered_active)
+            base_total = sum(normalized_benefits[policy_id] for policy_id in filtered_active)
             interaction_total = 0.0
 
             for idx, policy_a_id in enumerate(filtered_active):
                 for policy_b_id in filtered_active[idx + 1 :]:
-                    interaction_total += self.interaction_matrix.pairwise_delta(
-                        policy_a_id=policy_a_id,
-                        policy_b_id=policy_b_id,
-                        base_a=float(base_benefits[policy_a_id]),
-                        base_b=float(base_benefits[policy_b_id]),
+                    interaction_total += matrix._clamped_delta(
+                        matrix._lookup_coefficient(index, policy_a_id, policy_b_id),
+                        base_a=normalized_benefits[policy_a_id],
+                        base_b=normalized_benefits[policy_b_id],
                     )
-            return base_total + interaction_total
+            total = base_total + interaction_total
+            if not isfinite(total):
+                raise PortfolioBenefitValidationError(
+                    "portfolio_benefit_total_nonfinite",
+                    "total_benefit must be finite",
+                )
+            return total
 
         if mode is InteractionMode.MULTIPLICATIVE:
             total = 0.0
@@ -297,9 +378,14 @@ class PolicyPortfolio(KernelModel):
                 for policy_b_id in filtered_active:
                     if policy_b_id == policy_a_id:
                         continue
-                    multiplier *= self.interaction_matrix.get_coefficient(policy_a_id, policy_b_id)
+                    multiplier *= matrix._lookup_coefficient(index, policy_a_id, policy_b_id)
                     multiplier = self.interaction_matrix.clamp_multiplier(multiplier)
-                total += float(base_benefits[policy_a_id]) * multiplier
+                total += normalized_benefits[policy_a_id] * multiplier
+            if not isfinite(total):
+                raise PortfolioBenefitValidationError(
+                    "portfolio_benefit_total_nonfinite",
+                    "total_benefit must be finite",
+                )
             return total
 
         raise ValueError("interaction_mode must be one of: pairwise_additive, multiplicative")
@@ -317,4 +403,5 @@ __all__ = [
     "InteractionType",
     "PolicyInteraction",
     "PolicyPortfolio",
+    "PortfolioBenefitValidationError",
 ]

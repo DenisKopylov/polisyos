@@ -399,3 +399,297 @@ def test_changed_denominator_scope_and_unattached_floor_retain_conditional_searc
         missing = next(bound for bound in row.bounds if bound.constraint_id == "small_floor")
         assert missing.reason == "obligatory_condition_unattached_or_scope_mismatched"
         assert row.objective_score is not None
+
+
+def _district_coverage(
+    store: FileSystemCAS,
+    definition: VariableRepresentationRef,
+    *,
+    overlap: int | None,
+    capacity: int | None = None,
+    include_a: bool = True,
+    swap_member: bool = False,
+) -> WindowedRateObservationRef:
+    """Supply individual event rows, retaining both records for a shared recipient."""
+    eligible = tuple(f"{'north' if i % 2 else 'south'}-{i}" for i in range(1000))
+    if swap_member:
+        eligible = (*eligible[:-1], "north-other")
+    accepted = set(range(400))
+    entries = [
+        WindowedMeasurementEvent(
+            event_id=f"admission:{person}",
+            subject_id=person,
+            event="eligible",
+            channel="office",
+            occurred_at=_START + timedelta(days=1),
+        )
+        for person in eligible
+    ]
+    groups = {"baseline": range(400)}
+    if include_a:
+        groups["a"] = range(400, 450)
+    if overlap is not None:
+        groups["b"] = range(450 - overlap, 510 - overlap)
+    for group, recipients in groups.items():
+        for index in recipients:
+            if capacity is not None and index not in accepted and len(accepted) >= capacity + 400:
+                continue
+            accepted.add(index)
+            entries.append(
+                WindowedMeasurementEvent(
+                    event_id=f"{group}:{eligible[index]}",
+                    subject_id=eligible[index],
+                    event="completed",
+                    channel="office",
+                    occurred_at=_START + timedelta(days=4),
+                )
+            )
+    panel = WindowedMeasurementEvents(
+        events=tuple(entries),
+        population_ref="local:districts:overall",
+        coverage_ref="local:districts:queue",
+        coverage_start=_START,
+        observed_through=_AS_OF,
+        available_at=_AS_OF,
+    )
+    raw = store.put_json(
+        panel.model_dump(mode="json"),
+        PutOptions(kind="test.district_service_records", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    return materialize_windowed_rate(
+        store,
+        WindowedRateSelection(
+            representation_ref=definition,
+            event_panel_ref=persist_windowed_measurement_events(
+                store, panel, source_ref=SelectedVariableBindingRef.model_validate(raw.model_dump())
+            ),
+            cohort_start=_START.date(),
+            cohort_end=_COHORT_END,
+            as_of=_AS_OF,
+        ),
+    )
+
+
+def test_revised_district_overlap_replays_one_search_slot_against_the_same_floor(
+    tmp_path: Path,
+) -> None:
+    """Distinguish an input change from an actual switch in admissible alternatives."""
+    from polisyos.scientist.methods.search.measured_decision import (
+        read_measured_decision_revision,
+        replay_measured_decision_observation,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    definition = _definition(store, "overall", context="districts")
+    floor = ConstraintSpec(
+        constraint_id="coverage_floor",
+        slot_id="overall",
+        operator=">=",
+        value=RateValue(value=Decimal(".5")),
+    )
+    frame = ProblemFrame(
+        problem_id="two_district_reach",
+        domain="custom",
+        objectives=[ObjectiveSpec(objective_id="reach", metric_id="overall", direction="maximize")],
+        hard_constraints=[floor],
+    )
+    frame_ref = _frame_ref(store, frame)
+    definitions = {"overall": definition}
+    rule_ref = persist_measured_decision_rule(
+        store,
+        MeasuredDecisionRule(
+            case_id=frame.problem_id,
+            revision="trial.1",
+            rule_owner="local-scenario",
+            source_ref=frame_ref,
+            constraints=(floor,),
+            measurement_definitions=definitions,
+        ),
+    )
+
+    def panel(
+        overlap: int | None, *, include_a: bool = True, swap_member: bool = False
+    ) -> WindowedRateObservationRef:
+        return _district_coverage(
+            store, definition, overlap=overlap, include_a=include_a, swap_member=swap_member
+        )
+
+    original = panel(25)
+    base = panel(None, include_a=False)
+    a_only = panel(None)
+    selection = MeasuredDecisionSelection(
+        frame_ref=frame_ref,
+        rule_ref=rule_ref,
+        measurement_definitions=definitions,
+        cohort_start=_START.date(),
+        cohort_end=_COHORT_END,
+        as_of=_AS_OF,
+        alternatives={
+            "baseline": {"overall": base},
+            "A": {"overall": a_only},
+            "A+B": {"overall": original},
+        },
+    )
+    predecessor_ref = materialize_measured_decision(store, selection)
+    initial = read_measured_decision(store, predecessor_ref)
+    assert {r.alternative_id: r.measurements["overall"] for r in initial.alternatives} == {
+        "baseline": Decimal(".4"),
+        "A": Decimal(".45"),
+        "A+B": Decimal(".485"),
+    }
+    assert initial.best_admissible_alternative_ids == ()
+
+    for overlap, capacity, expected, changed in (
+        (9, None, ".501", True),
+        (10, None, ".500", True),
+        (11, None, ".499", False),
+        (20, None, ".490", False),
+        (10, 80, ".480", False),
+        (25, 80, ".480", False),
+    ):
+        updated = _district_coverage(store, definition, overlap=overlap, capacity=capacity)
+        revision_ref = replay_measured_decision_observation(
+            store,
+            predecessor_ref=predecessor_ref,
+            alternative_id="A+B",
+            metric_id="overall",
+            previous_observation_ref=original,
+            replacement_observation_ref=updated,
+        )
+        fresh = FileSystemCAS(store.root)
+        comparison = read_measured_decision_revision(
+            fresh, revision_ref, predecessor_ref=predecessor_ref
+        )
+        assert comparison.previous == initial
+        assert comparison.choice_changed is changed
+        revised = comparison.revised
+        assert revised.authority_purpose == "candidate_policy_search"
+        assert revised.best_admissible_alternative_ids == (("A+B",) if changed else ())
+        assert revised.selection.alternatives == {
+            **selection.alternatives,
+            "A+B": {"overall": updated},
+        }
+        assert {r.alternative_id: r.measurements["overall"] for r in revised.alternatives} == {
+            "baseline": Decimal(".4"),
+            "A": Decimal(".45"),
+            "A+B": Decimal(expected),
+        }
+        if overlap == 10 and capacity is None:
+            with pytest.raises(ValueError):
+                read_measured_decision_revision(
+                    fresh, revision_ref, predecessor_ref=revised.result_ref
+                )
+
+    assert read_measured_decision(FileSystemCAS(store.root), predecessor_ref) == initial
+    for old, wrong in (
+        (original, original),
+        (base, panel(10)),
+        (original, panel(10, swap_member=True)),
+    ):
+        with pytest.raises(ValueError):
+            replay_measured_decision_observation(
+                store,
+                predecessor_ref=predecessor_ref,
+                alternative_id="A+B",
+                metric_id="overall",
+                previous_observation_ref=old,
+                replacement_observation_ref=wrong,
+            )
+
+
+def test_reselection_refuses_removed_limitations_and_misbound_operands(tmp_path: Path) -> None:
+    """Keep profile and cohort identity mandatory even at the same measured rate."""
+    from polisyos.scientist.methods.search.measured_decision import (
+        MeasuredDecisionRevisionRef,
+        read_measured_decision_revision,
+        replay_measured_decision_observation,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    _, selection = build_measured_case(store, case_id="queue_review", rule_owner="local")
+    predecessor = materialize_measured_decision(store, selection)
+    old = selection.alternatives["balanced"]["overall"]
+    new = _observed(
+        store,
+        "overall",
+        25,
+        selection.measurement_definitions["overall"],
+        subgroup_completions=2,
+    )
+    revision_ref = replay_measured_decision_observation(
+        store,
+        predecessor_ref=predecessor,
+        alternative_id="balanced",
+        metric_id="overall",
+        previous_observation_ref=old,
+        replacement_observation_ref=new,
+    )
+    comparison = read_measured_decision_revision(store, revision_ref, predecessor_ref=predecessor)
+    assert comparison.previous.best_admissible_alternative_ids == ("balanced",)
+    assert comparison.revised.best_admissible_alternative_ids == ("access",)
+    assert comparison.choice_changed
+    assert comparison.revision.authority_purpose == "candidate_comparison_only"
+    manifest = store.get_manifest(revision_ref)
+    for mutation, reason in (
+        ("limitations", "limitations"),
+        ("lineage", "exact_owner_or_lineage_mismatch"),
+        ("winner", "revision_replay_mismatch"),
+    ):
+        payload = comparison.revision.model_dump(mode="json")
+        inputs = manifest.inputs
+        if mutation == "limitations":
+            del payload["limitations"]
+        elif mutation == "lineage":
+            inputs = [item for item in inputs if item.role != "replacement_observation"]
+        else:
+            payload["choice_changed"] = False
+        changed_ref = store.put_json(
+            payload,
+            PutOptions(
+                kind=manifest.kind,
+                media_type=manifest.media_type,
+                schema=manifest.artifact_schema,
+                producer=manifest.producer,
+                inputs=inputs,
+            ),
+            return_selected_profile=True,
+        )
+        if mutation == "lineage":
+            assert changed_ref.artifact_id == revision_ref.artifact_id
+            assert changed_ref.manifest_profile_sha256 != revision_ref.manifest_profile_sha256
+        with pytest.raises(ValueError, match=reason):
+            read_measured_decision_revision(
+                FileSystemCAS(store.root),
+                MeasuredDecisionRevisionRef.model_validate(changed_ref.model_dump()),
+                predecessor_ref=predecessor,
+            )
+
+    for replacement, reason in (
+        (selection.alternatives["fast"]["overall"], "already_selected"),
+        (
+            _observed(
+                store,
+                "overall",
+                25,
+                selection.measurement_definitions["overall"],
+                cohort_end=date(2025, 1, 23),
+            ),
+            "scope_changed",
+        ),
+        (
+            _observed(
+                store, "overall", 25, _definition(store, "overall", cohort_event="registered")
+            ),
+            "scope_changed",
+        ),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            replay_measured_decision_observation(
+                store,
+                predecessor_ref=predecessor,
+                alternative_id="balanced",
+                metric_id="overall",
+                previous_observation_ref=old,
+                replacement_observation_ref=replacement,
+            )

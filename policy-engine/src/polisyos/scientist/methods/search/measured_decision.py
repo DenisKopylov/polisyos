@@ -34,6 +34,7 @@ from polisyos.ir.kernel import RateValue, TimeSemantics
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.scientist.methods.backtesting.windowed_measurement import (
     WindowedRateObservationRef,
+    read_windowed_cohort_members,
     read_windowed_rate,
 )
 from polisyos.scientist.methods.search.objective import (
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
 _RULE = "scientist.measured_candidate_search.v1"
 _RULE_KIND = "scientist.measured_decision_rule"
 _RESULT_KIND = "scientist.measured_decision_result"
+_REVISION_KIND = "scientist.measured_decision_revision"
 _PRODUCER = ProducerInfo(component=__name__, version=_RULE)
 _COMPARATORS = {
     "<": operator.lt,
@@ -80,6 +82,13 @@ class MeasuredDecisionResultRef(SelectedArtifactRef):
     """Exact manifest view of one measured search result."""
 
     kind: Literal["scientist.measured_decision_result"] = _RESULT_KIND
+    media_type: Literal["application/json"] = "application/json"
+
+
+class MeasuredDecisionRevisionRef(SelectedArtifactRef):
+    """Exact manifest view of a candidate-only observation comparison."""
+
+    kind: Literal["scientist.measured_decision_revision"] = _REVISION_KIND
     media_type: Literal["application/json"] = "application/json"
 
 
@@ -250,6 +259,42 @@ class MeasuredDecisionReadback(MeasuredDecisionResult):
     """User result with the exact persisted decision address for later consumers."""
 
     result_ref: MeasuredDecisionResultRef
+
+
+class MeasuredDecisionRevision(_Record):
+    """A fixed-horizon replay that changes one selected measured observation."""
+
+    ARTIFACT_KIND: ClassVar[str] = _REVISION_KIND
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.MeasuredDecisionRevision"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    predecessor_ref: MeasuredDecisionResultRef
+    previous_observation_ref: WindowedRateObservationRef
+    replacement_observation_ref: WindowedRateObservationRef
+    revised_result_ref: MeasuredDecisionResultRef
+    alternative_id: _Nonempty
+    metric_id: _Nonempty
+    choice_changed: bool
+    comparison_basis: Literal["same_selected_definition_cohort_and_as_of"] = (
+        "same_selected_definition_cohort_and_as_of"
+    )
+    authority_purpose: Literal["candidate_comparison_only"] = "candidate_comparison_only"
+    limitations: tuple[
+        Literal["source_temporal_order_not_established"],
+        Literal["source_independence_not_established"],
+        Literal["population_applicability_not_established"],
+        Literal["publication_authority_not_established"],
+    ]
+
+
+class MeasuredDecisionRevisionReadback(_Record):
+    """Reopened old and revised selections plus their recomputed choice delta."""
+
+    revision: MeasuredDecisionRevision
+    previous: MeasuredDecisionReadback
+    revised: MeasuredDecisionReadback
+    choice_changed: bool
 
 
 def _threshold(constraint: ConstraintSpec) -> Decimal | None:
@@ -587,3 +632,212 @@ def read_measured_decision(
     if _search(store, result.selection, verify_framing) != result:
         raise ValueError("measured_decision_replay_mismatch")
     return MeasuredDecisionReadback(**result.model_dump(), result_ref=selected)
+
+
+def _revision_inputs(revision: MeasuredDecisionRevision) -> list[InputRef]:
+    """Bind both measured inputs, the predecessor and the replayed result."""
+    return [
+        input_ref_from_artifact_ref(revision.predecessor_ref, role="predecessor_result"),
+        input_ref_from_artifact_ref(revision.previous_observation_ref, role="previous_observation"),
+        input_ref_from_artifact_ref(
+            revision.replacement_observation_ref, role="replacement_observation"
+        ),
+        input_ref_from_artifact_ref(revision.revised_result_ref, role="revised_result"),
+    ]
+
+
+def _replacement_selection(
+    store: ArtifactStore,
+    previous: MeasuredDecisionReadback,
+    *,
+    alternative_id: str,
+    metric_id: str,
+    previous_observation_ref: WindowedRateObservationRef,
+    replacement_observation_ref: WindowedRateObservationRef,
+) -> MeasuredDecisionSelection:
+    """Validate one selected observation replacement and retain every other input."""
+    selection = previous.selection
+    if (
+        not isinstance(alternative_id, str)
+        or not alternative_id
+        or not isinstance(metric_id, str)
+        or not metric_id
+        or alternative_id not in selection.alternatives
+        or metric_id not in selection.measurement_definitions
+    ):
+        raise ValueError("measured_decision_observation_target_unavailable")
+
+    occurrences = [
+        (selected_alternative, selected_metric)
+        for selected_alternative, measurements in selection.alternatives.items()
+        for selected_metric, selected_ref in measurements.items()
+        if selected_ref == previous_observation_ref
+    ]
+    if not occurrences:
+        raise ValueError("measured_decision_previous_observation_not_selected")
+    if len(occurrences) != 1:
+        raise ValueError("measured_decision_previous_observation_ambiguous")
+    if occurrences[0] != (alternative_id, metric_id):
+        raise ValueError("measured_decision_observation_target_mismatch")
+    if replacement_observation_ref == previous_observation_ref:
+        raise ValueError("measured_decision_observation_input_unchanged")
+    if any(
+        selected_ref == replacement_observation_ref
+        for measurements in selection.alternatives.values()
+        for selected_ref in measurements.values()
+    ):
+        raise ValueError("measured_decision_replacement_observation_already_selected")
+
+    old = read_windowed_rate(store, previous_observation_ref)
+    replacement = read_windowed_rate(store, replacement_observation_ref)
+    expected_definition = selection.measurement_definitions[metric_id]
+    for observation in (old, replacement):
+        if (
+            observation.selection.representation_ref != expected_definition
+            or observation.selection.cohort_start != selection.cohort_start
+            or observation.selection.cohort_end != selection.cohort_end
+            or observation.selection.as_of != selection.as_of
+        ):
+            raise ValueError("measured_decision_observation_scope_changed")
+        if observation.status != "complete" or observation.rate is None:
+            raise ValueError("measured_decision_observation_incomplete")
+
+    observation_scope_fields = (
+        "numerator_ref",
+        "denominator_ref",
+        "population_ref",
+        "cohort_event",
+        "window_start_event",
+        "window_end_event",
+        "window_days",
+        "time_zone",
+        "coverage_ref",
+        "channels",
+        "definition_revision",
+    )
+    if any(
+        getattr(old, field) != getattr(replacement, field) for field in observation_scope_fields
+    ):
+        raise ValueError("measured_decision_observation_definition_changed")
+    measurement_count_fields = (
+        "denominator",
+        "mature_denominator",
+        "right_censored",
+        "missing_start",
+    )
+    if any(
+        getattr(old, field) != getattr(replacement, field) for field in measurement_count_fields
+    ):
+        raise ValueError("measured_decision_observation_coverage_changed")
+    if read_windowed_cohort_members(
+        store, previous_observation_ref
+    ) != read_windowed_cohort_members(store, replacement_observation_ref):
+        raise ValueError("measured_decision_observation_cohort_members_changed")
+
+    alternatives = {
+        selected_alternative: dict(measurements)
+        for selected_alternative, measurements in selection.alternatives.items()
+    }
+    alternatives[alternative_id][metric_id] = replacement_observation_ref
+    return MeasuredDecisionSelection.model_validate(
+        selection.model_dump(mode="python") | {"alternatives": alternatives}
+    )
+
+
+def replay_measured_decision_observation(
+    store: ArtifactStore,
+    *,
+    predecessor_ref: MeasuredDecisionResultRef,
+    alternative_id: str,
+    metric_id: str,
+    previous_observation_ref: WindowedRateObservationRef,
+    replacement_observation_ref: WindowedRateObservationRef,
+    verify_framing: MeasuredDecisionFramingVerifier | None = None,
+) -> MeasuredDecisionRevisionRef:
+    """Persist a fixed-horizon, candidate-only replay for one measured observation."""
+    previous = read_measured_decision(store, predecessor_ref, verify_framing=verify_framing)
+    revised_selection = _replacement_selection(
+        store,
+        previous,
+        alternative_id=alternative_id,
+        metric_id=metric_id,
+        previous_observation_ref=previous_observation_ref,
+        replacement_observation_ref=replacement_observation_ref,
+    )
+    revised_result_ref = materialize_measured_decision(
+        store, revised_selection, verify_framing=verify_framing
+    )
+    revised = read_measured_decision(store, revised_result_ref, verify_framing=verify_framing)
+    revision = MeasuredDecisionRevision(
+        predecessor_ref=predecessor_ref,
+        previous_observation_ref=previous_observation_ref,
+        replacement_observation_ref=replacement_observation_ref,
+        revised_result_ref=revised_result_ref,
+        alternative_id=alternative_id,
+        metric_id=metric_id,
+        choice_changed=(
+            previous.best_admissible_alternative_ids != revised.best_admissible_alternative_ids
+        ),
+        limitations=(
+            "source_temporal_order_not_established",
+            "source_independence_not_established",
+            "population_applicability_not_established",
+            "publication_authority_not_established",
+        ),
+    )
+    revision_ref = MeasuredDecisionRevisionRef.model_validate(
+        store.put_json(
+            revision,
+            PutOptions(
+                kind=revision.ARTIFACT_KIND,
+                media_type=revision.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(name=revision.ARTIFACT_SCHEMA_NAME, version="1.0"),
+                producer=_PRODUCER,
+                inputs=_revision_inputs(revision),
+            ),
+            return_selected_profile=True,
+        ).model_dump()
+    )
+    read_measured_decision_revision(
+        store, revision_ref, predecessor_ref=predecessor_ref, verify_framing=verify_framing
+    )
+    return revision_ref
+
+
+def read_measured_decision_revision(
+    store: ArtifactStore,
+    ref: MeasuredDecisionRevisionRef,
+    *,
+    predecessor_ref: MeasuredDecisionResultRef,
+    verify_framing: MeasuredDecisionFramingVerifier | None = None,
+) -> MeasuredDecisionRevisionReadback:
+    """Reopen both result versions and recompute the exact one-observation change."""
+    selected = MeasuredDecisionRevisionRef.model_validate(ref.model_dump())
+    revision = validate_core_model_json_artifact(MeasuredDecisionRevision, store, selected)
+    _verify_owner(store, selected, _revision_inputs(revision))
+    if revision.predecessor_ref != predecessor_ref:
+        raise ValueError("measured_decision_revision_predecessor_mismatch")
+
+    previous = read_measured_decision(store, predecessor_ref, verify_framing=verify_framing)
+    expected_selection = _replacement_selection(
+        store,
+        previous,
+        alternative_id=revision.alternative_id,
+        metric_id=revision.metric_id,
+        previous_observation_ref=revision.previous_observation_ref,
+        replacement_observation_ref=revision.replacement_observation_ref,
+    )
+    revised = read_measured_decision(
+        store, revision.revised_result_ref, verify_framing=verify_framing
+    )
+    choice_changed = (
+        previous.best_admissible_alternative_ids != revised.best_admissible_alternative_ids
+    )
+    if revised.selection != expected_selection or choice_changed != revision.choice_changed:
+        raise ValueError("measured_decision_revision_replay_mismatch")
+    return MeasuredDecisionRevisionReadback(
+        revision=revision,
+        previous=previous,
+        revised=revised,
+        choice_changed=choice_changed,
+    )

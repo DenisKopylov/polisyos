@@ -78,6 +78,14 @@ class CapacityCandidatePreparation(_Record):
     tariff_microcredits_per_attempt: Annotated[int, Field(strict=True, gt=0)]
 
 
+class CapacityCandidateReopen(_Record):
+    """Select a prior measured handoff without accepting model values from the caller."""
+
+    mode: Literal["reopen_measured_v1"]
+    run_id: Annotated[str, Field(strict=True, min_length=1, max_length=256)]
+    handoff_ref: ArtifactRef
+
+
 class CapacityCandidateSelection(_Record):
     """Select an exact finite search and one of its reconciled arm identities."""
 

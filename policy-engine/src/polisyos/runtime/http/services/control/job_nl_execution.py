@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from polisyos.core.llm import LLMProducerIntent
     from polisyos.core.security import AccessScope
     from polisyos.runtime.http.routes.source_claims import SourceClaimReadProfile
+    from polisyos.runtime.http.services.adapters.core_run import TerminalCoreRunSource
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
@@ -59,7 +60,10 @@ if TYPE_CHECKING:
         GenericModelInputInitialReconciliationOutcome,
     )
     from polisyos.runtime.quality.candidate_simulation import CandidateSimulationExecutionV5
-    from polisyos.runtime.quality.capacity_candidate_handoff import CapacityCandidateSelection
+    from polisyos.runtime.quality.capacity_candidate_handoff import (
+        CapacityCandidateReopen,
+        CapacityCandidateSelection,
+    )
     from polisyos.runtime.quality.design_generation import _N4FirstDraftAdvisory
     from polisyos.runtime.quality.generation_cycle import (
         _CandidateN5Cut,
@@ -95,6 +99,13 @@ class _CapacityCandidateInput:
     selection: CapacityCandidateSelection
     framing: ProblemFramingSelectionRequest
     snapshot_ref: ArtifactRef
+    predecessor: ArtifactRef | None = None
+
+    @property
+    def dependency_refs(self) -> tuple[ArtifactRef, ...]:
+        """Keep the exact reused source under the delivery fence through publication."""
+        refs = (self.selection.search_ref,)
+        return refs if self.predecessor is None else (*refs, self.predecessor)
 
 
 class _CandidateSimulationCheckpoint(BaseModel):
@@ -691,6 +702,106 @@ class ControlNLJobExecutionMixin:
                 "nl_source_use_refused", "The reviewed factual input is unavailable."
             ) from exc
 
+    def _reopen_capacity_source(
+        self,
+        context: _ControlNLJobContext,
+        reopen: CapacityCandidateReopen,
+        framing: ProblemFramingSelectionRequest,
+        snapshot_ref: ArtifactRef,
+    ) -> TerminalCoreRunSource:
+        """Join an exact measured handoff to its authenticated completed attempt."""
+        from polisyos.core.artifacts import artifact_ref_identity_key
+        from polisyos.core.contracts.control import DataSourceBinding
+        from polisyos.runtime.http.services.adapters.core_run import (
+            load_completed_control_job_core_run_source,
+            load_terminal_core_run_source,
+        )
+        from polisyos.runtime.quality.capacity_candidate_handoff import (
+            CAPACITY_CANDIDATE_HANDOFF_KIND,
+        )
+        from polisyos.runtime.quality.problem_framing import (
+            FRAMING_CONTEXT_KEY,
+            ProblemFramingSelectionRequest,
+        )
+
+        from .job_attempt_publication import _validate_nl_request_snapshot
+
+        scope = context.execution_scope
+        ref = reopen.handoff_ref
+        if (
+            not scope.tenant_id
+            or not scope.cell_id
+            or not scope.actor_subject
+            or ref.kind != CAPACITY_CANDIDATE_HANDOFF_KIND
+            or ref.media_type != "application/json"
+            or not ref.manifest_profile_sha256
+        ):
+            raise ValueError("capacity_candidate_reopen_identity_missing")
+        selected = load_terminal_core_run_source(
+            store=self._artifact_store,
+            core_runs_root=self._core_runs_root,
+            run_id=reopen.run_id,
+        )
+        job_id = selected.manifest.control_job_id
+        if (
+            not job_id
+            or (selected.tenant_id, selected.cell_id) != (scope.tenant_id, scope.cell_id)
+            or ref not in selected.manifest.outputs
+            or artifact_ref_identity_key(snapshot_ref)
+            not in {artifact_ref_identity_key(item) for item in selected.manifest.inputs}
+        ):
+            raise ValueError("capacity_candidate_reopen_terminal_changed")
+        parent = self._control_store.get_job(job_id)
+        if (
+            parent is None
+            or not parent.run_id
+            or parent.submitted_by != scope.actor_subject
+            or parent.effective_execution_profile != "dev"
+            or parent.progress.get("capacity_candidate_handoff_ref") != ref.model_dump(mode="json")
+            or parent.progress.get("execution_intent_band") != "candidate_only"
+        ):
+            raise ValueError("capacity_candidate_reopen_owner_missing")
+        owner = self._control_store.historical_completed_job_execution_scope(
+            job_id=job_id, expected_run_id=parent.run_id
+        )
+        if (
+            owner.status != "established"
+            or not owner.actor_authenticated
+            or (owner.tenant_id, owner.cell_id, owner.actor_subject)
+            != (scope.tenant_id, scope.cell_id, scope.actor_subject)
+        ):
+            raise ValueError("capacity_candidate_reopen_scope_changed")
+        terminal = load_completed_control_job_core_run_source(
+            store=self._artifact_store,
+            core_runs_root=self._core_runs_root,
+            job=parent,
+            expected_control_run_id=parent.run_id,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+        )
+        if terminal.run_id != reopen.run_id or terminal.manifest_ref != selected.manifest_ref:
+            raise ValueError("capacity_candidate_reopen_attempt_changed")
+        payload = self._load_control_nl_job_payload(parent)
+        receipt = payload.get("nl_authorization_receipt")
+        if not isinstance(receipt, dict):
+            raise ValueError("capacity_candidate_reopen_receipt_missing")
+        _validate_nl_request_snapshot(payload, receipt)
+        prior_context = payload.get("context")
+        if (
+            not isinstance(prior_context, dict)
+            or payload.get("request") != context.payload.get("request")
+            or ProblemFramingSelectionRequest.model_validate(prior_context[FRAMING_CONTEXT_KEY])
+            != framing
+            or DataSourceBinding.model_validate(payload.get("data_source")).data_snapshot_ref
+            != snapshot_ref
+        ):
+            raise ValueError("capacity_candidate_reopen_request_changed")
+        created = self._control_store.get_job_created_event_payload(parent.job_id)
+        if not isinstance(created, dict):
+            raise ValueError("capacity_candidate_reopen_creation_missing")
+        self._require_job_source_binding(owner, created.get("source_use_binding"))
+        return terminal
+
     def _select_nl_capacity_candidate(
         self, context: _ControlNLJobContext
     ) -> _CapacityCandidateInput | None:
@@ -709,8 +820,10 @@ class ControlNLJobExecutionMixin:
             return None
         from polisyos.runtime.quality.capacity_candidate_handoff import (
             CapacityCandidatePreparation,
+            CapacityCandidateReopen,
             CapacityCandidateSelection,
             prepare_measured_capacity_candidate,
+            read_capacity_candidate_projection,
             resolve_capacity_candidate_comparison,
         )
 
@@ -732,9 +845,15 @@ class ControlNLJobExecutionMixin:
                 and raw_candidate.get("mode") == "prepare_measured_v1"
                 else None
             )
+            reopen = (
+                CapacityCandidateReopen.model_validate(raw_candidate)
+                if isinstance(raw_candidate, dict)
+                and raw_candidate.get("mode") == "reopen_measured_v1"
+                else None
+            )
             selection = (
                 None
-                if preparation is not None
+                if preparation is not None or reopen is not None
                 else CapacityCandidateSelection.model_validate(raw_candidate)
             )
             framing = ProblemFramingSelectionRequest.model_validate(
@@ -745,7 +864,11 @@ class ControlNLJobExecutionMixin:
             ).data_snapshot_ref
             if not isinstance(snapshot_ref, ArtifactRef):
                 raise ValueError("capacity_candidate_snapshot_required")
-            if preparation is not None:
+            prior = None
+            if reopen is not None:
+                prior = self._reopen_capacity_source(context, reopen, framing, snapshot_ref)
+                selected_dependency_refs = (reopen.handoff_ref,)
+            elif preparation is not None:
                 revision = (
                     ProblemFramingRepository(self._artifact_store)
                     .read(
@@ -776,11 +899,11 @@ class ControlNLJobExecutionMixin:
                 selected_dependency_refs = (selection.search_ref,)
             with self._guard_nl_source_use(
                 context,
-                for_model=preparation is not None,
-                require_derived_snapshot=preparation is not None,
+                for_model=preparation is not None or reopen is not None,
+                require_derived_snapshot=preparation is not None or reopen is not None,
                 selected_dependency_refs=selected_dependency_refs,
             ) as guarded_snapshot_ref:
-                if preparation is not None:
+                if preparation is not None or reopen is not None:
                     from polisyos.core.artifacts import artifact_ref_identity_key
 
                     if guarded_snapshot_ref is None or artifact_ref_identity_key(
@@ -801,7 +924,26 @@ class ControlNLJobExecutionMixin:
                     or revision.submission.question != context.payload.get("request")
                 ):
                     raise ValueError("capacity_candidate_framing_actor_or_question_changed")
-                if preparation is not None:
+                if reopen is not None:
+                    if prior is None:
+                        raise ValueError("capacity_candidate_reopen_source_missing")
+                    record, basis = read_capacity_candidate_projection(
+                        self._artifact_store, prior, reopen.handoff_ref
+                    )
+                    if (
+                        basis.mode != "declared_inputs_matched"
+                        or not basis.measured_input_count
+                        or record.framing_revision_ref != framing.revision_ref
+                        or record.frame_id != framing.frame_id
+                        or record.frame_scope_ref != framing.frame_scope_ref
+                        or artifact_ref_identity_key(record.data_snapshot_ref)
+                        != artifact_ref_identity_key(snapshot_ref)
+                    ):
+                        raise ValueError("capacity_candidate_reopen_basis_changed")
+                    selection = CapacityCandidateSelection(
+                        search_ref=record.search_ref, selected_program_id=record.selected_program_id
+                    )
+                elif preparation is not None:
                     selection = prepare_measured_capacity_candidate(
                         self._artifact_store,
                         preparation=preparation,
@@ -830,7 +972,9 @@ class ControlNLJobExecutionMixin:
         candidate_context = context.compiler_context.get("candidate_context")
         if isinstance(candidate_context, dict):
             candidate_context.pop(CAPACITY_CANDIDATE_CONTEXT_KEY, None)
-        return _CapacityCandidateInput(selection, framing, snapshot_ref)
+        return _CapacityCandidateInput(
+            selection, framing, snapshot_ref, reopen.handoff_ref if reopen is not None else None
+        )
 
     def _resolve_program_review_choice(
         self,
@@ -1183,7 +1327,7 @@ class ControlNLJobExecutionMixin:
         with self._guard_nl_source_use(
             context,
             for_model=False,
-            selected_dependency_refs=(capacity_candidate.selection.search_ref,)
+            selected_dependency_refs=capacity_candidate.dependency_refs
             if capacity_candidate is not None
             else (),
         ):
@@ -2871,7 +3015,8 @@ class ControlNLJobExecutionMixin:
                     ),
                     proposal_ref=proposal_ref,
                 )
-                core_run_context.add_input(capacity_candidate.selection.search_ref)
+                for dependency in capacity_candidate.dependency_refs:
+                    core_run_context.add_input(dependency)
             core_manifest_ref = self._publish_generation_run(
                 job=job,
                 payload=payload,

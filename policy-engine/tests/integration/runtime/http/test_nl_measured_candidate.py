@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,6 +184,8 @@ def _launch(
     framing: ProblemFramingSelectionRequest,
     model_ref: ArtifactRef,
     changed_parameters: bool = False,
+    candidate_context: dict[str, object] | None = None,
+    before_dispatch: Callable[[], None] | None = None,
 ) -> Any:
     """Queue one candidate-only worker run and dispatch it through the real handler."""
     response = client.post(
@@ -201,14 +203,18 @@ def _launch(
                     "frame_id": framing.frame_id,
                     "frame_scope_ref": framing.frame_scope_ref,
                 },
-                CAPACITY_CANDIDATE_CONTEXT_KEY: _candidate_context(
-                    model_ref, changed=changed_parameters
+                CAPACITY_CANDIDATE_CONTEXT_KEY: (
+                    _candidate_context(model_ref, changed=changed_parameters)
+                    if candidate_context is None
+                    else candidate_context
                 ),
             },
         },
     )
     assert response.status_code == 200, response.text
     job_id = str(response.json()["job_id"])
+    if before_dispatch is not None:
+        before_dispatch()
     dispatch_one_control_job(
         store=service._control_store,
         handler=service._process_control_job,
@@ -507,6 +513,7 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                 completed.progress["capacity_candidate_handoff_ref"]
             )
             assert handoff_ref.kind == CAPACITY_CANDIDATE_HANDOFF_KIND
+            assert handoff_ref.manifest_profile_sha256 is not None
             handoff = read_capacity_candidate_handoff(fresh, terminal, handoff_ref)
             assert handoff.authority_purpose == "candidate_only"
             assert artifact_ref_identity_key(
@@ -535,6 +542,144 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
             assert "no_causal_effect" in handoff.comparison.limits
             assert "no_implementation_cost" in handoff.comparison.limits
             assert "no_decision_or_publication_authority" in handoff.comparison.limits
+
+            if ports_ref is None:
+                # A prior author assignment proves only a candidate mapping.
+                # Reopening needs a selected declaration that confirms the
+                # measured inputs match the saved model's input ports.
+                assignment_only = _launch(
+                    client,
+                    service,
+                    headers=_headers(signing_key, cell),
+                    question=_QUESTION,
+                    snapshot_ref=snapshot_ref,
+                    framing=framing,
+                    model_ref=model_ref,
+                    candidate_context={
+                        "mode": "reopen_measured_v1",
+                        "run_id": completed.progress["core_run_id"],
+                        "handoff_ref": handoff_ref.model_dump(mode="json"),
+                    },
+                )
+                assert assignment_only.state == "failed", assignment_only.error_message
+                assert (assignment_only.error_message or "").startswith(
+                    "nl_capacity_candidate_not_admitted:"
+                )
+                assert "capacity_candidate_handoff_ref" not in assignment_only.progress
+                assert len(compiler_contexts) == 1
+                assert len(searches) == 1
+                assert _search_selection_ids(store) == baseline_searches | {
+                    str(handoff.search_ref.artifact_id)
+                }
+
+            # Reopen the prior measured handoff through the same HTTP and worker
+            # route. The browser supplies only the prior run and selected receipt.
+            # Runtime must resolve the full handoff, then bind the new receipt to
+            # the new authenticated attempt.
+            if ports_ref is not None:
+                previous_context = {
+                    "mode": "reopen_measured_v1",
+                    "run_id": completed.progress["core_run_id"],
+                    "handoff_ref": handoff_ref.model_dump(mode="json"),
+                }
+                reopened = _launch(
+                    client,
+                    service,
+                    headers=_headers(signing_key, cell),
+                    question=_QUESTION,
+                    snapshot_ref=snapshot_ref,
+                    framing=framing,
+                    model_ref=model_ref,
+                    candidate_context=previous_context,
+                )
+                assert reopened.state == "completed", reopened.error_message
+                assert len(searches) == 1
+                assert len(compiler_contexts) == 2
+                assert _search_selection_ids(store) == baseline_searches | {
+                    str(handoff.search_ref.artifact_id)
+                }
+                new_ref = ArtifactRef.model_validate(
+                    reopened.progress["capacity_candidate_handoff_ref"]
+                )
+                assert new_ref.kind == CAPACITY_CANDIDATE_HANDOFF_KIND
+                assert new_ref != handoff_ref
+                new_terminal = load_terminal_core_run_source(
+                    store=fresh,
+                    core_runs_root=service._core_runs_root,
+                    run_id=reopened.progress["core_run_id"],
+                )
+                assert new_terminal.run_id != terminal.run_id
+                assert any(
+                    artifact_ref_identity_key(ref) == artifact_ref_identity_key(handoff_ref)
+                    for ref in new_terminal.manifest.inputs
+                )
+                new_handoff = read_capacity_candidate_handoff(fresh, new_terminal, new_ref)
+                assert new_handoff.run_id == new_terminal.run_id
+                assert new_handoff.control_job_id == reopened.job_id
+                assert new_handoff.control_job_id != handoff.control_job_id
+                assert new_handoff.control_job_attempt >= 1
+                assert artifact_ref_identity_key(
+                    new_handoff.search_ref
+                ) == artifact_ref_identity_key(handoff.search_ref)
+                assert new_handoff.selected_program_id == handoff.selected_program_id
+                assert new_handoff.comparison == handoff.comparison
+                assert new_handoff.comparison.limits == handoff.comparison.limits
+                reopened_paper = client.get(
+                    f"/api/v1/runs/{new_terminal.run_id}/paper",
+                    headers=_headers(signing_key, cell),
+                )
+                assert reopened_paper.status_code == 200, reopened_paper.text
+                assert reopened_paper.headers["Cache-Control"] == "no-store"
+                reopened_case = reopened_paper.json()["case_record"]
+                assert reopened_case["availability"] == "candidate_capacity"
+                assert reopened_case["authority_purpose"] == "candidate_only"
+                assert reopened_case["comparison"] == new_handoff.comparison.model_dump(mode="json")
+                assert reopened_case["measurement_basis"] == {
+                    "mode": "declared_inputs_matched",
+                    "measured_input_count": 1,
+                    "assumed_input_count": 1,
+                    "equation_derivation": "not_established",
+                    "source_currentness": "not_established",
+                }
+                assert reopened_case["capacity_handoff_ref"] == new_ref.model_dump(mode="json")
+                assert str(handoff_ref.artifact_id) not in reopened_paper.text
+                for captured in compiler_contexts:
+                    assert str(handoff_ref.artifact_id) not in repr(captured)
+                    assert handoff_ref.manifest_profile_sha256 not in repr(captured)
+
+                refusal_inputs = (
+                    {**previous_context, "run_id": "changed-prior-run"},
+                    {
+                        **previous_context,
+                        "handoff_ref": {
+                            **handoff_ref.model_dump(mode="json"),
+                            "manifest_profile_sha256": "sha256:" + "0" * 64,
+                        },
+                    },
+                    {**previous_context, "actor_subject": "untrusted-caller"},
+                )
+                for rejected_context in refusal_inputs:
+                    refused = _launch(
+                        client,
+                        service,
+                        headers=_headers(signing_key, cell),
+                        question=_QUESTION,
+                        snapshot_ref=snapshot_ref,
+                        framing=framing,
+                        model_ref=model_ref,
+                        candidate_context=rejected_context,
+                    )
+                    assert refused.state == "failed", refused.error_message
+                    assert (refused.error_message or "").startswith(
+                        "nl_capacity_candidate_not_admitted:"
+                    )
+                    assert "capacity_candidate_handoff_ref" not in refused.progress
+                assert len(compiler_contexts) == 2
+                assert len(searches) == 1
+                assert _search_selection_ids(store) == baseline_searches | {
+                    str(handoff.search_ref.artifact_id)
+                }
+
             assert policy.dependencies_for(handoff_ref, scope=scope_owner) == (grant.grant_id,)
             backed_refs = (origin, snapshot_ref, occurrence_ref, handoff.search_ref, handoff_ref)
             saved_bytes = tuple(fresh.get_bytes(ref) for ref in backed_refs)
@@ -564,7 +709,27 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                 assert packet["replay_pins"] == pins
             pins = packet["replay_pins"]
 
-        rights.revoke(_signed_revocation(signer, grant, event))
+        def revoke() -> None:
+            rights.revoke(_signed_revocation(signer, grant, event))
+
+        if ports_ref is not None:
+            with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+                expired = _launch(
+                    client,
+                    service,
+                    headers=_headers(signing_key, cell),
+                    question=_QUESTION,
+                    snapshot_ref=snapshot_ref,
+                    framing=framing,
+                    model_ref=model_ref,
+                    candidate_context=previous_context,
+                    before_dispatch=revoke,
+                )
+            assert expired.state == "failed", expired.error_message
+            assert "capacity_candidate_handoff_ref" not in expired.progress
+            assert len(searches) == 1 and len(compiler_contexts) == 2
+        else:
+            revoke()
         assert rights.current_head(grant.grant_id).status == "revoked"
         for endpoint in endpoints:
             denied = client.get(endpoint, headers=_headers(signing_key, cell), params=pins)

@@ -662,3 +662,152 @@ async def test_unimplemented_tax_exemption_is_retained_and_blocks_foundry(
         and issue.ids.get("intervention_id") == "households"
         for issue in report.issues
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relation", ["one_of", "all_of"])
+async def test_closed_program_group_reopens_selects_and_executes_exact_members(
+    tmp_path: Path, relation: str
+) -> None:
+    """Separate choice and joint action at the caller, CAS and native boundaries."""
+    from polisyos.scientist.agent.formalizer_composition import (
+        ExactSourceSpan,
+        formalize_candidate_group,
+    )
+    from polisyos.scientist.policy_design.program_groups import (
+        persist_program_group,
+        read_program_options,
+        select_program_for_analysis,
+    )
+
+    members = ("north", "south", "east")
+    phrase = (" or " if relation == "one_of" else " and ").join(members)
+    source = f"Evaluate support for {phrase}."
+    start = source.index(phrase)
+    span = ExactSourceSpan(start=start, end=start + len(phrase), text=phrase)
+    draft = create_mock_draft(
+        draft_id="regional_support",
+        narrative=source,
+        interventions=[
+            {
+                **_intervention(
+                    "tax_subsidy",
+                    member,
+                    [],
+                    target={"kind": "predicate", "field": "id", "operator": "==", "value": index},
+                ),
+                "description": f"Model a common subsidy for {member}.",
+            }
+            for index, member in enumerate(members)
+        ],
+    )
+    basis = {
+        "original_source": source,
+        "draft": draft,
+        "source_span": span,
+        "relation": relation,
+        "member_ids": members,
+    }
+    proposal = await formalize_candidate_group(**basis, agent=MockFormalizerAgent())
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    inputs = prepare_trivial_input_bindings(
+        store, registry.bundle_ref, n_agents=3, n_firms=1, agent_income=100
+    )
+    snapshot = load_input_bindings(store, inputs).data_snapshot_ref
+    proposal = proposal.model_copy(
+        update={
+            "bundles": tuple(
+                _bind_inputs(bundle, data_snapshot_ref=snapshot, registry_ref=registry.bundle_ref)
+                for bundle in proposal.bundles
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="world_input_not_verified"):
+        persist_program_group(
+            store,
+            proposal,
+            original_source=source,
+            draft=draft,
+            data_snapshot_ref=snapshot.model_copy(update={"manifest_profile_sha256": None}),
+            registry_bundle_ref=registry.bundle_ref,
+        )
+    group_ref = persist_program_group(
+        store,
+        proposal,
+        original_source=source,
+        draft=draft,
+        data_snapshot_ref=snapshot,
+        registry_bundle_ref=registry.bundle_ref,
+    )
+    fresh = FileSystemCAS(tmp_path / "cas")
+    options = read_program_options(fresh, group_ref, **basis)
+    expected_groups = tuple((member,) for member in members) if relation == "one_of" else (members,)
+    assert tuple(option.member_ids for option in options) == expected_groups
+    assert len({option.candidate.candidate_hash() for option in options}) == len(expected_groups)
+    for option in options:
+        actions = option.candidate.trinity_bundle.policy_spec.interventions
+        assert tuple(row.intervention_id for row in actions) == option.member_ids
+        assert all(Decimal(str(row.params["rate"])) == Decimal("0.2") for row in actions)
+    for partial in ((), members[:2], (members[1], members[1]), ("unlisted",)):
+        with pytest.raises(ValueError, match="not_a_complete_option"):
+            select_program_for_analysis(fresh, group_ref, **basis, selected_members=partial)
+    with pytest.raises(ValueError, match="declaration_mismatch"):
+        read_program_options(fresh, group_ref, **{**basis, "member_ids": members[1:]})
+    with pytest.raises(ValueError, match="declaration_mismatch"):
+        read_program_options(
+            fresh,
+            group_ref,
+            **{**basis, "relation": "all_of" if relation == "one_of" else "one_of"},
+        )
+    with pytest.raises(ValueError, match="selected_profile_required"):
+        read_program_options(
+            fresh, group_ref.model_copy(update={"manifest_profile_sha256": None}), **basis
+        )
+
+    # Select a non-first alternative. The group path cannot select a partial package.
+    selected = ("south",) if relation == "one_of" else members
+    candidate_ref = select_program_for_analysis(
+        fresh, group_ref, **basis, selected_members=selected
+    )
+    reader = FileSystemCAS(tmp_path / "cas")
+    assert reader.get_manifest(candidate_ref).inputs == [
+        input_ref_from_artifact_ref(group_ref, role="formalized_program_group"),
+        input_ref_from_artifact_ref(snapshot, role="world_model_data_snapshot"),
+        input_ref_from_artifact_ref(registry.bundle_ref, role="world_model_registry"),
+    ]
+    candidate = load_policy_candidate_schema(reader, candidate_ref)
+    assert candidate.metadata["authority_purpose"] == "candidate_comparison_only"
+    assert candidate.metadata["member_ids"] == list(selected)
+    trinity_ref = persist_policy_candidate_trinity_bundle(reader, candidate_ref)
+    compiled = compile_foundry(
+        reader,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=trinity_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            compile_config=FoundryCompileConfig(
+                jit=False, estimate_n_agents=3, estimate_time_steps=1
+            ),
+            return_selected_profile=True,
+        ),
+    )
+    assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+    execution = execute_foundry(
+        reader,
+        ExecuteRequest(
+            exec_plan_ref=compiled.exec_plan_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=inputs,
+            return_selected_profile=True,
+        ),
+    )
+    assert execution.ok and execution.simulation_result_ref is not None, execution.notes
+    result = validate_core_model_json_artifact(
+        SimulationResult, reader, execution.simulation_result_ref
+    )
+    assert result.state_snapshot_ref is not None
+    final_state = load_state_snapshot(reader, snapshot_ref=result.state_snapshot_ref)
+    assert final_state.agents.income.tolist() == pytest.approx(
+        [120 if member in selected else 100 for member in members]
+    )

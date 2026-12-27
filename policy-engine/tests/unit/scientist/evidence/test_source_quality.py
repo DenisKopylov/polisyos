@@ -84,6 +84,103 @@ def test_source_quality_assessment_declares_scores_advisory() -> None:
     assert "score_calibration:advisory_v1" in assessment.reasons
 
 
+def test_each_quality_component_changes_its_own_advisory_assessment() -> None:
+    now = datetime(2026, 4, 26, tzinfo=UTC)
+
+    def assess(
+        *,
+        domain: str = "publisher.example",
+        source_type: str = "web",
+        age: int = 1,
+        anti_seo: float = 0.0,
+        duplicate_of: str | None = None,
+        conflict: str = "none",
+    ):
+        return source_quality.evaluate_source_quality(
+            SourceMetadata(
+                source_id="source.component-check",
+                url=f"https://{domain}/report",
+                domain=domain,
+                source_type=source_type,
+                page_age_days=age,
+                anti_seo_score=anti_seo,
+                duplicate_of_source_id=duplicate_of,
+            ),
+            claim_family="numerical",
+            conflict_level=conflict,
+            now=now,
+        )
+
+    baseline = assess()
+    stronger_domain = assess(domain="who.int")
+    primary_source = assess(source_type="government")
+    seo_risk = assess(anti_seo=1.0)
+    stale = assess(age=91)
+    duplicate = assess(duplicate_of="source.original")
+    blocking_conflict = assess(conflict="blocking")
+
+    assert stronger_domain.quality_signal.authority_score > baseline.quality_signal.authority_score
+    assert stronger_domain.overall_quality_score > baseline.overall_quality_score
+    assert (
+        primary_source.quality_signal.primary_source_score
+        > baseline.quality_signal.primary_source_score
+    )
+    assert primary_source.overall_quality_score > baseline.overall_quality_score
+    assert seo_risk.quality_signal.anti_seo_score < baseline.quality_signal.anti_seo_score
+    assert seo_risk.overall_quality_score < baseline.overall_quality_score
+    assert seo_risk.publishable is True
+    assert stale.quality_signal.freshness_score < baseline.quality_signal.freshness_score
+    assert stale.overall_quality_score < baseline.overall_quality_score
+    assert stale.publishable is False
+    assert duplicate.independence_status == "dependent"
+    assert duplicate.independent_evidence is False
+    assert duplicate.overall_quality_score == baseline.overall_quality_score
+    assert blocking_conflict.overall_quality_score == baseline.overall_quality_score
+    assert blocking_conflict.publishable is False
+    assert baseline.publishable is True
+
+
+def test_mixed_claim_families_keep_legacy_view_and_assess_every_family() -> None:
+    report = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="source.family-specific-freshness",
+                url="https://publisher.example/report",
+                domain="publisher.example",
+                source_type="web",
+                page_age_days=60,
+            )
+        ],
+        claim_families=["empirical", "forecast"],
+        now=datetime(2026, 4, 26, tzinfo=UTC),
+    )
+
+    [legacy_assessment] = report["assessments"]
+    [empirical] = report["claim_family_assessments"]["empirical"]
+    [forecast] = report["claim_family_assessments"]["forecast"]
+    assert legacy_assessment == empirical
+    assert legacy_assessment["claim_family"] == "empirical"
+    assert empirical["freshness_state"] == "fresh"
+    assert forecast["freshness_state"] == "stale"
+    assert forecast["publishable"] is False
+    assert report["claim_families"] == ["empirical", "forecast"]
+    assert report["legacy_assessments_claim_family"] == "empirical"
+    assert report["summary"]["source_count"] == 1
+    assert report["summary"]["source_claim_family_assessment_count"] == 2
+    assert report["summary"]["publishable_source_count"] == 1
+    assert report["summary"]["all_claim_families_publishable_source_count"] == 0
+    assert report["summary"]["target_population_fit_status"] == "not_established"
+    assert (
+        report["summary"]["target_population_fit_reason"] == "target_population_basis_not_supplied"
+    )
+    assert any(
+        issue["source_id"] == "source.family-specific-freshness"
+        and issue.get("claim_family") == "forecast"
+        and issue["code"] == "source_quality_not_publishable"
+        for issue in report["issues"]
+    )
+
+
 def test_withdrawn_primary_source_cannot_remain_publishable() -> None:
     source = SourceMetadata(
         source_id="src.withdrawn-law",

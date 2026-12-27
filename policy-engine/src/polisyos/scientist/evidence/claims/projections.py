@@ -9,7 +9,13 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactReader,
+    ArtifactRef,
+    SchemaInfo,
+    artifact_ref_for_manifest,
+    load_core_json_artifact,
+)
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -306,6 +312,158 @@ def project_policy_artifact_bundle_claims(
         source_artifact_refs=source_refs,
         created_by_node_id=created_by_node_id,
         metadata={"projection": "policy_artifact_bundle", "candidate_id": candidate_id},
+    )
+
+
+def read_source_quality_report_claims(
+    store: ArtifactReader,
+    report_ref: ArtifactRef,
+    *,
+    run_id: str,
+) -> ClaimLedger:
+    """Reopen the selected v3 report as advisory claims for the requesting run."""
+    from polisyos.scientist.evidence.source_quality import SOURCE_QUALITY_REPORT_SCHEMA_VERSION
+
+    if (
+        report_ref.kind != "scientist.source_quality_report"
+        or report_ref.media_type != "application/json"
+        or report_ref.manifest_profile_sha256 is None
+        or not store.verify(report_ref).ok
+    ):
+        raise ValueError("source_quality_selected_report_required")
+    manifest = store.get_manifest(report_ref)
+    if artifact_ref_for_manifest(manifest) != report_ref or manifest.artifact_schema != SchemaInfo(
+        name="polisyos.scientist.SourceQualityReport", version="3.0"
+    ):
+        raise ValueError("source_quality_selected_report_mismatch")
+    payload = load_core_json_artifact(store, report_ref)
+    if (
+        not isinstance(payload, Mapping)
+        or payload.get("schema_version") != SOURCE_QUALITY_REPORT_SCHEMA_VERSION
+    ):
+        raise ValueError("source_quality_report_version_mismatch")
+    return project_source_quality_report_claims(
+        payload,
+        run_id=run_id,
+        source_artifact_refs=[report_ref],
+    )
+
+
+def project_source_quality_report_claims(
+    report_payload: Mapping[str, Any] | BaseModel,
+    *,
+    run_id: str,
+    source_artifact_refs: Iterable[ArtifactRef] = (),
+    readiness_level: DecisionReadiness = DecisionReadiness.RESEARCH_ARTIFACT,
+    created_by_node_id: str = "polisyos.scientist.evidence.source_quality",
+) -> ClaimLedger:
+    """Project advisory quality factors and unassessed population fit into claims."""
+
+    payload = _mapping_from_model(report_payload)
+    source_refs = _dedupe_refs([*source_artifact_refs, *_collect_artifact_refs(payload)])
+    from polisyos.scientist.evidence.source_quality import SourceQualityAssessment
+
+    raw_by_family = payload.get("claim_family_assessments")
+    assessments: list[tuple[str, Mapping[str, Any]]] = []
+    legacy = payload.get("assessments", [])
+    if not isinstance(legacy, list):
+        raise ValueError("source_quality_family_coverage_mismatch")
+    basis = [SourceQualityAssessment.model_validate(row) for row in legacy]
+    if raw_by_family is None:
+        # Historical reports assessed one family, even if several were requested.
+        assessments.extend((row.claim_family, row.model_dump(mode="json")) for row in basis)
+    else:
+        families = payload.get("claim_families")
+        primary = payload.get("legacy_assessments_claim_family")
+        if (
+            not isinstance(raw_by_family, Mapping)
+            or not isinstance(families, list)
+            or sorted(raw_by_family) != sorted(families)
+            or primary not in raw_by_family
+            or raw_by_family[primary] != legacy
+        ):
+            raise ValueError("source_quality_family_coverage_mismatch")
+        for family in sorted(raw_by_family):
+            rows = raw_by_family[family]
+            if not isinstance(rows, list) or len(rows) != len(basis):
+                raise ValueError("source_quality_family_coverage_mismatch")
+            for original, raw in zip(basis, rows, strict=True):
+                row = SourceQualityAssessment.model_validate(raw)
+                if row.claim_family != family or row.source_id != original.source_id:
+                    raise ValueError("source_quality_family_coverage_mismatch")
+                assessments.append((family, row.model_dump(mode="json")))
+
+    claims: list[ClaimRecord] = []
+    for family, assessment in assessments:
+        source_id = _string_or_none(assessment.get("source_id"))
+        quality_signal = assessment.get("quality_signal")
+        if source_id is None or not isinstance(quality_signal, Mapping):
+            continue
+        components = {
+            name: quality_signal.get(f"{name}_score")
+            for name in ("authority", "freshness", "primary_source", "anti_seo", "duplicate")
+        }
+        claims.append(
+            _claim(
+                run_id=run_id,
+                claim_type=ClaimType.SOURCE_QUALITY,
+                text=(
+                    f"Source {source_id} has an advisory quality score "
+                    f"{assessment.get('overall_quality_score')} for {family} claims. "
+                    f"Component scores are {components}. Its source posture is "
+                    f"{assessment.get('invalidation_state')} and independence is "
+                    f"{assessment.get('independence_status')}. The score does not establish "
+                    "target-population fit or grant publication authority."
+                ),
+                source_label=f"source_quality.assessment.{family}.{source_id}",
+                readiness_level=readiness_level,
+                evidence_refs=source_refs,
+                support_status_override=ClaimSupportStatus.NOT_EVALUABLE,
+                support_status_reason="advisory_source_score_only",
+                source_attribution=["source_quality_report.assessments"],
+                normalized_subject=source_id,
+            )
+        )
+
+    summary = payload.get("summary")
+    fit_status = (
+        _string_or_none(summary.get("target_population_fit_status"))
+        if isinstance(summary, Mapping)
+        else None
+    ) or "not_established"
+    if fit_status != "not_established":
+        raise ValueError("source_quality_population_basis_missing")
+    calibration = _string_or_none(payload.get("score_calibration")) or "unknown"
+    if calibration not in {"advisory", "unknown"}:
+        raise ValueError("source_quality_calibration_basis_missing")
+    claims.append(
+        _claim(
+            run_id=run_id,
+            claim_type=ClaimType.SOURCE_QUALITY,
+            text=(
+                f"Source-quality calibration is {calibration}. Target-population fit is "
+                f"{fit_status}. The report provides no target-population evidence."
+            ),
+            source_label="source_quality_report.scope_and_calibration",
+            readiness_level=readiness_level,
+            evidence_refs=source_refs,
+            support_status_override=ClaimSupportStatus.NOT_EVALUABLE,
+            support_status_reason="target_population_basis_not_supplied",
+            source_attribution=["source_quality_report.summary"],
+            normalized_subject="source_quality_report",
+        )
+    )
+    return ClaimLedger(
+        run_id=run_id,
+        claims=_dedupe_claims(claims),
+        source_artifact_refs=source_refs,
+        created_by_node_id=created_by_node_id,
+        metadata={
+            "projection": "source_quality_report",
+            "assessment_count": len(assessments),
+            "score_calibration": calibration,
+            "target_population_fit_status": fit_status,
+        },
     )
 
 
@@ -671,4 +829,6 @@ __all__ = [
     "project_frontier_runtime_claims",
     "project_governance_report_claims",
     "project_policy_artifact_bundle_claims",
+    "project_source_quality_report_claims",
+    "read_source_quality_report_claims",
 ]

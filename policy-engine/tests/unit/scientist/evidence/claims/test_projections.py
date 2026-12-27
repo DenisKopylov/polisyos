@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+import pytest
+
+from polisyos.core.artifacts import ArtifactRef, PutOptions, SchemaInfo
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import CanonSpec
+from polisyos.scholar.search.models import SourceMetadata
+from polisyos.scientist.evidence.claims import read_source_quality_report_claims
 from polisyos.scientist.evidence.claims.models import (
     ClaimPublishability,
     ClaimSupportStatus,
@@ -14,12 +20,14 @@ from polisyos.scientist.evidence.claims.projections import (
     project_frontier_runtime_claims,
     project_governance_report_claims,
     project_policy_artifact_bundle_claims,
+    project_source_quality_report_claims,
 )
 from polisyos.scientist.evidence.claims.validators import (
     legacy_claim_ledger_status,
     validate_naked_decision_claims,
     validate_state_claim_projection,
 )
+from polisyos.scientist.evidence.source_quality import build_source_quality_report
 from polisyos.scientist.methods.search.readiness import DecisionReadiness
 
 
@@ -141,6 +149,90 @@ def test_frontier_runtime_projection_tracks_capability_status_claims() -> None:
     assert len(ledger.claims) == 1
     assert ledger.claims[0].claim_type is ClaimType.SOURCE_QUALITY
     assert ledger.claims[0].normalized_subject == "deep_research"
+
+
+def test_source_quality_projection_preserves_factors_and_unassessed_population_fit(
+    tmp_path,
+) -> None:
+    report = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="source.projection-example",
+                url="https://publisher.example/report",
+                domain="publisher.example",
+                source_type="web",
+                page_age_days=60,
+            )
+        ],
+        claim_families=["empirical", "forecast"],
+    )
+    store = FileSystemCAS(tmp_path / "quality")
+    report_ref = store.put_json(
+        report,
+        PutOptions(
+            kind="scientist.source_quality_report",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.SourceQualityReport", version="3.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    reader = FileSystemCAS.open_existing_read_only(tmp_path / "quality")
+    ledger = read_source_quality_report_claims(reader, report_ref, run_id="run_source_quality")
+    with pytest.raises(ValueError, match="source_quality_selected_report_required"):
+        read_source_quality_report_claims(
+            reader,
+            report_ref.model_copy(update={"manifest_profile_sha256": None}),
+            run_id="run_source_quality",
+        )
+
+    assert len(ledger.claims) == 3
+    assert all(claim.claim_type is ClaimType.SOURCE_QUALITY for claim in ledger.claims)
+    assert all(claim.publishability is ClaimPublishability.DRAFT for claim in ledger.claims)
+    assert all(report_ref in claim.evidence_refs for claim in ledger.claims)
+    family_claims = [
+        claim for claim in ledger.claims if claim.normalized_subject == "source.projection-example"
+    ]
+    assert len(family_claims) == 2
+    assert any("empirical" in claim.text and "authority" in claim.text for claim in family_claims)
+    assert any("forecast" in claim.text and "stale" in claim.text for claim in family_claims)
+    [scope_claim] = [
+        claim for claim in ledger.claims if claim.normalized_subject == "source_quality_report"
+    ]
+    assert "advisory" in scope_claim.text
+    assert "not_established" in scope_claim.text
+    assert ledger.metadata["target_population_fit_status"] == "not_established"
+
+
+def test_source_quality_readiness_and_family_removal_cannot_elevate_a_source() -> None:
+    report = build_source_quality_report(
+        sources=[
+            SourceMetadata(
+                source_id="quality-01",
+                url="https://publisher.example/first",
+                domain="publisher.example",
+                source_type="web",
+                page_age_days=10,
+            )
+        ],
+        claim_families=["empirical", "forecast"],
+    )
+    ledger = project_source_quality_report_claims(
+        report,
+        run_id="quality-01",
+        readiness_level=DecisionReadiness.ANALYST_ADVISORY,
+        source_artifact_refs=[_ref("a", kind="scientist.source_quality_report")],
+    )
+    assert all(item.publishability is ClaimPublishability.DRAFT for item in ledger.claims)
+    assert all(item.support_status is ClaimSupportStatus.NOT_EVALUABLE for item in ledger.claims)
+    report["summary"]["target_population_fit_status"] = "verified"
+    with pytest.raises(ValueError, match="source_quality_population_basis_missing"):
+        project_source_quality_report_claims(report, run_id="quality-01")
+    report["summary"]["target_population_fit_status"] = "not_established"
+    report["claim_family_assessments"]["forecast"].clear()
+    report["summary"]["source_claim_family_assessment_count"] = 1
+    with pytest.raises(ValueError, match="source_quality_family_coverage_mismatch"):
+        project_source_quality_report_claims(report, run_id="quality-01")
 
 
 def test_naked_decision_claim_validator_blocks_selected_workflow_when_flag_enabled() -> None:

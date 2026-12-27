@@ -444,8 +444,10 @@ def build_source_quality_report(
     """Build advisory quality and exact, reopened source-origin lineage evidence."""
 
     clock = now or datetime.now(UTC)
-    families = [_normalize_claim_family(family) for family in (claim_families or [])]
-    claim_family = families[0] if families else "recommendation"
+    families = list(
+        dict.fromkeys(_normalize_claim_family(family) for family in (claim_families or []))
+    ) or ["recommendation"]
+    legacy_claim_family = families[0]
     normalized_sources = [
         (item, _coerce_source_metadata(item, index=index)) for index, item in enumerate(sources)
     ]
@@ -455,6 +457,7 @@ def build_source_quality_report(
         source_collection_store=source_collection_store,
     )
     assessments: list[dict[str, Any]] = []
+    claim_family_assessments: dict[str, list[dict[str, Any]]] = {family: [] for family in families}
     issues: list[dict[str, Any]] = []
     if (
         source_collection_ref is not None
@@ -501,85 +504,104 @@ def build_source_quality_report(
         if duplicate_of_source_id is not None and source.duplicate_of_source_id is None:
             source = source.model_copy(update={"duplicate_of_source_id": duplicate_of_source_id})
         raw = item if isinstance(item, Mapping) else {}
-        assessment = evaluate_source_quality(
-            source,
-            claim_family=claim_family,
-            now=clock,
-            invalidation_type=_source_invalidation_type(raw),
-            conflict_level=_source_conflict_level(raw),
-        )
-        assessments.append(assessment.model_dump(mode="json"))
-        if not assessment.publishable:
-            issues.append(
-                _source_quality_issue(
-                    code="source_quality_not_publishable",
-                    severity="fail",
-                    source_id=assessment.source_id,
-                    message=(
-                        f"Source {assessment.source_id} is in "
-                        f"{assessment.invalidation_state} state for {assessment.claim_family} claims."
-                    ),
-                    next_action=(
-                        "Replace withdrawn/blocked sources, refresh stale sources, "
-                        "or route the claim for human review."
-                    ),
-                    invalidation_state=assessment.invalidation_state,
-                    source_class=assessment.source_class,
-                )
+        for family in families:
+            assessment = evaluate_source_quality(
+                source,
+                claim_family=family,
+                now=clock,
+                invalidation_type=_source_invalidation_type(raw),
+                conflict_level=_source_conflict_level(raw),
             )
-        if assessment.independence_status == "dependent":
-            issues.append(
-                _source_quality_issue(
-                    code="source_quality_duplicate_not_independent",
-                    severity="warn",
-                    source_id=assessment.source_id,
-                    message=(
-                        f"Source {assessment.source_id} duplicates "
-                        f"{assessment.duplicate_of_source_id} and cannot add independent evidence."
-                    ),
-                    next_action="Deduplicate sources before counting independent evidence hits.",
-                    duplicate_of_source_id=assessment.duplicate_of_source_id,
+            row = assessment.model_dump(mode="json")
+            claim_family_assessments[family].append(row)
+            if family == legacy_claim_family:
+                assessments.append(row)
+            if not assessment.publishable:
+                issues.append(
+                    _source_quality_issue(
+                        code="source_quality_not_publishable",
+                        severity="fail",
+                        source_id=assessment.source_id,
+                        claim_family=assessment.claim_family,
+                        message=(
+                            f"Source {assessment.source_id} is in "
+                            f"{assessment.invalidation_state} state for "
+                            f"{assessment.claim_family} claims."
+                        ),
+                        next_action=(
+                            "Replace withdrawn/blocked sources, refresh stale sources, "
+                            "or route the claim for human review."
+                        ),
+                        invalidation_state=assessment.invalidation_state,
+                        source_class=assessment.source_class,
+                    )
                 )
-            )
-        elif assessment.independence_status == "not_established":
-            issues.append(
-                _source_quality_issue(
-                    code="source_quality_independence_not_established",
-                    severity="warn",
-                    source_id=assessment.source_id,
-                    message=(
-                        f"Source {assessment.source_id} has no verified lineage showing whether "
-                        "it is independent of the other evidence."
-                    ),
-                    next_action=(
-                        "Resolve the source to a study, sample, dataset, or reviewed independence "
-                        "record before counting independent support."
-                    ),
-                    source_class=assessment.source_class,
+            if assessment.independence_status == "dependent":
+                issues.append(
+                    _source_quality_issue(
+                        code="source_quality_duplicate_not_independent",
+                        severity="warn",
+                        source_id=assessment.source_id,
+                        claim_family=assessment.claim_family,
+                        message=(
+                            f"Source {assessment.source_id} duplicates "
+                            f"{assessment.duplicate_of_source_id} and cannot add independent evidence."
+                        ),
+                        next_action="Deduplicate sources before counting independent evidence hits.",
+                        duplicate_of_source_id=assessment.duplicate_of_source_id,
+                    )
                 )
-            )
-        if assessment.freshness_state == "unknown":
-            issues.append(
-                _source_quality_issue(
-                    code="source_quality_freshness_unknown",
-                    severity="warn",
-                    source_id=assessment.source_id,
-                    message=f"Source {assessment.source_id} has no machine-readable freshness timestamp.",
-                    next_action="Attach published_at, fetched_at, or page_age_days for source freshness review.",
-                    source_class=assessment.source_class,
+            elif assessment.independence_status == "not_established":
+                issues.append(
+                    _source_quality_issue(
+                        code="source_quality_independence_not_established",
+                        severity="warn",
+                        source_id=assessment.source_id,
+                        claim_family=assessment.claim_family,
+                        message=(
+                            f"Source {assessment.source_id} has no verified lineage showing whether "
+                            "it is independent of the other evidence."
+                        ),
+                        next_action=(
+                            "Resolve the source to a study, sample, dataset, or reviewed independence "
+                            "record before counting independent support."
+                        ),
+                        source_class=assessment.source_class,
+                    )
                 )
-            )
+            if assessment.freshness_state == "unknown":
+                issues.append(
+                    _source_quality_issue(
+                        code="source_quality_freshness_unknown",
+                        severity="warn",
+                        source_id=assessment.source_id,
+                        claim_family=assessment.claim_family,
+                        message=f"Source {assessment.source_id} has no machine-readable freshness timestamp.",
+                        next_action="Attach published_at, fetched_at, or page_age_days for source freshness review.",
+                        source_class=assessment.source_class,
+                    )
+                )
+
+    source_rows: dict[str, list[dict[str, Any]]] = {}
+    for family_rows in claim_family_assessments.values():
+        for row in family_rows:
+            source_rows.setdefault(str(row["source_id"]), []).append(row)
 
     return {
         "schema_version": SOURCE_QUALITY_REPORT_SCHEMA_VERSION,
         "status": _source_quality_status(issues),
         "score_calibration": "advisory",
-        "claim_families": sorted(dict.fromkeys(families or [claim_family])),
+        "claim_families": sorted(families),
+        "claim_family_assessments": claim_family_assessments,
+        "legacy_assessments_claim_family": legacy_claim_family,
         "source_origin_reconciliation": source_origin_reconciliation.model_dump(mode="json"),
         "assessments": assessments,
         "issues": issues,
         "blocking_issue_count": sum(1 for issue in issues if issue.get("severity") == "fail"),
         "summary": {
+            # Keep the v3 summary aligned with the legacy single-family list.
+            # Consumers that need the complete mixed-family result can read the
+            # additive per-family map and its explicit all-family count below.
             "source_count": len(assessments),
             "publishable_source_count": sum(
                 1 for assessment in assessments if assessment.get("publishable") is True
@@ -597,6 +619,15 @@ def build_source_quality_report(
                 for assessment in assessments
                 if assessment.get("independence_status") == "not_established"
             ),
+            "unique_source_count": len(source_rows),
+            "source_claim_family_assessment_count": sum(len(rows) for rows in source_rows.values()),
+            "all_claim_families_publishable_source_count": sum(
+                1
+                for rows in source_rows.values()
+                if all(row.get("publishable") is True for row in rows)
+            ),
+            "target_population_fit_status": "not_established",
+            "target_population_fit_reason": "target_population_basis_not_supplied",
         },
     }
 

@@ -84,6 +84,8 @@ from polisyos.scientist.evidence.claims.projections import (
     project_frontier_runtime_claims,
     project_governance_report_claims,
     project_policy_artifact_bundle_claims,
+    project_source_quality_report_claims,
+    read_source_quality_report_claims,
 )
 from polisyos.scientist.evidence.claims.readiness import (
     assess_claim_readiness,
@@ -208,6 +210,8 @@ __all__ = [
     "project_frontier_runtime_claims",
     "project_governance_report_claims",
     "project_policy_artifact_bundle_claims",
+    "project_source_quality_report_claims",
+    "read_source_quality_report_claims",
     "persist_source_claim_candidate",
     "read_source_claim_view",
     "readiness_at_least",

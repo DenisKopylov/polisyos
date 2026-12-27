@@ -561,7 +561,7 @@ class TemporaryArtifactEgressMiddleware:
             try:
                 if source_clock is not None:
                     source_clock()
-            except SourceDeliveryRefusedError:
+            except (RuntimeHTTPError, SourceDeliveryRefusedError):
                 await mark_not_sent()
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
                 return

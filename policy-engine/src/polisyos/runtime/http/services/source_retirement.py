@@ -461,6 +461,7 @@ class SourceDeliveryMarker:
     purpose: str | None
     recipient_request: HTTPConnection | None = None
     output_receipts: tuple[tuple[str, str], ...] = ()
+    currentness_checks: tuple[Callable[[], None], ...] = ()
 
     def admit_egress(self, stack: ExitStack) -> Callable[[], None]:
         """Acquire source rights and return their last-moment deadline check."""
@@ -496,7 +497,11 @@ class SourceDeliveryMarker:
                 check_recipient()
             if fence is not None:
                 fence.require_current_time()
+            for check_currentness in self.currentness_checks:
+                check_currentness()
 
+        # Refuse before response headers commit, then keep checking across egress.
+        check_delivery()
         return check_delivery
 
 
@@ -538,6 +543,7 @@ def prepare_source_delivery(
     purpose: str | None = None,
     recheck_recipient: bool = False,
     review_audience: str | None = None,
+    currentness_check: Callable[[], None] | None = None,
 ) -> SourceDeliveryMarker | None:
     """Admit selected lineage before loading content and enroll the final fence."""
     from ..container import resolve_runtime_api_context
@@ -609,6 +615,7 @@ def prepare_source_delivery(
     previous = getattr(request.state, _SOURCE_EGRESS_STATE, None)
     refs: tuple[ArtifactRef, ...] = ()
     recipient_request = request if recheck_recipient else None
+    currentness_checks: tuple[Callable[[], None], ...] = ()
     if type(previous) is SourceDeliveryMarker:
         if previous.purpose != purpose:
             raise forbidden(
@@ -618,6 +625,9 @@ def prepare_source_delivery(
         refs = previous.selected_refs
         receipts = tuple(dict.fromkeys((*previous.output_receipts, *receipts)))
         recipient_request = recipient_request or previous.recipient_request
+        currentness_checks = previous.currentness_checks
+    if currentness_check is not None and currentness_check not in currentness_checks:
+        currentness_checks = (*currentness_checks, currentness_check)
     marker = SourceDeliveryMarker(
         service,
         scope,
@@ -625,6 +635,7 @@ def prepare_source_delivery(
         purpose,
         recipient_request,
         receipts,
+        currentness_checks,
     )
     setattr(request.state, _SOURCE_EGRESS_STATE, marker)
     return marker

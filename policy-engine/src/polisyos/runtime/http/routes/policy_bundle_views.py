@@ -14,6 +14,7 @@ from polisyos.core.artifacts import (
     ArtifactRef,
     artifact_ref_identity_key,
 )
+from polisyos.core.security import tenant_scope
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -133,11 +134,70 @@ def get_policy_bundle_view(
         media_type="application/json",
         manifest_profile_sha256=manifest_profile_sha256,
     )
+    resolved_run: IndexedRunRecord | None = None
+
+    def check_current_policy_projection() -> None:
+        """Keep role and DecisionPacket validity current through HTTP egress."""
+        nonlocal resolved_run
+        try:
+            current_audience = policy_bundle_audience(require_access_scope(request))
+        except PolicyBundleViewRefusedError as exc:
+            raise forbidden(
+                "The current recipient has no policy bundle view",
+                code="policy_bundle_audience_unavailable",
+            ) from exc
+        if current_audience is not audience:
+            raise forbidden(
+                "The recipient's policy bundle view changed before delivery",
+                code="policy_bundle_audience_changed",
+            )
+        if resolved_run is None:
+            raise conflict(
+                "The decision basis was not established before delivery",
+                code="policy_bundle_run_binding_missing",
+            )
+        try:
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                current_run = ctx.run_index.get_run(resolved_run.run_id)
+        except (KeyError, ValueError) as exc:
+            raise conflict(
+                "The selected decision changed before delivery",
+                code="policy_bundle_validity_changed_during_delivery",
+            ) from exc
+        enforce_run_tenant_access(request, ctx=ctx, run=current_run)
+        if (
+            current_run.details.cell_id != scope.cell_id
+            or current_run.decision_packet_ref is None
+            or artifact_ref_identity_key(current_run.decision_packet_ref)
+            != artifact_ref_identity_key(packet_ref)
+        ):
+            raise conflict(
+                "The selected decision binding changed before delivery",
+                code="policy_bundle_binding_changed_during_delivery",
+            )
+        if (
+            current_run.details.decision_validity_status
+            != resolved_run.details.decision_validity_status
+            or current_run.details.decision_review_required
+            != resolved_run.details.decision_review_required
+            or current_run.details.decision_superseded_by_ref
+            != resolved_run.details.decision_superseded_by_ref
+        ):
+            raise conflict(
+                "The selected decision validity changed before delivery",
+                code="policy_bundle_validity_changed_during_delivery",
+            )
 
     def admit_source(ref: ArtifactRef) -> None:
-        prepare_source_delivery(request, ref, recheck_recipient=True)
+        prepare_source_delivery(
+            request,
+            ref,
+            recheck_recipient=True,
+            currentness_check=check_current_policy_projection,
+        )
 
     def resolve_run(run_id: str, ref: ArtifactRef) -> IndexedRunRecord:
+        nonlocal resolved_run
         run = ctx.run_index.get_run_metadata(run_id)
         enforce_run_tenant_access(request, ctx=ctx, run=run)
         if (
@@ -146,7 +206,9 @@ def get_policy_bundle_view(
             or artifact_ref_identity_key(run.decision_packet_ref) != artifact_ref_identity_key(ref)
         ):
             raise PolicyBundleViewRefusedError("policy_bundle_run_binding_invalid")
-        return ctx.run_index.with_current_validity(run)
+        with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+            resolved_run = ctx.run_index.with_current_validity(run)
+        return resolved_run
 
     try:
         view = read_policy_bundle_view(

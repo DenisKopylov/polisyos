@@ -25,6 +25,7 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.decision_validity import (
     DecisionDependencyEvent,
     DecisionDependencyKind,
+    DecisionTriggerRecord,
     DecisionTriggerType,
     DecisionValidityEnvelope,
     DecisionValidityStatus,
@@ -405,3 +406,130 @@ def test_queued_response_checks_current_recipient_before_releasing_bytes(
             "policy_bundle_raw_basis_forbidden",
         }
         _expect_hidden(bypass, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT)
+
+
+def test_policy_view_egress_rechecks_actual_packet_withdrawal_for_each_audience(
+    editions, monkeypatch
+) -> None:
+    client, writer, cell_id, headers, _, (_, edition) = editions
+    url = _artifact_url(edition.packet, "/policy-view")
+    selection = _selection(edition.packet)
+    initial = client.get(url, params=selection, headers=headers("expert"))
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["validity"]["current_status"] == "active"
+    assert initial.json()["validity"]["issue_status"] == "active"
+    brief = ArtifactRef.model_validate(initial.json()["selected_brief"])
+
+    ready, resume = Event(), Event()
+    native_admit = SourceDeliveryMarker.admit_egress
+    selected_bundle_key = artifact_ref_identity_key(edition.bundle)
+
+    def withdraw_before_last_byte(marker, stack):
+        if selected_bundle_key in {artifact_ref_identity_key(ref) for ref in marker.selected_refs}:
+            ready.set()
+            assert resume.wait(10)
+        return native_admit(marker, stack)
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", withdraw_before_last_byte)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        pending = worker.submit(
+            client.get,
+            url,
+            params=selection,
+            headers={**headers("expert"), "If-None-Match": '"old-policy-view"'},
+        )
+        try:
+            assert ready.wait(10), pending.result(timeout=1).text
+            with tenant_scope(None, tenant_id=_TENANT, cell_id=cell_id):
+                DecisionValidityService(writer).mark_packet_trigger(
+                    packet_ref=str(edition.packet.artifact_id),
+                    trigger=DecisionTriggerRecord(
+                        trigger_type=DecisionTriggerType.SOURCE_INVALIDATION,
+                        status=DecisionValidityStatus.WITHDRAWN,
+                        reason="The packet owner withdrew this issued decision.",
+                    ),
+                )
+        finally:
+            resume.set()
+        refused = pending.result(timeout=15)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "policy_bundle_validity_changed_during_delivery"
+    assert refused.headers["cache-control"] == "no-store"
+    assert "etag" not in refused.headers
+    _expect_hidden(refused, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT, str(edition.bundle.artifact_id))
+
+    for audience in _ROLES:
+        current = client.get(
+            url,
+            params={**selection, "audience": "expert"},
+            headers=headers(audience),
+        )
+        assert current.status_code == 200, current.text
+        view = current.json()
+        assert view["audience"] == audience
+        assert view["selected_packet"] == edition.packet.model_dump(mode="json")
+        assert view["validity"]["issue_status"] == "active"
+        assert view["validity"]["current_status"] == "withdrawn"
+        assert view["next_action"] == "review_basis"
+        if audience == "reader":
+            assert "constraint_notes" not in view
+            assert "assumptions" not in view
+            assert "selected_brief" not in view
+            _expect_hidden(current, REVIEWER_CONSTRAINT, EXPERT_ASSUMPTION)
+        else:
+            assert view["constraint_notes"] == [REVIEWER_CONSTRAINT]
+        if audience == "expert":
+            assert view["assumptions"] == [EXPERT_ASSUMPTION]
+        else:
+            assert "assumptions" not in view
+            _expect_hidden(current, EXPERT_ASSUMPTION)
+        if audience in {"expert", "machine"}:
+            assert view["selected_brief"]["manifest_profile_sha256"]
+        else:
+            assert "selected_brief" not in view
+            _expect_hidden(current, str(brief.artifact_id))
+
+
+def test_policy_view_egress_drops_body_if_packet_withdrawn_after_headers(
+    editions, monkeypatch
+) -> None:
+    client, writer, cell_id, headers, _, (_, edition) = editions
+    url = _artifact_url(edition.packet, "/policy-view")
+    selection = _selection(edition.packet)
+    native_admit = SourceDeliveryMarker.admit_egress
+    selected_bundle_key = artifact_ref_identity_key(edition.bundle)
+
+    def withdraw_after_headers(marker, stack):
+        check_delivery = native_admit(marker, stack)
+        if selected_bundle_key not in {
+            artifact_ref_identity_key(ref) for ref in marker.selected_refs
+        }:
+            return check_delivery
+
+        def check_after_headers() -> None:
+            with tenant_scope(None, tenant_id=_TENANT, cell_id=cell_id):
+                DecisionValidityService(writer).mark_packet_trigger(
+                    packet_ref=str(edition.packet.artifact_id),
+                    trigger=DecisionTriggerRecord(
+                        trigger_type=DecisionTriggerType.SOURCE_INVALIDATION,
+                        status=DecisionValidityStatus.WITHDRAWN,
+                        reason="The packet owner withdrew this issued decision.",
+                    ),
+                )
+            check_delivery()
+
+        return check_after_headers
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", withdraw_after_headers)
+    refused = client.get(url, params=selection, headers=headers("expert"))
+    assert refused.status_code == 200
+    assert refused.content == b""
+    assert refused.headers["cache-control"] == "no-store"
+    assert "etag" not in refused.headers
+    _expect_hidden(refused, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT)
+
+    current = client.get(url, params=selection, headers=headers("expert"))
+    assert current.status_code == 200, current.text
+    assert current.json()["validity"]["issue_status"] == "active"
+    assert current.json()["validity"]["current_status"] == "withdrawn"

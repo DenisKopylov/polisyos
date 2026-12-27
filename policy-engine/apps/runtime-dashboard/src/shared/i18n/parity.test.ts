@@ -1675,7 +1675,25 @@ const RU_FRAMING_AND_MEASUREMENT_KEYS = new Set([
   "clerk.contextCandidate.unverified",
 ]);
 
+const PROGRAM_PLANNING_KEYS = new Set([
+  "common.admissionRecovery.program.all_of",
+  "common.admissionRecovery.program.choose",
+  "common.admissionRecovery.program.exact",
+  "common.admissionRecovery.program.limited",
+  "common.admissionRecovery.program.mismatch",
+  "common.admissionRecovery.program.one_of",
+  "common.admissionRecovery.program.one_of_bundles",
+  "common.admissionRecovery.program.parent",
+  "common.admissionRecovery.program.pendingChoice",
+  "common.admissionRecovery.program.profile",
+  "common.admissionRecovery.program.review",
+  "common.admissionRecovery.program.selected",
+  "common.admissionRecovery.program.source",
+  "common.admissionRecovery.program.unresolved",
+]);
+
 const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
+  ...PROGRAM_PLANNING_KEYS,
   ...FRAMING_AND_MEASUREMENT_KEYS,
   ...INTERVENING_BASE_ACTIVE_LOCALE_KEYS,
   ...V32_ACTIVE_LOCALE_ADDITIONS,
@@ -1704,6 +1722,7 @@ const ACTIVE_LOCALE_LEAF_COUNT =
   INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
   V32_ACTIVE_LOCALE_ADDITIONS.size +
   R07_ACTIVE_LOCALE_ADDITIONS.size +
+  PROGRAM_PLANNING_KEYS.size +
   PRESENTATION_ADDITIONS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 351;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
@@ -2968,6 +2987,7 @@ function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
     !isV32ActiveLocalePath(path) &&
     !E02_CLOSEOUT_LOCALE_KEYS.has(path) &&
+    !PROGRAM_PLANNING_KEYS.has(path) &&
     RU_E02_EXTENSION_ROOTS.some(
       (root) => path === root || path.startsWith(`${root}.`),
     )
@@ -3521,8 +3541,22 @@ describe("locale catalogs", () => {
     expect(
       crypto.createHash("sha256").update(JSON.stringify(added)).digest("hex"),
     ).toBe("afaec6eab39a3c4a9108d899d37af0902605bceac77e4a19ddbf0633cd5fc415");
+    const planning = allRuLeaves.filter(([path]) =>
+      PROGRAM_PLANNING_KEYS.has(path),
+    );
+    expect(planning.map(([path]) => path)).toEqual(
+      [...PROGRAM_PLANNING_KEYS].sort(comparePaths),
+    );
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify(planning))
+        .digest("hex"),
+    ).toBe("6fecf87684ec666110199152ec8c1244d258fa88a7be930cc243d0402daec124");
     const ruLeaves = allRuLeaves.filter(
-      ([path]) => !RU_FRAMING_AND_MEASUREMENT_KEYS.has(path),
+      ([path]) =>
+        !RU_FRAMING_AND_MEASUREMENT_KEYS.has(path) &&
+        !PROGRAM_PLANNING_KEYS.has(path),
     );
     const htmlAdditions = ruLeaves.filter(([path]) =>
       RU_HTML_ADDITIONS.has(path),
@@ -4724,6 +4758,7 @@ describe("locale catalogs", () => {
         INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
         V32_ACTIVE_LOCALE_ADDITIONS.size +
         R07_ACTIVE_LOCALE_ADDITIONS.size +
+        PROGRAM_PLANNING_KEYS.size +
         PRESENTATION_ADDITIONS.size,
     );
     expect(

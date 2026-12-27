@@ -1329,7 +1329,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/api/hooks/useControlPreAdmissionRecovery.ts",
-          "line": 34,
+          "line": 129,
           "kind": "prop"
         },
         {
@@ -1429,27 +1429,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2032,
+          "line": 2035,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2037,
+          "line": 2040,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2679,
+          "line": 2682,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2684,
+          "line": 2687,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-          "line": 2704,
+          "line": 2707,
           "kind": "prop"
         },
         {
@@ -1519,7 +1519,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/ControlPreAdmissionRecoveryNotice.tsx",
-          "line": 258,
+          "line": 275,
           "kind": "prop"
         },
         {
@@ -3813,8 +3813,8 @@
       "definition_kind": "inline",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 232,
-        "end_line": 232,
+        "start_line": 235,
+        "end_line": 235,
         "field_name": "tone"
       },
       "literal_members": [
@@ -4324,8 +4324,8 @@
       "definition_kind": "return",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 124,
-        "end_line": 138,
+        "start_line": 127,
+        "end_line": 141,
         "declaration_name": "resolveLaunchBadgeKind"
       },
       "literal_members": [
@@ -5697,8 +5697,34 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
-        "start_line": 27,
-        "end_line": 27,
+        "start_line": 23,
+        "end_line": 23,
+        "field_name": "status"
+      },
+      "literal_members": [
+        "admitted"
+      ],
+      "type_expression": "\"admitted\"",
+      "owner": {
+        "kind": "local_declaration",
+        "module_path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
+        "symbol": "ProgramParentRecoveryRecord"
+      },
+      "classification": "interaction_transport_status",
+      "rationale": "Only an admitted parent can anchor a pending program choice. The parent receipt cannot establish the outcome of that child or authorize publication.",
+      "verification_refs": [
+        "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.test.ts",
+        "apps/runtime-dashboard/src/api/hooks/useControlPreAdmissionRecovery.test.tsx"
+      ],
+      "does_not_change_ds1_denominator": true
+    },
+    {
+      "definition_kind": "inline",
+      "current_definition_state": "present",
+      "source_span": {
+        "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
+        "start_line": 48,
+        "end_line": 48,
         "field_name": "status"
       },
       "literal_members": [
@@ -6110,8 +6136,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 101,
-        "end_line": 101,
+        "start_line": 104,
+        "end_line": 104,
         "field_name": "status"
       },
       "literal_members": [
@@ -6137,8 +6163,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 107,
-        "end_line": 107,
+        "start_line": 110,
+        "end_line": 110,
         "field_name": "status"
       },
       "literal_members": [
@@ -6164,8 +6190,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/composer/routes/ComposerModeSections.tsx",
-        "start_line": 1336,
-        "end_line": 1336,
+        "start_line": 1339,
+        "end_line": 1339,
         "field_name": "status"
       },
       "literal_members": [
@@ -7863,14 +7889,14 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
-        "start_line": 16,
-        "end_line": 18,
+        "start_line": 34,
+        "end_line": 39,
         "declaration_name": "NoAttemptReleaseState"
       },
       "literal_members": [
         "retained"
       ],
-      "type_expression": "| \"retained\"\n  | Readonly<{ pendingClaimIds: readonly string[] }>",
+      "type_expression": "| \"retained\"\n  | Readonly<{\n      pendingClaimIds: readonly string[];\n      programParent?: ProgramParentRecoveryRecord;\n    }>",
       "owner": {
         "kind": "local_declaration",
         "module_path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",

@@ -13,9 +13,30 @@ export type ControlPreAdmissionRecoveryScope = Readonly<{
 
 export type { ControlPreAdmissionAttemptResponse } from "./validators";
 
+type ProgramParentRecoveryRecord = Readonly<{
+  scopeKey: string;
+  scopeSha256: string;
+  bodySha256: string;
+  launchGenerationId: string;
+  idempotencyKey: null;
+  attemptId: string;
+  status: "admitted";
+  runId: string;
+  jobId: string;
+  intentSha256: string;
+  producerEventIds: readonly string[];
+  lastSequence: number;
+  lastEventId: string;
+  noAttemptReleaseState: "retained";
+  updatedAt: string | null;
+}>;
+
 type NoAttemptReleaseState =
   | "retained"
-  | Readonly<{ pendingClaimIds: readonly string[] }>;
+  | Readonly<{
+      pendingClaimIds: readonly string[];
+      programParent?: ProgramParentRecoveryRecord;
+    }>;
 
 export type ControlPreAdmissionRecoveryRecord = Readonly<{
   scopeKey: string;
@@ -232,6 +253,81 @@ async function sha256Hex(
   ).join("");
 }
 
+type ProgramReviewParent = Readonly<{
+  jobId: string;
+  requestJson: string;
+}>;
+
+function programReviewParent(request: unknown): ProgramReviewParent | null {
+  if (
+    typeof request !== "object" ||
+    request === null ||
+    Array.isArray(request)
+  ) {
+    return null;
+  }
+  const body = request as Record<string, unknown>;
+  const context = body.context;
+  if (
+    typeof context !== "object" ||
+    context === null ||
+    Array.isArray(context) ||
+    !Object.hasOwn(context, "program_review_choice")
+  ) {
+    return null;
+  }
+  const choice = (context as Record<string, unknown>).program_review_choice;
+  const parentJobId =
+    typeof choice === "object" && choice !== null && !Array.isArray(choice)
+      ? (choice as Record<string, unknown>).parent_job_id
+      : undefined;
+  if (typeof parentJobId !== "string" || !hasNonEmptyIdentifier(parentJobId)) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_program_choice_parent_mismatch",
+      "The selected program has no matching admitted parent request.",
+    );
+  }
+
+  const originalContext = { ...(context as Record<string, unknown>) };
+  delete originalContext.program_review_choice;
+  const requestWithoutChoice = { ...body, context: originalContext };
+  const requestJson = canonicalJson(requestWithoutChoice);
+  if (requestJson === undefined) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_program_choice_parent_mismatch",
+      "The selected program has no matching admitted parent request.",
+    );
+  }
+  return { jobId: parentJobId, requestJson };
+}
+
+function isAdmittedProgramParent(
+  record: ControlPreAdmissionRecoveryRecord | ProgramParentRecoveryRecord,
+  parent: ProgramReviewParent,
+  bodySha256: string,
+): record is ProgramParentRecoveryRecord {
+  return (
+    record.bodySha256 === bodySha256 &&
+    record.launchGenerationId !== null &&
+    record.idempotencyKey === null &&
+    record.attemptId !== null &&
+    record.status === "admitted" &&
+    record.jobId === parent.jobId &&
+    hasNonEmptyIdentifier(record.runId) &&
+    record.intentSha256 !== null &&
+    record.lastSequence > 0 &&
+    record.lastEventId !== null &&
+    record.noAttemptReleaseState === "retained"
+  );
+}
+
+function programChoiceParentMismatch(): ControlPreAdmissionRecoveryError {
+  return new ControlPreAdmissionRecoveryError(
+    "control_program_choice_parent_mismatch",
+    "The selected program does not match the current admitted parent request.",
+  );
+}
+
 function validateIdempotencyKey(key: string): void {
   if (
     !key ||
@@ -246,18 +342,24 @@ function validateIdempotencyKey(key: string): void {
   }
 }
 
-function isPendingClaimSet(
-  value: unknown,
-): value is Readonly<{ pendingClaimIds: readonly string[] }> {
+function isPendingClaimSet(value: unknown): value is Readonly<{
+  pendingClaimIds: readonly string[];
+  programParent?: ProgramParentRecoveryRecord;
+}> {
   if (
     typeof value !== "object" ||
     value === null ||
     Array.isArray(value) ||
-    Object.keys(value).join() !== "pendingClaimIds"
+    !["pendingClaimIds", "pendingClaimIds\u0000programParent"].includes(
+      Object.keys(value).sort().join("\u0000"),
+    )
   ) {
     return false;
   }
-  const { pendingClaimIds } = value as { pendingClaimIds: unknown };
+  const { pendingClaimIds, programParent } = value as {
+    pendingClaimIds: unknown;
+    programParent?: unknown;
+  };
   if (!Array.isArray(pendingClaimIds)) return false;
   const ids = Array.from(pendingClaimIds);
   return (
@@ -265,7 +367,11 @@ function isPendingClaimSet(
     ids.every(
       (item) => typeof item === "string" && LOCAL_CLAIM_ID.test(item),
     ) &&
-    new Set(ids).size === ids.length
+    new Set(ids).size === ids.length &&
+    (!Object.hasOwn(value, "programParent") ||
+      (typeof programParent === "object" &&
+        programParent !== null &&
+        !Array.isArray(programParent)))
   );
 }
 
@@ -353,10 +459,66 @@ function validateRecord(
   }
   if (record.idempotencyKey !== null)
     validateIdempotencyKey(record.idempotencyKey as string);
+  let validatedReleaseState = noAttemptReleaseState as NoAttemptReleaseState;
+  if (
+    validatedReleaseState !== "retained" &&
+    Object.hasOwn(validatedReleaseState, "programParent")
+  ) {
+    validatedReleaseState = {
+      pendingClaimIds: validatedReleaseState.pendingClaimIds,
+      programParent: validateProgramParentRecoveryRecord(
+        validatedReleaseState.programParent,
+        expectedKey,
+        record.scopeSha256 as string,
+      ),
+    };
+  }
   return {
     ...record,
-    noAttemptReleaseState,
+    noAttemptReleaseState: validatedReleaseState,
   } as unknown as ControlPreAdmissionRecoveryRecord;
+}
+
+function validateProgramParentRecoveryRecord(
+  value: unknown,
+  expectedKey: string,
+  expectedScopeSha256: string,
+): ProgramParentRecoveryRecord {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_pre_admission_recovery_record_invalid",
+      "Stored admitted parent recovery state is malformed; the request was not sent.",
+    );
+  }
+  const raw = value as Record<string, unknown>;
+  const producerEventIds = raw.producerEventIds;
+  if (
+    Object.keys(raw).sort().join("\u0000") !== RECORD_KEYS.join("\u0000") ||
+    raw.scopeKey !== expectedKey ||
+    raw.scopeSha256 !== expectedScopeSha256 ||
+    raw.noAttemptReleaseState !== "retained" ||
+    raw.launchGenerationId === null ||
+    raw.idempotencyKey !== null ||
+    raw.attemptId === null ||
+    raw.status !== "admitted" ||
+    !hasNonEmptyIdentifier(raw.runId) ||
+    !hasNonEmptyIdentifier(raw.jobId) ||
+    raw.intentSha256 === null ||
+    !Number.isSafeInteger(raw.lastSequence) ||
+    (raw.lastSequence as number) <= 0 ||
+    !hasNonEmptyIdentifier(raw.lastEventId) ||
+    !Array.isArray(producerEventIds) ||
+    producerEventIds.some((item) => typeof item !== "string") ||
+    producerEventIds.some(
+      (item, index) => index > 0 && producerEventIds[index - 1] >= item,
+    )
+  ) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_pre_admission_recovery_record_invalid",
+      "Stored admitted parent recovery state is malformed; the request was not sent.",
+    );
+  }
+  return validateRecord(value, expectedKey) as ProgramParentRecoveryRecord;
 }
 
 function matchesLaunchGeneration(
@@ -736,7 +898,10 @@ function indexedDbPort(): ControlPreAdmissionRecoveryPort {
         await transaction.done;
         return next;
       } catch (error) {
-        transaction.abort();
+        // The only write follows validation. On a rejected claim there is
+        // nothing to roll back. A failed IDB request already aborts the
+        // transaction. Observe its completion and preserve the original error.
+        await transaction.done.catch(() => undefined);
         throw error;
       }
     },
@@ -840,10 +1005,39 @@ export function createControlPreAdmissionRecoveryRepository(
         );
       }
       const bodySha256 = await sha256Hex(requestJson, cryptoProvider);
+      const parent = programReviewParent(request);
+      const parentRequestSha256 = parent
+        ? await sha256Hex(parent.requestJson, cryptoProvider)
+        : null;
       const candidateKey = requestedKey ?? cryptoProvider.randomUUID();
       const claimId = cryptoProvider.randomUUID();
       validateIdempotencyKey(candidateKey);
       let claimConflict: ControlPreAdmissionRecoveryError | null = null;
+      const newRecord = (
+        programParent?: ProgramParentRecoveryRecord,
+      ): ControlPreAdmissionRecoveryRecord => ({
+        scopeKey,
+        scopeSha256,
+        bodySha256,
+        launchGenerationId: claimId,
+        idempotencyKey: candidateKey,
+        attemptId: null,
+        status: null,
+        runId: null,
+        jobId: null,
+        intentSha256: null,
+        producerEventIds: [],
+        lastSequence: 0,
+        lastEventId: null,
+        noAttemptReleaseState:
+          requestedKey === undefined
+            ? {
+                pendingClaimIds: [claimId],
+                ...(programParent ? { programParent } : {}),
+              }
+            : "retained",
+        updatedAt: null,
+      });
       const value = await port.update(scopeKey, (existing) => {
         if (existing !== undefined) {
           const record = validateRecord(existing, scopeKey);
@@ -852,6 +1046,18 @@ export function createControlPreAdmissionRecoveryRepository(
               "control_pre_admission_recovery_scope_collision",
               "Stored recovery state does not match the authenticated caller scope.",
             );
+          }
+          const exactUnresolvedRetry =
+            record.idempotencyKey !== null && record.bodySha256 === bodySha256;
+          if (parent && !exactUnresolvedRetry) {
+            if (
+              requestedKey !== undefined ||
+              parentRequestSha256 === null ||
+              !isAdmittedProgramParent(record, parent, parentRequestSha256)
+            ) {
+              throw programChoiceParentMismatch();
+            }
+            return newRecord(record);
           }
           if (
             record.idempotencyKey === null &&
@@ -883,32 +1089,23 @@ export function createControlPreAdmissionRecoveryRepository(
             return {
               ...record,
               noAttemptReleaseState:
-                requestedKey === undefined && state !== "retained"
-                  ? { pendingClaimIds: [...state.pendingClaimIds, claimId] }
-                  : "retained",
+                state === "retained"
+                  ? "retained"
+                  : requestedKey === undefined || state.programParent
+                    ? {
+                        pendingClaimIds: [...state.pendingClaimIds, claimId],
+                        ...(state.programParent
+                          ? { programParent: state.programParent }
+                          : {}),
+                      }
+                    : "retained",
             };
           }
         }
-        return {
-          scopeKey,
-          scopeSha256,
-          bodySha256,
-          launchGenerationId: claimId,
-          idempotencyKey: candidateKey,
-          attemptId: null,
-          status: null,
-          runId: null,
-          jobId: null,
-          intentSha256: null,
-          producerEventIds: [],
-          lastSequence: 0,
-          lastEventId: null,
-          noAttemptReleaseState:
-            requestedKey === undefined
-              ? { pendingClaimIds: [claimId] }
-              : "retained",
-          updatedAt: null,
-        } satisfies ControlPreAdmissionRecoveryRecord;
+        if (parent) {
+          throw programChoiceParentMismatch();
+        }
+        return newRecord();
       });
       if (claimConflict !== null) throw claimConflict;
       return { ...validateRecord(value, scopeKey), claimId };
@@ -927,6 +1124,10 @@ export function createControlPreAdmissionRecoveryRepository(
       const requestJson = canonicalJson(request);
       if (requestJson === undefined) return false;
       const bodySha256 = await sha256Hex(requestJson, cryptoProvider);
+      const parent = programReviewParent(request);
+      const parentRequestSha256 = parent
+        ? await sha256Hex(parent.requestJson, cryptoProvider)
+        : null;
       validateIdempotencyKey(idempotencyKey);
       let released = false;
       const value = await port.update(scopeKey, (existing) => {
@@ -954,15 +1155,34 @@ export function createControlPreAdmissionRecoveryRepository(
         ) {
           return record;
         }
+        if (
+          parent
+            ? parentRequestSha256 === null ||
+              !state.programParent ||
+              !isAdmittedProgramParent(
+                state.programParent,
+                parent,
+                parentRequestSha256,
+              )
+            : state.programParent !== undefined
+        ) {
+          throw programChoiceParentMismatch();
+        }
         const remaining = state.pendingClaimIds.filter((id) => id !== claimId);
         if (remaining.length > 0) {
           // The response settles this send. A sibling may still have reached Runtime.
           return {
             ...record,
-            noAttemptReleaseState: { pendingClaimIds: remaining },
+            noAttemptReleaseState: {
+              pendingClaimIds: remaining,
+              ...(state.programParent
+                ? { programParent: state.programParent }
+                : {}),
+            },
           };
         }
         released = true;
+        if (state.programParent) return state.programParent;
         return {
           ...record,
           idempotencyKey: null,

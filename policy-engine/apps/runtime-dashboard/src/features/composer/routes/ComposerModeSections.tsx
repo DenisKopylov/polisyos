@@ -52,7 +52,10 @@ import {
   Textarea,
 } from "@polisyos/atlas-ui";
 import { ApiErrorAlert } from "@/shared/ui";
-import { ControlPreAdmissionRecoveryNotice } from "@/features/runs";
+import {
+  ControlPreAdmissionRecoveryNotice,
+  type ProgramChoice,
+} from "@/features/runs";
 import {
   bindProblemFramingSelection,
   ProblemFraming,
@@ -2988,7 +2991,23 @@ export function NaturalLanguageComposerSection({
   const launchNaturalLanguage = (
     values: NaturalLanguageLaunchFormValues,
     requestedSelection?: ProblemFramingSelectionPointer,
+    programChoice?: ProgramChoice,
   ) => {
+    const recovered = launchNlMutation.recovery.data;
+    if (
+      programChoice &&
+      (!launchRecoveryScope ||
+        authz.sessionGeneration !== readAuthSessionGeneration() ||
+        authz.decision.kind !== "verified" ||
+        !authz.can("runs.launch") ||
+        launchNlMutation.recovery.error ||
+        (recovered?.attempt ?? recovered?.retryParent)?.job_id !==
+          programChoice.parent_job_id ||
+        conflict ||
+        measured.requested ||
+        launchNlMutation.isPending)
+    )
+      return;
     let body: ReturnType<typeof buildNaturalLanguageLaunchRequest>;
     try {
       body = buildNaturalLanguageLaunchRequest(values, {
@@ -3027,19 +3046,24 @@ export function NaturalLanguageComposerSection({
     if (measured.requested && (!repeat || selection)) return;
     const frame = repeat?.framing ?? launchSelection;
     const framed = frame ? bindProblemFramingSelection(body, frame) : body;
-    const launchBody = repeat
+    const launchBody = programChoice
       ? {
           ...framed,
-          context: {
-            ...framed.context,
-            policy_capacity_candidate: {
-              mode: "reopen_measured_v1",
-              run_id: repeat.runId,
-              handoff_ref: repeat.handoff,
-            },
-          },
+          context: { ...framed.context, program_review_choice: programChoice },
         }
-      : framed;
+      : repeat
+        ? {
+            ...framed,
+            context: {
+              ...framed.context,
+              policy_capacity_candidate: {
+                mode: "reopen_measured_v1",
+                run_id: repeat.runId,
+                handoff_ref: repeat.handoff,
+              },
+            },
+          }
+        : framed;
     launchNlMutation.mutate(launchBody, {
       onSuccess: (data) => {
         discardDraft();
@@ -3143,7 +3167,30 @@ export function NaturalLanguageComposerSection({
         <ControlPreAdmissionRecoveryNotice
           data={launchNlMutation.recovery.data ?? null}
           error={launchNlMutation.recovery.error}
+          choiceDisabled={
+            Boolean(conflict) ||
+            launchNlMutation.isPending ||
+            !form.formState.isValid ||
+            !profileSelectionReady ||
+            (experimentSelected && !experimentReady)
+          }
+          onChooseProgram={
+            measured.requested
+              ? undefined
+              : (choice) => {
+                  void form.handleSubmit((values) =>
+                    launchNaturalLanguage(values, undefined, choice),
+                  )();
+                }
+          }
         />
+        {typeof launchNlMutation.error === "object" &&
+        launchNlMutation.error !== null &&
+        "code" in launchNlMutation.error &&
+        launchNlMutation.error.code ===
+          "control_program_choice_parent_mismatch" ? (
+          <p role="alert">{t("common.admissionRecovery.program.mismatch")}</p>
+        ) : null}
 
         <form
           className="space-y-5"

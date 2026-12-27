@@ -215,6 +215,7 @@ def build_candidate_mechanism_case(
     root: Path,
     *,
     retained_baseline: Path | None = None,
+    store: FileSystemCAS | None = None,
     incomes: tuple[float, ...] = (2.0,),
     opening_balance: float = 8.0,
     additional_objectives: tuple[dict[str, object], ...] = (),
@@ -228,11 +229,13 @@ def build_candidate_mechanism_case(
     from polisyos.scientist.policy_design.current_policy_inputs import PolicyPopulation
 
     root.mkdir(parents=True, exist_ok=True)
+    if retained_baseline is not None and store is not None:
+        raise ValueError("retained baseline supplies its own candidate store")
     if retained_baseline is None:
         if not incomes:
             raise ValueError("local candidate case fixture requires model rows")
         store, baseline_ref, trust = _produce_baseline(
-            root, incomes, channel or "counter", opening_balance
+            root, incomes, channel or "counter", opening_balance, store=store
         )
     else:
         store = FileSystemCAS(retained_baseline / "cas")

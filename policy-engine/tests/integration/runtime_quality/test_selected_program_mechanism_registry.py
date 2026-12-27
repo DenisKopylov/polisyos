@@ -132,7 +132,13 @@ def _selected_program_case(root: Path) -> tuple[CandidateMechanismCase, str]:
     return selected_case, actor_subject
 
 
-def _program_selection(case: CandidateMechanismCase, actor_subject: str):
+def _program_selection(
+    case: CandidateMechanismCase,
+    actor_subject: str,
+    *,
+    review_core_run_id: str = "core-selected-program-review",
+    child_suffix: str = "",
+):
     """Write the authenticated two-member review and its distinct planning selection."""
     with tenant_scope(None, tenant_id=case.request.tenant_id, cell_id=case.request.cell_id):
         review_ref = write_program_review_source(
@@ -140,7 +146,7 @@ def _program_selection(case: CandidateMechanismCase, actor_subject: str):
             problem=case.problem,
             job_id=_PROGRAM_JOB,
             run_id=_PROGRAM_RUN,
-            core_run_id="core-selected-program-review",
+            core_run_id=review_core_run_id,
             attempt=1,
             tenant_id=case.request.tenant_id,
             cell_id=case.request.cell_id,
@@ -151,7 +157,7 @@ def _program_selection(case: CandidateMechanismCase, actor_subject: str):
             review_ref,
             job_id=_PROGRAM_JOB,
             run_id=_PROGRAM_RUN,
-            core_run_id="core-selected-program-review",
+            core_run_id=review_core_run_id,
             attempt=1,
             tenant_id=case.request.tenant_id,
             cell_id=case.request.cell_id,
@@ -167,9 +173,9 @@ def _program_selection(case: CandidateMechanismCase, actor_subject: str):
             choice=choice,
             parent=parent,
             actor_subject=actor_subject,
-            job_id="job-program-selection",
-            run_id="run-program-selection",
-            core_run_id="core-program-selection",
+            job_id=f"job-program-selection{child_suffix}",
+            run_id=f"run-program-selection{child_suffix}",
+            core_run_id=f"core-program-selection{child_suffix}",
             attempt=1,
             tenant_id=case.request.tenant_id,
             cell_id=case.request.cell_id,
@@ -288,3 +294,40 @@ def test_selected_program_requires_and_replays_exact_ordered_bundle(tmp_path: Pa
         withheld_bytes.rename(selection_bytes)
     restored = read_candidate_mechanism_registry(case.store, registry_ref, trust=case.trust)
     assert restored.candidates == readback.candidates
+
+
+@pytest.mark.integration
+def test_program_menu_rejects_selections_from_distinct_parent_reviews(tmp_path: Path) -> None:
+    """Do not combine candidate choices from different source review identities."""
+    case, actor_subject = _selected_program_case(tmp_path)
+    first = _program_selection(case, actor_subject)
+    second = _program_selection(
+        case,
+        actor_subject,
+        review_core_run_id="core-independent-program-review",
+        child_suffix="-second-review",
+    )
+
+    request_type = type(case.request)
+    refs = (first, second)
+    common = case.request.model_dump(mode="python")
+
+    with pytest.raises(ValueError, match="candidate_registry_program_menu_mismatch"):
+        asyncio.run(
+            execute_candidate_mechanism_registry(
+                case.store,
+                request_type.model_validate(
+                    {**common, "program_selection_ref": None, "program_selection_refs": refs}
+                ),
+                trust=case.trust,
+            )
+        )
+
+    conflicting_selections = (
+        {"program_selection_ref": first, "program_selection_refs": refs},
+        {"program_selection_ref": None, "program_selection_refs": refs, "model_id": "unused"},
+        {"program_selection_ref": None, "program_selection_refs": refs, "composition_depth": 2},
+    )
+    for conflict in conflicting_selections:
+        with pytest.raises(ValueError, match="candidate_registry_selected_program_scope_conflict"):
+            request_type.model_validate({**common, **conflict})

@@ -18,6 +18,49 @@ const request = {
   nl_request: "Assess the policy",
   execution_profile: "research",
 };
+const parentRequest = {
+  ...request,
+  context: {
+    locale_preference: "en",
+    dynamic_text_policy: "source_text_only",
+  },
+};
+const programReviewChoice = {
+  parent_job_id: "job-parent",
+  review_ref: {
+    artifact_id: `sha256:${"1".repeat(64)}`,
+    kind: "runtime.quality.program_composition_review",
+    media_type: "application/json",
+    manifest_profile_sha256: `sha256:${"2".repeat(64)}`,
+  },
+  member_ids: ["measure-a", "measure-b"],
+};
+const programChoiceParentRequest = {
+  request: "Assess the policy",
+  domain_hint: "public-health",
+  llm_profile_ids: ["qwen3_235b_gonka"],
+  execution_plan: {
+    operator_intent: null,
+    require_preflight: false,
+    auto_materialization: false,
+  },
+  context: {
+    locale_preference: "en",
+    dynamic_text_policy: "source_text_only",
+  },
+};
+
+function requestWithProgramChoice(
+  base: Record<string, unknown> = parentRequest,
+) {
+  return {
+    ...base,
+    context: {
+      ...(base.context as Record<string, unknown>),
+      program_review_choice: programReviewChoice,
+    },
+  };
+}
 
 function memoryPort(): ControlPreAdmissionRecoveryPort & {
   records: Map<string, unknown>;
@@ -155,6 +198,19 @@ async function observeCurrent(
   return result;
 }
 
+async function observeAdmittedProgramParent(
+  repository: ReturnType<typeof createControlPreAdmissionRecoveryRepository>,
+  base: Record<string, unknown> = programChoiceParentRequest,
+  jobId = programReviewChoice.parent_job_id,
+) {
+  const launch = await repository.claim(scope, base);
+  const admitted = await observeCurrent(
+    repository,
+    response("admitted", jobId, "dev", "not_applicable"),
+  );
+  return { launch, admitted };
+}
+
 describe("control pre-admission recovery repository", () => {
   it("normalizes producer defaults while rejecting a missing supplied call state", () => {
     const source = response("started");
@@ -245,6 +301,291 @@ describe("control pre-admission recovery repository", () => {
     expect((await repository.read(scope))?.idempotencyKey).toBe(
       first.idempotencyKey,
     );
+  });
+
+  it("requires an existing admitted parent before claiming a planning choice", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    await expect(
+      repository.claim(scope, requestWithProgramChoice()),
+    ).rejects.toMatchObject({
+      code: "control_program_choice_parent_mismatch",
+    });
+    expect(port.records.size).toBe(0);
+
+    const unresolvedRepository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    await unresolvedRepository.claim(scope, programChoiceParentRequest);
+    const unresolvedUiParent = await unresolvedRepository.read(scope);
+    await expect(
+      unresolvedRepository.claim(
+        scope,
+        requestWithProgramChoice(programChoiceParentRequest),
+      ),
+    ).rejects.toMatchObject({
+      code: "control_program_choice_parent_mismatch",
+    });
+    expect(await unresolvedRepository.read(scope)).toEqual(unresolvedUiParent);
+  });
+
+  it.each([
+    ["request", { ...programChoiceParentRequest, request: "A changed policy" }],
+    [
+      "domain field",
+      { ...programChoiceParentRequest, domain_hint: "education" },
+    ],
+    [
+      "model profile",
+      { ...programChoiceParentRequest, llm_profile_ids: ["another-profile"] },
+    ],
+  ])(
+    "does not replace a parent when the %s differs from its admitted request",
+    async (_field, changedRequest) => {
+      const port = memoryPort();
+      const repository = createControlPreAdmissionRecoveryRepository(port);
+      await observeAdmittedProgramParent(repository);
+      const before = await repository.read(scope);
+
+      await expect(
+        repository.claim(scope, requestWithProgramChoice(changedRequest)),
+      ).rejects.toMatchObject({
+        code: "control_program_choice_parent_mismatch",
+      });
+      expect(await repository.read(scope)).toEqual(before);
+    },
+  );
+
+  it("does not attach a choice to a replaced parent job", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    await observeAdmittedProgramParent(
+      repository,
+      programChoiceParentRequest,
+      "job-replaced",
+    );
+    const before = await repository.read(scope);
+
+    await expect(
+      repository.claim(
+        scope,
+        requestWithProgramChoice(programChoiceParentRequest),
+      ),
+    ).rejects.toMatchObject({
+      code: "control_program_choice_parent_mismatch",
+    });
+    expect(await repository.read(scope)).toEqual(before);
+  });
+
+  it("creates one fresh child key and reuses it for an exact unresolved choice retry", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    const { launch: parentLaunch } =
+      await observeAdmittedProgramParent(repository);
+    if (!parentLaunch.idempotencyKey)
+      throw new Error("expected an original request key");
+    const admittedParent = await repository.read(scope);
+    expect(admittedParent?.status).toBe("admitted");
+    expect(admittedParent?.jobId).toBe(programReviewChoice.parent_job_id);
+    expect(admittedParent?.idempotencyKey).toBeNull();
+
+    const childRequest = requestWithProgramChoice(programChoiceParentRequest);
+    await expect(
+      repository.claim(scope, childRequest, parentLaunch.idempotencyKey),
+    ).rejects.toMatchObject({
+      code: "control_program_choice_parent_mismatch",
+    });
+    expect(await repository.read(scope)).toEqual(admittedParent);
+
+    const child = await repository.claim(scope, childRequest);
+    expect(child.idempotencyKey).not.toBe(parentLaunch.idempotencyKey);
+    const retry = await repository.claim(scope, childRequest);
+    expect(retry.idempotencyKey).toBe(child.idempotencyKey);
+    expect(retry.launchGenerationId).toBe(child.launchGenerationId);
+    expect(port.records.size).toBe(1);
+
+    const persisted = JSON.stringify([...port.records.values()]);
+    expect(persisted).not.toContain("Assess the policy");
+    expect(persisted).not.toContain("measure-a");
+    expect(persisted).toContain(child.idempotencyKey!);
+  });
+
+  it("restores the admitted parent after every tab confirms the choice was not created", async () => {
+    const port = memoryPort();
+    const firstTab = createControlPreAdmissionRecoveryRepository(port);
+    const secondTab = createControlPreAdmissionRecoveryRepository(port);
+    const { admitted: admittedParent } =
+      await observeAdmittedProgramParent(firstTab);
+    const childRequest = requestWithProgramChoice(programChoiceParentRequest);
+    const firstLaunch = await firstTab.claim(scope, childRequest);
+    const secondLaunch = await secondTab.claim(scope, childRequest);
+    const childKey = firstLaunch.idempotencyKey;
+    if (!childKey) throw new Error("expected the child launch key");
+
+    expect(secondLaunch.idempotencyKey).toBe(childKey);
+    const pending = await firstTab.read(scope);
+    expect(pending?.noAttemptReleaseState).toMatchObject({
+      pendingClaimIds: [firstLaunch.claimId, secondLaunch.claimId],
+      programParent: admittedParent,
+    });
+
+    expect(
+      await firstTab.releaseKnownNoAttempt(
+        scope,
+        childRequest,
+        childKey,
+        firstLaunch.claimId,
+      ),
+    ).toBe(false);
+    expect(await firstTab.read(scope)).toMatchObject({
+      noAttemptReleaseState: {
+        pendingClaimIds: [secondLaunch.claimId],
+        programParent: admittedParent,
+      },
+    });
+
+    expect(
+      await secondTab.releaseKnownNoAttempt(
+        scope,
+        childRequest,
+        childKey,
+        secondLaunch.claimId,
+      ),
+    ).toBe(true);
+    expect(await firstTab.read(scope)).toEqual(admittedParent);
+
+    const retry = await firstTab.claim(scope, childRequest);
+    expect(retry.idempotencyKey).not.toBe(childKey);
+    expect(await firstTab.read(scope)).toMatchObject({
+      noAttemptReleaseState: { programParent: admittedParent },
+    });
+
+    const retryRecord = await firstTab.read(scope);
+    expect(
+      await firstTab.releaseKnownNoAttempt(
+        scope,
+        childRequest,
+        childKey,
+        firstLaunch.claimId,
+      ),
+    ).toBe(false);
+    expect(await firstTab.read(scope)).toEqual(retryRecord);
+  });
+
+  it("discards the saved parent once a child attempt is observed", async () => {
+    const port = memoryPort();
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    await observeAdmittedProgramParent(repository);
+    const childRequest = requestWithProgramChoice(programChoiceParentRequest);
+    const child = await repository.claim(scope, childRequest);
+    const attempt = await repository.rememberAttemptId(
+      scope,
+      "d".repeat(32),
+      child,
+    );
+
+    expect(attempt?.noAttemptReleaseState).toBe("retained");
+    expect(
+      await repository.releaseKnownNoAttempt(
+        scope,
+        childRequest,
+        child.idempotencyKey!,
+        child.claimId,
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["body digest", "bodySha256", "d".repeat(64)],
+    ["job pointer", "jobId", "job-replaced"],
+  ])(
+    "rejects a saved parent with a mismatched %s on release",
+    async (_label, field, value) => {
+      const port = memoryPort();
+      const repository = createControlPreAdmissionRecoveryRepository(port);
+      await observeAdmittedProgramParent(repository);
+      const childRequest = requestWithProgramChoice(programChoiceParentRequest);
+      const child = await repository.claim(scope, childRequest);
+      const current = await repository.read(scope);
+      if (
+        !current ||
+        current.noAttemptReleaseState === "retained" ||
+        !current.noAttemptReleaseState.programParent
+      ) {
+        throw new Error("expected an admitted parent recovery row");
+      }
+      const parent = { ...current.noAttemptReleaseState.programParent };
+      Reflect.set(parent, field, value);
+      port.records.set(current.scopeKey, {
+        ...current,
+        noAttemptReleaseState: {
+          ...current.noAttemptReleaseState,
+          programParent: parent,
+        },
+      });
+      const beforeRelease = await repository.read(scope);
+
+      await expect(
+        repository.releaseKnownNoAttempt(
+          scope,
+          childRequest,
+          child.idempotencyKey!,
+          child.claimId,
+        ),
+      ).rejects.toMatchObject({
+        code: "control_program_choice_parent_mismatch",
+      });
+      expect(await repository.read(scope)).toEqual(beforeRelease);
+    },
+  );
+
+  it("rejects a parent recovery row with another scope or missing admitted bindings", async () => {
+    for (const [field, value] of [
+      ["scopeKey", "scope-other"],
+      ["intentSha256", null],
+      [
+        "noAttemptReleaseState",
+        { pendingClaimIds: ["00000000-0000-4000-8000-000000000000"] },
+      ],
+    ] as const) {
+      const port = memoryPort();
+      const repository = createControlPreAdmissionRecoveryRepository(port);
+      await observeAdmittedProgramParent(repository);
+      const child = await repository.claim(
+        scope,
+        requestWithProgramChoice(programChoiceParentRequest),
+      );
+      const current = await repository.read(scope);
+      if (
+        !current ||
+        current.noAttemptReleaseState === "retained" ||
+        !current.noAttemptReleaseState.programParent
+      ) {
+        throw new Error("expected an admitted parent recovery row");
+      }
+      const parent = { ...current.noAttemptReleaseState.programParent };
+      Reflect.set(parent, field, value);
+      port.records.set(current.scopeKey, {
+        ...current,
+        noAttemptReleaseState: {
+          ...current.noAttemptReleaseState,
+          programParent: parent,
+        },
+      });
+
+      await expect(repository.read(scope)).rejects.toMatchObject({
+        code: "control_pre_admission_recovery_record_invalid",
+      });
+      await expect(
+        repository.releaseKnownNoAttempt(
+          scope,
+          requestWithProgramChoice(programChoiceParentRequest),
+          child.idempotencyKey!,
+          child.claimId,
+        ),
+      ).rejects.toMatchObject({
+        code: "control_pre_admission_recovery_record_invalid",
+      });
+    }
   });
 
   it("retains settled event identity and releases the key only on a terminal attempt", async () => {

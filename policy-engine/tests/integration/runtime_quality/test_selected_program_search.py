@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,12 +17,15 @@ from polisyos.core.security import tenant_scope
 from polisyos.ir.governance import ProblemFrame
 from polisyos.ir.trinity import ModelSpec
 from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanismRegistryRead,
+    CandidateMechanismRegistryRequest,
     execute_candidate_mechanism_registry,
     read_candidate_mechanism_registry,
 )
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchMetric,
     DesignSearchProgram,
+    DesignSearchRead,
     DesignSearchRequest,
     execute_design_search_portfolio,
     read_design_search_portfolio,
@@ -27,6 +33,7 @@ from polisyos.runtime.quality.design_search_portfolio import (
 from polisyos.runtime.quality.framing_case import FramingCaseContext, candidate_targets
 from polisyos.runtime.quality.problem_framing import (
     FRAMING_CONTEXT_KEY,
+    ProblemFramingReadback,
     ProblemFramingRepository,
     ProblemFramingSelectionRequest,
     ProblemFramingSubmission,
@@ -81,14 +88,15 @@ _OPTIONS = (
     ("income_tax_0", "income_tax_1"),
     ("tax_subsidy_0", "tax_subsidy_1"),
 )
-_JOB = "job-selected-one-of-bundles"
-_RUN = "run-selected-one-of-bundles"
 
 
-def _selected_program_case(root: Path) -> tuple[CandidateMechanismCase, str]:
-    """Bind two explicit two-lever alternatives to one selected framing."""
+def _selected_program_case(
+    root: Path, store: FileSystemCAS
+) -> tuple[CandidateMechanismCase, ProblemFramingSubmission]:
+    """Provide a local compiler fixture shaped to the synthetic world and measurement."""
     case = build_candidate_mechanism_case(
         root,
+        store=store,
         incomes=(8.0, 16.0),
         additional_objectives=(
             {
@@ -108,7 +116,6 @@ def _selected_program_case(root: Path) -> tuple[CandidateMechanismCase, str]:
         tenant_id=case.request.tenant_id,
         cell_id=case.request.cell_id,
     ).revision
-    actor_subject = original_revision.actor_subject
 
     proposal = CandidateProgramAlternatives(
         status="candidate_relation",
@@ -138,57 +145,178 @@ def _selected_program_case(root: Path) -> tuple[CandidateMechanismCase, str]:
         compiled_problem=compiled_problem,
         targets=candidate_targets(_QUESTION),
     )
-    revision = repository.submit(
-        ProblemFramingSubmission(
-            question=_QUESTION,
-            language=original_revision.submission.language,
-            frames=tuple(
-                frame.model_copy(update={"source_excerpt": _QUESTION})
-                for frame in original_revision.submission.frames
-            ),
-            case_context=case_context,
-        ),
-        tenant_id=case.request.tenant_id,
-        cell_id=case.request.cell_id,
-        actor_subject=actor_subject,
-    )
-    selected = repository.resolve_for_n4(
-        ProblemFramingSelectionRequest(
-            revision_ref=revision.revision_ref,
-            frame_id=case.problem.design_problem_id,
-            frame_scope_ref=revision.frame_scope_refs[case.problem.design_problem_id],
-        ),
+    return case, ProblemFramingSubmission(
         question=_QUESTION,
-        tenant_id=case.request.tenant_id,
-        cell_id=case.request.cell_id,
-        actor_subject=actor_subject,
-        job_id=_JOB,
-        run_id=_RUN,
-    )
-    selected_ref = problem_framing_selection_ref(selected)
-    assert selected_ref is not None
-    selected_case = replace(
-        case,
-        request=case.request.model_copy(
-            update={"selection_ref": selected_ref, "job_id": _JOB, "run_id": _RUN}
+        language=original_revision.submission.language,
+        frames=tuple(
+            frame.model_copy(update={"source_excerpt": _QUESTION})
+            for frame in original_revision.submission.frames
         ),
-        problem=selected,
-        frame=ProblemFrame.model_validate(selected.to_ir_problem_frame()),
+        case_context=case_context,
     )
-    return selected_case, actor_subject
+
+
+def _served_programs(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[CandidateMechanismCase, str, tuple[ArtifactRef, ArtifactRef]]:
+    """Use actual admission, worker and job reads for the parent and both choices."""
+    from polisyos.runtime.http.security import build_fixture_identity_claims
+    from polisyos.runtime.http.services.control import framing_proposals
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+    from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+    from tests.integration.runtime.http.test_nl_district_recovery import (
+        _LAUNCH,
+        _ordinary_request,
+        _persist_two_district_snapshot,
+    )
+
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(root / "control.sqlite3"))
+    monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+    monkeypatch.setenv("POLISYOS_CACHE_HOME", str(root / "cache"))
+    principal = build_fixture_identity_claims()
+    env = build_runtime_api_env(
+        root, app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(root)}
+    )
+    try:
+        service = env["app"].state._control_service
+        stop_embedded_control_worker(service)
+        client = env["client"]
+        original, fixture = _selected_program_case(root, FileSystemCAS(Path(env["cas_root"])))
+        assert fixture.case_context is not None
+        case_id = fixture.case_context.case_id
+
+        async def local_proposal(
+            request: framing_proposals.FramingProposalRequest,
+            *,
+            actor_subject: str,
+            **kwargs: object,
+        ) -> ProblemFramingSubmission:
+            assert (request.question, request.case_id, actor_subject) == (
+                _QUESTION,
+                case_id,
+                principal.sub,
+            )
+            assert kwargs.get("live_profile") is None
+            return fixture
+
+        # Fix only the compiler output. Admission, current revision, worker and
+        # every program source below are produced and reopened by Runtime.
+        monkeypatch.setattr(framing_proposals, "_compile_proposal", local_proposal)
+        submitted_frame = client.post(
+            f"{_LAUNCH}/framing/proposal",
+            headers={"Idempotency-Key": "selected-frame"},
+            json={"question": _QUESTION, "language": "en", "case_id": case_id},
+        )
+        assert submitted_frame.status_code == 200, submitted_frame.text
+        revision = ProblemFramingReadback.model_validate(submitted_frame.json())
+        pointer = ProblemFramingSelectionRequest(
+            revision_ref=revision.revision_ref,
+            frame_id=original.problem.design_problem_id,
+            frame_scope_ref=revision.frame_scope_refs[original.problem.design_problem_id],
+        )
+        tenant, cell = original.request.tenant_id, original.request.cell_id
+        assert (tenant, cell) == (principal.tenant_id, principal.cell_id)
+        snapshot = _persist_two_district_snapshot(
+            root=original.store.root, tenant_id=tenant, cell_id=cell
+        )
+        body = {**_ordinary_request(snapshot), "request": _QUESTION}
+        framing = {FRAMING_CONTEXT_KEY: pointer.model_dump(mode="json")}
+
+        def execute(key: str, context: dict[str, object]) -> dict[str, Any]:
+            submitted = client.post(
+                _LAUNCH, headers={"Idempotency-Key": key}, json={**body, "context": context}
+            )
+            assert submitted.status_code == 200, submitted.text
+            job_id = submitted.json()["job_id"]
+            assert (
+                dispatch_one_control_job(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    expected_job_id=job_id,
+                )
+                == job_id
+            )
+            read = client.get(f"/api/v1/control/jobs/{job_id}")
+            assert read.status_code == 200, read.text
+            job = read.json()
+            assert job["job_id"] == job_id and job["state"] == "completed", job
+            assert all(
+                job["progress"][f"{step}_status"] == "not_run"
+                for step in ("n4", "n5", "simulation", "publication")
+            )
+            return job
+
+        parent = execute("selected-program-parent", framing)
+        progress = parent["progress"]
+        assert progress["program_review_options"] == [list(option) for option in _OPTIONS]
+        review_ref = ArtifactRef.model_validate(progress["program_review_ref"])
+        source = read_program_review_source(
+            original.store.for_tenant(tenant, cell),
+            review_ref,
+            job_id=parent["job_id"],
+            run_id=parent["run_id"],
+            core_run_id=progress["core_run_id"],
+            attempt=progress["core_run_attempt"],
+            tenant_id=tenant,
+            cell_id=cell,
+            raw_request=_QUESTION,
+        )
+        selected = source.problem
+        selected_ref = problem_framing_selection_ref(selected)
+        assert selected_ref is not None
+        case = replace(
+            original,
+            request=original.request.model_copy(
+                update={
+                    "selection_ref": selected_ref,
+                    "job_id": source.job_id,
+                    "run_id": source.run_id,
+                }
+            ),
+            problem=selected,
+            frame=ProblemFrame.model_validate(selected.to_ir_problem_frame()),
+        )
+        choices: list[ArtifactRef] = []
+        for index, members in enumerate(_OPTIONS):
+            choice = ProgramReviewChoice(
+                parent_job_id=source.job_id, review_ref=review_ref, member_ids=members
+            )
+            child = execute(
+                f"selected-program-child-{index}",
+                {**framing, "program_review_choice": choice.model_dump(mode="json")},
+            )
+            observed = child["progress"]
+            assert observed["program_selection_status"] == "selected_for_planning"
+            assert observed["program_selection_choice"] == choice.model_dump(mode="json")
+            assert observed["cost_events"] == []
+            choices.append(ArtifactRef.model_validate(observed["program_selection_ref"]))
+        return case, principal.sub, (choices[0], choices[1])
+    finally:
+        close_runtime_api_env(env)
 
 
 def _program_selections(
-    case: CandidateMechanismCase, actor_subject: str
+    case: CandidateMechanismCase,
+    actor_subject: str,
+    *,
+    review_core: str = "core-selected-one-of-bundles-review",
+    reuse_job: bool = False,
 ) -> tuple[ArtifactRef, ArtifactRef]:
     """Persist both complete choices against the same reopened review source."""
     with tenant_scope(None, tenant_id=case.request.tenant_id, cell_id=case.request.cell_id):
         review_ref = write_program_review_source(
             case.store,
             problem=case.problem,
-            job_id=_JOB,
-            run_id=_RUN,
-            core_run_id="core-selected-one-of-bundles-review",
+            job_id=case.request.job_id,
+            run_id=case.request.run_id,
+            core_run_id=review_core,
             attempt=1,
             tenant_id=case.request.tenant_id,
             cell_id=case.request.cell_id,
@@ -197,9 +325,9 @@ def _program_selections(
         parent = read_program_review_source(
             case.store,
             review_ref,
-            job_id=_JOB,
-            run_id=_RUN,
-            core_run_id="core-selected-one-of-bundles-review",
+            job_id=case.request.job_id,
+            run_id=case.request.run_id,
+            core_run_id=review_core,
             attempt=1,
             tenant_id=case.request.tenant_id,
             cell_id=case.request.cell_id,
@@ -215,7 +343,7 @@ def _program_selections(
                 ),
                 parent=parent,
                 actor_subject=actor_subject,
-                job_id=f"job-one-of-bundles-choice-{index}",
+                job_id=f"job-one-of-bundles-choice-{1 if reuse_job else index}",
                 run_id=f"run-one-of-bundles-choice-{index}",
                 core_run_id=f"core-one-of-bundles-choice-{index}",
                 attempt=1,
@@ -247,11 +375,52 @@ def _selected_action(identifier: str, lever_id: str, slot: str, priority: int):
     )
 
 
+def _submit(
+    root: Path,
+    case: CandidateMechanismCase,
+    request: CandidateMechanismRegistryRequest | DesignSearchRequest,
+) -> str:
+    """Submit a normal request in a new process over just the selected local store."""
+    command = (
+        "generate-policy-candidates"
+        if isinstance(request, CandidateMechanismRegistryRequest)
+        else "search-policy-designs"
+    )
+    trust = root / "selected-trust.json"
+    payload = root / f"{command}.json"
+    trust.write_text(case.trust.model_dump_json(), encoding="utf-8")
+    payload.write_text(request.model_dump_json(), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.ops_runners.runtime_cli",
+            "scientist",
+            command,
+            "--cas-root",
+            str(case.store.root),
+            "--trust",
+            str(trust),
+            "--request",
+            str(payload),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
 @pytest.mark.integration
-def test_both_one_of_bundle_choices_reach_native_program_search(tmp_path: Path) -> None:
+def test_both_one_of_bundle_choices_reach_native_program_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Run both authored alternatives through registry, compilation, and native search."""
-    case, actor_subject = _selected_program_case(tmp_path)
-    selection_refs = _program_selections(case, actor_subject)
+    with monkeypatch.context() as local:
+        case, actor_subject, selection_refs = _served_programs(tmp_path, local)
     baseline = read_temporal_policy_baseline(
         case.store, case.request.baseline_ref, trust=case.trust
     )
@@ -391,6 +560,86 @@ def test_both_one_of_bundle_choices_reach_native_program_search(tmp_path: Path) 
             first_refs[first.trials[0].candidate_id]["controlled"]
             != second_refs[second.trials[0].candidate_id]["controlled"]
         )
+    # The two choices belong to one authored menu. Evaluate both against one
+    # candidate registry and one frozen decision basis so the result is an
+    # actual side-by-side native comparison, rather than two isolated searches.
+    menu_request = case.request.model_copy(
+        update={
+            "program_selection_ref": None,
+            "program_selection_refs": selection_refs,
+            "grammar_refs": tuple(row[3] for row in options),
+        }
+    )
+    menu_registry = CandidateMechanismRegistryRead.model_validate_json(
+        _submit(tmp_path, case, menu_request)
+    )
+    menu_registry_ref = menu_registry.registry_ref
+    assert menu_registry.schema_version == "1.4"
+    assert menu_registry.request.program_selection_refs == selection_refs
+    assert menu_registry.provider.state == "disabled"
+    assert menu_registry.provider.observed_calls == 0
+    assert len(menu_registry.candidates) == 2
+    for selection_ref, isolated_search in zip(selection_refs, searches, strict=True):
+        selected = [
+            candidate
+            for candidate in menu_registry.candidates
+            if candidate.program_selection_ref == selection_ref
+        ]
+        assert len(selected) == 1
+        assert selected[0].candidate_id == isolated_search.trials[0].candidate_id
+
+    other_review = _program_selections(case, actor_subject, review_core="core-different-review")
+    reused_job = _program_selections(case, actor_subject, reuse_job=True)
+    for invalid_refs in (
+        tuple(reversed(selection_refs)),
+        (selection_refs[0], other_review[1]),
+        reused_job,
+    ):
+        with pytest.raises(ValueError, match="candidate_registry_program_menu_mismatch"):
+            asyncio.run(
+                execute_candidate_mechanism_registry(
+                    case.store,
+                    menu_request.model_copy(update={"program_selection_refs": invalid_refs}),
+                    trust=case.trust,
+                )
+            )
+    with pytest.raises(ValueError, match="candidate_registry_program_menu_unrepresented"):
+        asyncio.run(
+            execute_candidate_mechanism_registry(
+                case.store,
+                menu_request.model_copy(update={"grammar_refs": (options[0][3],)}),
+                trust=case.trust,
+            )
+        )
+
+    combined_request = searches[0].request.model_copy(
+        update={
+            "registry_ref": menu_registry_ref,
+            "programs": tuple(search.request.programs[0] for search in searches),
+            "budget": FiniteProgramBudget(joint_trials=2, work_units=2),
+        }
+    )
+    combined = DesignSearchRead.model_validate_json(_submit(tmp_path, case, combined_request))
+    assert combined.selected_program_refs == {
+        search.trials[0].candidate_id: ref
+        for search, ref in zip(searches, selection_refs, strict=True)
+    }
+    assert combined.actual_work_units == 2
+    assert combined.completed_model_trials == 2
+    assert combined.request == combined_request
+    assert combined.authority_purpose == "candidate_portfolio_comparison"
+    assert "publication_authority" in combined.may_not_use_for
+    assert {row.candidate_id for row in combined.trials} == {
+        search.trials[0].candidate_id for search in searches
+    }
+    observed_values = {row.candidate_id: row.model_values for row in combined.trials}
+    isolated_values = {
+        search.trials[0].candidate_id: search.trials[0].model_values for search in searches
+    }
+    assert observed_values == isolated_values
+    assert set(combined.native_result_refs) == set(observed_values)
+    assert set(combined.composition_refs) == set(observed_values)
+
     selection_bytes, _ = case.store._paths(selection_refs[0].artifact_id)
     held = tmp_path / "withheld-first-choice.blob"
     selection_bytes.rename(held)
@@ -398,6 +647,10 @@ def test_both_one_of_bundle_choices_reach_native_program_search(tmp_path: Path) 
         with pytest.raises(FileNotFoundError):
             read_design_search_portfolio(
                 FileSystemCAS(case.store.root), first.search_ref, trust=case.trust
+            )
+        with pytest.raises(FileNotFoundError):
+            read_design_search_portfolio(
+                FileSystemCAS(case.store.root), combined.search_ref, trust=case.trust
             )
         assert (
             read_design_search_portfolio(
@@ -412,4 +665,10 @@ def test_both_one_of_bundle_choices_reach_native_program_search(tmp_path: Path) 
             FileSystemCAS(case.store.root), first.search_ref, trust=case.trust
         )
         == first
+    )
+    assert (
+        read_design_search_portfolio(
+            FileSystemCAS(case.store.root), combined.search_ref, trust=case.trust
+        )
+        == combined
     )

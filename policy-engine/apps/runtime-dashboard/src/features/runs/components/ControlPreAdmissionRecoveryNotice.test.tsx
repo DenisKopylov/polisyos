@@ -11,6 +11,7 @@ import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { runtimeApiClient } from "@/api/client";
 import type { ControlPreAdmissionRecoveryData } from "@/api/hooks/useControlPreAdmissionRecovery";
 import { queryKeys } from "@/api/queryKeys";
+import type { ProgramChoice } from "@/features/runs/api/programPlanning";
 import { failedCandidateSimulationFixture } from "@/test/fixtures/failedCandidateSimulation";
 import { createTestQueryClient } from "@/test/queryClient";
 import {
@@ -57,6 +58,7 @@ const recovered = {
     status: "admitted",
     run_id: "run-A",
     job_id: "job-A",
+    effective_execution_profile: "dev",
     owner_binding: {
       tenant_id: "tenant-a",
       cell_id: "cell-a",
@@ -120,7 +122,89 @@ const completedJob = {
   run_id: "run-A",
   kind: "natural_language_run",
   state: "completed",
+  effective_execution_profile: "dev",
   progress: { core_run_id: "core-A" },
+};
+
+const programReviewRef = {
+  artifact_id: `sha256:${"e".repeat(64)}`,
+  kind: "runtime.quality.program_composition_review",
+  media_type: "application/json",
+  manifest_profile_sha256: `sha256:${"f".repeat(64)}`,
+};
+const programSelectionRef = {
+  artifact_id: `sha256:${"1".repeat(64)}`,
+  kind: "runtime.quality.program_composition_selection",
+  media_type: "application/json",
+  manifest_profile_sha256: `sha256:${"2".repeat(64)}`,
+};
+const programChoices = [
+  ["home_repair", "cash_support"],
+  ["cash_support", "relocation"],
+] as const;
+const reviewedJob = {
+  ...completedJob,
+  progress: {
+    ...completedJob.progress,
+    run_id: completedJob.run_id,
+    state: "completed",
+    stage: "program_composition_review",
+    execution_intent_band: "candidate_only",
+    core_run_attempt: 1,
+    program_review_ref: programReviewRef,
+    program_review_status: "candidate_relation",
+    program_review_relation: "one_of_bundles",
+    program_review_option_count: programChoices.length,
+    program_review_group_member_ids: [
+      "home_repair",
+      "cash_support",
+      "relocation",
+    ],
+    program_review_unresolved_member_ids: [],
+    program_review_options: programChoices,
+    program_review_authority_purpose: "candidate_review_only",
+    producer_cost_projection_status: "reconciled",
+    cost_events: [],
+    n4_status: "not_run",
+    n5_status: "not_run",
+    n8_status: "not_run",
+    n9_status: "not_run",
+    s8_status: "not_run",
+    simulation_status: "not_run",
+    publication_status: "not_run",
+  },
+};
+const selectedProgramJob = {
+  ...completedJob,
+  progress: {
+    ...completedJob.progress,
+    run_id: completedJob.run_id,
+    state: "completed",
+    stage: "program_composition_selection",
+    execution_intent_band: "candidate_only",
+    core_run_attempt: 1,
+    program_selection_status: "selected_for_planning",
+    program_selection_authority_purpose: "candidate_planning_only",
+    program_selection_ref: programSelectionRef,
+    program_selection_choice: {
+      parent_job_id: "job-parent",
+      review_ref: programReviewRef,
+      member_ids: [...programChoices[1]],
+    },
+    program_selection_relation: "one_of_bundles",
+    program_selection_levers: programChoices[1].map((lever_id) => ({
+      lever_id,
+    })),
+    producer_cost_projection_status: "reconciled",
+    cost_events: [],
+    n4_status: "not_run",
+    n5_status: "not_run",
+    n8_status: "not_run",
+    n9_status: "not_run",
+    s8_status: "not_run",
+    simulation_status: "not_run",
+    publication_status: "not_run",
+  },
 };
 
 const partialCoreRunId = `control-${"a".repeat(64)}`;
@@ -217,6 +301,7 @@ function OpenedRun() {
 function renderNotice(
   data: ControlPreAdmissionRecoveryData | null = recovered,
   error: unknown = null,
+  onChooseProgram?: (choice: ProgramChoice) => void,
 ) {
   const queryClient = createTestQueryClient();
   const content = (
@@ -233,6 +318,7 @@ function renderNotice(
               <ControlPreAdmissionRecoveryNotice
                 data={selectedData}
                 error={selectedError}
+                onChooseProgram={onChooseProgram}
               />
             }
           />
@@ -274,6 +360,198 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  function grantProgramPlanning() {
+    useMaybeAuthzMock.mockReturnValue({
+      status: "ready",
+      decision: { kind: "verified" },
+      sessionGeneration: verifiedStatusScope.sessionGeneration,
+      can: (permission: string) =>
+        permission === "runs.view" || permission === "runs.launch",
+      user: {
+        tenant_id: verifiedStatusScope.tenantId,
+        cell_id: verifiedStatusScope.cellId,
+        user_id: verifiedStatusScope.userId,
+      },
+    });
+  }
+
+  it("shows complete reviewed programs only after the fresh run matches and asks for one choice", async () => {
+    grantProgramPlanning();
+    readFreshJob(reviewedJob);
+    const get = mockRuntimeGetSuccess(runDetails);
+    const post = vi.spyOn(runtimeApiClient, "POST");
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(recovered, null, onChooseProgram);
+
+    expect(
+      await screen.findByText("common.admissionRecovery.program.review"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("common.admissionRecovery.program.one_of_bundles"),
+    ).toBeVisible();
+    expect(screen.getByText("home_repair + cash_support")).toBeVisible();
+    expect(screen.getByText("cash_support + relocation")).toBeVisible();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "common.admissionRecovery.program.choose · cash_support + relocation",
+      }),
+    );
+    expect(onChooseProgram).toHaveBeenCalledTimes(1);
+    expect(onChooseProgram).toHaveBeenCalledWith({
+      parent_job_id: "job-A",
+      review_ref: programReviewRef,
+      member_ids: [...programChoices[1]],
+    });
+    expect(post).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the exact selected planning receipt after a fresh same-job Core read without another choice button", async () => {
+    grantProgramPlanning();
+    readFreshJob(selectedProgramJob);
+    const get = mockRuntimeGetSuccess(runDetails);
+    const post = vi.spyOn(runtimeApiClient, "POST");
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(recovered, null, onChooseProgram);
+
+    expect(
+      await screen.findByText("common.admissionRecovery.program.selected"),
+    ).toBeVisible();
+    expect(screen.getByText("job-parent")).toBeVisible();
+    expect(screen.getByText(programSelectionRef.artifact_id)).toBeVisible();
+    expect(screen.getByText("cash_support + relocation")).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
+        name: /common\.admissionRecovery\.program\.choose/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["with no fresh job", false, false, undefined],
+    ["while the job is fetching", true, true, undefined],
+    ["after a different Core run resolves", true, false, "core-old-attempt"],
+  ] as const)(
+    "withholds program choice %s",
+    async (_label, isFetchedAfterMount, isFetching, coreRunId) => {
+      grantProgramPlanning();
+      useControlJobStatusMock.mockReturnValue({
+        data: reviewedJob,
+        isFetchedAfterMount,
+        isFetching,
+        isSuccess: true,
+      });
+      const get = mockRuntimeGetSuccess({
+        ...runDetails,
+        run: { ...runDetails.run, run_id: coreRunId ?? runDetails.run.run_id },
+      });
+      const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+      renderNotice(recovered, null, onChooseProgram);
+
+      const expectedReads = isFetchedAfterMount && !isFetching ? 1 : 0;
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(expectedReads));
+
+      expect(
+        screen.queryByText("common.admissionRecovery.program.review"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /common\.admissionRecovery\.program\.choose/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(onChooseProgram).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["unknown authority", { program_review_authority_purpose: "publication" }],
+    ["missing review receipt", { program_review_ref: undefined }],
+    ["non-candidate status", { program_review_status: "not_established" }],
+    ["unsettled costs", { producer_cost_projection_status: "not_established" }],
+  ])("withholds the reviewed options for %s", async (_label, changed) => {
+    grantProgramPlanning();
+    readFreshJob({
+      ...reviewedJob,
+      progress: { ...reviewedJob.progress, ...changed },
+    });
+    mockRuntimeGetSuccess(runDetails);
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(recovered, null, onChooseProgram);
+
+    await waitFor(() => expect(runtimeApiClient.GET).toHaveBeenCalled());
+    expect(
+      screen.queryByText("common.admissionRecovery.program.review"),
+    ).not.toBeInTheDocument();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+  });
+
+  it("withholds reviewed programs when the fresh Core read is denied", async () => {
+    grantProgramPlanning();
+    readFreshJob(reviewedJob);
+    const get = mockRuntimeGetFailure(403, { code: "forbidden" });
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(recovered, null, onChooseProgram);
+
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByText("common.admissionRecovery.program.review"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: /common\.admissionRecovery\.program\.choose/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+  });
+
+  it("keeps review visible without the verified planning permission and sends no choice", async () => {
+    readFreshJob(reviewedJob);
+    mockRuntimeGetSuccess(runDetails);
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(recovered, null, onChooseProgram);
+
+    expect(
+      await screen.findByText("common.admissionRecovery.program.review"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
+        name: /common\.admissionRecovery\.program\.choose/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+  });
+
+  it("keeps review visible without the admitted dev profile and sends no choice", async () => {
+    grantProgramPlanning();
+    readFreshJob(reviewedJob);
+    mockRuntimeGetSuccess(runDetails);
+    const restrictedProfileRecovery = {
+      ...recovered,
+      attempt: {
+        ...recovered.attempt!,
+        effective_execution_profile: "research",
+      },
+    } as unknown as ControlPreAdmissionRecoveryData;
+    const onChooseProgram = vi.fn<(choice: ProgramChoice) => void>();
+    renderNotice(restrictedProfileRecovery, null, onChooseProgram);
+
+    expect(
+      await screen.findByText("common.admissionRecovery.program.review"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", {
+        name: /common\.admissionRecovery\.program\.choose/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(onChooseProgram).not.toHaveBeenCalled();
+  });
 
   it("opens the server-confirmed accessible run only after a click while preserving draft B", async () => {
     const get = mockRuntimeGetSuccess(runDetails);

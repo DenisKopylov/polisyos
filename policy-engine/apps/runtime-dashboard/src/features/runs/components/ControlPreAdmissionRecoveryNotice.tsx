@@ -17,6 +17,10 @@ import {
   nlJobScope,
   scopedAttempt,
 } from "@/features/runs/api/currentNlJob";
+import {
+  programPlanning,
+  type ProgramChoice,
+} from "@/features/runs/api/programPlanning";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -228,14 +232,27 @@ async function requestCandidateResume({
 export function ControlPreAdmissionRecoveryNotice({
   data,
   error,
+  onChooseProgram,
+  choiceDisabled = false,
 }: {
+  onChooseProgram?: ((choice: ProgramChoice) => void) | undefined;
+  choiceDisabled?: boolean;
   data: ControlPreAdmissionRecoveryData | null;
   error: unknown;
 }) {
   const { t, label } = useI18n();
   const authz = useMaybeAuthz();
   const statusScope = nlJobScope(authz);
-  const attempt = scopedAttempt(data, error, statusScope);
+  // The parent is a retry source only. Never attach it as the child's receipt.
+  const retryParent =
+    data && !data.attempt && data.record.idempotencyKey
+      ? data.retryParent
+      : null;
+  const attempt = scopedAttempt(
+    data && retryParent ? { ...data, attempt: retryParent } : data,
+    error,
+    statusScope,
+  );
   const recoveredRunId =
     attempt?.status === "admitted" && attempt.job_id ? attempt.run_id : null;
   const canReadRuns = statusScope !== null && authz?.can("runs.view") === true;
@@ -417,6 +434,12 @@ export function ControlPreAdmissionRecoveryNotice({
     completedJob &&
     selectedRunId === asRecord(currentJob?.progress)?.core_run_id;
   const canOpenRun = canOpenCompleted || canOpenPartial;
+  const program =
+    canOpenCompleted && currentJob ? programPlanning(currentJob) : null;
+  const choose =
+    canManageRuns && attempt?.effective_execution_profile === "dev"
+      ? onChooseProgram
+      : undefined;
 
   return (
     <section
@@ -429,9 +452,11 @@ export function ControlPreAdmissionRecoveryNotice({
       <p className="mt-1">
         {error
           ? t("common.admissionRecovery.unverified")
-          : attempt
-            ? t("common.admissionRecovery.serverObserved")
-            : t("common.admissionRecovery.pending")}
+          : retryParent && attempt
+            ? t("common.admissionRecovery.program.pendingChoice")
+            : attempt
+              ? t("common.admissionRecovery.serverObserved")
+              : t("common.admissionRecovery.pending")}
       </p>
       <dl className="mt-3 grid gap-1">
         <div>
@@ -519,6 +544,73 @@ export function ControlPreAdmissionRecoveryNotice({
           </p>
         ) : null}
       </dl>
+      {program?.kind === "limited" ? (
+        <div className="mt-3 space-y-1">
+          <p>{t("common.admissionRecovery.program.limited")}</p>
+          {program.unresolved.length > 0 && (
+            <p>
+              {t("common.admissionRecovery.program.unresolved")} ·{" "}
+              {program.unresolved.join(", ")}
+            </p>
+          )}
+        </div>
+      ) : null}
+      {program?.kind === "review" ? (
+        <div className="mt-3 space-y-2">
+          <h4 className="font-semibold">
+            {t("common.admissionRecovery.program.review")}
+          </h4>
+          <p>{t(`common.admissionRecovery.program.${program.relation}`)}</p>
+          {choose && !retryParent && (
+            <p>{t("common.admissionRecovery.program.exact")}</p>
+          )}
+          <ol className="list-decimal space-y-2 pl-5">
+            {program.choices.map((choice) => {
+              const members = choice.member_ids.join(" + ");
+              return (
+                <li key={JSON.stringify(choice.member_ids)}>
+                  <span className="break-words">{members}</span>
+                  {choose && (
+                    <button
+                      type="button"
+                      className="ml-2 rounded-md border px-3 py-2 font-medium disabled:opacity-60"
+                      disabled={choiceDisabled}
+                      aria-label={`${t("common.admissionRecovery.program.choose")} · ${members}`}
+                      onClick={() => choose(choice)}
+                    >
+                      {t("common.admissionRecovery.program.choose")}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ) : null}
+      {program?.kind === "selected" ? (
+        <div className="mt-3 space-y-2">
+          <h4 className="font-semibold">
+            {t("common.admissionRecovery.program.selected")}
+          </h4>
+          <p className="break-words">{program.choice.member_ids.join(" + ")}</p>
+          <dl className="space-y-1">
+            <div>
+              <dt>{t("common.admissionRecovery.program.parent")}</dt>
+              <dd className="break-all">{program.choice.parent_job_id}</dd>
+            </div>
+            <div>
+              <dt>{t("common.admissionRecovery.program.source")}</dt>
+              <dd className="break-all">{program.selectionRef.artifact_id}</dd>
+            </div>
+            <div>
+              <dt>{t("common.admissionRecovery.program.profile")}</dt>
+              <dd className="break-all">
+                {program.selectionRef.manifest_profile_sha256}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      ) : null}
       {canRequestPause && pauseRequest ? (
         <button
           className="mt-3 inline-flex rounded-md border border-amber-600/50 px-3 py-2 font-medium disabled:cursor-not-allowed disabled:opacity-60"

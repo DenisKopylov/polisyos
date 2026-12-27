@@ -30,7 +30,10 @@ from polisyos.runtime.quality.generation_source import (
     GenerationSourceRepository,
 )
 from polisyos.runtime.quality.problem_framing import FRAMING_CONTEXT_KEY, ProblemFramingRepository
-from polisyos.runtime.quality.program_composition import PROGRAM_COMPOSITION_HINT
+from polisyos.runtime.quality.program_composition import (
+    PROGRAM_COMPOSITION_HINT,
+    candidate_program_review,
+)
 from polisyos.runtime.quality.program_review_source import read_framed_program_selection
 from polisyos.runtime.quality.temporal_policy_baseline import read_temporal_policy_baseline
 from polisyos.runtime.quality.world_model_record import (
@@ -81,26 +84,46 @@ class CandidateMechanismRegistryRequest(_Model):
         default=None, exclude_if=lambda v: v is None
     )
 
+    # All explicit choices of one review in authored order. Singular sources
+    # retain the original receipt and execution identities.
+    program_selection_refs: tuple[artifacts.ArtifactRef, ...] = Field(
+        default=(), max_length=100, exclude_if=lambda refs: not refs
+    )
+
     @model_validator(mode="after")
     def _selected_sources(self) -> Self:
         refs = (self.selection_ref, self.baseline_ref, *self.grammar_refs)
-        if self.program_selection_ref is not None:
-            refs = (*refs, self.program_selection_ref)
-            if self.model_id is not None or self.composition_depth != 1:
+        if self.program_selection_ref is not None or self.program_selection_refs:
+            refs = (*refs, *self.selected_sources())
+            if (
+                (self.program_selection_ref is not None and self.program_selection_refs)
+                or self.model_id is not None
+                or self.composition_depth != 1
+            ):
                 raise ValueError("candidate_registry_selected_program_scope_conflict")
         identities = tuple(artifacts.artifact_ref_identity_key(ref) for ref in refs)
         if len(set(identities)) != len(identities) or any(
             ref.manifest_profile_sha256 is None for ref in refs
         ):
             raise ValueError("candidate_registry_exact_distinct_sources_required")
+        if len(self.program_selection_refs) == 1:
+            raise ValueError("candidate_registry_program_menu_mismatch")
         return self
+
+    def selected_sources(self) -> tuple[artifacts.ArtifactRef, ...]:
+        """Return only explicitly supplied whole-program choices."""
+        return (
+            (self.program_selection_ref,)
+            if self.program_selection_ref is not None
+            else self.program_selection_refs
+        )
 
 
 def _registry_schema(request: CandidateMechanismRegistryRequest, rule_version: _RuleVersion) -> str:
-    if request.program_selection_ref is not None:
+    if request.selected_sources():
         if rule_version != _RULE:
             raise ValueError("candidate_registry_selected_program_legacy_rule")
-        return "1.3"
+        return "1.4" if request.program_selection_refs else "1.3"
     return "1.1" if rule_version == _LEGACY_RULE else "1.2"
 
 
@@ -140,6 +163,9 @@ class CandidateMechanism(_Model):
     derivation: _Derivation
     goal_metrics: tuple[str, ...]
     status: Literal["candidate_unverified"] = "candidate_unverified"
+    program_selection_ref: artifacts.ArtifactRef | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     # Candidate grammar association only. No N4 execution or effect is attested.
     selected_lever_interventions: dict[str, str] | None = Field(
         default=None, exclude_if=lambda v: v is None
@@ -175,10 +201,10 @@ class _CandidateMechanismReceipt(_Model):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "policyos.runtime.quality.candidate_mechanism_registry"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.3"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.1", "1.2", "1.3")
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.4"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.1", "1.2", "1.3", "1.4")
 
-    schema_version: Literal["1.1", "1.2", "1.3"] = "1.2"
+    schema_version: Literal["1.1", "1.2", "1.3", "1.4"] = "1.2"
     rule_version: _RuleVersion = _RULE
     authority_purpose: Literal["candidate_search_only"] = "candidate_search_only"
     coverage: Literal["selected_grammar_and_observed_proposals_only"] = (
@@ -306,6 +332,13 @@ def _candidate_set_digest(
     }
     if associations:
         payload["selected_lever_interventions"] = associations
+    selections = {
+        row.mechanism_key: artifacts.artifact_ref_identity_key(row.program_selection_ref)
+        for row in candidates
+        if row.program_selection_ref is not None
+    }
+    if selections:
+        payload["program_selections"] = selections
     return _hash(payload)
 
 
@@ -361,6 +394,15 @@ def _execution_key(
                 if request.program_selection_ref is not None
                 else {}
             ),
+            **(
+                {
+                    "program_selection_refs": [
+                        ref.model_dump(mode="json") for ref in request.program_selection_refs
+                    ]
+                }
+                if request.program_selection_refs
+                else {}
+            ),
             "baseline_ref": request.baseline_ref.model_dump(mode="json"),
             "baseline_scope": context["baseline_scope"],
             "baseline_knowledge_cutoff": context["baseline_knowledge_cutoff"],
@@ -392,16 +434,68 @@ def _input_refs(
                 request.program_selection_ref, role="program_selection"
             )
         )
+    result.extend(
+        artifacts.input_ref_from_artifact_ref(ref, role=f"program_selection.{index}")
+        for index, ref in enumerate(request.program_selection_refs)
+    )
     if provider_ref is not None:
         result.append(artifacts.input_ref_from_artifact_ref(provider_ref, role="provider_attempt"))
     return result
+
+
+type _ProgramSelections = dict[tuple[str, ...], artifacts.ArtifactRef]
+
+
+def _selected_programs(
+    store: artifacts.FileSystemCAS,
+    request: CandidateMechanismRegistryRequest,
+    problem: DesignProblem,
+) -> _ProgramSelections:
+    refs = request.selected_sources()
+    if not refs:
+        if PROGRAM_COMPOSITION_HINT in problem.runtime_hints:
+            raise ValueError("candidate_registry_program_selection_required")
+        return {}
+    choices = tuple(
+        read_framed_program_selection(
+            store,
+            ref,
+            problem=problem,
+            job_id=request.job_id,
+            run_id=request.run_id,
+            tenant_id=request.tenant_id,
+            cell_id=request.cell_id,
+        )
+        for ref in refs
+    )
+    members = tuple(item.choice.member_ids for item in choices)
+    if request.program_selection_refs:
+        review = candidate_program_review(problem)
+        if (
+            review is None
+            or members != review.complete_options()
+            or len(
+                {artifacts.artifact_ref_identity_key(item.choice.review_ref) for item in choices}
+            )
+            != 1
+            or any(
+                len(identifiers) != len(choices)
+                for identifiers in (
+                    {item.job_id for item in choices},
+                    {item.run_id for item in choices},
+                    {item.core_run_id for item in choices},
+                )
+            )
+        ):
+            raise ValueError("candidate_registry_program_menu_mismatch")
+    return dict(zip(members, refs, strict=True))
 
 
 def _open_basis(
     store: artifacts.FileSystemCAS,
     request: CandidateMechanismRegistryRequest,
     trust: CurrentPolicyTrust,
-) -> tuple[DesignProblem, WorldModelRecord, dict[str, JsonValue]]:
+) -> tuple[DesignProblem, WorldModelRecord, dict[str, JsonValue], _ProgramSelections]:
     problem = ProblemFramingRepository(store).read_selected_problem(
         request.selection_ref,
         tenant_id=request.tenant_id,
@@ -409,21 +503,7 @@ def _open_basis(
         job_id=request.job_id,
         run_id=request.run_id,
     )
-    if PROGRAM_COMPOSITION_HINT in problem.runtime_hints and request.program_selection_ref is None:
-        raise ValueError("candidate_registry_program_selection_required")
-    selection = None
-    if request.program_selection_ref is not None:
-        if request.model_id is not None or request.composition_depth != 1:
-            raise ValueError("candidate_registry_selected_program_scope_conflict")
-        selection = read_framed_program_selection(
-            store,
-            request.program_selection_ref,
-            problem=problem,
-            job_id=request.job_id,
-            run_id=request.run_id,
-            tenant_id=request.tenant_id,
-            cell_id=request.cell_id,
-        )
+    selections = _selected_programs(store, request, problem)
     baseline = read_temporal_policy_baseline(store, request.baseline_ref, trust=trust)
     world = load_world_model_record(store, baseline.request.world_ref)
     view = problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
@@ -451,9 +531,11 @@ def _open_basis(
         "measurement_version": baseline.measurement_version,
         "observed_completion_range": list(baseline.conditional_current_estimate.possible_completed),
     }
-    if selection is not None:
-        context["selected_program_members"] = list(selection.choice.member_ids)
-    return problem, world, context
+    if request.program_selection_ref is not None:
+        context["selected_program_members"] = list(next(iter(selections)))
+    if request.program_selection_refs:
+        context["selected_program_options"] = [list(members) for members in selections]
+    return problem, world, context, selections
 
 
 def _provider_observation(
@@ -1058,6 +1140,7 @@ def _assemble(
     world: WorldModelRecord,
     context: dict[str, JsonValue],
     model_ref: artifacts.ArtifactRef | None,
+    selections: _ProgramSelections,
     *,
     rule_version: _RuleVersion = _RULE,
 ) -> tuple[_CandidateMechanismReceipt, ExploratoryProgramProjection | None]:
@@ -1102,17 +1185,19 @@ def _assemble(
             "origin": origin,
             "derivation": derivation,
         }
+        matched = None
         try:
-            if request.program_selection_ref is not None:
+            if selections:
                 # Prove the original authored mapping before _classify strips
                 # provenance-only parameters from the executable PolicySpec.
                 # The owner checks operator, instrument, target and world writes.
-                members = context.get("selected_program_members")
-                ids = [action.params.get("candidate_lever_id") for action in policy.interventions]
+                ids = tuple(
+                    action.params.get("candidate_lever_id") for action in policy.interventions
+                )
+                if all(isinstance(item, str) for item in ids):
+                    matched = selections.get(tuple(str(item) for item in ids))
                 if (
-                    not isinstance(members, list)
-                    or not members
-                    or ids != members
+                    matched is None
                     or not all(action.enabled for action in policy.interventions)
                     or len({action.intervention_id for action in policy.interventions}) != len(ids)
                 ):
@@ -1127,13 +1212,16 @@ def _assemble(
                 ref,
                 rule_version=rule_version,
             )
-            if request.program_selection_ref is not None:
+            if selections:
                 candidate = candidate.model_copy(
                     update={
+                        "program_selection_ref": matched
+                        if request.program_selection_refs
+                        else None,
                         "selected_lever_interventions": {
                             str(action.params["candidate_lever_id"]): action.intervention_id
                             for action in policy.interventions
-                        }
+                        },
                     }
                 )
         except ValueError as exc:
@@ -1141,6 +1229,8 @@ def _assemble(
             continue
         existing = accepted.get(candidate.mechanism_key)
         if existing is not None:
+            if existing.program_selection_ref != candidate.program_selection_ref:
+                raise ValueError("candidate_registry_program_menu_ambiguous_mechanism")
             excluded.append(
                 CandidateMechanismExclusion(
                     **reference,
@@ -1253,6 +1343,12 @@ def _assemble(
     if len(accepted) > _MAX_REGISTRY_CANDIDATES:
         raise ValueError("candidate_registry_exceeds_materialization_limit")
     candidates = tuple(accepted[key] for key in sorted(accepted))
+    if request.program_selection_refs and {
+        artifacts.artifact_ref_identity_key(candidate.program_selection_ref)
+        for candidate in candidates
+        if candidate.program_selection_ref is not None
+    } != {artifacts.artifact_ref_identity_key(ref) for ref in request.program_selection_refs}:
+        raise ValueError("candidate_registry_program_menu_unrepresented")
     excluded_rows = tuple(
         sorted(
             excluded,
@@ -1294,7 +1390,9 @@ async def execute_candidate_mechanism_registry(
     trust: CurrentPolicyTrust,
 ) -> artifacts.ArtifactRef:
     """Run the N4 candidate producer over the selected inputs and persist its work."""
-    problem, world, context = _open_basis(store, request, trust)
+    # Recheck even an unvalidated model_copy before any optional provider call.
+    request = CandidateMechanismRegistryRequest.model_validate(dict(request))
+    problem, world, context, selections = _open_basis(store, request, trust)
     model_ref = None
     if request.model_id is not None:
         result = await generate_design_candidate_proposal_under_a(
@@ -1327,7 +1425,7 @@ async def execute_candidate_mechanism_registry(
                 cell_id=request.cell_id,
                 return_selected_profile=True,
             )
-    receipt, _ = _assemble(store, request, problem, world, context, model_ref)
+    receipt, _ = _assemble(store, request, problem, world, context, model_ref, selections)
     return store.put_json(
         receipt.model_dump(mode="json"),
         artifacts.PutOptions(
@@ -1361,7 +1459,7 @@ def read_candidate_mechanism_registry(
         or list(manifest.inputs) != _input_refs(receipt.request, model_ref)
     ):
         raise ValueError("candidate_registry_owner_or_lineage_mismatch")
-    problem, world, context = _open_basis(store, receipt.request, trust)
+    problem, world, context, selections = _open_basis(store, receipt.request, trust)
     replay, projection = _assemble(
         store,
         receipt.request,
@@ -1369,6 +1467,7 @@ def read_candidate_mechanism_registry(
         world,
         context,
         model_ref,
+        selections,
         rule_version=receipt.rule_version,
     )
     if replay != receipt:

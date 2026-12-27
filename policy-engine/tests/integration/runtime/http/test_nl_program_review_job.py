@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -154,19 +155,65 @@ def _two_lever_problem_payload(payload: dict[str, object]) -> dict[str, object]:
     return payload
 
 
+def _check_dashboard_bindings(
+    client: TestClient,
+    headers: Mapping[str, str],
+    job_id: str,
+    run_id: str,
+    progress: Mapping[str, object],
+    tenant_id: str,
+    cell_id: str,
+) -> None:
+    """The recovery panel requires the same admitted attempt, job and visible Core run."""
+    attempt = headers["X-Control-Admission-Attempt-ID"]
+    response = client.get(f"/api/v1/control/admission-attempts/{attempt}")
+    assert response.status_code == 200, response.text
+    evidence = response.json()
+    assert evidence["status"] == "admitted"
+    assert evidence["effective_execution_profile"] == "dev"
+    assert (evidence["job_id"], evidence["run_id"]) == (job_id, run_id)
+    response = client.get(f"/api/v1/control/jobs/{job_id}")
+    assert response.status_code == 200, response.text
+    job = response.json()
+    assert (job["job_id"], job["run_id"]) == (job_id, run_id)
+    assert job["kind"] == "natural_language_run" and job["state"] == "completed"
+    assert job["effective_execution_profile"] == "dev"
+    served = job["progress"]
+    assert served["run_id"] == run_id
+    assert served["core_run_id"] == progress["core_run_id"]
+    assert served["stage"] == progress["stage"] and served["state"] == "completed"
+    assert served["execution_intent_band"] == "candidate_only"
+    assert served["producer_cost_projection_status"] == "reconciled"
+    assert isinstance(served["cost_events"], list)
+    assert served["candidate_proposal_ref"] is None
+    for step in ("n4", "n5", "n8", "n9", "s8", "simulation", "publication"):
+        assert served[f"{step}_status"] == "not_run"
+    response = client.get(f"/api/v1/runs/{run_id}")
+    assert response.status_code == 200, response.text
+    run = response.json()["run"]
+    assert (run["run_id"], run["control_job_id"]) == (progress["core_run_id"], job_id)
+    assert (run["tenant_id"], run["cell_id"]) == (tenant_id, cell_id)
+
+
 # Each family gets a fresh API and its ordinary launch budget. Keep related
 # choices in the same queue to exercise replay and cross-job isolation.
 @pytest.mark.parametrize(
-    "cases",
+    ("cases", "dashboard"),
     [
         pytest.param(
-            tuple(c for c in _CASES if c["case_id"] != "one-of-bundles"), id="single-group"
+            tuple(c for c in _CASES if c["case_id"] != "one-of-bundles"), False, id="single-group"
         ),
-        pytest.param(tuple(c for c in _CASES if c["case_id"] == "one-of-bundles"), id="bundles"),
+        pytest.param(
+            tuple(c for c in _CASES if c["case_id"] == "one-of-bundles"), False, id="bundles"
+        ),
+        pytest.param(
+            tuple(c for c in _CASES if c["case_id"] == "one-of-bundles"), True, id="dashboard"
+        ),
     ],
 )
 def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
     cases: tuple[dict[str, object], ...],
+    dashboard: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,6 +321,32 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
             tenant_id=principal.tenant_id,
             cell_id=principal.cell_id,
         )
+        request_fields = _ordinary_request(selected_snapshot)
+        context_fields = {}
+        if dashboard:
+            profile = service._registry_providers.model_profiles.get("qwen3_235b_gonka")
+            assert profile is not None
+            context_fields = {"locale_preference": "en", "dynamic_text_policy": "source_text_only"}
+            # The composer relies on the effective server profile and sends no profile override.
+            request_fields.pop("execution_profile")
+            request_fields.update(
+                domain_hint=None,
+                run_budget_usd=None,
+                per_model_budget_usd=None,
+                checkpoint_policy="strict",
+                expected_outputs=[],
+                governance_constraints=[],
+                execution_plan={
+                    "operator_intent": None,
+                    "require_preflight": False,
+                    "auto_materialization": False,
+                },
+                llm_model=profile.model_id,
+                llm_models=[profile.model_id],
+                llm_profile_ids=[profile.profile_id],
+                max_parallel_models=1,
+                context=context_fields,
+            )
         client = app_env["client"]
         queue = service._control_store
         store = FileSystemCAS(cas_root).for_tenant(principal.tenant_id, principal.cell_id)
@@ -286,7 +359,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     _LAUNCH,
                     headers={"Idempotency-Key": f"d15-program-review-{case['case_id']}"},
                     json={
-                        **_ordinary_request(selected_snapshot),
+                        **request_fields,
                         "request": raw_request,
                     },
                 )
@@ -307,6 +380,16 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     None if job is None else job.progress,
                 )
                 progress = dict(job.progress)
+                if dashboard:
+                    _check_dashboard_bindings(
+                        client,
+                        response.headers,
+                        job_id,
+                        str(job.run_id),
+                        progress,
+                        principal.tenant_id,
+                        principal.cell_id,
+                    )
                 if case["proposal"] is None:
                     # Absence permits atom exploration, never an inferred package.
                     assert progress["stage"] == "n4_proposal_only"
@@ -369,9 +452,9 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                         _LAUNCH,
                         headers={"Idempotency-Key": f"d15-{origin}-{key}"},
                         json={
-                            **_ordinary_request(selected_snapshot),
+                            **request_fields,
                             "request": question,
-                            "context": {"program_review_choice": selected},
+                            "context": {**context_fields, "program_review_choice": selected},
                         },
                     )
 
@@ -408,6 +491,22 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                         refused = submit_choice(name, modified)
                         assert refused.status_code == 422, refused.text
                         assert "nl_program_choice_not_admitted" in refused.text
+                    if dashboard:
+                        changed_context = client.post(
+                            _LAUNCH,
+                            headers={"Idempotency-Key": f"d15-{job_id}-different-locale"},
+                            json={
+                                **request_fields,
+                                "request": raw_request,
+                                "context": {
+                                    **context_fields,
+                                    "locale_preference": "uk",
+                                    "program_review_choice": choice,
+                                },
+                            },
+                        )
+                        assert changed_context.status_code == 422, changed_context.text
+                        assert "nl_program_choice_not_admitted" in changed_context.text
                     changed = submit_choice("question", choice, question=raw_request + " Revised.")
                     assert changed.status_code == 422, changed.text
                     child_id = None
@@ -441,6 +540,16 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                         child_progress = client.get(
                             f"/api/v1/control/jobs/{selected_child_id}"
                         ).json()["progress"]
+                        if dashboard:
+                            _check_dashboard_bindings(
+                                client,
+                                child.headers,
+                                selected_child_id,
+                                str(child_job.run_id),
+                                child_progress,
+                                principal.tenant_id,
+                                principal.cell_id,
+                            )
                         assert child_progress["program_selection_status"] == "selected_for_planning"
                         assert (
                             child_progress["program_selection_authority_purpose"]
@@ -734,9 +843,12 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                                         "Idempotency-Key": f"d15-reopened-withdrawn-{child_id}"
                                     },
                                     json={
-                                        **_ordinary_request(selected_snapshot),
+                                        **request_fields,
                                         "request": row["raw_request"],
-                                        "context": {"program_review_choice": selected_choice},
+                                        "context": {
+                                            **context_fields,
+                                            "program_review_choice": selected_choice,
+                                        },
                                     },
                                 )
                                 assert refused.status_code == 422, refused.text

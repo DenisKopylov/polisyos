@@ -21,7 +21,102 @@ export type ControlPreAdmissionRecoveryData = Readonly<{
     Awaited<ReturnType<typeof controlPreAdmissionRecoveryRepository.read>>
   >;
   attempt: ControlPreAdmissionRecoveryResponse | null;
+  retryParent?: ControlPreAdmissionRecoveryResponse | null;
 }>;
+
+type RecoveryRecord = ControlPreAdmissionRecoveryData["record"];
+type PendingRecoveryState = Exclude<
+  RecoveryRecord["noAttemptReleaseState"],
+  "retained"
+>;
+type ProgramParentRecoveryRecord = NonNullable<
+  PendingRecoveryState["programParent"]
+>;
+
+function programParent(
+  record: RecoveryRecord,
+): ProgramParentRecoveryRecord | null {
+  const state = record.noAttemptReleaseState;
+  return state === "retained" ? null : (state.programParent ?? null);
+}
+
+function sameProgramParent(
+  left: ProgramParentRecoveryRecord,
+  right: ProgramParentRecoveryRecord,
+) {
+  return (
+    left.scopeKey === right.scopeKey &&
+    left.scopeSha256 === right.scopeSha256 &&
+    left.bodySha256 === right.bodySha256 &&
+    left.launchGenerationId === right.launchGenerationId &&
+    left.idempotencyKey === right.idempotencyKey &&
+    left.attemptId === right.attemptId &&
+    left.status === right.status &&
+    left.runId === right.runId &&
+    left.jobId === right.jobId &&
+    left.intentSha256 === right.intentSha256 &&
+    left.lastSequence === right.lastSequence &&
+    left.lastEventId === right.lastEventId
+  );
+}
+
+function matchesAdmittedProgramParent(
+  parent: ProgramParentRecoveryRecord,
+  response: ControlPreAdmissionRecoveryResponse,
+) {
+  const lastEvent = response.history.at(-1);
+  return (
+    response.intent_sha256 === parent.intentSha256 &&
+    lastEvent !== undefined &&
+    lastEvent.sequence === parent.lastSequence &&
+    lastEvent.event_id === parent.lastEventId
+  );
+}
+
+async function readFreshProgramParent(
+  record: RecoveryRecord,
+  scope: ControlPreAdmissionRecoveryScope,
+  signal: AbortSignal,
+): Promise<ControlPreAdmissionRecoveryData | null> {
+  const currentData = { record, attempt: null } as const;
+  if (record.attemptId !== null || record.status !== null) return currentData;
+  const parent = programParent(record);
+  if (!parent) return currentData;
+
+  const response = await fetchControlPreAdmissionAttemptStatus(
+    parent.attemptId,
+  );
+  signal.throwIfAborted();
+  if (!response) return currentData;
+
+  await controlPreAdmissionRecoveryRepository.verifyAdmitted(scope, response, {
+    attemptId: parent.attemptId,
+    jobId: parent.jobId,
+    runId: parent.runId,
+  });
+  signal.throwIfAborted();
+  if (!matchesAdmittedProgramParent(parent, response)) return currentData;
+
+  const current = await controlPreAdmissionRecoveryRepository.read(scope);
+  signal.throwIfAborted();
+  if (!current) return null;
+  if (
+    current.scopeKey !== record.scopeKey ||
+    current.scopeSha256 !== record.scopeSha256 ||
+    current.bodySha256 !== record.bodySha256 ||
+    current.launchGenerationId !== record.launchGenerationId ||
+    current.idempotencyKey !== record.idempotencyKey ||
+    current.idempotencyKey === null ||
+    current.attemptId !== null ||
+    current.status !== null
+  ) {
+    return { record: current, attempt: null };
+  }
+  const currentParent = programParent(current);
+  return currentParent && sameProgramParent(parent, currentParent)
+    ? { record: current, attempt: null, retryParent: response }
+    : { record: current, attempt: null };
+}
 
 export function useControlPreAdmissionRecovery(
   scope: ControlPreAdmissionRecoveryScope | null,
@@ -67,6 +162,16 @@ export function useControlPreAdmissionRecovery(
           record.idempotencyKey,
         );
         signal.throwIfAborted();
+        if (!attempt) {
+          const parentData = await readFreshProgramParent(
+            record,
+            scope,
+            signal,
+          );
+          signal.throwIfAborted();
+          if (parentData) return parentData;
+          return null;
+        }
       }
       if (!attempt) return { record, attempt: null };
       const updatedRecord = await controlPreAdmissionRecoveryRepository.observe(
@@ -93,8 +198,15 @@ export function useControlPreAdmissionRecovery(
 
   // A new observer must verify the receipt for its current session.
   const data = query.data;
-  return data?.attempt &&
-    (!query.isFetchedAfterMount || !query.isSuccess || query.isPaused)
-    ? { ...query, data: { ...data, attempt: null } }
-    : query;
+  if (
+    data &&
+    (!query.isFetchedAfterMount || !query.isSuccess || query.isPaused) &&
+    (data.attempt || data.retryParent)
+  ) {
+    return {
+      ...query,
+      data: { ...data, attempt: null, retryParent: null },
+    };
+  }
+  return query;
 }

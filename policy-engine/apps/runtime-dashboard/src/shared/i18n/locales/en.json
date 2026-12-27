@@ -233,7 +233,23 @@
       "attempt": "Attempt",
       "run": "Run",
       "job": "Job",
-      "producerEvents": "Producer events"
+      "producerEvents": "Producer events",
+      "program": {
+        "review": "Programs for review",
+        "selected": "Selected for planning only",
+        "limited": "A complete program choice could not be verified.",
+        "unresolved": "Unresolved measures",
+        "one_of": "Choose one measure.",
+        "all_of": "Keep all measures together.",
+        "one_of_bundles": "Each alternative is a whole program.",
+        "choose": "Use this program for planning",
+        "pendingChoice": "The outcome of your choice is unknown. The details below belong to the source job. Restore the same question, data and settings and select the same program to retry. A different request will be blocked.",
+        "exact": "Use the original question, data and settings. This creates a separate planning record without running a simulation or publishing a decision.",
+        "mismatch": "The original request could not be matched. No choice was sent.",
+        "parent": "Source job",
+        "source": "Planning record",
+        "profile": "Record profile"
+      }
     }
   },
   "epochChrome": {

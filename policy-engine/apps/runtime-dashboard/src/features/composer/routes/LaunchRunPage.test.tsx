@@ -2610,14 +2610,10 @@ describe("LaunchRunPage", () => {
     get.mockRestore();
   }, 15_000);
 
-  it("opens recovered A only on click and keeps the newer working draft B", async () => {
-    const savedDraft = { current: null as ComposerDraftRecord | null };
-    saveComposerDraftMock.mockImplementation(
-      async (_scope: unknown, draft: ComposerDraftRecord) => {
-        savedDraft.current = draft;
-        return true;
-      },
-    );
+  function mockRecoveredProgram(
+    progress: Record<string, unknown> = {},
+    retry = false,
+  ) {
     const recoveryPermissions = new Set(["runs.launch", "runs.view"]);
     const canRecover = (permission: string) =>
       recoveryPermissions.has(permission);
@@ -2643,11 +2639,13 @@ describe("LaunchRunPage", () => {
         error: null,
         data: {
           record: {
+            idempotencyKey: retry ? "still-unresolved" : null,
             runId: "run-A",
             status: "admitted",
             producerEventIds: [],
           },
-          attempt: {
+          [retry ? "retryParent" : "attempt"]: {
+            effective_execution_profile: "dev",
             attempt_id: "a".repeat(32),
             status: "admitted",
             run_id: "run-A",
@@ -2682,7 +2680,8 @@ describe("LaunchRunPage", () => {
       run_id: "run-A",
       kind: "natural_language_run",
       state: "completed",
-      progress: { core_run_id: "core-A" },
+      effective_execution_profile: "dev",
+      progress: { core_run_id: "core-A", ...progress },
     };
     const get = vi
       .spyOn(runtimeApiClient, "GET")
@@ -2706,6 +2705,114 @@ describe("LaunchRunPage", () => {
         } as never;
       });
     const post = vi.spyOn(runtimeApiClient, "POST");
+    return { mutate, get, post };
+  }
+
+  it.each([false, true])(
+    "submits only the explicitly selected whole program and preserves the ordinary form request (retry %s)",
+    async (retry) => {
+      const review = {
+        artifact_id: "sha256:" + "b".repeat(64),
+        kind: "runtime.quality.program_composition_review",
+        media_type: "application/json",
+        manifest_profile_sha256: "sha256:" + "d".repeat(64),
+      };
+      const options = [
+        ["repair", "cash"],
+        ["cash", "relocation"],
+      ];
+      const { mutate, get, post } = mockRecoveredProgram(
+        {
+          stage: "program_composition_review",
+          job_id: "job-A",
+          run_id: "run-A",
+          core_run_attempt: 1,
+          execution_intent_band: "candidate_only",
+          state: "completed",
+          execution_band: "candidate",
+          candidate_computation_status: "not_established",
+          producer_cost_projection_status: "reconciled",
+          cost_events: [],
+          program_review_status: "candidate_relation",
+          program_review_authority_purpose: "candidate_review_only",
+          program_review_ref: review,
+          program_review_relation: "one_of_bundles",
+          program_review_options: options,
+          program_review_option_count: 2,
+          program_review_option_spans: [
+            { start: 0, end: 15 },
+            { start: 19, end: 38 },
+          ],
+          program_review_group_member_ids: ["repair", "cash", "relocation"],
+          program_review_unresolved_member_ids: [],
+          n4_status: "not_run",
+          n5_status: "not_run",
+          n8_status: "not_run",
+          n9_status: "not_run",
+          s8_status: "not_run",
+          simulation_status: "not_run",
+          publication_status: "not_run",
+        },
+        retry,
+      );
+      useAuthzMock.mockReturnValue(useMaybeAuthzMock());
+      try {
+        const user = userEvent.setup();
+        renderLaunchRunPage();
+        const button = await screen.findByRole("button", {
+          name: /program.choose.*cash \+ relocation/,
+        });
+        expect(button).toBeDisabled();
+        const pending = "common.admissionRecovery.program.pendingChoice";
+        const admitted = "common.admissionRecovery.serverObserved";
+        expect(screen.getByText(retry ? pending : admitted)).toBeVisible();
+        expect(
+          screen.queryByText(retry ? admitted : pending),
+        ).not.toBeInTheDocument();
+        expect(mutate).not.toHaveBeenCalled();
+        const question = "Repair and cash or cash and relocation";
+        await user.type(screen.getByTestId("composer-nl-brief"), question);
+        await user.click(screen.getByTestId("llm-profile-openai_primary"));
+        await waitFor(() => expect(button).toBeEnabled());
+        await user.click(button);
+        await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+        const body = mutate.mock.calls[0][0];
+        expect(body.request).toEqual(question);
+        expect(body.context.program_review_choice).toEqual({
+          parent_job_id: "job-A",
+          review_ref: review,
+          member_ids: options[1],
+        });
+        // The choice is one explicit click. A subsequent ordinary draft launch
+        // must not silently inherit the planning-only request.
+        await user.click(screen.getByTestId("composer-launch-nl"));
+        await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2));
+        const ordinary = mutate.mock.calls[1][0];
+        expect(ordinary.context).not.toHaveProperty("program_review_choice");
+        expect(body).toEqual({
+          ...ordinary,
+          context: {
+            ...ordinary.context,
+            program_review_choice: body.context.program_review_choice,
+          },
+        });
+      } finally {
+        post.mockRestore();
+        get.mockRestore();
+      }
+    },
+    15_000,
+  );
+
+  it("opens recovered A only on click and keeps the newer working draft B", async () => {
+    const savedDraft = { current: null as ComposerDraftRecord | null };
+    saveComposerDraftMock.mockImplementation(
+      async (_scope: unknown, draft: ComposerDraftRecord) => {
+        savedDraft.current = draft;
+        return true;
+      },
+    );
+    const { mutate, get, post } = mockRecoveredProgram();
     const user = userEvent.setup();
     renderLaunchRunPage();
 

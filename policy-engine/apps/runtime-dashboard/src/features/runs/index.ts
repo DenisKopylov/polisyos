@@ -9,6 +9,7 @@ export {
   selectRunsWithArtifacts,
   groupRunsByStatus,
 } from "@/features/runs/domain/status";
+export type { ProgramChoice } from "@/features/runs/api/programPlanning";
 export { ControlPreAdmissionRecoveryNotice } from "@/features/runs/components/ControlPreAdmissionRecoveryNotice";
 export {
   buildEvidenceHref,

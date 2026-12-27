@@ -306,6 +306,11 @@ class DesignSearchRead(_Record):
     model_ids: tuple[str, ...]
     trials: tuple[FiniteProgramTrial, ...]
     candidate_exclusions: tuple[CandidateMechanismExclusion, ...]
+    selected_program_refs: dict[str, ArtifactRef] = Field(
+        default_factory=dict,
+        exclude_if=lambda refs: not refs,
+        description="Exact authored choice for each candidate in a multi-option comparison.",
+    )
     model_projection: ExploratoryProgramProjection | None = None
     frontier_ids: tuple[str, ...]
     frontier_exactness: Literal["exact_for_requested_programs", "observed_subset_only"] = Field(
@@ -461,6 +466,7 @@ class _PreparedPortfolio:
     programs: tuple[FiniteProgramCandidate, ...]
     decision: MeasuredDecisionResult
     registry_exclusions: tuple[CandidateMechanismExclusion, ...]
+    selected_program_refs: dict[str, ArtifactRef]
     protected_cohort_scope: Literal["not_applicable", "selected_scenario", "historical_unbound"]
     model_projection: ExploratoryProgramProjection | None
     required_bounds: dict[str, ConstraintSpec]
@@ -965,6 +971,11 @@ def _prepare(
         programs=tuple(programs),
         decision=decision,
         registry_exclusions=registry.excluded,
+        selected_program_refs={
+            key: candidate.program_selection_ref
+            for key, candidate in native.items()
+            if candidate.program_selection_ref is not None
+        },
         protected_cohort_scope=cohort_scope,
         model_projection=registry.model_projection,
         required_bounds=required,
@@ -1428,6 +1439,7 @@ def read_design_search_portfolio(
         model_ids=models,
         trials=trials,
         candidate_exclusions=prepared.registry_exclusions,
+        selected_program_refs=prepared.selected_program_refs,
         model_projection=prepared.model_projection,
         frontier_ids=frontier,
         frontier_exactness=(

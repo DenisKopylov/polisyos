@@ -8,17 +8,21 @@ import { AuthzProvider } from "@/app/authz/AuthzProvider";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 
-const { readMock, observeMock, byKeyMock, byIdMock } = vi.hoisted(() => ({
-  readMock: vi.fn(),
-  observeMock: vi.fn(),
-  byKeyMock: vi.fn(),
-  byIdMock: vi.fn(),
-}));
+const { readMock, observeMock, verifyMock, byKeyMock, byIdMock } = vi.hoisted(
+  () => ({
+    readMock: vi.fn(),
+    observeMock: vi.fn(),
+    verifyMock: vi.fn(),
+    byKeyMock: vi.fn(),
+    byIdMock: vi.fn(),
+  }),
+);
 
 vi.mock("../controlPreAdmissionRecovery", () => ({
   controlPreAdmissionRecoveryRepository: {
     read: (...args: unknown[]) => readMock(...args),
     observe: (...args: unknown[]) => observeMock(...args),
+    verifyAdmitted: (...args: unknown[]) => verifyMock(...args),
   },
 }));
 vi.mock("./useControlPreAdmissionAttemptStatus", () => ({
@@ -57,7 +61,47 @@ const pendingRecord = {
   producerEventIds: [],
   lastSequence: 0,
   updatedAt: null,
+  noAttemptReleaseState: "retained",
 };
+const admittedProgramParent = {
+  ...pendingRecord,
+  bodySha256: "e".repeat(64),
+  launchGenerationId: "00000000-0000-4000-8000-000000000002",
+  idempotencyKey: null,
+  attemptId: "b".repeat(32),
+  status: "admitted",
+  runId: "run-parent",
+  jobId: "job-parent",
+  intentSha256: "f".repeat(64),
+  lastSequence: 3,
+  lastEventId: "parent-event-3",
+  noAttemptReleaseState: "retained",
+};
+const admittedProgramParentResponse = {
+  ...attempt,
+  attempt_id: admittedProgramParent.attemptId,
+  status: "admitted",
+  run_id: admittedProgramParent.runId,
+  job_id: admittedProgramParent.jobId,
+  intent_sha256: admittedProgramParent.intentSha256,
+  history: [
+    { sequence: 1, event_id: "parent-event-1" },
+    { sequence: 2, event_id: "parent-event-2" },
+    { sequence: 3, event_id: admittedProgramParent.lastEventId },
+  ],
+};
+
+function pendingProgramChoiceRecord() {
+  return {
+    ...pendingRecord,
+    attemptId: null,
+    status: null,
+    noAttemptReleaseState: {
+      pendingClaimIds: ["00000000-0000-4000-8000-000000000003"],
+      programParent: admittedProgramParent,
+    },
+  };
+}
 
 function renderRecovery() {
   const client = new QueryClient({
@@ -99,6 +143,8 @@ describe("useControlPreAdmissionRecovery", () => {
       producerEventIds: value.producer_event_ids,
       lastSequence: 2,
     }));
+    verifyMock.mockReset();
+    verifyMock.mockResolvedValue(undefined);
     byKeyMock.mockReset();
     byIdMock.mockReset();
   });
@@ -135,6 +181,112 @@ describe("useControlPreAdmissionRecovery", () => {
       ),
     );
     expect(result.current.data?.attempt).toBeNull();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("re-reads and verifies the admitted parent for an unresolved program-choice retry", async () => {
+    const child = pendingProgramChoiceRecord();
+    readMock.mockResolvedValueOnce(child).mockResolvedValueOnce(child);
+    byKeyMock.mockResolvedValueOnce(null);
+    byIdMock.mockResolvedValueOnce(admittedProgramParentResponse);
+    const { result } = renderRecovery();
+
+    await waitFor(() =>
+      expect(result.current.data?.retryParent?.attempt_id).toBe(
+        admittedProgramParent.attemptId,
+      ),
+    );
+    expect(result.current.data?.attempt).toBeNull();
+    expect(byKeyMock).toHaveBeenCalledWith(child.idempotencyKey);
+    expect(byIdMock).toHaveBeenCalledWith(admittedProgramParent.attemptId);
+    expect(verifyMock).toHaveBeenCalledWith(
+      scope,
+      admittedProgramParentResponse,
+      {
+        attemptId: admittedProgramParent.attemptId,
+        jobId: admittedProgramParent.jobId,
+        runId: admittedProgramParent.runId,
+      },
+    );
+    expect(readMock).toHaveBeenCalledTimes(2);
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("withholds the parent when its current history no longer matches", async () => {
+    const child = pendingProgramChoiceRecord();
+    readMock.mockResolvedValue(child);
+    byKeyMock.mockResolvedValueOnce(null);
+    byIdMock.mockResolvedValueOnce({
+      ...admittedProgramParentResponse,
+      history: [
+        ...admittedProgramParentResponse.history.slice(0, -1),
+        { sequence: 3, event_id: "replaced-parent-event" },
+      ],
+    });
+    const { result } = renderRecovery();
+
+    await waitFor(() => expect(result.current.data?.attempt).toBeNull());
+    expect(result.current.data?.retryParent).toBeUndefined();
+    expect(readMock).toHaveBeenCalledTimes(1);
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("withholds the parent when a newer child claim replaced the pending choice", async () => {
+    const child = pendingProgramChoiceRecord();
+    const replacement = {
+      ...child,
+      bodySha256: "9".repeat(64),
+      launchGenerationId: "00000000-0000-4000-8000-000000000004",
+      idempotencyKey: "replacement-child-key",
+    };
+    readMock.mockResolvedValueOnce(child).mockResolvedValueOnce(replacement);
+    byKeyMock.mockResolvedValueOnce(null);
+    byIdMock.mockResolvedValueOnce(admittedProgramParentResponse);
+    const { result } = renderRecovery();
+
+    await waitFor(() =>
+      expect(result.current.data?.record.idempotencyKey).toBe(
+        replacement.idempotencyKey,
+      ),
+    );
+    expect(result.current.data?.retryParent).toBeUndefined();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("withholds the parent when its current admission lookup is missing", async () => {
+    const child = pendingProgramChoiceRecord();
+    readMock.mockResolvedValue(child);
+    byKeyMock.mockResolvedValueOnce(null);
+    byIdMock.mockResolvedValueOnce(null);
+    const { result } = renderRecovery();
+
+    await waitFor(() => expect(result.current.data?.attempt).toBeNull());
+    expect(result.current.data?.retryParent).toBeUndefined();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("withholds a cached parent while a fresh parent check is denied", async () => {
+    const child = pendingProgramChoiceRecord();
+    readMock.mockResolvedValue(child);
+    byKeyMock.mockResolvedValue(null);
+    byIdMock.mockResolvedValue(admittedProgramParentResponse);
+    const { result } = renderRecovery();
+    await waitFor(() =>
+      expect(result.current.data?.retryParent?.attempt_id).toBe(
+        admittedProgramParent.attemptId,
+      ),
+    );
+
+    verifyMock.mockRejectedValue({ status: 403, code: "forbidden" });
+    await act(async () => {
+      await result.current.refetch();
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error).toMatchObject({
+      status: 403,
+      code: "forbidden",
+    });
+    expect(result.current.data?.retryParent).toBeNull();
     expect(observeMock).not.toHaveBeenCalled();
   });
 

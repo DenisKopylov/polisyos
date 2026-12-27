@@ -36,9 +36,15 @@ if TYPE_CHECKING:
 
 _KIND = "runtime.quality.rollout_evaluation"
 _HISTORY_KIND = "runtime.quality.policy_trajectory_history"
-_RULE = "rollout-evaluation.v1"
-_PRODUCER = ProducerInfo(component="polisyos.runtime.quality.rollout_evaluation", version="1.0")
-_SCHEMA = SchemaInfo(name=f"polisyos.{_KIND}", version="1.0")
+_OBSERVE_ID = "observe_no_change"
+_RULE = "rollout-evaluation.v2"
+_PRODUCER = ProducerInfo(component="polisyos.runtime.quality.rollout_evaluation", version="2.0")
+_LEGACY_RULE = "rollout-evaluation.v1"
+_LEGACY_PRODUCER = ProducerInfo(
+    component="polisyos.runtime.quality.rollout_evaluation", version="1.0"
+)
+_SCHEMA = SchemaInfo(name=f"polisyos.{_KIND}", version="1.1")
+_LEGACY_SCHEMA = SchemaInfo(name=f"polisyos.{_KIND}", version="1.0")
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Count = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
 _PositiveAmount = Annotated[
@@ -191,7 +197,15 @@ class _Projection(_Record):
 
 
 class _Receipt(_Record):
-    rule_version: Literal["rollout-evaluation.v1"] = _RULE
+    rule_version: Literal["rollout-evaluation.v2"] = _RULE
+    request: RolloutEvaluationRequest
+    projection: _Projection
+
+
+class _LegacyReceipt(_Record):
+    """Preserve v1 replay semantics for already persisted rollout decisions."""
+
+    rule_version: Literal["rollout-evaluation.v1"] = _LEGACY_RULE
     request: RolloutEvaluationRequest
     projection: _Projection
 
@@ -202,6 +216,11 @@ class RolloutEvaluationRead(_Projection):
     result_ref: ArtifactRef
     request: RolloutEvaluationRequest
     authority_boundary: AuthorityBoundary
+    trajectory_selected_strategy_id: _Name
+    source_rule_version: Literal["rollout-evaluation.v1", "rollout-evaluation.v2"]
+    equal_cost_strategy_ids: tuple[_Name, ...]
+    selection_criteria: tuple[_Name, ...]
+    selection_exclusions: tuple[str, ...]
     authority_purpose: Literal["local_candidate_rollout_evaluation"] = (
         "local_candidate_rollout_evaluation"
     )
@@ -219,7 +238,7 @@ class _VerifiedBasis:
 
 @dataclass
 class _VerifiedReplay:
-    receipts: dict[_RefIdentity, _Receipt] = field(default_factory=dict)
+    receipts: dict[_RefIdentity, _Receipt | _LegacyReceipt] = field(default_factory=dict)
     bases: dict[_RefIdentity, _VerifiedBasis] = field(default_factory=dict)
 
 
@@ -399,7 +418,7 @@ def _arm(
         )
         study = _study(profile, history, None)
         return RolloutArmAssessment(
-            strategy_id="observe_no_change",
+            strategy_id=_OBSERVE_ID,
             program_ref=None,
             route_status="conditional" if history.incumbent_ref is not None else "infeasible",
             first_start_on=None,
@@ -448,13 +467,31 @@ def _arm(
     )
 
 
+def _minimum_cost_arms(
+    arms: tuple[RolloutArmAssessment, ...],
+) -> tuple[RolloutArmAssessment, ...]:
+    """Return every qualified minimum without turning an ID into a policy preference."""
+    viable = tuple(
+        arm
+        for arm in arms
+        if arm.program_ref is not None
+        and arm.route_status == "feasible"
+        and arm.study.identifiability_status == "conditional"
+    )
+    if not viable:
+        return ()
+    minimum = min(arm.cost_with_delay_minor for arm in viable)
+    return tuple(arm for arm in viable if arm.cost_with_delay_minor == minimum)
+
+
 def _project(
     store: FileSystemCAS,
     request: RolloutEvaluationRequest,
     trust: RolloutEvaluationTrust,
-    previous: _Receipt | None,
+    previous: _Receipt | _LegacyReceipt | None,
     *,
     verified_bases: dict[_RefIdentity, _VerifiedBasis] | None = None,
+    preserve_v1_source_selection: bool = False,
 ) -> _Projection:
     key = _identity(request.trajectory_ref)
     basis = verified_bases.get(key) if verified_bases is not None else None
@@ -464,6 +501,12 @@ def _project(
     else:
         trajectory = basis.trajectory
         history = basis.history
+    # The comparison adds its own no-change arm. A source name collision
+    # makes both selection and later revision attribution ambiguous.
+    if any(plan.strategy_id == _OBSERVE_ID for plan in trajectory.plans):
+        raise ValueError("rollout_no_change_strategy_identity_conflict")
+    if preserve_v1_source_selection and trajectory.rule_version != "policy-trajectory.v1":
+        raise ValueError("rollout_v1_trajectory_version_not_admitted")
     if (
         request.as_of < trajectory.request.as_of
         or request.profile.observation_on < history.start_on
@@ -495,23 +538,19 @@ def _project(
         ),
         _arm(request.profile, history, None),
     )
-    viable = [
-        arm
-        for arm in arms
-        if arm.program_ref is not None
-        and arm.route_status == "feasible"
-        and arm.study.identifiability_status == "conditional"
-    ]
-    if viable:
-        selected = min(
-            viable,
-            key=lambda arm: (
-                arm.cost_with_delay_minor,
-                arm.strategy_id != trajectory.selected_id,
-                arm.strategy_id,
-            ),
-        )
-        decision_reasons = ("feasible_delivery_and_conditional_distinguishing_study",)
+    best = _minimum_cost_arms(arms)
+    if best:
+        preferred = next((arm for arm in best if arm.strategy_id == trajectory.selected_id), None)
+        if len(best) == 1 or preferred is not None or preserve_v1_source_selection:
+            # The old rule used the identifier as a final tie breaker. Retain
+            # that choice only for replay of the version that actually used it.
+            selected = (
+                preferred if preferred is not None else min(best, key=lambda arm: arm.strategy_id)
+            )
+            decision_reasons = ("feasible_delivery_and_conditional_distinguishing_study",)
+        else:
+            selected = arms[-1]
+            decision_reasons = ("equal_cost_programs_require_selection_basis",)
     elif request.profile.evaluation_required_before_expansion:
         selected = arms[-1]
         decision_reasons = ("evaluation_required_but_no_distinguishing_design",)
@@ -520,6 +559,13 @@ def _project(
             (arm for arm in arms if arm.strategy_id == trajectory.selected_id), arms[-1]
         )
         decision_reasons = ("delivery_selection_with_causal_evaluation_unavailable",)
+        if (
+            not preserve_v1_source_selection
+            and selected.program_ref is not None
+            and selected.route_status != "feasible"
+        ):
+            selected = arms[-1]
+            decision_reasons = ("no_feasible_delivery_candidate",)
     revision = None
     if previous is not None:
         old = previous.projection
@@ -577,15 +623,23 @@ def _replay(
     *,
     verified: _VerifiedReplay | None = None,
     expected_previous: ArtifactRef | None = None,
-) -> _Receipt:
+) -> _Receipt | _LegacyReceipt:
     identifier = str(ref.artifact_id)
     if identifier in checked or len(checked) >= 8:
         raise ValueError("rollout_previous_edition_chain_invalid")
     _edge(ref, "selected")
     manifest = store.get_manifest(ref)
-    if ref.kind != _KIND or manifest.producer != _PRODUCER or manifest.artifact_schema != _SCHEMA:
+    if ref.kind != _KIND:
         raise ValueError("rollout_receipt_producer_or_schema_changed")
-    receipt = validate_core_model_json_artifact(_Receipt, store, ref)
+    legacy = manifest.producer == _LEGACY_PRODUCER and manifest.artifact_schema == _LEGACY_SCHEMA
+    if legacy:
+        receipt: _Receipt | _LegacyReceipt = validate_core_model_json_artifact(
+            _LegacyReceipt, store, ref
+        )
+    elif manifest.producer == _PRODUCER and manifest.artifact_schema == _SCHEMA:
+        receipt = validate_core_model_json_artifact(_Receipt, store, ref)
+    else:
+        raise ValueError("rollout_receipt_producer_or_schema_changed")
     if list(manifest.inputs) != _inputs(receipt.request):
         raise ValueError("rollout_receipt_selected_lineage_mismatch")
     selected_previous = receipt.request.previous_ref
@@ -604,6 +658,7 @@ def _replay(
         trust,
         previous,
         verified_bases=verified.bases if verified is not None else None,
+        preserve_v1_source_selection=legacy,
     )
     if projection.model_dump(mode="json") != receipt.projection.model_dump(mode="json"):
         raise ValueError("rollout_projection_semantic_replay_mismatch")
@@ -647,8 +702,16 @@ def read_rollout_evaluation(
     trust: RolloutEvaluationTrust,
 ) -> RolloutEvaluationRead:
     """Reopen and recompute every cost, sample, and status from selected inputs."""
-    receipt = _replay(store, ref, RolloutEvaluationTrust.model_validate(trust), frozenset())
-    return _as_read(receipt, ref)
+    verified = _VerifiedReplay()
+    receipt = _replay(
+        store,
+        ref,
+        RolloutEvaluationTrust.model_validate(trust),
+        frozenset(),
+        verified=verified,
+    )
+    trajectory = verified.bases[_identity(receipt.request.trajectory_ref)].trajectory
+    return _as_read(receipt, ref, trajectory.selected_id)
 
 
 def read_rollout_revision_pair(
@@ -674,14 +737,98 @@ def read_rollout_revision_pair(
         expected_previous=previous_ref,
     )
     earlier = verified.receipts[_identity(previous_ref)]
-    return _as_read(earlier, previous_ref), _as_read(receipt, ref)
+    earlier_trajectory = verified.bases[_identity(earlier.request.trajectory_ref)].trajectory
+    trajectory = verified.bases[_identity(receipt.request.trajectory_ref)].trajectory
+    return (
+        _as_read(earlier, previous_ref, earlier_trajectory.selected_id),
+        _as_read(receipt, ref, trajectory.selected_id),
+    )
 
 
-def _as_read(receipt: _Receipt, ref: ArtifactRef) -> RolloutEvaluationRead:
+def _selection_criteria(
+    receipt: _Receipt | _LegacyReceipt, trajectory_selected_id: str
+) -> tuple[str, ...]:
+    """Describe the existing downstream choice rule without promoting its candidates."""
+    projection = receipt.projection
+    source = next(
+        (arm for arm in projection.arms if arm.strategy_id == trajectory_selected_id), None
+    )
+    if (
+        isinstance(receipt, _LegacyReceipt)
+        and not receipt.request.profile.evaluation_required_before_expansion
+        and source is not None
+        and source.program_ref is not None
+        and source.route_status != "feasible"
+        and projection.selected_strategy_id == trajectory_selected_id
+    ):
+        return ("v1_legacy_source_choice_preserved_without_feasibility_gate",)
+    best = _minimum_cost_arms(projection.arms)
+    if best:
+        criteria = (
+            "delivery_route_status_is_feasible",
+            "study_identifiability_is_conditional",
+            "minimum_cost_with_declared_delay_loss",
+        )
+        if len(best) == 1:
+            return criteria
+        if any(arm.strategy_id == trajectory_selected_id for arm in best):
+            return (*criteria, "trajectory_choice_breaks_equal_cost_ties")
+        return (
+            *criteria,
+            (
+                "v1_legacy_identifier_tie_break"
+                if isinstance(receipt, _LegacyReceipt)
+                else "equal_cost_programs_require_selection_basis"
+            ),
+        )
+    if receipt.request.profile.evaluation_required_before_expansion:
+        return (
+            "delivery_route_status_is_feasible",
+            "study_identifiability_is_conditional",
+            "expansion_requires_a_distinguishing_study",
+        )
+    if source is not None and source.program_ref is not None and source.route_status == "feasible":
+        return (
+            "delivery_route_status_is_feasible",
+            "preserve_source_choice_without_qualifying_study",
+        )
+    return ("no_program_candidate_has_established_feasible_delivery",)
+
+
+def _selection_exclusions(receipt: _Receipt | _LegacyReceipt) -> tuple[str, ...]:
+    """Expose why every program candidate failed the consumer's selection rule."""
+    reasons: list[str] = []
+    for arm in receipt.projection.arms:
+        if arm.program_ref is None:
+            continue
+        if arm.route_status != "feasible":
+            reasons.extend(
+                f"{arm.strategy_id}:delivery:{reason}"
+                for reason in arm.limitations or (arm.route_status,)
+            )
+        if arm.study.identifiability_status != "conditional":
+            reasons.extend(
+                f"{arm.strategy_id}:study:{reason}"
+                for reason in arm.study.reasons or (arm.study.identifiability_status,)
+            )
+    return tuple(reasons)
+
+
+def _as_read(
+    receipt: _Receipt | _LegacyReceipt, ref: ArtifactRef, trajectory_selected_id: str
+) -> RolloutEvaluationRead:
+    best = _minimum_cost_arms(receipt.projection.arms)
     return RolloutEvaluationRead(
         **receipt.projection.model_dump(mode="python"),
         result_ref=ref,
         request=receipt.request,
+        trajectory_selected_strategy_id=trajectory_selected_id,
+        source_rule_version=receipt.rule_version,
+        equal_cost_strategy_ids=tuple(sorted(arm.strategy_id for arm in best))
+        if len(best) > 1
+        else (),
+        selection_criteria=_selection_criteria(receipt, trajectory_selected_id),
+        selection_exclusions=_selection_exclusions(receipt),
         authority_boundary=AuthorityBoundary(
             authoritative_for=["local_candidate_rollout_comparison"],
             may_not_use_for=[
@@ -693,7 +840,7 @@ def _as_read(receipt: _Receipt, ref: ArtifactRef) -> RolloutEvaluationRead:
             ],
             source_authority="deterministic_producer",
             posture="shadow",
-            rule_version_refs=[_RULE],
+            rule_version_refs=[receipt.rule_version],
             evidence_kind="simulation",
             known_limits=[
                 "Individual independence, exchangeability, outcome variance, and rivals "

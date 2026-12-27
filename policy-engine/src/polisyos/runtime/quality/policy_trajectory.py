@@ -5,9 +5,17 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, timedelta
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -18,6 +26,7 @@ from polisyos.core.artifacts import (
     artifact_ref_identity_key,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
+    load_core_json_artifact,
     validate_core_model_json_artifact,
 )
 from polisyos.core.contracts import ExecPlan, ExecuteRequest, ProgramGraph, SimulationResultRef
@@ -30,7 +39,11 @@ from polisyos.runtime.quality.legal_action_applicability import (
     read_legal_action_applicability,
 )
 from polisyos.runtime.quality.policy_delivery_incidence import (
+    OperatorCapacityPool,
+    OperatorCapacityRequest,
+    OperatorPoolUsage,
     allocate_delivery_slots,
+    allocate_operator_capacity,
     read_policy_delivery_capacity,
 )
 from polisyos.runtime.quality.temporal_policy_baseline import (
@@ -52,8 +65,13 @@ if TYPE_CHECKING:
 _PREFIX = "runtime.quality.policy_trajectory"
 _HISTORY = f"{_PREFIX}_history"
 _SIGNAL = f"{_PREFIX}_observation"
-_PRODUCER = ProducerInfo(component="polisyos.runtime.quality.policy_trajectory", version="1.0")
-_RULE = "policy-trajectory.v1"
+_PRODUCER_COMPONENT = "polisyos.runtime.quality.policy_trajectory"
+_PRODUCER_V1 = ProducerInfo(component=_PRODUCER_COMPONENT, version="1.0")
+_PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="2.0")
+_LEGACY_RULE = "policy-trajectory.v1"
+_RULE = "policy-trajectory.v2"
+_LEGACY_TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.0")
+_TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.1")
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Quantity = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
 _RouteStatus = Literal["feasible", "infeasible", "conditional"]
@@ -191,6 +209,9 @@ class PolicyTrajectoryRequest(_Record):
     as_of: AwareDatetime
     alternatives: tuple[TrajectoryAlternative, ...] = Field(min_length=2, max_length=12)
     initial_id: _Name
+    required_delivery_capacities: tuple[Literal["service_slot", "operator_minute"], ...] = (
+        "service_slot",
+    )
     switching: TrajectorySwitch | None = None
     observation_refs: tuple[ArtifactRef, ...] = Field(default=(), max_length=128)
     legal_ref: ArtifactRef | None = None
@@ -199,7 +220,12 @@ class PolicyTrajectoryRequest(_Record):
     @model_validator(mode="after")
     def _validate_graph(self) -> Self:
         ids = {item.id for item in self.alternatives}
-        if self.initial_id not in ids or len(ids) != len(self.alternatives):
+        if (
+            self.initial_id not in ids
+            or len(ids) != len(self.alternatives)
+            or not self.required_delivery_capacities
+            or len(set(self.required_delivery_capacities)) != len(self.required_delivery_capacities)
+        ):
             raise ValueError("trajectory_alternative_identity_invalid")
         if self.switching is not None and (
             self.switching.target_id not in ids or self.switching.target_id == self.initial_id
@@ -231,9 +257,11 @@ class TrajectoryDay(_Record):
     new_slots: _Quantity
     incumbent_slots: _Quantity
     used_slots: _Quantity
+    available_operator_minutes: _Quantity | None = None
     operator_minutes: _Quantity
     waiting_people: _Quantity
     cost_minor: _Quantity
+    operator_pool_usage: tuple[OperatorPoolUsage, ...] = ()
 
 
 class TrajectoryPlan(_Record):
@@ -243,6 +271,9 @@ class TrajectoryPlan(_Record):
     program_ref: ArtifactRef
     native_result_ref: SimulationResultRef
     plan_status: _RouteStatus
+    required_delivery_capacities: tuple[Literal["service_slot", "operator_minute"], ...] = (
+        "service_slot",
+    )
     limitations: tuple[str, ...]
     calendar: tuple[TrajectoryDay, ...]
     remaining_by_cohort: dict[str, int]
@@ -283,10 +314,28 @@ class _Projection(_Record):
     decision: TrajectoryDecision
 
 
+class _ProjectionV2(_Projection):
+    """A v2 projection whose persisted rule version identifies its replay semantics."""
+
+    rule_version: Literal["policy-trajectory.v2"] = _RULE
+
+
 class _Receipt(_Record):
+    rule_version: Literal["policy-trajectory.v2"] = _RULE
+    request: PolicyTrajectoryRequest
+    effects: dict[str, SimulationResultRef]
+    projection: _ProjectionV2
+
+
+class _LegacyReceipt(_Record):
+    """The exact original v1 receipt shape, with no later rule or pool fields."""
+
     request: PolicyTrajectoryRequest
     effects: dict[str, SimulationResultRef]
     projection: _Projection
+
+
+type _TrajectoryReceipt = _Receipt | _LegacyReceipt
 
 
 class PolicyTrajectoryRead(_Projection):
@@ -301,7 +350,22 @@ class PolicyTrajectoryRead(_Projection):
     capacity_basis: Literal["observed_local_ledger", "planned_capacity"]
     ledger_available_at: AwareDatetime
     audited_through: date
+    rule_version: Literal["policy-trajectory.v1", "policy-trajectory.v2"]
     authority_purpose: Literal["local_candidate_trajectory"] = "local_candidate_trajectory"
+
+    @model_serializer(mode="wrap")
+    def _serialize_legacy_projection(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        payload = handler(self)
+        if self.rule_version == _LEGACY_RULE:
+            payload["request"].pop("required_delivery_capacities", None)
+            for plan in (*payload["plans"], payload["selected_path"]):
+                plan.pop("required_delivery_capacities", None)
+                for day in plan["calendar"]:
+                    day.pop("available_operator_minutes", None)
+                    day.pop("operator_pool_usage", None)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -316,6 +380,7 @@ class _Program:
 class _Basis:
     history: TrajectoryHistory
     capacities: dict[tuple[date, str], DeliveryCapacityBucket]
+    operator_pools: dict[tuple[date, date, str], OperatorCapacityPool]
     incumbent: TemporalPolicyBaselineRead | None
     issues: tuple[str, ...]
 
@@ -335,13 +400,25 @@ def _identity(ref: ArtifactRef) -> tuple[str, str, str, str | None]:
 
 
 def _write(store: FileSystemCAS, record: _Record, kind: str, inputs: list[InputRef]) -> ArtifactRef:
+    is_trajectory_receipt = kind == _PREFIX
+    payload: object = record
+    if is_trajectory_receipt:
+        if not isinstance(record, _Receipt):
+            raise ValueError("trajectory_v2_receipt_model_required")
+        payload = record.model_dump(mode="json", exclude_none=True)
+        projection_payload = payload["projection"]
+        plans = (*record.projection.plans, record.projection.selected_path)
+        payload_plans = (*projection_payload["plans"], projection_payload["selected_path"])
+        for plan, plan_payload in zip(plans, payload_plans, strict=True):
+            for day, day_payload in zip(plan.calendar, plan_payload["calendar"], strict=True):
+                day_payload["available_operator_minutes"] = day.available_operator_minutes
     return store.put_json(
-        record,
+        payload,
         PutOptions(
             kind=kind,
             media_type="application/json",
-            producer=_PRODUCER,
-            schema=_schema(kind),
+            producer=_PRODUCER if is_trajectory_receipt else _PRODUCER_V1,
+            schema=(_TRAJECTORY_SCHEMA if is_trajectory_receipt else _schema(kind)),
             inputs=inputs,
         ),
         return_selected_profile=True,
@@ -353,7 +430,7 @@ def _read[T: _Record](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: 
     manifest = store.get_manifest(ref)
     if (
         ref.kind != kind
-        or manifest.producer != _PRODUCER
+        or manifest.producer != _PRODUCER_V1
         or manifest.artifact_schema != _schema(kind)
     ):
         raise ValueError("trajectory_producer_or_kind_changed")
@@ -409,6 +486,9 @@ def _basis(
     if (capacity.case_id, capacity.district) != (history.case_id, history.scope.district):
         raise ValueError("trajectory_capacity_outside_operating_scope")
     capacities = {(row.start_on, row.channel): row for row in capacity.buckets}
+    operator_pools = {
+        (row.start_on, row.until_on, row.pool_id): row for row in capacity.operator_pools
+    }
     if any(row.until_on != row.start_on + timedelta(days=1) for row in capacity.buckets):
         raise ValueError("trajectory_requires_daily_capacity")
     if history.capacity_basis != "observed_local_ledger":
@@ -435,7 +515,7 @@ def _basis(
             or incumbent.currency_unit != history.currency
         ):
             raise ValueError("trajectory_incumbent_outside_current_calendar")
-    return _Basis(history, capacities, incumbent, tuple(limits))
+    return _Basis(history, capacities, operator_pools, incumbent, tuple(limits))
 
 
 def _program(
@@ -556,7 +636,7 @@ def _unavoidable_queue(
     The reported service calendar only allocates known slots. This independent
     FIFO count is a lower bound on demand, never a record of extra services.
     """
-    slots = bucket.available_slots if bucket is not None else None
+    slots = bucket.service_slot_limit if bucket is not None else None
     wait = 0
     missed = False
     for cohort, arrival in queue:
@@ -583,7 +663,7 @@ def _allocate_day(
     remaining: dict[str, int],
 ) -> tuple[TrajectoryService, ...]:
     requests = tuple((row, arrival) for row, arrival in queue for _ in range(remaining[row.id]))
-    served, _ = allocate_delivery_slots(bucket.available_slots, requests)
+    served, _ = allocate_delivery_slots(bucket.service_slot_limit, requests)
     batches: dict[tuple[str, date], int] = defaultdict(int)
     for row, arrival in served:
         remaining[row.id] -= 1
@@ -605,8 +685,80 @@ def _allocate_day(
     )
 
 
+def _allocate_shared_pool_day(
+    day: date,
+    available_minutes: int,
+    channels: dict[
+        str,
+        tuple[DeliveryCapacityBucket, tuple[tuple[TrajectoryCohort, date], ...]],
+    ],
+    remaining: dict[str, int],
+) -> tuple[tuple[TrajectoryService, ...], int, int, bool]:
+    requests = []
+    physical_queues: dict[str, tuple[tuple[TrajectoryCohort, date], ...]] = {}
+    for channel, (bucket, queue) in sorted(channels.items()):
+        ranked = tuple(
+            (cohort, arrival, ordinal)
+            for cohort, arrival in queue
+            for ordinal in range(remaining[cohort.id])
+        )
+        physical, physical_queue = allocate_delivery_slots(bucket.available_slots, ranked)
+        physical_queues[channel] = tuple((cohort, arrival) for cohort, arrival, _ in physical_queue)
+        requests.extend(
+            OperatorCapacityRequest(
+                item=(cohort, arrival),
+                channel=channel,
+                minutes=bucket.operator_minutes_per_delivery,
+                priority=bucket.operator_allocation_priority,
+                ready_on=arrival,
+                stable_id=cohort.id,
+                ordinal=ordinal,
+            )
+            for cohort, arrival, ordinal in physical
+        )
+    allocation = allocate_operator_capacity(available_minutes, tuple(requests))
+    batches: dict[tuple[str, str, date], int] = defaultdict(int)
+    for request in allocation.served:
+        cohort, arrival = request.item
+        remaining[cohort.id] -= 1
+        batches[request.channel, cohort.id, arrival] += 1
+    services = []
+    for channel, (_bucket, queue) in sorted(channels.items()):
+        for cohort, arrival in queue:
+            people = batches[channel, cohort.id, arrival]
+            if not people:
+                continue
+            services.append(
+                TrajectoryService(
+                    cohort_id=cohort.id,
+                    territory=cohort.territory,
+                    group=cohort.group,
+                    channel=channel,
+                    released_on=arrival,
+                    served_on=day,
+                    people=people,
+                    queue_wait_days=(day - arrival).days,
+                    access_wait_days=(day - cohort.eligible_on).days,
+                )
+            )
+    queued_people = len(allocation.queued) + sum(len(rows) for rows in physical_queues.values())
+    return (
+        tuple(services),
+        allocation.used_minutes,
+        queued_people,
+        allocation.priority_established,
+    )
+
+
 def _calendar(
-    basis: _Basis, strategy_id: str, program: _Program, *, switch_on: date | None = None
+    basis: _Basis,
+    strategy_id: str,
+    program: _Program,
+    *,
+    switch_on: date | None = None,
+    required_delivery_capacities: tuple[Literal["service_slot", "operator_minute"], ...] = (
+        "service_slot",
+    ),
 ) -> TrajectoryPlan:
     history = basis.history
     releases = _releases(program, history.start_on)
@@ -644,9 +796,13 @@ def _calendar(
         delivery = []
         waiting = 0
         minutes = 0
+        queues: dict[str, tuple[tuple[TrajectoryCohort, date], ...]] = {}
         for channel, rows in sorted(routed.items()):
             queue = tuple(sorted(rows, key=lambda item: (item[1], item[0].id)))
+            queues[channel] = queue
             bucket = day_capacity.get(channel)
+            if bucket is not None and bucket.operator_pool_id is not None:
+                continue
             wait, missed = _unavoidable_queue(queue, unavoidable, bucket, day)
             max_wait = max(max_wait, wait)
             if missed or wait > history.maximum_wait_days:
@@ -655,13 +811,81 @@ def _calendar(
                 flags.add("delivery_bucket_unestablished")
                 waiting += sum(remaining[row.id] for row, _ in queue)
                 continue
+            if (
+                "operator_minute" in required_delivery_capacities
+                and bucket.operator_pool_id is None
+                and bucket.available_operator_minutes is None
+                and any(remaining[row.id] for row, _ in queue)
+            ):
+                flags.add("operator_capacity_unestablished")
             served = _allocate_day(day, channel, bucket, queue, remaining)
             for row in served:
                 if row.served_on <= original_cohorts[row.cohort_id].due_on:
                     admitted_groups[row.group] += row.people
-            waiting += sum(remaining[row.id] for row, _ in queue)
             minutes += bucket.operator_minutes_per_delivery * sum(item.people for item in served)
             delivery.extend(served)
+        pool_usage = []
+        pooled_bucket_channels: dict[str, dict[str, DeliveryCapacityBucket]] = defaultdict(dict)
+        for channel, bucket in day_capacity.items():
+            if bucket.operator_pool_id is not None:
+                pooled_bucket_channels[bucket.operator_pool_id][channel] = bucket
+        for pool_id, buckets in sorted(pooled_bucket_channels.items()):
+            pool = basis.operator_pools[(day, day + timedelta(days=1), pool_id)]
+            channels = {
+                channel: (bucket, queues.get(channel, ())) for channel, bucket in buckets.items()
+            }
+            services, used_minutes, queued_people, priority_established = _allocate_shared_pool_day(
+                day, pool.available_minutes, channels, remaining
+            )
+            delivery.extend(services)
+            minutes += used_minutes
+            for service in services:
+                cohort = original_cohorts[service.cohort_id]
+                if service.served_on <= cohort.due_on:
+                    admitted_groups[service.group] += service.people
+            if not priority_established:
+                flags.add("operator_pool_allocation_unestablished")
+
+            # The observed calendar cannot record service in an unreported week.
+            # Replaying the pool on the optimistic backlog keeps such people from
+            # crowding out later arrivals in the independent impossibility proof.
+            optimistic = unavoidable.copy()
+            _, _, _, resolved = _allocate_shared_pool_day(
+                day, pool.available_minutes, channels, optimistic
+            )
+            for bucket, queue in channels.values():
+                if not resolved:
+                    wait, missed = _unavoidable_queue(queue, unavoidable, bucket, day)
+                    max_wait = max(max_wait, wait)
+                    if missed or wait > history.maximum_wait_days:
+                        flags.add("waiting_or_access_limit_exceeded")
+                    continue
+                for cohort, arrival in queue:
+                    if not unavoidable[cohort.id]:
+                        continue
+                    wait = (day - arrival).days
+                    max_wait = max(max_wait, wait)
+                    if (
+                        day > cohort.due_on
+                        or (day == cohort.due_on and optimistic[cohort.id])
+                        or wait > history.maximum_wait_days
+                    ):
+                        flags.add("waiting_or_access_limit_exceeded")
+                    unavoidable[cohort.id] = optimistic[cohort.id]
+            pool_usage.append(
+                OperatorPoolUsage(
+                    pool_id=pool_id,
+                    start_on=day,
+                    until_on=day + timedelta(days=1),
+                    available_minutes=pool.available_minutes,
+                    used_minutes=used_minutes,
+                    queued_people=queued_people,
+                    allocation_status=("resolved" if priority_established else "not_established"),
+                )
+            )
+        for channel, queue in queues.items():
+            if day_capacity.get(channel) is not None:
+                waiting += sum(remaining[row.id] for row, _ in queue)
         incurred = sum(
             row.amount_minor
             for row, incurred_on in obligations
@@ -678,9 +902,26 @@ def _calendar(
                 incumbent_slots=sum(row.incumbent_slots for row in day_capacity.values()),
                 used_slots=sum(item.people for item in delivery)
                 + sum(row.incumbent_slots for row in day_capacity.values()),
+                available_operator_minutes=(
+                    sum(row.available_minutes for row in pool_usage)
+                    + sum(
+                        row.available_operator_minutes
+                        for row in day_capacity.values()
+                        if row.operator_pool_id is None
+                        and row.available_operator_minutes is not None
+                    )
+                    if day_capacity
+                    and all(
+                        row.operator_pool_id is not None
+                        or row.available_operator_minutes is not None
+                        for row in day_capacity.values()
+                    )
+                    else None
+                ),
                 operator_minutes=minutes,
                 waiting_people=waiting,
                 cost_minor=incurred,
+                operator_pool_usage=tuple(pool_usage),
             )
         )
     if any(unavoidable[row.id] and row.due_on < history.until_on for row in history.cohorts):
@@ -695,6 +936,7 @@ def _calendar(
         program_ref=program.source,
         native_result_ref=program.outcome,
         plan_status=status,
+        required_delivery_capacities=required_delivery_capacities,
         limitations=tuple(sorted(flags)),
         calendar=tuple(calendar),
         remaining_by_cohort=remaining,
@@ -869,7 +1111,7 @@ def _transition(
     basis: _Basis,
     programs: dict[str, _Program],
     plans: dict[str, TrajectoryPlan],
-    previous: _Receipt | None,
+    previous: _TrajectoryReceipt | None,
     trust: PolicyTrajectoryTrust,
 ) -> tuple[str, TrajectoryPlan, TrajectoryDecision]:
     history = basis.history
@@ -976,7 +1218,13 @@ def _transition(
             f"obtain_qualified_act_from:{owner}" if owner else "obtain_qualified_transition_act",
             owner=owner,
         )
-    planned = _calendar(basis, rule.target_id, target, switch_on=effective_on)
+    planned = _calendar(
+        basis,
+        rule.target_id,
+        target,
+        switch_on=effective_on,
+        required_delivery_capacities=request.required_delivery_capacities,
+    )
     old = opening if previous is None else previous.projection.selected_path
     if tuple(row for row in planned.calendar if row.on < effective_on) != tuple(
         item for item in old.calendar if item.on < effective_on
@@ -1010,9 +1258,9 @@ def _project(
     store: FileSystemCAS,
     request: PolicyTrajectoryRequest,
     effects: dict[str, SimulationResultRef],
-    previous: _Receipt | None,
+    previous: _TrajectoryReceipt | None,
     trust: PolicyTrajectoryTrust,
-) -> tuple[_Projection, str]:
+) -> tuple[_ProjectionV2, str]:
     if set(effects) != {item.id for item in request.alternatives}:
         raise ValueError("trajectory_native_result_denominator_mismatch")
     if previous is not None and any(
@@ -1023,12 +1271,20 @@ def _project(
     programs = {
         row.id: _program(store, basis.history, row, effects[row.id]) for row in request.alternatives
     }
-    plans = {key: _calendar(basis, key, program) for key, program in programs.items()}
+    plans = {
+        key: _calendar(
+            basis,
+            key,
+            program,
+            required_delivery_capacities=request.required_delivery_capacities,
+        )
+        for key, program in programs.items()
+    }
     identifier, selected, decision = _transition(
         store, request, basis, programs, plans, previous, trust
     )
     incumbent = basis.incumbent
-    return _Projection(
+    return _ProjectionV2(
         selected_id=identifier,
         incumbent_scope=incumbent.request.scope if incumbent is not None else None,
         incumbent_periods=tuple(
@@ -1051,7 +1307,7 @@ def _previous(
     request: PolicyTrajectoryRequest,
     trust: PolicyTrajectoryTrust,
     checked: frozenset[str],
-) -> _Receipt | None:
+) -> _TrajectoryReceipt | None:
     if request.previous_ref is None:
         return None
     previous, _ = _replay(store, request.previous_ref, trust, checked)
@@ -1064,21 +1320,86 @@ def _previous(
     return previous
 
 
+def _require_v1_capacity(store: FileSystemCAS, receipt: _LegacyReceipt) -> None:
+    history = _read(store, receipt.request.history_ref, _HISTORY, TrajectoryHistory)
+    manifest = store.get_manifest(history.capacity_ref)
+    if (
+        manifest.artifact_schema is None
+        or manifest.artifact_schema.name != "polisyos.runtime.quality.policy_delivery_capacity"
+        or manifest.artifact_schema.version != "1.0"
+        or manifest.producer.component != "polisyos.runtime.quality.policy_delivery_incidence"
+        or manifest.producer.version != "policy-delivery-incidence.v1"
+    ):
+        raise ValueError("trajectory_v1_capacity_version_not_admitted")
+
+
+def _validate_v1_wire_shape(payload: object) -> None:
+    if not isinstance(payload, dict):
+        raise ValueError("trajectory_v1_receipt_shape_invalid")
+    request = payload.get("request")
+    projection = payload.get("projection")
+    plans = projection.get("plans") if isinstance(projection, dict) else None
+    selected_path = projection.get("selected_path") if isinstance(projection, dict) else None
+    if (
+        "rule_version" in payload
+        or not isinstance(request, dict)
+        or "required_delivery_capacities" in request
+        or not isinstance(projection, dict)
+        or "rule_version" in projection
+        or not isinstance(plans, list)
+        or not isinstance(selected_path, dict)
+    ):
+        raise ValueError("trajectory_v1_receipt_shape_invalid")
+    for plan in (*plans, selected_path):
+        if not isinstance(plan, dict) or "required_delivery_capacities" in plan:
+            raise ValueError("trajectory_v1_receipt_shape_invalid")
+        calendar = plan.get("calendar")
+        if not isinstance(calendar, list) or any(
+            not isinstance(day, dict)
+            or "available_operator_minutes" in day
+            or "operator_pool_usage" in day
+            for day in calendar
+        ):
+            raise ValueError("trajectory_v1_receipt_shape_invalid")
+
+
+def _read_trajectory_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _TrajectoryReceipt:
+    _edge(ref, "selected")
+    manifest = store.get_manifest(ref)
+    if ref.kind != _PREFIX:
+        raise ValueError("trajectory_producer_or_kind_changed")
+    if manifest.producer == _PRODUCER_V1 and manifest.artifact_schema == _LEGACY_TRAJECTORY_SCHEMA:
+        _validate_v1_wire_shape(load_core_json_artifact(store, ref))
+        receipt = validate_core_model_json_artifact(_LegacyReceipt, store, ref)
+        _require_v1_capacity(store, receipt)
+        return receipt
+    if manifest.producer == _PRODUCER and manifest.artifact_schema == _TRAJECTORY_SCHEMA:
+        return validate_core_model_json_artifact(_Receipt, store, ref)
+    raise ValueError("trajectory_producer_or_kind_changed")
+
+
 def _replay(
     store: FileSystemCAS,
     ref: ArtifactRef,
     trust: PolicyTrajectoryTrust,
     checked: frozenset[str],
-) -> tuple[_Receipt, str]:
+) -> tuple[_TrajectoryReceipt, str]:
     identifier = str(ref.artifact_id)
     if identifier in checked or len(checked) >= 8:
         raise ValueError("trajectory_prior_edition_chain_invalid")
-    receipt = _read(store, ref, _PREFIX, _Receipt)
+    receipt = _read_trajectory_receipt(store, ref)
     if list(store.get_manifest(ref).inputs) != _receipt_inputs(receipt.request, receipt.effects):
         raise ValueError("trajectory_receipt_selected_lineage_mismatch")
     previous = _previous(store, receipt.request, trust, checked | {identifier})
     projection, currency = _project(store, receipt.request, receipt.effects, previous, trust)
-    if projection.model_dump(mode="json") != receipt.projection.model_dump(mode="json"):
+    replayed_projection: _Projection | _ProjectionV2
+    if isinstance(receipt, _LegacyReceipt):
+        legacy_payload = projection.model_dump(mode="python")
+        legacy_payload.pop("rule_version", None)
+        replayed_projection = _Projection.model_validate(legacy_payload)
+    else:
+        replayed_projection = projection
+    if replayed_projection.model_dump(mode="json") != receipt.projection.model_dump(mode="json"):
         raise ValueError("trajectory_projection_semantic_replay_mismatch")
     return receipt, currency
 
@@ -1113,8 +1434,10 @@ def read_policy_trajectory(
         store, ref, PolicyTrajectoryTrust.model_validate(trust), frozenset()
     )
     history = _read(store, receipt.request.history_ref, _HISTORY, TrajectoryHistory)
+    projection_payload = receipt.projection.model_dump(mode="python")
+    projection_payload.pop("rule_version", None)
     return PolicyTrajectoryRead(
-        **receipt.projection.model_dump(mode="python"),
+        **projection_payload,
         request=receipt.request,
         result_ref=ref,
         currency=currency,
@@ -1133,7 +1456,9 @@ def read_policy_trajectory(
             ],
             source_authority="deterministic_producer",
             posture="shadow",
-            rule_version_refs=[_RULE],
+            rule_version_refs=[
+                _LEGACY_RULE if isinstance(receipt, _LegacyReceipt) else receipt.rule_version
+            ],
             evidence_kind="simulation",
             known_limits=[
                 "Daily finite service-slot model with a selected opening Foundry execution.",
@@ -1143,4 +1468,5 @@ def read_policy_trajectory(
                 "Legal applicability is scoped evidence for the candidate transition.",
             ],
         ),
+        rule_version=_LEGACY_RULE if isinstance(receipt, _LegacyReceipt) else receipt.rule_version,
     )

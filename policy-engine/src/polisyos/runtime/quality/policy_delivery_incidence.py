@@ -7,10 +7,17 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from itertools import pairwise
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, cast
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -51,9 +58,15 @@ if TYPE_CHECKING:
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
 
-_RULE = "policy-delivery-incidence.v1"
+_LEGACY_RULE = "policy-delivery-incidence.v1"
+_RULE = "policy-delivery-incidence.v2"
 _CAPACITY_KIND = "runtime.quality.policy_delivery_capacity"
+_CAPACITY_SCHEMA = SchemaInfo(name=f"polisyos.{_CAPACITY_KIND}", version="1.1")
+_LEGACY_CAPACITY_SCHEMA = SchemaInfo(name=f"polisyos.{_CAPACITY_KIND}", version="1.0")
 _RECEIPT_KIND = "runtime.quality.policy_delivery_incidence"
+_RECEIPT_SCHEMA = SchemaInfo(name=f"polisyos.{_RECEIPT_KIND}", version="1.1")
+_LEGACY_RECEIPT_SCHEMA = SchemaInfo(name=f"polisyos.{_RECEIPT_KIND}", version="1.0")
+_PRODUCER_V1 = ProducerInfo(component=__name__, version=_LEGACY_RULE)
 _PRODUCER = ProducerInfo(component=__name__, version=_RULE)
 _CANON = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
@@ -68,7 +81,112 @@ class _Record(BaseModel):
 
 
 class DeliveryCapacityBucket(_Record):
-    """A half-open district-channel interval and protected prior commitments."""
+    """A half-open channel interval with separate slots and staff-time capacity."""
+
+    start_on: date
+    until_on: date
+    channel: _Name
+    slots: _Count
+    incumbent_slots: _Count = 0
+    operator_minutes_per_delivery: _Positive = 1
+    available_operator_minutes: _Count | None = None
+    operator_pool_id: _Name | None = None
+    operator_allocation_priority: _Count | None = None
+
+    @model_validator(mode="after")
+    def _valid_bucket(self) -> Self:
+        if (
+            self.start_on >= self.until_on
+            or self.incumbent_slots > self.slots
+            or (self.operator_pool_id is None and self.operator_allocation_priority is not None)
+            or (self.operator_pool_id is not None and self.available_operator_minutes is not None)
+        ):
+            raise ValueError("delivery_capacity_bucket_invalid")
+        return self
+
+    @property
+    def available_slots(self) -> int:
+        """Return feasible scenario slots after prior commitments."""
+        return self.slots - self.incumbent_slots
+
+    @property
+    def service_slot_limit(self) -> int:
+        """Return slots constrained by each independently declared capacity."""
+        physical_slots = self.available_slots
+        if self.available_operator_minutes is None:
+            return physical_slots
+        staff_slots = self.available_operator_minutes // self.operator_minutes_per_delivery
+        return min(physical_slots, staff_slots)
+
+
+class OperatorCapacityPool(_Record):
+    """One declared residual operator-minute budget shared by channel rows."""
+
+    pool_id: _Name
+    start_on: date
+    until_on: date
+    unit: Literal["operator_minute"] = "operator_minute"
+    available_minutes: _Count
+
+    @model_validator(mode="after")
+    def _valid_period(self) -> Self:
+        if self.start_on >= self.until_on:
+            raise ValueError("delivery_operator_pool_period_invalid")
+        return self
+
+
+class PolicyDeliveryCapacity(_Record):
+    """Declared local service-slot capacity, without legal or empirical authority."""
+
+    case_id: _Name
+    district: _Name
+    revision: _Name
+    evidence_status: Literal["declared_local_scenario"] = "declared_local_scenario"
+    unit: Literal["service_slot"] = "service_slot"
+    buckets: tuple[DeliveryCapacityBucket, ...] = Field(min_length=1, max_length=128)
+    operator_pools: tuple[OperatorCapacityPool, ...] = Field(default=(), max_length=128)
+
+    @model_validator(mode="after")
+    def _distinct_buckets(self) -> Self:
+        ordered = sorted(self.buckets, key=lambda row: (row.channel, row.start_on))
+        if any(
+            left.channel == right.channel and left.until_on > right.start_on
+            for left, right in pairwise(ordered)
+        ):
+            raise ValueError("delivery_capacity_channel_period_overlaps")
+        pools_by_id: dict[str, list[OperatorCapacityPool]] = defaultdict(list)
+        for pool in self.operator_pools:
+            pools_by_id[pool.pool_id].append(pool)
+        for pool_id, rows in pools_by_id.items():
+            pool_rows = sorted(rows, key=lambda row: (row.start_on, row.until_on))
+            for left, right in pairwise(pool_rows):
+                if left.start_on == right.start_on and left.until_on == right.until_on:
+                    if left.available_minutes != right.available_minutes:
+                        raise ValueError("delivery_operator_pool_capacity_conflict")
+                    raise ValueError("delivery_operator_pool_period_duplicate")
+                if left.until_on > right.start_on:
+                    raise ValueError("delivery_operator_pool_period_overlaps")
+            for bucket in self.buckets:
+                if bucket.operator_pool_id == pool_id and not any(
+                    pool.start_on == bucket.start_on and pool.until_on == bucket.until_on
+                    for pool in pool_rows
+                ):
+                    raise ValueError("delivery_operator_pool_period_uncovered")
+        declared_pool_periods = {
+            (pool.pool_id, pool.start_on, pool.until_on) for pool in self.operator_pools
+        }
+        if any(
+            bucket.operator_pool_id is not None
+            and (bucket.operator_pool_id, bucket.start_on, bucket.until_on)
+            not in declared_pool_periods
+            for bucket in self.buckets
+        ):
+            raise ValueError("delivery_operator_pool_period_uncovered")
+        return self
+
+
+class _LegacyDeliveryCapacityBucket(_Record):
+    """The exact v1 bucket wire shape, without later operator-capacity fields."""
 
     start_on: date
     until_on: date
@@ -83,21 +201,16 @@ class DeliveryCapacityBucket(_Record):
             raise ValueError("delivery_capacity_bucket_invalid")
         return self
 
-    @property
-    def available_slots(self) -> int:
-        """Return feasible scenario slots after prior commitments."""
-        return self.slots - self.incumbent_slots
 
-
-class PolicyDeliveryCapacity(_Record):
-    """Declared local service-slot capacity, without legal or empirical authority."""
+class _LegacyPolicyDeliveryCapacity(_Record):
+    """The exact v1 capacity wire shape, before independent operator budgets."""
 
     case_id: _Name
     district: _Name
     revision: _Name
     evidence_status: Literal["declared_local_scenario"] = "declared_local_scenario"
     unit: Literal["service_slot"] = "service_slot"
-    buckets: tuple[DeliveryCapacityBucket, ...] = Field(min_length=1, max_length=128)
+    buckets: tuple[_LegacyDeliveryCapacityBucket, ...] = Field(min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _distinct_buckets(self) -> Self:
@@ -123,7 +236,13 @@ def _persist(
             kind=kind,
             media_type="application/json",
             producer=_PRODUCER,
-            schema=_schema(kind),
+            schema=(
+                _CAPACITY_SCHEMA
+                if kind == _CAPACITY_KIND
+                else _RECEIPT_SCHEMA
+                if kind == _RECEIPT_KIND
+                else _schema(kind)
+            ),
             inputs=inputs,
         ),
         canon_spec=_CANON,
@@ -139,7 +258,37 @@ def _read[T: _Record](store: ArtifactStore, kind: str, ref: ArtifactRef, model: 
     ):
         raise ValueError("delivery_exact_selected_profile_required")
     manifest = store.get_manifest(ref)
-    if manifest.artifact_schema != _schema(kind) or manifest.producer != _PRODUCER:
+    if kind == _CAPACITY_KIND:
+        if (
+            manifest.artifact_schema == _LEGACY_CAPACITY_SCHEMA
+            and manifest.producer == _PRODUCER_V1
+        ):
+            legacy = validate_core_model_json_artifact(_LegacyPolicyDeliveryCapacity, store, ref)
+            capacity = PolicyDeliveryCapacity(
+                case_id=legacy.case_id,
+                district=legacy.district,
+                revision=legacy.revision,
+                evidence_status=legacy.evidence_status,
+                unit=legacy.unit,
+                buckets=tuple(
+                    DeliveryCapacityBucket(
+                        start_on=row.start_on,
+                        until_on=row.until_on,
+                        channel=row.channel,
+                        slots=row.slots,
+                        incumbent_slots=row.incumbent_slots,
+                        operator_minutes_per_delivery=row.operator_minutes_per_delivery,
+                    )
+                    for row in legacy.buckets
+                ),
+            )
+            return cast("T", capacity)
+        if manifest.artifact_schema != _CAPACITY_SCHEMA or manifest.producer != _PRODUCER:
+            raise ValueError("delivery_artifact_owner_or_schema_mismatch")
+    elif kind == _RECEIPT_KIND:
+        if manifest.artifact_schema != _RECEIPT_SCHEMA or manifest.producer != _PRODUCER:
+            raise ValueError("delivery_artifact_owner_or_schema_mismatch")
+    elif manifest.artifact_schema != _schema(kind) or manifest.producer != _PRODUCER:
         raise ValueError("delivery_artifact_owner_or_schema_mismatch")
     return validate_core_model_json_artifact(model, store, ref)
 
@@ -283,6 +432,10 @@ class DeliveryScheduleReading(_Record):
     installed_slots: int
     committed_incumbent_slots: int
     remaining_slots_before_intake: int
+    service_slots_after_all_limits: int = 0
+    available_operator_minutes: int | None = None
+    operator_pool_id: str | None = None
+    operator_pool_allocation_status: Literal["resolved", "not_established"] = "resolved"
     first_eligible_by_group: dict[str, int]
     registered_by_group: dict[str, int]
     opening_queue_by_group: dict[str, int]
@@ -296,6 +449,18 @@ class DeliveryScheduleReading(_Record):
     return_trips_by_group: dict[str, int]
     agency_minutes: int
     incumbent_minutes: int
+
+
+class OperatorPoolUsage(_Record):
+    """One auditable pool-period budget, use and unresolved remainder."""
+
+    pool_id: _Name
+    start_on: date
+    until_on: date
+    available_minutes: _Count
+    used_minutes: _Count
+    queued_people: _Count
+    allocation_status: Literal["resolved", "not_established"] = "resolved"
 
 
 class CashPosting(_Record):
@@ -350,6 +515,127 @@ class PolicyDeliveryOptionReading(_Record):
     net_transfer_to_delivered: Decimal
     peak_agency_funding_gap: Decimal
     agency_funding_gap_on: date | None
+    operator_pool_usage: tuple["OperatorPoolUsage", ...] = ()
+
+
+@dataclass(frozen=True)
+class OperatorCapacityRequest[T]:
+    """One indivisible delivery request charged to a shared operator pool."""
+
+    item: T
+    channel: str
+    minutes: int
+    priority: int | None
+    ready_on: date
+    stable_id: str
+    ordinal: int = 0
+
+
+@dataclass(frozen=True)
+class OperatorCapacityAllocation[T]:
+    """Resolved shared-pool allocation or a typed priority limitation."""
+
+    served: tuple[OperatorCapacityRequest[T], ...]
+    queued: tuple[OperatorCapacityRequest[T], ...]
+    used_minutes: int
+    priority_established: bool
+
+
+def allocate_operator_capacity[T](
+    available_minutes: int,
+    requests: tuple[OperatorCapacityRequest[T], ...],
+) -> OperatorCapacityAllocation[T]:
+    """Allocate one shared minute budget without inventing cross-channel priority."""
+    if type(available_minutes) is not int or available_minutes < 0:
+        raise ValueError("delivery_operator_pool_capacity_invalid")
+    if any(
+        type(row.minutes) is not int
+        or row.minutes <= 0
+        or (row.priority is not None and (type(row.priority) is not int or row.priority < 0))
+        for row in requests
+    ):
+        raise ValueError("delivery_operator_pool_request_invalid")
+
+    def fifo_key(row: OperatorCapacityRequest[T]) -> tuple[date, str, str, int]:
+        return row.ready_on, row.stable_id, row.channel, row.ordinal
+
+    def allocated(
+        served: list[OperatorCapacityRequest[T]] | tuple[OperatorCapacityRequest[T], ...],
+        queued: list[OperatorCapacityRequest[T]] | tuple[OperatorCapacityRequest[T], ...],
+        *,
+        priority_established: bool,
+    ) -> OperatorCapacityAllocation[T]:
+        partition = (*served, *queued)
+        if len(partition) != len(requests) or sorted(map(id, partition)) != sorted(
+            map(id, requests)
+        ):
+            raise ValueError("delivery_operator_pool_allocation_partition_invalid")
+        return OperatorCapacityAllocation(
+            tuple(served), tuple(queued), sum(row.minutes for row in served), priority_established
+        )
+
+    total_minutes = sum(row.minutes for row in requests)
+    if total_minutes <= available_minutes:
+        served = tuple(sorted(requests, key=lambda row: (row.priority or 0, *fifo_key(row))))
+        return allocated(served, (), priority_established=True)
+    channels = {row.channel for row in requests}
+    if len(channels) == 1:
+        ordered = sorted(requests, key=lambda row: (row.priority or 0, *fifo_key(row)))
+        served = []
+        queued = []
+        remaining = available_minutes
+        for index, row in enumerate(ordered):
+            if row.minutes <= remaining:
+                served.append(row)
+                remaining -= row.minutes
+            else:
+                queued.extend(ordered[index:])
+                break
+        return allocated(served, queued, priority_established=True)
+    if len(channels) > 1 and any(row.priority is None for row in requests):
+        return allocated((), requests, priority_established=False)
+
+    served: list[OperatorCapacityRequest[T]] = []
+    queued: list[OperatorCapacityRequest[T]] = []
+    remaining = available_minutes
+    priorities = sorted({row.priority for row in requests if row.priority is not None})
+    unresolved = False
+    for priority in priorities:
+        group = sorted((row for row in requests if row.priority == priority), key=fifo_key)
+        group_minutes = sum(row.minutes for row in group)
+        if group_minutes <= remaining:
+            served.extend(group)
+            remaining -= group_minutes
+            continue
+        if len({row.channel for row in group}) > 1:
+            queued.extend(group)
+            queued.extend(
+                row
+                for later in priorities[priorities.index(priority) + 1 :]
+                for row in sorted(
+                    (item for item in requests if item.priority == later), key=fifo_key
+                )
+            )
+            unresolved = True
+            break
+        group_queue_start = len(queued)
+        for index, row in enumerate(group):
+            if row.minutes <= remaining:
+                served.append(row)
+                remaining -= row.minutes
+            else:
+                queued.extend(group[index:])
+                break
+        if len(queued) > group_queue_start:
+            queued.extend(
+                row
+                for later in priorities[priorities.index(priority) + 1 :]
+                for row in sorted(
+                    (item for item in requests if item.priority == later), key=fifo_key
+                )
+            )
+        break
+    return allocated(served, queued, priority_established=not unresolved)
 
 
 class PolicyDeliveryRead(_Record):
@@ -367,7 +653,7 @@ class PolicyDeliveryRead(_Record):
     incumbent_obligations: tuple[IncumbentObligation, ...]
     measurement_cohorts: dict[str, WindowedRateObservationRef]
     options: tuple[PolicyDeliveryOptionReading, ...]
-    rule_version: Literal["policy-delivery-incidence.v1"] = _RULE
+    rule_version: Literal["policy-delivery-incidence.v1", "policy-delivery-incidence.v2"]
     authority_purpose: Literal["local_candidate_delivery_scenario"] = (
         "local_candidate_delivery_scenario"
     )
@@ -377,15 +663,40 @@ class PolicyDeliveryRead(_Record):
     )
     limitations: tuple[str, ...] = (
         "Declared cohort arrivals, access costs and slot capacities are scenario conditions.",
+        "Operator minutes are separate from service slots; "
+        "a missing minute capacity is unestablished.",
         "The ordered native run calculates independent direct grants from the opening state.",
         "Channel schedules project when recipients obtain those conditional grants.",
         "Physical delivery feasibility, legal eligibility and publication require owner evidence.",
         "Cash is netted by day and native currency at six decimal places.",
     )
 
+    @model_serializer(mode="wrap")
+    def _serialize_legacy_projection(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        payload = handler(self)
+        if self.rule_version == _LEGACY_RULE:
+            for option in payload["options"]:
+                option.pop("operator_pool_usage", None)
+                for row in option["schedule"]:
+                    row.pop("service_slots_after_all_limits", None)
+                    row.pop("available_operator_minutes", None)
+                    row.pop("operator_pool_id", None)
+                    row.pop("operator_pool_allocation_status", None)
+        return payload
+
 
 class _Receipt(_Record):
-    rule_version: Literal["policy-delivery-incidence.v1"] = _RULE
+    rule_version: Literal["policy-delivery-incidence.v2"] = _RULE
+    request: PolicyDeliveryRequest
+    native_result_ref: SimulationResultRef
+
+
+class _LegacyReceipt(_Record):
+    """The exact v1 receipt fields, retained for honest replay."""
+
+    rule_version: Literal["policy-delivery-incidence.v1"] = _LEGACY_RULE
     request: PolicyDeliveryRequest
     native_result_ref: SimulationResultRef
 
@@ -677,97 +988,203 @@ def _assignment_date(participant: _Participant) -> date:
 
 def _allocate(
     option: DeliveryOption, basis: _Basis
-) -> tuple[tuple[DeliveryScheduleReading, ...], dict[int, _Served]]:
+) -> tuple[tuple[DeliveryScheduleReading, ...], dict[int, _Served], tuple[OperatorPoolUsage, ...]]:
     capacity = basis.capacities[option.option_id]
     scheduled = []
     served = {}
+    pool_usage = []
     by_channel: dict[str, tuple[str, ...]] = {}
     for channel in sorted({route.channel for route in option.routes.values()}):
         by_channel[channel] = tuple(
             sorted(group for group, route in option.routes.items() if route.channel == channel)
         )
     pending: dict[str, tuple[_Participant, ...]] = dict.fromkeys(by_channel, ())
-    for bucket in sorted(capacity.buckets, key=lambda row: (row.start_on, row.channel)):
-        group_ids = by_channel[bucket.channel]
-        cohort = tuple(row for row in basis.participants if row.group_id in group_ids)
-        newly_eligible = tuple(
-            row
-            for row in cohort
-            if row.eligible_on is not None
-            and _within(row.eligible_on, bucket.start_on, bucket.until_on)
-        )
-        registered = _group_count(
-            group_ids,
-            tuple(
+    periods: dict[tuple[date, date], list[DeliveryCapacityBucket]] = defaultdict(list)
+    for bucket in capacity.buckets:
+        periods[bucket.start_on, bucket.until_on].append(bucket)
+    for (start_on, until_on), period_buckets in sorted(periods.items()):
+        contexts = {}
+        for bucket in sorted(period_buckets, key=lambda row: row.channel):
+            group_ids = by_channel[bucket.channel]
+            cohort = tuple(row for row in basis.participants if row.group_id in group_ids)
+            newly_eligible = tuple(
                 row
                 for row in cohort
-                if row.dates.registered_on is not None
-                and _within(row.dates.registered_on, bucket.start_on, bucket.until_on)
-            ),
-        )
-        trips = {
-            group: registered[group] * option.routes[group].return_trips for group in group_ids
-        }
-        travel = {
-            group: trips[group] * option.routes[group].minutes_per_return_trip
-            for group in group_ids
-        }
-        added = tuple(
-            sorted(
-                (
-                    participant
-                    for participant in cohort
-                    if participant.assignable
-                    and _within(_assignment_date(participant), bucket.start_on, bucket.until_on)
+                if row.eligible_on is not None
+                and _within(row.eligible_on, bucket.start_on, bucket.until_on)
+            )
+            registered = _group_count(
+                group_ids,
+                tuple(
+                    row
+                    for row in cohort
+                    if row.dates.registered_on is not None
+                    and _within(row.dates.registered_on, bucket.start_on, bucket.until_on)
                 ),
-                key=lambda participant: (_assignment_date(participant), participant.index),
             )
-        )
-        opening = pending[bucket.channel]
-        completing, pending[bucket.channel] = allocate_delivery_slots(
-            bucket.available_slots, (*opening, *added)
-        )
-        for participant in completing:
-            served[participant.index] = _Served(
-                max(bucket.start_on, _assignment_date(participant)),
-                bucket.operator_minutes_per_delivery,
+            trips = {
+                group: registered[group] * option.routes[group].return_trips for group in group_ids
+            }
+            travel = {
+                group: trips[group] * option.routes[group].minutes_per_return_trip
+                for group in group_ids
+            }
+            added = tuple(
+                sorted(
+                    (
+                        participant
+                        for participant in cohort
+                        if participant.assignable
+                        and _within(_assignment_date(participant), bucket.start_on, bucket.until_on)
+                    ),
+                    key=lambda participant: (_assignment_date(participant), participant.index),
+                )
             )
-        in_window = tuple(
-            participant
-            for participant in completing
-            if participant.delivered_within_window(served[participant.index].on)
-        )
-        delivered = _group_count(group_ids, completing)
-        scheduled.append(
-            DeliveryScheduleReading(
-                start_on=bucket.start_on,
-                until_on=bucket.until_on,
-                channel=bucket.channel,
-                installed_slots=bucket.slots,
-                committed_incumbent_slots=bucket.incumbent_slots,
-                remaining_slots_before_intake=bucket.available_slots,
-                first_eligible_by_group=_group_count(group_ids, newly_eligible),
-                registered_by_group=registered,
-                opening_queue_by_group=_group_count(group_ids, opening),
-                assigned_by_group=_group_count(group_ids, added),
-                delivered_by_group=delivered,
-                delivered_within_window_by_group=_group_count(group_ids, in_window),
-                closing_queue_by_group=_group_count(group_ids, pending[bucket.channel]),
-                agency_minutes_by_group={
-                    group: delivered[group] * bucket.operator_minutes_per_delivery
-                    for group in group_ids
-                },
-                participation_minutes_by_group={
-                    group: travel[group] + registered[group] * option.routes[group].intake_minutes
-                    for group in group_ids
-                },
-                travel_minutes_by_group=travel,
-                return_trips_by_group=trips,
-                agency_minutes=len(completing) * bucket.operator_minutes_per_delivery,
-                incumbent_minutes=bucket.incumbent_slots * bucket.operator_minutes_per_delivery,
+            opening = pending[bucket.channel]
+            physical_candidates, physical_queue = allocate_delivery_slots(
+                bucket.available_slots, (*opening, *added)
             )
-        )
-    return tuple(scheduled), served
+            contexts[bucket.channel] = {
+                "bucket": bucket,
+                "group_ids": group_ids,
+                "newly_eligible": newly_eligible,
+                "registered": registered,
+                "trips": trips,
+                "travel": travel,
+                "added": added,
+                "opening": opening,
+                "physical_candidates": physical_candidates,
+                "physical_queue": physical_queue,
+                "completing": (),
+                "allocation_status": "resolved",
+                "pool_available_minutes": bucket.available_operator_minutes,
+            }
+
+        channels_by_pool: dict[str, list[str]] = defaultdict(list)
+        for channel, context in contexts.items():
+            bucket = context["bucket"]
+            if bucket.operator_pool_id is None:
+                completing, pending[channel] = allocate_delivery_slots(
+                    bucket.service_slot_limit,
+                    (*context["opening"], *context["added"]),
+                )
+                context["completing"] = completing
+            else:
+                channels_by_pool[bucket.operator_pool_id].append(channel)
+
+        for pool_id, pool_channels in sorted(channels_by_pool.items()):
+            pool = next(
+                row
+                for row in capacity.operator_pools
+                if row.pool_id == pool_id and row.start_on == start_on and row.until_on == until_on
+            )
+            requests = tuple(
+                OperatorCapacityRequest(
+                    item=participant,
+                    channel=channel,
+                    minutes=contexts[channel]["bucket"].operator_minutes_per_delivery,
+                    priority=contexts[channel]["bucket"].operator_allocation_priority,
+                    ready_on=_assignment_date(participant),
+                    stable_id=f"{participant.index:012d}",
+                    ordinal=ordinal,
+                )
+                for channel in sorted(pool_channels)
+                for ordinal, participant in enumerate(contexts[channel]["physical_candidates"])
+            )
+            allocation = allocate_operator_capacity(pool.available_minutes, requests)
+            served_by_channel: dict[str, list[_Participant]] = defaultdict(list)
+            queued_by_channel: dict[str, list[_Participant]] = defaultdict(list)
+            for request_row in allocation.served:
+                served_by_channel[request_row.channel].append(request_row.item)
+            for request_row in allocation.queued:
+                queued_by_channel[request_row.channel].append(request_row.item)
+            for channel in pool_channels:
+                context = contexts[channel]
+                bucket = context["bucket"]
+                context["completing"] = tuple(served_by_channel[channel])
+                context["allocation_status"] = (
+                    "resolved" if allocation.priority_established else "not_established"
+                )
+                context["pool_available_minutes"] = pool.available_minutes
+                pending[channel] = tuple(
+                    sorted(
+                        (*queued_by_channel[channel], *context["physical_queue"]),
+                        key=lambda participant: (_assignment_date(participant), participant.index),
+                    )
+                )
+            pool_usage.append(
+                OperatorPoolUsage(
+                    pool_id=pool_id,
+                    start_on=start_on,
+                    until_on=until_on,
+                    available_minutes=pool.available_minutes,
+                    used_minutes=allocation.used_minutes,
+                    queued_people=sum(len(pending[channel]) for channel in pool_channels),
+                    allocation_status=(
+                        "resolved" if allocation.priority_established else "not_established"
+                    ),
+                )
+            )
+
+        for channel, context in sorted(contexts.items()):
+            bucket = context["bucket"]
+            completing = context["completing"]
+            if bucket.operator_pool_id is None:
+                pending[channel] = allocate_delivery_slots(
+                    bucket.service_slot_limit,
+                    (*context["opening"], *context["added"]),
+                )[1]
+            for participant in completing:
+                served[participant.index] = _Served(
+                    max(bucket.start_on, _assignment_date(participant)),
+                    bucket.operator_minutes_per_delivery,
+                )
+            in_window = tuple(
+                participant
+                for participant in completing
+                if participant.delivered_within_window(served[participant.index].on)
+            )
+            group_ids = context["group_ids"]
+            delivered = _group_count(group_ids, completing)
+            scheduled.append(
+                DeliveryScheduleReading(
+                    start_on=bucket.start_on,
+                    until_on=bucket.until_on,
+                    channel=bucket.channel,
+                    installed_slots=bucket.slots,
+                    committed_incumbent_slots=bucket.incumbent_slots,
+                    remaining_slots_before_intake=bucket.available_slots,
+                    service_slots_after_all_limits=(
+                        bucket.service_slot_limit
+                        if bucket.operator_pool_id is None
+                        else len(completing)
+                    ),
+                    available_operator_minutes=context["pool_available_minutes"],
+                    operator_pool_id=bucket.operator_pool_id,
+                    operator_pool_allocation_status=context["allocation_status"],
+                    first_eligible_by_group=_group_count(group_ids, context["newly_eligible"]),
+                    registered_by_group=context["registered"],
+                    opening_queue_by_group=_group_count(group_ids, context["opening"]),
+                    assigned_by_group=_group_count(group_ids, context["added"]),
+                    delivered_by_group=delivered,
+                    delivered_within_window_by_group=_group_count(group_ids, in_window),
+                    closing_queue_by_group=_group_count(group_ids, pending[channel]),
+                    agency_minutes_by_group={
+                        group: delivered[group] * bucket.operator_minutes_per_delivery
+                        for group in group_ids
+                    },
+                    participation_minutes_by_group={
+                        group: context["travel"][group]
+                        + context["registered"][group] * option.routes[group].intake_minutes
+                        for group in group_ids
+                    },
+                    travel_minutes_by_group=context["travel"],
+                    return_trips_by_group=context["trips"],
+                    agency_minutes=len(completing) * bucket.operator_minutes_per_delivery,
+                    incumbent_minutes=bucket.incumbent_slots * bucket.operator_minutes_per_delivery,
+                )
+            )
+    return tuple(scheduled), served, tuple(pool_usage)
 
 
 def _group_reading(
@@ -922,7 +1339,7 @@ def _option_read(
     basis: _Basis,
     effects: dict[int, Decimal],
 ) -> PolicyDeliveryOptionReading:
-    schedule, served = _allocate(option, basis)
+    schedule, served, pool_usage = _allocate(option, basis)
     groups = tuple(
         _group_reading(group, route, basis, served, effects)
         for group, route in sorted(option.routes.items())
@@ -959,10 +1376,11 @@ def _option_read(
         ),
         peak_agency_funding_gap=gap,
         agency_funding_gap_on=gap_on,
+        operator_pool_usage=pool_usage,
     )
 
 
-def _inputs(receipt: _Receipt) -> list[InputRef]:
+def _inputs(receipt: _Receipt | _LegacyReceipt) -> list[InputRef]:
     request = receipt.request
     return [
         input_ref_from_artifact_ref(request.baseline_ref, role="temporal_baseline"),
@@ -976,6 +1394,28 @@ def _inputs(receipt: _Receipt) -> list[InputRef]:
             for option in request.options
         ),
     ]
+
+
+def _read_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Receipt | _LegacyReceipt:
+    if (
+        ref.kind != _RECEIPT_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("delivery_exact_selected_profile_required")
+    manifest = store.get_manifest(ref)
+    if manifest.artifact_schema == _LEGACY_RECEIPT_SCHEMA and manifest.producer == _PRODUCER_V1:
+        return validate_core_model_json_artifact(_LegacyReceipt, store, ref)
+    if manifest.artifact_schema == _RECEIPT_SCHEMA and manifest.producer == _PRODUCER:
+        return validate_core_model_json_artifact(_Receipt, store, ref)
+    raise ValueError("delivery_artifact_owner_or_schema_mismatch")
+
+
+def _require_v1_capacity_inputs(store: FileSystemCAS, request: PolicyDeliveryRequest) -> None:
+    for option in request.options:
+        manifest = store.get_manifest(option.capacity_ref)
+        if manifest.artifact_schema != _LEGACY_CAPACITY_SCHEMA or manifest.producer != _PRODUCER_V1:
+            raise ValueError("delivery_v1_capacity_version_not_admitted")
 
 
 def execute_policy_delivery_incidence(
@@ -1002,7 +1442,10 @@ def read_policy_delivery_incidence(
     trust: CurrentPolicyTrust,
 ) -> PolicyDeliveryRead:
     """Recompute both policy-decision and operator views from exact native receipts."""
-    receipt = _read(store, _RECEIPT_KIND, ref, _Receipt)
+    receipt = _read_receipt(store, ref)
+    rule_version = _LEGACY_RULE if isinstance(receipt, _LegacyReceipt) else receipt.rule_version
+    if rule_version == _LEGACY_RULE:
+        _require_v1_capacity_inputs(store, receipt.request)
     if list(store.get_manifest(ref).inputs) != _inputs(receipt):
         raise ValueError("delivery_receipt_lineage_mismatch")
     request = receipt.request
@@ -1031,4 +1474,5 @@ def read_policy_delivery_incidence(
         ),
         measurement_cohorts={group.group_id: group.cohort_ref for group in request.groups},
         options=tuple(_option_read(request, option, basis, effects) for option in request.options),
+        rule_version=rule_version,
     )

@@ -13,7 +13,9 @@ import pytest
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ProducerInfo,
     PutOptions,
+    SchemaInfo,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
@@ -47,9 +49,12 @@ from polisyos.runtime.quality.policy_delivery_incidence import (
     DeliveryOption,
     DeliveryParticipant,
     DeliveryRoute,
+    OperatorCapacityPool,
+    OperatorCapacityRequest,
     PolicyDeliveryCapacity,
     PolicyDeliveryRead,
     PolicyDeliveryRequest,
+    allocate_operator_capacity,
     execute_policy_delivery_incidence,
     persist_policy_delivery_capacity,
     read_policy_delivery_capacity,
@@ -84,6 +89,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import FileSystemCAS
     from polisyos.runtime.quality.temporal_policy_baseline import TemporalPolicyBaselineRead
+    from polisyos.scientist.policy_design import CurrentPolicyTrust
 
 
 _START = date(2026, 1, 31)
@@ -613,3 +619,265 @@ def test_selected_delivery_ledger_replays_equal_effect_and_different_incidence(
             indent=2,
         )
     )
+
+
+def test_delivery_capacity_rejects_conflicting_operator_pool_periods() -> None:
+    """A shared pool has one capacity declaration for each exact period."""
+    period_end = _START + timedelta(days=1)
+    with pytest.raises(ValueError, match="delivery_operator_pool_capacity_conflict"):
+        PolicyDeliveryCapacity(
+            case_id="district-access",
+            district="north",
+            revision="conflicting-shared-operator-pool",
+            buckets=(
+                DeliveryCapacityBucket(
+                    start_on=_START,
+                    until_on=period_end,
+                    channel="counter",
+                    slots=1,
+                    operator_pool_id="district-operators",
+                    operator_allocation_priority=0,
+                ),
+                DeliveryCapacityBucket(
+                    start_on=_START,
+                    until_on=period_end,
+                    channel="remote",
+                    slots=1,
+                    operator_pool_id="district-operators",
+                    operator_allocation_priority=1,
+                ),
+            ),
+            operator_pools=(
+                OperatorCapacityPool(
+                    pool_id="district-operators",
+                    start_on=_START,
+                    until_on=period_end,
+                    available_minutes=60,
+                ),
+                OperatorCapacityPool(
+                    pool_id="district-operators",
+                    start_on=_START,
+                    until_on=period_end,
+                    available_minutes=90,
+                ),
+            ),
+        )
+
+
+def _versioned_incidence_request(
+    tmp_path: Path, *, shared_pool: bool
+) -> tuple[FileSystemCAS, CurrentPolicyTrust, PolicyDeliveryRequest]:
+    store, baseline_ref, trust = _produce_baseline(tmp_path, (2.0, 4.0), "counter")
+    baseline = read_temporal_policy_baseline(store, baseline_ref, trust=trust)
+    physical = _compile_grant(store, baseline)
+    if shared_pool:
+        buckets = tuple(
+            DeliveryCapacityBucket(
+                start_on=day,
+                until_on=day + timedelta(days=1),
+                channel=channel,
+                slots=1,
+                operator_minutes_per_delivery=60,
+                operator_pool_id="district-operators",
+                operator_allocation_priority=priority,
+            )
+            for day in _DAYS
+            for channel, priority in (("counter", 0), ("remote", 1))
+        )
+        capacity_ref = persist_policy_delivery_capacity(
+            store,
+            PolicyDeliveryCapacity(
+                case_id=baseline.case_id,
+                district="north",
+                revision="one-shared-pool-for-two-channels",
+                buckets=buckets,
+                operator_pools=tuple(
+                    OperatorCapacityPool(
+                        pool_id="district-operators",
+                        start_on=day,
+                        until_on=day + timedelta(days=1),
+                        available_minutes=60,
+                    )
+                    for day in _DAYS
+                ),
+            ),
+        )
+    else:
+        legacy_payload = {
+            "case_id": baseline.case_id,
+            "district": "north",
+            "revision": "legacy-independent-channel-capacity",
+            "evidence_status": "declared_local_scenario",
+            "unit": "service_slot",
+            "buckets": [
+                {
+                    "start_on": day.isoformat(),
+                    "until_on": (day + timedelta(days=1)).isoformat(),
+                    "channel": channel,
+                    "slots": 1,
+                    "incumbent_slots": 0,
+                    "operator_minutes_per_delivery": 60,
+                }
+                for day in _DAYS
+                for channel in ("counter", "remote")
+            ],
+        }
+        capacity_ref = store.put_json(
+            legacy_payload,
+            PutOptions(
+                kind="runtime.quality.policy_delivery_capacity",
+                media_type="application/json",
+                producer=ProducerInfo(
+                    component="polisyos.runtime.quality.policy_delivery_incidence",
+                    version="policy-delivery-incidence.v1",
+                ),
+                schema=SchemaInfo(
+                    name="polisyos.runtime.quality.policy_delivery_capacity", version="1.0"
+                ),
+                inputs=[],
+            ),
+            return_selected_profile=True,
+        )
+    option = DeliveryOption(
+        option_id="shared" if shared_pool else "legacy-independent",
+        capacity_ref=capacity_ref,
+        routes={"access": _route("counter", 0), "no_access": _route("remote", 0)},
+        payment_not_before=_START,
+    )
+    request = PolicyDeliveryRequest(
+        baseline_ref=baseline_ref,
+        native_request=physical,
+        currency=baseline.currency_unit,
+        opening_cash={
+            "funding_owner": Decimal(20),
+            "delivery_agency": Decimal(2),
+            "outside_supplier": Decimal(0),
+        },
+        groups=_groups(store),
+        options=(option,),
+    )
+    return store, trust, request
+
+
+def _persist_v1_incidence_receipt(
+    store: FileSystemCAS, request: PolicyDeliveryRequest, native_result_ref: ArtifactRef
+) -> ArtifactRef:
+    payload = {
+        "rule_version": "policy-delivery-incidence.v1",
+        "request": request.model_dump(mode="json"),
+        "native_result_ref": native_result_ref.model_dump(mode="json"),
+    }
+    inputs = [
+        input_ref_from_artifact_ref(request.baseline_ref, role="temporal_baseline"),
+        input_ref_from_artifact_ref(native_result_ref, role="native_ordered_effect"),
+        *(
+            input_ref_from_artifact_ref(group.cohort_ref, role=f"cohort:{group.group_id}")
+            for group in request.groups
+        ),
+        *(
+            input_ref_from_artifact_ref(option.capacity_ref, role=f"capacity:{option.option_id}")
+            for option in request.options
+        ),
+    ]
+    return store.put_json(
+        payload,
+        PutOptions(
+            kind="runtime.quality.policy_delivery_incidence",
+            media_type="application/json",
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.policy_delivery_incidence",
+                version="policy-delivery-incidence.v1",
+            ),
+            schema=SchemaInfo(
+                name="polisyos.runtime.quality.policy_delivery_incidence", version="1.0"
+            ),
+            inputs=inputs,
+        ),
+        return_selected_profile=True,
+    )
+
+
+def test_persisted_delivery_incidence_reconciles_shared_operator_pool_once(
+    tmp_path: Path,
+) -> None:
+    """Persisted channel schedules share 60 minutes and preserve the dated queue."""
+    store, trust, request = _versioned_incidence_request(tmp_path, shared_pool=True)
+    report_ref = execute_policy_delivery_incidence(store, request, trust=trust)
+    report = read_policy_delivery_incidence(store, report_ref, trust=trust)
+    assert report.rule_version == "policy-delivery-incidence.v2"
+    option = report.options[0]
+    usage = {row.start_on: row for row in option.operator_pool_usage}
+    assert usage[_START].available_minutes == 60
+    assert usage[_START].used_minutes == 60
+    assert usage[_START].queued_people == 1
+    assert usage[_LATER].used_minutes == 60
+    assert usage[_LATER].queued_people == 0
+    by_period_channel = {(row.start_on, row.channel): row for row in option.schedule}
+    assert by_period_channel[_START, "counter"].agency_minutes == 60
+    assert by_period_channel[_START, "remote"].agency_minutes == 0
+    assert by_period_channel[_START, "remote"].closing_queue_by_group == {"no_access": 1}
+    assert by_period_channel[_LATER, "remote"].opening_queue_by_group == {"no_access": 1}
+    assert by_period_channel[_LATER, "remote"].agency_minutes == 60
+    assert option.agency_minutes == 120
+
+
+def test_delivery_v1_receipt_rejects_new_operator_pool_capacity(tmp_path: Path) -> None:
+    """An exact v1 receipt cannot bind capacity declared by the v2 schema."""
+    store, trust, request = _versioned_incidence_request(tmp_path, shared_pool=True)
+    current_ref = execute_policy_delivery_incidence(store, request, trust=trust)
+    current = read_policy_delivery_incidence(store, current_ref, trust=trust)
+    legacy_ref = _persist_v1_incidence_receipt(store, request, current.native_result_ref)
+    with pytest.raises(ValueError, match="delivery_v1_capacity_version_not_admitted"):
+        read_policy_delivery_incidence(store, legacy_ref, trust=trust)
+
+
+def test_delivery_v1_readback_preserves_legacy_projection_shape(tmp_path: Path) -> None:
+    """A legacy receipt and capacity retain the exact v1 readback shape."""
+    store, trust, request = _versioned_incidence_request(tmp_path, shared_pool=False)
+    current_ref = execute_policy_delivery_incidence(store, request, trust=trust)
+    current = read_policy_delivery_incidence(store, current_ref, trust=trust)
+    legacy_ref = _persist_v1_incidence_receipt(store, request, current.native_result_ref)
+    legacy = read_policy_delivery_incidence(store, legacy_ref, trust=trust)
+    assert legacy.rule_version == "policy-delivery-incidence.v1"
+    assert legacy.options[0].agency_minutes == 120
+    legacy_dump = legacy.model_dump(mode="json")
+    assert "operator_pool_usage" not in legacy_dump["options"][0]
+    assert all(
+        not {
+            "service_slots_after_all_limits",
+            "available_operator_minutes",
+            "operator_pool_id",
+            "operator_pool_allocation_status",
+        }.intersection(row)
+        for row in legacy_dump["options"][0]["schedule"]
+    )
+
+
+def test_shared_operator_partial_priority_rolls_every_unserved_request_forward() -> None:
+    """The daily queue partitions all demand and carries both same- and lower-priority work."""
+    requests = tuple(
+        OperatorCapacityRequest(
+            item=identity,
+            channel=channel,
+            minutes=60,
+            priority=priority,
+            ready_on=_START,
+            stable_id=identity,
+        )
+        for identity, channel, priority in (
+            ("counter-first", "counter", 0),
+            ("counter-next", "counter", 0),
+            ("remote-next", "remote", 1),
+        )
+    )
+
+    first_day = allocate_operator_capacity(60, requests)
+    assert tuple(row.item for row in first_day.served) == ("counter-first",)
+    assert tuple(row.item for row in first_day.queued) == ("counter-next", "remote-next")
+    assert {id(row) for row in (*first_day.served, *first_day.queued)} == {
+        id(row) for row in requests
+    }
+
+    next_day = allocate_operator_capacity(120, first_day.queued)
+    assert tuple(row.item for row in next_day.served) == ("counter-next", "remote-next")
+    assert next_day.queued == ()

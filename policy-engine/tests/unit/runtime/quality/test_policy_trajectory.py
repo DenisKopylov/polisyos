@@ -14,7 +14,9 @@ from polisyos.core.artifacts import (
     ArtifactRef,
     Ed25519Signer,
     KeyPair,
+    ProducerInfo,
     PutOptions,
+    SchemaInfo,
     artifact_ref_identity_key,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
@@ -46,7 +48,10 @@ from polisyos.runtime.quality.legal_action_applicability import (
 )
 from polisyos.runtime.quality.policy_delivery_incidence import (
     DeliveryCapacityBucket,
+    OperatorCapacityPool,
+    OperatorCapacityRequest,
     PolicyDeliveryCapacity,
+    allocate_operator_capacity,
     persist_policy_delivery_capacity,
     read_policy_delivery_capacity,
 )
@@ -110,6 +115,7 @@ def _compile_rollout(
     first_start: int = 0,
     second_start: int,
     last_channel: str,
+    second_channel: str = "counter",
     stop_after_pilot: bool = False,
 ) -> tuple[TrajectoryAlternative, ArtifactRef]:
     world = load_world_model_record(store, baseline.request.world_ref)
@@ -120,7 +126,7 @@ def _compile_rollout(
     template = load_trinity_bundle_artifact(ir, graph.ir_ref)
     actions = (
         ("a", "priority", first_start, "counter", ".125"),
-        ("b", "standard", second_start, "counter", ".25"),
+        ("b", "standard", second_start, second_channel, ".25"),
         ("c", "residents", 2, last_channel, ".375"),
     )
     if stop_after_pilot:
@@ -207,6 +213,92 @@ def _sign(store: FileSystemCAS, key: KeyPair, ref: ArtifactRef) -> ArtifactRef:
     return ref
 
 
+def _persist_v1_trajectory_fixture(
+    store: FileSystemCAS,
+    history: TrajectoryHistory,
+    alternatives: tuple[TrajectoryAlternative, ...],
+    *,
+    initial_id: str,
+    observer: KeyPair,
+    trust: PolicyTrajectoryTrust,
+    as_of: datetime = _EARLY,
+) -> tuple[ArtifactRef, PolicyTrajectoryTrust]:
+    """Persist an original v1 trajectory receipt over a v1 capacity and signed history."""
+    capacity = read_policy_delivery_capacity(store, history.capacity_ref)
+    if capacity.operator_pools:
+        raise ValueError("trajectory_v1_fixture_requires_no_shared_capacity_pools")
+    legacy_capacity = store.put_json(
+        {
+            "case_id": capacity.case_id,
+            "district": capacity.district,
+            "revision": f"{capacity.revision}-v1-fixture",
+            "evidence_status": capacity.evidence_status,
+            "unit": capacity.unit,
+            "buckets": [
+                {
+                    "start_on": bucket.start_on.isoformat(),
+                    "until_on": bucket.until_on.isoformat(),
+                    "channel": bucket.channel,
+                    "slots": bucket.slots,
+                    "incumbent_slots": bucket.incumbent_slots,
+                    "operator_minutes_per_delivery": bucket.operator_minutes_per_delivery,
+                }
+                for bucket in capacity.buckets
+            ],
+        },
+        PutOptions(
+            kind="runtime.quality.policy_delivery_capacity",
+            media_type="application/json",
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.policy_delivery_incidence",
+                version="policy-delivery-incidence.v1",
+            ),
+            schema=SchemaInfo(
+                name="polisyos.runtime.quality.policy_delivery_capacity", version="1.0"
+            ),
+            inputs=[],
+        ),
+        return_selected_profile=True,
+    )
+    legacy_history = history.model_copy(update={"capacity_ref": legacy_capacity})
+    history_ref = _sign(store, observer, persist_trajectory_history(store, legacy_history))
+    legacy_trust = trust.model_copy(update={"history_key_pem": observer.public_pem().decode()})
+    request = PolicyTrajectoryRequest(
+        history_ref=history_ref,
+        as_of=as_of,
+        initial_id=initial_id,
+        alternatives=alternatives,
+    )
+    v2_ref = execute_policy_trajectory(store, request, trust=legacy_trust)
+    v2_payload = load_core_json_artifact(store, v2_ref)
+    v2_payload.pop("rule_version", None)
+    v2_payload["request"].pop("required_delivery_capacities", None)
+    v2_payload["projection"].pop("rule_version", None)
+    for plan in (
+        *v2_payload["projection"]["plans"],
+        v2_payload["projection"]["selected_path"],
+    ):
+        plan.pop("required_delivery_capacities", None)
+        for day in plan["calendar"]:
+            day.pop("available_operator_minutes", None)
+            day.pop("operator_pool_usage", None)
+    receipt_inputs = list(store.get_manifest(v2_ref).inputs)
+    ref = store.put_json(
+        v2_payload,
+        PutOptions(
+            kind="runtime.quality.policy_trajectory",
+            media_type="application/json",
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.policy_trajectory", version="1.0"
+            ),
+            schema=SchemaInfo(name="polisyos.runtime.quality.policy_trajectory", version="1.0"),
+            inputs=receipt_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    return ref, legacy_trust
+
+
 def _cli(
     root: Path,
     store: FileSystemCAS,
@@ -259,6 +351,7 @@ def _controlled_history(
                     slots=gross,
                     incumbent_slots=incumbents,
                     operator_minutes_per_delivery=minutes,
+                    available_operator_minutes=(gross - incumbents) * minutes,
                 )
                 for day in (_START, _MIDDLE, _SWITCH)
                 for channel, gross, incumbents, minutes in (
@@ -452,8 +545,21 @@ def _assert_four_week_capacity(
     mass: TrajectoryAlternative,
 ) -> None:
     """Total spare capacity cannot cover a peak before a later release."""
+    shared_mass, _ = _compile_rollout(
+        store,
+        baseline,
+        "simultaneous_shared_pool",
+        second_start=0,
+        last_channel="counter",
+        second_channel="remote",
+    )
     deferred, _ = _compile_rollout(
-        store, baseline, "second_week", second_start=7, last_channel="counter"
+        store,
+        baseline,
+        "second_week_shared_pool",
+        second_start=7,
+        last_channel="counter",
+        second_channel="remote",
     )
     last = _START + timedelta(days=27)
     cohorts = tuple(
@@ -466,7 +572,12 @@ def _assert_four_week_capacity(
         for row in history.cohorts
     )
 
-    def replay(*, missing_week: bool) -> PolicyTrajectoryRead:
+    def replay(
+        *,
+        missing_week: bool,
+        staff_capacity_missing: bool = False,
+        contest_first_day: bool = False,
+    ) -> PolicyTrajectoryRead:
         capacity = PolicyDeliveryCapacity(
             case_id=history.case_id,
             district=history.scope.district,
@@ -476,11 +587,50 @@ def _assert_four_week_capacity(
                     start_on=_START + timedelta(days=i),
                     until_on=_START + timedelta(days=i + 1),
                     channel="counter",
-                    slots={0: 8, 7: 6, 14: 7, 21: 20}.get(i, 0),
-                    operator_minutes_per_delivery=15,
+                    slots={0: 14, 1: 8 if contest_first_day else 0, 7: 6, 14: 7, 21: 14}.get(i, 0),
+                    operator_minutes_per_delivery=60,
+                    available_operator_minutes=None,
+                    operator_pool_id=None if staff_capacity_missing else "district-operators",
+                    operator_allocation_priority=(None if staff_capacity_missing else 0),
                 )
                 for i in range(28)
                 if not (missing_week and 7 <= i < 14)
+            )
+            + tuple(
+                DeliveryCapacityBucket(
+                    start_on=_START + timedelta(days=i),
+                    until_on=_START + timedelta(days=i + 1),
+                    channel="remote",
+                    slots={0: 6, 1: 6 if contest_first_day else 0, 7: 6}.get(i, 0),
+                    operator_minutes_per_delivery=60,
+                    available_operator_minutes=None,
+                    operator_pool_id=None if staff_capacity_missing else "district-operators",
+                    operator_allocation_priority=(
+                        None if staff_capacity_missing else 0 if contest_first_day else 1
+                    ),
+                )
+                for i in range(28)
+                if not (missing_week and 7 <= i < 14)
+            ),
+            operator_pools=(
+                ()
+                if staff_capacity_missing
+                else tuple(
+                    OperatorCapacityPool(
+                        pool_id="district-operators",
+                        start_on=_START + timedelta(days=i),
+                        until_on=_START + timedelta(days=i + 1),
+                        available_minutes={
+                            0: 600,
+                            1: 840 if contest_first_day else 0,
+                            7: 360,
+                            14: 420,
+                            21: 840,
+                        }.get(i, 0),
+                    )
+                    for i in range(28)
+                    if not (missing_week and 7 <= i < 14)
+                )
             ),
         )
         ledger = history.model_copy(
@@ -496,14 +646,30 @@ def _assert_four_week_capacity(
         request = PolicyTrajectoryRequest(
             history_ref=_sign(store, observer, persist_trajectory_history(store, ledger)),
             as_of=_EARLY,
-            initial_id=mass.id,
-            alternatives=(mass, deferred),
+            initial_id=shared_mass.id,
+            alternatives=(shared_mass, deferred),
+            required_delivery_capacities=("service_slot", "operator_minute"),
         )
         result = execute_policy_trajectory(store, request, trust=trust)
         return read_policy_trajectory(store, result, trust=trust)
 
     full = replay(missing_week=False)
     partial = replay(missing_week=True)
+    unknown_staff = replay(missing_week=False, staff_capacity_missing=True)
+    # Equal priority across two channels cannot justify choosing the ten
+    # recipients on day one. All fourteen can be served on day two.
+    contested, unaffected = replay(missing_week=False, contest_first_day=True).plans
+    assert contested.plan_status == "conditional"
+    assert "operator_pool_allocation_unestablished" in contested.limitations
+    assert "waiting_or_access_limit_exceeded" not in contested.limitations
+    assert not contested.calendar[0].delivery
+    assert contested.calendar[0].waiting_people == 14
+    usage = contested.calendar[0].operator_pool_usage[0]
+    assert usage.allocation_status == "not_established"
+    assert usage.used_minutes == 0 and usage.queued_people == 14
+    assert sum(item.people for item in contested.calendar[1].delivery) == 14
+    assert contested.calendar[1].operator_pool_usage[0].used_minutes == 840
+    assert unaffected.plan_status == "feasible"
     assert full.capacity_ref != partial.capacity_ref
     assert full.result_ref != partial.result_ref
     # Reopen both versions out of order after the second week was removed.
@@ -513,19 +679,94 @@ def _assert_four_week_capacity(
     assert missing == partial and complete == full
     immediate, staged = complete.plans
     assert len(immediate.calendar) == len(staged.calendar) == 28
-    assert immediate.total_available_slots == staged.total_available_slots == 41
+    assert immediate.total_available_slots == staged.total_available_slots == 53
+    assert cohorts[0].people * 60 == 480
+    assert cohorts[1].people * 60 == 360
+    assert cohorts[0].people * 60 + cohorts[1].people * 60 == 840
     assert immediate.plan_status == "infeasible"
     assert immediate.maximum_observed_wait_days == 7
     assert staged.plan_status == "feasible"
     assert staged.maximum_observed_wait_days == 0
     assert staged.calendar[7].started_actions == ("b",)
-    assert staged.calendar[7].operator_minutes == 90
+    assert staged.calendar[0].available_operator_minutes == 600
+    assert staged.calendar[7].available_operator_minutes == 360
+    assert staged.calendar[7].operator_minutes == 360
+    assert immediate.calendar[0].operator_minutes == 600
+    assert immediate.calendar[7].operator_minutes == 240
+    assert immediate.calendar[0].operator_pool_usage[0].used_minutes == 600
+    assert immediate.calendar[0].operator_pool_usage[0].queued_people == 4
+    assert staged.calendar[7].operator_pool_usage[0].used_minutes == 360
     assert sum(day.used_slots for day in staged.calendar) == 21
     overloaded, unverified = missing.plans
     assert overloaded.plan_status == "infeasible"
     assert unverified.plan_status == "conditional"
     assert "delivery_bucket_unestablished" in unverified.limitations
     assert "waiting_or_access_limit_exceeded" not in unverified.limitations
+    unknown_staged = unknown_staff.plans[1]
+    assert unknown_staged.plan_status == "conditional"
+    assert "operator_capacity_unestablished" in unknown_staged.limitations
+
+
+def test_shared_operator_capacity_refuses_equal_priority_cut() -> None:
+    """A shared pool never invents which equal-priority channel receives the last minutes."""
+    requests = tuple(
+        OperatorCapacityRequest(
+            item=channel,
+            channel=channel,
+            minutes=60,
+            priority=0,
+            ready_on=_START,
+            stable_id=channel,
+        )
+        for channel in ("counter", "remote")
+    )
+    allocation = allocate_operator_capacity(60, requests)
+    assert allocation.served == ()
+    assert allocation.queued == requests
+    assert allocation.used_minutes == 0
+    assert not allocation.priority_established
+
+
+def test_shared_operator_capacity_spends_one_budget_across_channels() -> None:
+    """A declared channel priority makes one 60-minute pool allocate deterministically."""
+    requests = tuple(
+        OperatorCapacityRequest(
+            item=channel,
+            channel=channel,
+            minutes=60,
+            priority=priority,
+            ready_on=_START,
+            stable_id=channel,
+        )
+        for channel, priority in (("counter", 0), ("remote", 1))
+    )
+    allocation = allocate_operator_capacity(60, requests)
+    assert tuple(row.item for row in allocation.served) == ("counter",)
+    assert tuple(row.item for row in allocation.queued) == ("remote",)
+    assert allocation.used_minutes == 60
+    assert allocation.priority_established
+
+
+def test_independent_operator_pools_keep_separate_budgets() -> None:
+    """Separate channel pools can each use their own minute budget."""
+    allocations = tuple(
+        allocate_operator_capacity(
+            60,
+            (
+                OperatorCapacityRequest(
+                    item=channel,
+                    channel=channel,
+                    minutes=60,
+                    priority=None,
+                    ready_on=_START,
+                    stable_id=channel,
+                ),
+            ),
+        )
+        for channel in ("counter", "remote")
+    )
+    assert tuple(row.used_minutes for row in allocations) == (60, 60)
+    assert all(len(row.served) == 1 and row.priority_established for row in allocations)
 
 
 def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) -> None:
@@ -594,6 +835,77 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
         history_owner=_OBSERVER,
         history_key_pem=observer.public_pem().decode(),
     )
+    legacy_ref, legacy_trust = _persist_v1_trajectory_fixture(
+        store,
+        history,
+        (mass, staged),
+        initial_id=mass.id,
+        observer=observer,
+        trust=trust,
+    )
+    legacy = read_policy_trajectory(store, legacy_ref, trust=legacy_trust)
+    legacy_payload = load_core_json_artifact(store, legacy_ref)
+    assert legacy.rule_version == "policy-trajectory.v1"
+    assert "rule_version" not in legacy_payload
+    assert "required_delivery_capacities" not in legacy_payload["request"]
+    assert "rule_version" not in legacy_payload["projection"]
+    assert "required_delivery_capacities" not in legacy_payload["projection"]["selected_path"]
+    assert all(
+        "available_operator_minutes" not in day and "operator_pool_usage" not in day
+        for day in legacy_payload["projection"]["selected_path"]["calendar"]
+    )
+    legacy_dump = legacy.model_dump(mode="json")
+    assert "required_delivery_capacities" not in legacy_dump["request"]
+    assert "required_delivery_capacities" not in legacy_dump["selected_path"]
+    assert all(
+        "available_operator_minutes" not in day and "operator_pool_usage" not in day
+        for day in legacy_dump["selected_path"]["calendar"]
+    )
+
+    receipt_inputs = list(store.get_manifest(legacy_ref).inputs)
+    forged_v1_projection = load_core_json_artifact(store, legacy_ref)
+    forged_v1_projection["projection"]["selected_path"]["calendar"][0]["operator_pool_usage"] = []
+    forged_v1_ref = store.put_json(
+        forged_v1_projection,
+        PutOptions(
+            kind="runtime.quality.policy_trajectory",
+            media_type="application/json",
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.policy_trajectory", version="1.0"
+            ),
+            schema=SchemaInfo(name="polisyos.runtime.quality.policy_trajectory", version="1.0"),
+            inputs=receipt_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="trajectory_v1_receipt_shape_invalid"):
+        read_policy_trajectory(store, forged_v1_ref, trust=legacy_trust)
+
+    # This exact history was signed once above. Reuse its immutable receipt.
+    v2_capacity_history_ref = history_ref
+    wrong_capacity_payload = load_core_json_artifact(store, legacy_ref)
+    wrong_capacity_payload["request"]["history_ref"] = v2_capacity_history_ref.model_dump(
+        mode="json"
+    )
+    wrong_capacity_inputs = [
+        input_ref_from_artifact_ref(v2_capacity_history_ref, role="history"),
+        *receipt_inputs[1:],
+    ]
+    wrong_capacity_ref = store.put_json(
+        wrong_capacity_payload,
+        PutOptions(
+            kind="runtime.quality.policy_trajectory",
+            media_type="application/json",
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.policy_trajectory", version="1.0"
+            ),
+            schema=SchemaInfo(name="polisyos.runtime.quality.policy_trajectory", version="1.0"),
+            inputs=wrong_capacity_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="trajectory_v1_capacity_version_not_admitted"):
+        read_policy_trajectory(store, wrong_capacity_ref, trust=legacy_trust)
     _assert_wait_limit_on_unserved_tail(store, history, observer, trust, mass, staged)
     trust_path = tmp_path / "trust.json"
     trust_path.write_text(trust.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -654,6 +966,27 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
         legal_ref=legal.ref,
     )
     first = _cli(tmp_path, store, trust_path, opening, "opening")
+    first_payload = load_core_json_artifact(store, first.result_ref)
+    assert first.rule_version == "policy-trajectory.v2"
+    assert first_payload["rule_version"] == "policy-trajectory.v2"
+    assert first_payload["projection"]["rule_version"] == "policy-trajectory.v2"
+    assert first_payload["request"]["required_delivery_capacities"] == ["service_slot"]
+    selected_payload = first_payload["projection"]["selected_path"]
+    assert selected_payload["required_delivery_capacities"] == ["service_slot"]
+    assert all(
+        "available_operator_minutes" in day and day["operator_pool_usage"] == []
+        for day in selected_payload["calendar"]
+    )
+    assert all(
+        plan["required_delivery_capacities"] == ["service_slot"]
+        and all(
+            "available_operator_minutes" in day
+            and "operator_pool_usage" in day
+            and day["operator_pool_usage"] == []
+            for day in plan["calendar"]
+        )
+        for plan in first_payload["projection"]["plans"]
+    )
     assert first.selected_id == "staged"
     assert first.decision.reasons == ("signpost_unavailable_at_decision",)
     assert first.decision.observation is None

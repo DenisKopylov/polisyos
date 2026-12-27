@@ -195,10 +195,210 @@ def test_temporal_compiler_does_not_promote_synthetic_scaffold_to_dtr_result(tmp
     assert result.entry.dynamic_treatment_regime_ref is None
     assert "synthetic_temporal_scaffold_is_not_observed_assignment_data" in result.entry.warnings
     assert result.entry.metadata["dynamic_treatment_evidence"] == "synthetic_not_observed"
+    assert "adaptive_decisions" not in result.entry.model_dump(mode="json")
     assert (
         result.dynamic_treatment_data.metadata["assignment_semantics"]
         == "unconditional_full_population_placeholder"
     )
+
+
+def test_synthetic_adaptation_uses_only_as_of_observations_and_persists_its_basis(tmp_path) -> None:
+    decision_rule = {
+        "rule_id": "day8_household_threshold",
+        "rule_version": "1.0",
+        "observed_metric": "eligible_households",
+        "unit": "households",
+        "comparison": "gte",
+        "threshold": 10,
+        "decision_at": "2025-01-08T08:00:00-05:00",
+        "decision_deadline": "2025-01-08T23:00:00-05:00",
+        "max_signal_age_seconds": 86_400,
+        "on_trigger": {"action_id": "continue", "treatment_assignment": 1},
+        "on_no_trigger": {"action_id": "pause", "treatment_assignment": 0},
+        "on_missing": {"action_id": "hold", "treatment_assignment": 0},
+    }
+
+    def make_task(
+        task_id: str,
+        day8_rows: list[dict[str, object]],
+        *,
+        include_day7: bool = True,
+    ) -> TemporalDTRTask:
+        observations: list[dict[str, object]] = []
+        if include_day7:
+            observations.append(
+                {
+                    "observation_id": "signal_day7",
+                    "source": "weekly_release",
+                    "metric": "eligible_households",
+                    "unit": "households",
+                    "event_at": "2025-01-07T12:00:00Z",
+                    "available_at": "2025-01-07T13:00:00Z",
+                    "value": 4,
+                }
+            )
+        observations.extend(day8_rows)
+        return TemporalDTRTask.model_validate(
+            {
+                "task_id": task_id,
+                "n_units": 10,
+                "time_ids": ["baseline", "day-7", "day-8"],
+                "temporal_sequence": {
+                    "sequence_id": f"{task_id}_sequence",
+                    "dynamic_intervention_id": f"{task_id}_dynamic",
+                    "steps": [
+                        {
+                            "step_id": "s7",
+                            "effective_date": "2025-01-07",
+                            "intervention_id": "continue_support",
+                        },
+                        {
+                            "step_id": "s8",
+                            "effective_date": "2025-01-08",
+                            "intervention_id": "adaptive_support",
+                            "adaptation_rule": decision_rule,
+                        },
+                    ],
+                },
+                "observations": observations,
+            }
+        )
+
+    day8_timing = {
+        "source": "weekly_release",
+        "metric": "eligible_households",
+        "unit": "households",
+        "event_at": "2025-01-08T12:00:00Z",
+        # This equals decision_at in a different timezone.
+        "available_at": "2025-01-08T13:00:00Z",
+    }
+    tasks = [
+        make_task(
+            "adaptive_high",
+            [{"observation_id": "signal_day8", **day8_timing, "value": 12}],
+        ),
+        make_task(
+            "adaptive_low",
+            [{"observation_id": "signal_day8", **day8_timing, "value": 6}],
+        ),
+        make_task(
+            "adaptive_delayed",
+            [
+                {
+                    "observation_id": "signal_day8_delayed",
+                    "source": "weekly_release",
+                    "metric": "eligible_households",
+                    "unit": "households",
+                    "event_at": "2025-01-07T11:00:00Z",
+                    "available_at": "2025-01-10T13:00:00Z",
+                    "value": 12,
+                }
+            ],
+        ),
+        make_task("adaptive_expired", []),
+        make_task("adaptive_missing", [], include_day7=False),
+    ]
+
+    compiler = TemporalInterventionSequenceCompiler()
+    compiled = [compiler.compile(task) for task in tasks]
+    raw_steps = [step.model_dump(mode="python") for step in tasks[0].temporal_sequence.steps]
+    raw_synthetic = compiler.compile(
+        TemporalDTRTask.model_validate(
+            {
+                "task_id": "raw_synthetic_adaptive_task",
+                "n_units": 10,
+                "time_ids": ["baseline", "day-7", "day-8"],
+                "steps": raw_steps,
+                "observations": tasks[0].observations,
+            }
+        )
+    )
+    assert raw_synthetic.entry.sequence_id == "raw_synthetic_adaptive_task_sequence"
+    assert raw_synthetic.entry.dynamic_intervention_id == "raw_synthetic_adaptive_task_dynamic"
+    high, low, delayed, expired, missing = compiled
+    high_treatment = high.dynamic_treatment_data.treatment_sequence
+    low_treatment = low.dynamic_treatment_data.treatment_sequence
+    delayed_treatment = delayed.dynamic_treatment_data.treatment_sequence
+    expired_treatment = expired.dynamic_treatment_data.treatment_sequence
+    np.testing.assert_array_equal(high_treatment[:, :2], low_treatment[:, :2])
+    np.testing.assert_array_equal(high_treatment[:, :2], delayed_treatment[:, :2])
+    np.testing.assert_array_equal(high_treatment[:, :2], expired_treatment[:, :2])
+    assert np.all(high_treatment[:, 2] == 1)
+    assert np.all(low_treatment[:, 2] == 0)
+    assert np.all(delayed_treatment[:, 2] == 0)
+    assert np.all(expired_treatment[:, 2] == 0)
+    assert np.all(raw_synthetic.dynamic_treatment_data.treatment_sequence[:, 2] == 1)
+    assert raw_synthetic.entry.adaptive_decisions[0].action_id == "continue"
+    assert high.entry.adaptive_decisions[0].used_observations[0].observation_id == "signal_day8"
+    assert low.entry.adaptive_decisions[0].used_observations[0].observation_id == "signal_day8"
+    assert delayed.entry.adaptive_decisions[0].branch == "missing"
+    assert delayed.entry.adaptive_decisions[0].action_id == "hold"
+    assert delayed.entry.adaptive_decisions[0].fallback_reason == (
+        "observation_expired_before_decision"
+    )
+    assert delayed.entry.adaptive_decisions[0].used_observations == []
+    assert delayed.entry.adaptive_decisions == expired.entry.adaptive_decisions
+    np.testing.assert_array_equal(delayed_treatment, expired_treatment)
+    assert expired.entry.adaptive_decisions[0].fallback_reason == (
+        "observation_expired_before_decision"
+    )
+    assert expired.entry.adaptive_decisions[0].used_observations == []
+    assert delayed.entry.adaptive_decisions[0].rule_version == "1.0"
+    assert missing.entry.adaptive_decisions[0].branch == "missing"
+    assert missing.entry.adaptive_decisions[0].action_id == "hold"
+    assert missing.entry.adaptive_decisions[0].fallback_reason == "no_matching_observation"
+    assert missing.entry.adaptive_decisions[0].used_observations == []
+    for result in compiled:
+        assert result.dtr_result is None
+        assert result.entry.status == "blocked"
+        assert result.entry.metadata["dynamic_treatment_evidence"] == "synthetic_not_observed"
+
+    ctx = _build_ctx(tmp_path, run_id="R_day8_adaptation")
+    state = ExperimentState(
+        run_id="R_day8_adaptation",
+        artifacts_index={},
+        params={"temporal_dtr_tasks": tasks},
+    )
+    outcome = RunCausalContractExecutionNode().execute(ctx, state)
+    assert outcome.status == "ok"
+    ref = CausalExecutionBundleRef.model_validate(
+        outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF].model_dump(mode="json")
+    )
+    bundle = load_causal_execution_bundle(_ensure_ir_artifact_store(ctx.store), ref)
+    assert bundle.schema_version == "1.1"
+    persisted = {entry.task_id: entry for entry in bundle.temporal_results}
+    assert persisted["adaptive_high"].adaptive_decisions[0].action_id == "continue"
+    assert (
+        persisted["adaptive_high"]
+        .adaptive_decisions[0]
+        .used_observations[0]
+        .available_at.isoformat()
+        == "2025-01-08T13:00:00+00:00"
+    )
+    assert persisted["adaptive_delayed"].adaptive_decisions[0].fallback_reason == (
+        "observation_expired_before_decision"
+    )
+
+    with pytest.raises(
+        ValueError, match="synthetic_adaptation_cannot_change_provided_treatment_data"
+    ):
+        TemporalDTRTask.model_validate(
+            {
+                "task_id": "observed_adaptive_task",
+                "dynamic_treatment_data": {},
+                "temporal_sequence": tasks[0].temporal_sequence.model_dump(mode="python"),
+            }
+        )
+    with pytest.raises(
+        ValueError, match="synthetic_adaptation_cannot_change_provided_treatment_data"
+    ):
+        TemporalDTRTask.model_validate(
+            {
+                "task_id": "raw_steps_observed_adaptive_task",
+                "dynamic_treatment_data": {},
+                "steps": raw_steps,
+            }
+        )
 
 
 def test_temporal_compiler_keeps_unmodelled_strategic_response_blocked(tmp_path) -> None:
@@ -329,6 +529,7 @@ def test_run_causal_contract_execution_node_persists_aggregate_and_primary_refs(
         _ensure_ir_artifact_store(ctx.store),
         CausalExecutionBundleRef.model_validate(bundle_ref.model_dump(mode="json")),
     )
+    assert bundle.schema_version == "1.0"
     assert len(bundle.bounds_results) == 1
     assert len(bundle.temporal_results) == 1
     assert bundle.bounds_results[0].status == "ok"

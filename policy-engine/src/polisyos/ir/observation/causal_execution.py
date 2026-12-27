@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from polisyos.ir._internal.validation import ensure_unique_ids
 from polisyos.ir.artifacts import ArtifactStore, ArtifactTaskBinding, InputRef
 from polisyos.ir.artifacts.contracts import ArtifactID, ArtifactOwnerDeclaration, CanonInfo
 from polisyos.ir.artifacts.io import _get_owned_json_artifact, _put_owned_json_artifact
+from polisyos.ir.governance.policy_spec import SyntheticTemporalAdaptationRule
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
 from polisyos.ir.migrations.base import (
     CompatibilityMode,
@@ -64,6 +65,7 @@ else:
 SCHEMA_VERSION_PATTERN = r"^\d+\.\d+$"
 _CAUSAL_EXECUTION_SCHEMA_NAME = "ir.causal_execution_bundle"
 _CAUSAL_EXECUTION_SCHEMA_VERSION = "1.0"
+_CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION = "1.1"
 
 
 class BoundsEstimationTask(KernelModel):
@@ -79,6 +81,24 @@ class BoundsEstimationTask(KernelModel):
     bundle: BoundsEstimationBundle
     params: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TemporalDTRObservation(KernelModel):
+    """One source observation with event time and actual availability time."""
+
+    observation_id: str = Field(..., pattern=ID_PATTERN)
+    source: str = Field(..., min_length=1)
+    metric: str = Field(..., min_length=1)
+    unit: str = Field(..., min_length=1)
+    event_at: AwareDatetime
+    available_at: AwareDatetime
+    value: float = Field(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_observation_times(self) -> TemporalDTRObservation:
+        if self.available_at < self.event_at:
+            raise ValueError("temporal_dtr_observation_available_before_event")
+        return self
 
 
 class TemporalDTRTask(KernelModel):
@@ -107,11 +127,28 @@ class TemporalDTRTask(KernelModel):
     outcome: list[float] | None = None
     continuous_time_query: ContinuousTimeQuery | None = None
     intervention_trajectory: TemporalInterventionTrajectory | None = None
+    observations: list[TemporalDTRObservation] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     params: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_source(self) -> TemporalDTRTask:
+        has_adaptive_rule = bool(
+            self.temporal_sequence
+            and any(step.adaptation_rule is not None for step in self.temporal_sequence.steps)
+        ) or any(step.get("adaptation_rule") is not None for step in self.steps)
+        if has_adaptive_rule:
+            if self.dynamic_treatment_data is not None or (
+                self.bundle_manifest is not None and self.bundle_manifest.contract_payload
+            ):
+                raise ValueError("synthetic_adaptation_cannot_change_provided_treatment_data")
+            if self.temporal_sequence is not None and self.steps:
+                raise ValueError("synthetic_adaptation_requires_single_sequence_source")
+        observation_ids = [row.observation_id for row in self.observations]
+        if len(observation_ids) != len(set(observation_ids)):
+            raise ValueError("temporal_dtr_observation_ids_must_be_unique")
         has_manifest_payload = bool(
             self.bundle_manifest is not None and self.bundle_manifest.contract_payload
         )
@@ -155,6 +192,69 @@ class BoundsEstimationEntry(KernelModel):
         return self
 
 
+class TemporalDTRAdaptiveDecision(KernelModel):
+    """Persist the selected synthetic action and its exact source observations."""
+
+    step_id: str = Field(..., pattern=ID_PATTERN)
+    rule_id: str = Field(..., pattern=ID_PATTERN)
+    rule_version: str = Field(..., min_length=1)
+    rule_snapshot: SyntheticTemporalAdaptationRule
+    decision_at: AwareDatetime
+    decision_deadline: AwareDatetime
+    branch: Literal["triggered", "not_triggered", "missing"]
+    action_id: str = Field(..., pattern=ID_PATTERN)
+    used_observations: list[TemporalDTRObservation] = Field(default_factory=list)
+    fallback_reason: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def validate_selected_observations(self) -> TemporalDTRAdaptiveDecision:
+        if (self.rule_snapshot.rule_id, self.rule_snapshot.rule_version) != (
+            self.rule_id,
+            self.rule_version,
+        ):
+            raise ValueError("adaptive_decision_rule_snapshot_binding_mismatch")
+        if (
+            self.decision_at != self.rule_snapshot.decision_at
+            or self.decision_deadline != self.rule_snapshot.decision_deadline
+        ):
+            raise ValueError("adaptive_decision_window_binding_mismatch")
+        expected_action = {
+            "triggered": self.rule_snapshot.on_trigger.action_id,
+            "not_triggered": self.rule_snapshot.on_no_trigger.action_id,
+            "missing": self.rule_snapshot.on_missing.action_id,
+        }[self.branch]
+        if self.action_id != expected_action:
+            raise ValueError("adaptive_decision_action_does_not_match_rule_branch")
+        if self.branch == "missing":
+            if self.used_observations or self.fallback_reason is None:
+                raise ValueError("adaptive_missing_branch_requires_fallback_reason")
+        elif len(self.used_observations) != 1 or self.fallback_reason is not None:
+            raise ValueError("adaptive_resolved_branch_requires_one_observation")
+        if any(
+            row.metric != self.rule_snapshot.observed_metric
+            or row.unit != self.rule_snapshot.unit
+            or row.event_at > self.decision_at
+            or row.available_at > self.decision_at
+            or (self.decision_at - row.event_at).total_seconds()
+            > self.rule_snapshot.max_signal_age_seconds
+            for row in self.used_observations
+        ):
+            raise ValueError("adaptive_decision_used_observation_outside_as_of_window")
+        if self.branch != "missing":
+            row = self.used_observations[0]
+            rule = self.rule_snapshot
+            matches = {
+                "gt": row.value > rule.threshold,
+                "gte": row.value >= rule.threshold,
+                "lt": row.value < rule.threshold,
+                "lte": row.value <= rule.threshold,
+            }[rule.comparison]
+            expected_branch = "triggered" if matches else "not_triggered"
+            if self.branch != expected_branch:
+                raise ValueError("adaptive_decision_branch_does_not_match_observation")
+        return self
+
+
 class TemporalDTRExecutionEntry(KernelModel):
     """Store one dynamic-treatment execution result and its artifact refs.
 
@@ -172,6 +272,9 @@ class TemporalDTRExecutionEntry(KernelModel):
     warnings: list[str] = Field(default_factory=list)
     dynamic_treatment_regime_ref: DynamicTreatmentRegimeRef | None = None
     effect_trajectory_bundle_ref: EffectTrajectoryBundleRef | None = None
+    adaptive_decisions: list[TemporalDTRAdaptiveDecision] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -190,6 +293,18 @@ class CausalExecutionBundle(KernelModel):
 
     @model_validator(mode="after")
     def _validate_unique_ids(self) -> CausalExecutionBundle:
+        has_adaptive_decisions = any(
+            entry.adaptive_decisions is not None for entry in self.temporal_results
+        )
+        if self.schema_version not in {
+            _CAUSAL_EXECUTION_SCHEMA_VERSION,
+            _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION,
+        }:
+            raise ValueError("causal_execution_bundle_schema_version_unsupported")
+        if has_adaptive_decisions and self.schema_version == _CAUSAL_EXECUTION_SCHEMA_VERSION:
+            if "schema_version" in self.model_fields_set:
+                raise ValueError("adaptive_causal_execution_bundle_requires_schema_1_1")
+            object.__setattr__(self, "schema_version", _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION)
         ensure_unique_ids(
             self.bounds_results,
             key_fn=lambda item: item.task_id,
@@ -248,7 +363,7 @@ class CausalExecutionBundle(KernelModel):
 
 
 _OWNER_SCHEMA_NAME = "ir.causal_execution_bundle"
-_OWNER_SCHEMA_VERSION = _CAUSAL_EXECUTION_SCHEMA_VERSION
+_OWNER_SCHEMA_VERSION = _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION
 _OWNER_WIRE_POLICY = ("ir.owner.causalexecutionbundle.wire", "1")
 
 
@@ -314,32 +429,34 @@ _causalexecutionbundle_owner = ArtifactOwnerDeclaration(
 )
 
 
-register_schema_version(
-    _OWNER_SCHEMA_NAME,
-    _OWNER_SCHEMA_VERSION,
-    compatibility=CompatibilityMode.NONE,
-    notes=(
-        (
-            "CausalExecutionBundle current owner-admitted represe"
-            "ntation; historical predecessors are not registered."
+for _registered_version, _is_current in (
+    (_CAUSAL_EXECUTION_SCHEMA_VERSION, False),
+    (_OWNER_SCHEMA_VERSION, True),
+):
+    register_schema_version(
+        _OWNER_SCHEMA_NAME,
+        _registered_version,
+        compatibility=CompatibilityMode.NONE,
+        notes=(
+            "CausalExecutionBundle exact owner-admitted representation "
+            + ("with adaptive decisions." if _is_current else "retained for existing artifacts."),
         ),
-    ),
-)
-register_ir_representation(
-    registry_key=_causalexecutionbundle_owner.registry_key,
-    owner_ref=_causalexecutionbundle_owner.contract_id,
-    dto_abi=_causalexecutionbundle_owner.dto_fqn,
-    wire_policy_ref=_OWNER_WIRE_POLICY[0],
-    wire_policy_revision=_OWNER_WIRE_POLICY[1],
-    schema_name=_OWNER_SCHEMA_NAME,
-    schema_version=_OWNER_SCHEMA_VERSION,
-    payload_version=_OWNER_SCHEMA_VERSION,
-    profile_ref=None,
-    readable=True,
-    writable=True,
-    current=True,
-    default_write=True,
-)
+    )
+    register_ir_representation(
+        registry_key=_causalexecutionbundle_owner.registry_key,
+        owner_ref=_causalexecutionbundle_owner.contract_id,
+        dto_abi=_causalexecutionbundle_owner.dto_fqn,
+        wire_policy_ref=_OWNER_WIRE_POLICY[0],
+        wire_policy_revision=_OWNER_WIRE_POLICY[1],
+        schema_name=_OWNER_SCHEMA_NAME,
+        schema_version=_registered_version,
+        payload_version=_registered_version,
+        profile_ref=None,
+        readable=True,
+        writable=True,
+        current=_is_current,
+        default_write=_is_current,
+    )
 
 
 def persist_causal_execution_bundle(
@@ -347,16 +464,19 @@ def persist_causal_execution_bundle(
     bundle: CausalExecutionBundle,
     *,
     inputs: list[InputRef] | None = None,
-    schema_name: str = "ir.causal_execution_bundle",
-    schema_version: str = _CAUSAL_EXECUTION_SCHEMA_VERSION,
+    schema_name: str = _CAUSAL_EXECUTION_SCHEMA_NAME,
+    schema_version: str | None = None,
 ) -> CausalExecutionBundleRef:
     """Persist a source-validated CausalExecutionBundle under its exact owned representation."""
+    resolved_schema_version = schema_version or bundle.schema_version
+    if resolved_schema_version != bundle.schema_version:
+        raise ValueError("causal_execution_bundle_schema_version_mismatch")
     selected = _put_owned_json_artifact(
         store,
         bundle.model_dump(mode="json"),
         owner=_causalexecutionbundle_owner,
         schema_name=schema_name,
-        schema_version=schema_version,
+        schema_version=resolved_schema_version,
         inputs=inputs,
         canon_spec=CanonSpec(forbid_floats=False),
     )

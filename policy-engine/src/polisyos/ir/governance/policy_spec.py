@@ -11,9 +11,9 @@ from __future__ import annotations
 
 from datetime import date
 from enum import Enum
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from polisyos.ir._internal.validation import (
     ensure_non_empty_dotted_path,
@@ -117,6 +117,40 @@ class InterventionSpec(KernelModel):
     notes: list[str] = Field(default_factory=list, max_length=10)
 
 
+class SyntheticDTRAction(KernelModel):
+    """Choose the binary assignment used by a synthetic temporal DTR scaffold."""
+
+    action_id: str = Field(..., pattern=ID_PATTERN)
+    treatment_assignment: Literal[0, 1]
+
+
+class SyntheticTemporalAdaptationRule(KernelModel):
+    """Apply one predeclared signal rule at an explicit knowledge cutoff.
+
+    This rule is available only for sequence-generated synthetic DTR scaffolds.
+    It cannot alter supplied observed treatment assignments.
+    """
+
+    rule_id: str = Field(..., pattern=ID_PATTERN)
+    rule_version: str = Field(..., min_length=1)
+    observed_metric: str = Field(..., min_length=1)
+    unit: str = Field(..., min_length=1)
+    comparison: Literal["gt", "gte", "lt", "lte"]
+    threshold: float = Field(allow_inf_nan=False)
+    decision_at: AwareDatetime
+    decision_deadline: AwareDatetime
+    max_signal_age_seconds: int = Field(gt=0)
+    on_trigger: SyntheticDTRAction
+    on_no_trigger: SyntheticDTRAction
+    on_missing: SyntheticDTRAction
+
+    @model_validator(mode="after")
+    def validate_decision_window(self) -> SyntheticTemporalAdaptationRule:
+        if self.decision_deadline < self.decision_at:
+            raise ValueError("adaptation_decision_deadline_precedes_decision")
+        return self
+
+
 class TemporalInterventionStep(KernelModel):
     """Declare one activation point in a sequential intervention program.
 
@@ -133,6 +167,9 @@ class TemporalInterventionStep(KernelModel):
     )
     intervention_id: str = Field(..., pattern=ID_PATTERN)
     parameter_overrides: dict[str, ParamValue] = Field(default_factory=dict)
+    adaptation_rule: SyntheticTemporalAdaptationRule | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     notes: list[str] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
@@ -172,6 +209,13 @@ class TemporalInterventionSequence(KernelModel):
         effective_dates = [_temporal_date_key(step.effective_date) for step in self.steps]
         if effective_dates != sorted(effective_dates):
             raise ValueError("temporal intervention steps must be ordered by effective_date")
+        for step, effective_date in zip(self.steps, effective_dates, strict=True):
+            rule = step.adaptation_rule
+            if rule is not None and (
+                effective_date < rule.decision_at.date()
+                or effective_date > rule.decision_deadline.date()
+            ):
+                raise ValueError("adaptive_step_effective_date_outside_decision_window")
         return self
 
 

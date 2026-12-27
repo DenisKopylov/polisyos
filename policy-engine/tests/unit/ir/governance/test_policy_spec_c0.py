@@ -11,6 +11,8 @@ from polisyos.ir.governance.policy_spec import (
     CompiledLexIntervention,
     InterventionSpec,
     PolicySpec,
+    SyntheticDTRAction,
+    SyntheticTemporalAdaptationRule,
     TemporalInterventionSequence,
 )
 from polisyos.ir.governance.schedule import ScheduleSpec
@@ -145,6 +147,76 @@ def test_temporal_intervention_sequence_orders_month_and_day_precision_dates() -
                     "intervention_id": "procurement_threshold_change",
                 },
             ],
+        )
+
+
+def test_synthetic_adaptation_rule_has_a_timed_window_and_legacy_dump_stays_unchanged() -> None:
+    sequence = TemporalInterventionSequence(
+        sequence_id="ua_adaptive_sequence",
+        dynamic_intervention_id="dynamic_adaptive_response",
+        steps=[
+            {
+                "step_id": "s7",
+                "effective_date": "2024-01-07",
+                "intervention_id": "continue_support",
+            },
+            {
+                "step_id": "s8",
+                "effective_date": "2024-01-08",
+                "intervention_id": "adaptive_support",
+                "adaptation_rule": {
+                    "rule_id": "support_threshold",
+                    "rule_version": "1.0",
+                    "observed_metric": "eligible_households",
+                    "unit": "households",
+                    "comparison": "gte",
+                    "threshold": 10,
+                    "decision_at": "2024-01-08T08:00:00-05:00",
+                    "decision_deadline": "2024-01-08T23:00:00-05:00",
+                    "max_signal_age_seconds": 86_400,
+                    "on_trigger": {"action_id": "continue", "treatment_assignment": 1},
+                    "on_no_trigger": {"action_id": "pause", "treatment_assignment": 0},
+                    "on_missing": {"action_id": "hold", "treatment_assignment": 0},
+                },
+            },
+        ],
+    )
+
+    assert sequence.steps[1].adaptation_rule == SyntheticTemporalAdaptationRule(
+        rule_id="support_threshold",
+        rule_version="1.0",
+        observed_metric="eligible_households",
+        unit="households",
+        comparison="gte",
+        threshold=10,
+        decision_at="2024-01-08T08:00:00-05:00",
+        decision_deadline="2024-01-08T23:00:00-05:00",
+        max_signal_age_seconds=86_400,
+        on_trigger=SyntheticDTRAction(action_id="continue", treatment_assignment=1),
+        on_no_trigger=SyntheticDTRAction(action_id="pause", treatment_assignment=0),
+        on_missing=SyntheticDTRAction(action_id="hold", treatment_assignment=0),
+    )
+    legacy = TemporalInterventionSequence(
+        sequence_id="ua_legacy_sequence",
+        dynamic_intervention_id="dynamic_legacy_response",
+        steps=[{"step_id": "s1", "effective_date": "2024-01-01", "intervention_id": "launch"}],
+    )
+    assert "adaptation_rule" not in legacy.model_dump(mode="json")["steps"][0]
+
+    with pytest.raises(ValidationError, match="decision_deadline_precedes_decision"):
+        SyntheticTemporalAdaptationRule(
+            rule_id="support_threshold",
+            rule_version="1.0",
+            observed_metric="eligible_households",
+            unit="households",
+            comparison="gte",
+            threshold=10,
+            decision_at="2024-01-08T09:00:00Z",
+            decision_deadline="2024-01-08T08:00:00Z",
+            max_signal_age_seconds=86_400,
+            on_trigger={"action_id": "continue", "treatment_assignment": 1},
+            on_no_trigger={"action_id": "pause", "treatment_assignment": 0},
+            on_missing={"action_id": "hold", "treatment_assignment": 0},
         )
 
 

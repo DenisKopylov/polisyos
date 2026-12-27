@@ -167,7 +167,9 @@ __all__ = [
     "SurvivalDataBundleManifest",
     "SurvivalDataCompiler",
     "SurvivalHazardBundle",
+    "TemporalDTRAdaptiveDecision",
     "TemporalDTRExecutionEntry",
+    "TemporalDTRObservation",
     "TemporalDTRTask",
     "TransportabilityCheckBundle",
     "TransportabilityCheckEntry",
@@ -649,6 +651,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "BoundsEstimationTask",
     ),
     "TemporalDTRTask": ("polisyos.ir.observation.causal_execution", "TemporalDTRTask"),
+    "TemporalDTRObservation": (
+        "polisyos.ir.observation.causal_execution",
+        "TemporalDTRObservation",
+    ),
+    "TemporalDTRAdaptiveDecision": (
+        "polisyos.ir.observation.causal_execution",
+        "TemporalDTRAdaptiveDecision",
+    ),
     "BoundsEstimationEntry": (
         "polisyos.ir.observation.causal_execution",
         "BoundsEstimationEntry",

@@ -38,7 +38,9 @@ from polisyos.ir.observation.bundles import DYNAMIC_TREATMENT_TARGET, ContractCo
 from polisyos.ir.observation.causal_execution import (
     BoundsEstimationTask,
     CausalExecutionBundle,
+    TemporalDTRAdaptiveDecision,
     TemporalDTRExecutionEntry,
+    TemporalDTRObservation,
     TemporalDTRTask,
     persist_causal_execution_bundle,
 )
@@ -98,7 +100,9 @@ class TemporalInterventionSequenceCompiler:
         )
         base_inputs = list(inputs or [])
         warnings: list[str] = []
-        dynamic_data, sequence = self._resolve_dynamic_treatment_data(resolved_task)
+        dynamic_data, sequence, adaptive_decisions = self._resolve_dynamic_treatment_data(
+            resolved_task
+        )
         synthetic_scaffold = dynamic_data.metadata.get("data_origin") == "c6a_synthetic_scaffold"
         strategic_response_expected = resolved_task.strategic_response_expected or (
             sequence is not None and sequence.strategic_response_expected
@@ -185,6 +189,7 @@ class TemporalInterventionSequenceCompiler:
             warnings=warnings,
             dynamic_treatment_regime_ref=regime_ref,
             effect_trajectory_bundle_ref=effect_ref,
+            adaptive_decisions=adaptive_decisions or None,
             metadata={
                 **dict(resolved_task.metadata),
                 "n_units": dynamic_data.n_units,
@@ -221,22 +226,34 @@ class TemporalInterventionSequenceCompiler:
     def _resolve_dynamic_treatment_data(
         self,
         task: TemporalDTRTask,
-    ) -> tuple[DynamicTreatmentData, TemporalInterventionSequence | None]:
+    ) -> tuple[
+        DynamicTreatmentData,
+        TemporalInterventionSequence | None,
+        list[TemporalDTRAdaptiveDecision],
+    ]:
         if task.dynamic_treatment_data is not None:
-            return _materialize_dynamic_treatment_data(
-                DYNAMIC_TREATMENT_TARGET,
-                task.dynamic_treatment_data,
-            ), task.temporal_sequence
+            return (
+                _materialize_dynamic_treatment_data(
+                    DYNAMIC_TREATMENT_TARGET,
+                    task.dynamic_treatment_data,
+                ),
+                task.temporal_sequence,
+                [],
+            )
         if task.bundle_manifest is not None and task.bundle_manifest.contract_payload:
-            return _materialize_dynamic_treatment_data(
-                task.bundle_manifest.contract_target,
-                task.bundle_manifest.contract_payload,
-            ), task.temporal_sequence
+            return (
+                _materialize_dynamic_treatment_data(
+                    task.bundle_manifest.contract_target,
+                    task.bundle_manifest.contract_payload,
+                ),
+                task.temporal_sequence,
+                [],
+            )
         sequence = task.temporal_sequence
         if sequence is None:
             sequence = self.sequencer.compile_sequence(
-                sequence_id=task.sequence_id or f"{task.task_id}.sequence",
-                dynamic_intervention_id=task.dynamic_intervention_id or f"{task.task_id}.dynamic",
+                sequence_id=task.sequence_id or f"{task.task_id}_sequence",
+                dynamic_intervention_id=task.dynamic_intervention_id or f"{task.task_id}_dynamic",
                 steps=task.steps,
                 compiled_interventions=task.compiled_interventions,
                 identification_mode=task.identification_mode,
@@ -244,6 +261,13 @@ class TemporalInterventionSequenceCompiler:
                 transmission_channels=task.transmission_channels,
                 notes=task.notes,
             )
+        if any(step.adaptation_rule is not None for step in sequence.steps):
+            sequence, adaptive_decisions = _resolve_synthetic_adaptation(
+                sequence,
+                task.observations,
+            )
+        else:
+            adaptive_decisions = []
         dynamic_data = _to_dynamic_treatment(
             sequence,
             n_units=task.n_units,
@@ -251,7 +275,7 @@ class TemporalInterventionSequenceCompiler:
             covariate_names=None if not task.covariate_names else task.covariate_names,
             outcome=task.outcome,
         )
-        return dynamic_data, sequence
+        return dynamic_data, sequence, adaptive_decisions
 
     def _run_dtr_method(
         self,
@@ -299,6 +323,86 @@ def _materialize_dynamic_treatment_data(
     return materialized
 
 
+def _resolve_synthetic_adaptation(
+    sequence: TemporalInterventionSequence,
+    observations: Sequence[TemporalDTRObservation],
+) -> tuple[TemporalInterventionSequence, list[TemporalDTRAdaptiveDecision]]:
+    """Select predeclared actions from only observations known at each decision."""
+
+    resolved_steps = []
+    decisions: list[TemporalDTRAdaptiveDecision] = []
+    for step in sequence.steps:
+        rule = step.adaptation_rule
+        if rule is None:
+            resolved_steps.append(step)
+            continue
+
+        matching = [
+            row
+            for row in observations
+            if row.metric == rule.observed_metric and row.unit == rule.unit
+        ]
+        known = [
+            row
+            for row in matching
+            if row.event_at <= rule.decision_at and row.available_at <= rule.decision_at
+        ]
+        visible = [
+            row
+            for row in known
+            if (rule.decision_at - row.event_at).total_seconds() <= rule.max_signal_age_seconds
+        ]
+        selected_observation: TemporalDTRObservation | None = None
+        branch: str
+        fallback_reason: str | None = None
+        if not visible:
+            branch = "missing"
+            if any(
+                (rule.decision_at - row.event_at).total_seconds() > rule.max_signal_age_seconds
+                for row in known
+            ):
+                fallback_reason = "observation_expired_before_decision"
+            else:
+                fallback_reason = "no_matching_observation"
+            action = rule.on_missing
+        else:
+            latest_key = max((row.available_at, row.event_at) for row in visible)
+            latest = [row for row in visible if (row.available_at, row.event_at) == latest_key]
+            if len(latest) != 1:
+                branch = "missing"
+                fallback_reason = "ambiguous_latest_observations"
+                action = rule.on_missing
+            else:
+                selected_observation = latest[0]
+                matches = {
+                    "gt": selected_observation.value > rule.threshold,
+                    "gte": selected_observation.value >= rule.threshold,
+                    "lt": selected_observation.value < rule.threshold,
+                    "lte": selected_observation.value <= rule.threshold,
+                }[rule.comparison]
+                branch = "triggered" if matches else "not_triggered"
+                action = rule.on_trigger if matches else rule.on_no_trigger
+
+        overrides = dict(step.parameter_overrides)
+        overrides["synthetic_treatment_assignment"] = action.treatment_assignment
+        resolved_steps.append(step.model_copy(update={"parameter_overrides": overrides}))
+        decisions.append(
+            TemporalDTRAdaptiveDecision(
+                step_id=step.step_id,
+                rule_id=rule.rule_id,
+                rule_version=rule.rule_version,
+                rule_snapshot=rule,
+                decision_at=rule.decision_at,
+                decision_deadline=rule.decision_deadline,
+                branch=branch,
+                action_id=action.action_id,
+                used_observations=([] if selected_observation is None else [selected_observation]),
+                fallback_reason=fallback_reason,
+            )
+        )
+    return sequence.model_copy(update={"steps": resolved_steps}), decisions
+
+
 def _to_dynamic_treatment(
     sequence: TemporalInterventionSequence | Mapping[str, Any],
     *,
@@ -328,8 +432,15 @@ def _to_dynamic_treatment(
             )
     n_periods = len(ordered_time_ids)
     treatment_sequence = np.zeros((n_units, n_periods), dtype=np.int8)
-    for activation_index in range(1, min(len(step_dates) + 1, n_periods)):
-        treatment_sequence[:, activation_index:] = 1
+    for activation_index, step in enumerate(resolved.steps, start=1):
+        if activation_index >= n_periods:
+            break
+        treatment_assignment = (
+            step.parameter_overrides.get("synthetic_treatment_assignment", 1)
+            if step.adaptation_rule is not None
+            else 1
+        )
+        treatment_sequence[:, activation_index:] = int(treatment_assignment)
 
     covariate_names_resolved = list(covariate_names or ["unit_index", "time_index"])
     covariate_sequence = np.zeros(

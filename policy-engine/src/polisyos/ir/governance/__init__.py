@@ -91,6 +91,8 @@ __all__ = [
     "StakeholderSpec",
     "StakeholderUtilityTerm",
     "SuccessCriterion",
+    "SyntheticDTRAction",
+    "SyntheticTemporalAdaptationRule",
     "TemporalAll",
     "TemporalAny",
     "TemporalAtom",
@@ -348,6 +350,11 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "TemporalInterventionStep": (
         "polisyos.ir.governance.policy_spec",
         "TemporalInterventionStep",
+    ),
+    "SyntheticDTRAction": ("polisyos.ir.governance.policy_spec", "SyntheticDTRAction"),
+    "SyntheticTemporalAdaptationRule": (
+        "polisyos.ir.governance.policy_spec",
+        "SyntheticTemporalAdaptationRule",
     ),
     "TemporalInterventionSequence": (
         "polisyos.ir.governance.policy_spec",

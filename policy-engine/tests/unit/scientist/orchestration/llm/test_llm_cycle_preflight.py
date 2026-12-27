@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Iterator
 
 import pytest
 
@@ -309,7 +310,18 @@ def test_preflight_suggests_capability_aware_alternative_for_removed_wrapper() -
     assert "optimization.linear.resource_lp@1.0.0" in alternatives
 
 
-def test_preflight_resolves_explicit_method_output_binding_independent_of_list_order() -> None:
+@pytest.fixture
+def isolated_binding_registry() -> Iterator[MethodRegistry]:
+    """Keep each plan's generated methods out of other preflight catalogs."""
+    from polisyos.foundry.methods.selection.registry import registry_scope
+
+    with registry_scope() as registry:
+        yield registry
+
+
+def test_preflight_resolves_explicit_method_output_binding_independent_of_list_order(
+    isolated_binding_registry: MethodRegistry,
+) -> None:
     from dataclasses import replace
 
     from polisyos.core.contracts.method_input import MethodOutputInputPortSource
@@ -332,7 +344,7 @@ def test_preflight_resolves_explicit_method_output_binding_independent_of_list_o
         input_slots=frozenset({SlotSpec("renamed_input", SlotType.SCALAR, unit)}),
         output_slots=frozenset({SlotSpec("summary", SlotType.SCALAR, unit)}),
     )
-    registry = MethodRegistry()
+    registry = isolated_binding_registry
     for signature in (producer, consumer):
         method_type = type(
             f"_{signature.name.title()}Method",
@@ -418,6 +430,101 @@ def test_preflight_resolves_explicit_method_output_binding_independent_of_list_o
     )
     assert dependency_only_report.normalized_method_dependencies is not None
     assert dependency_only_report.normalized_method_dependencies.output_bindings == ()
+
+
+def test_preflight_alternatives_preserve_explicit_method_output_contract(
+    isolated_binding_registry: MethodRegistry,
+) -> None:
+    from dataclasses import replace
+
+    from polisyos.core.contracts.method_input import MethodOutputInputPortSource
+    from polisyos.foundry.methods.base import SlotSpec, SlotType, Unit
+    from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+
+    template = ExAnteSimulationEstimator.signature
+    usd = Unit("currency", "USD")
+    other_currency = Unit("currency", "EUR")
+    compatible = replace(
+        template,
+        namespace="test.preflight.selection",
+        name="usd_compatible_producer",
+        family="test.preflight.selection",
+        input_slots=frozenset(),
+        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, usd)}),
+    )
+    unit_incompatible = replace(
+        template,
+        namespace="test.preflight.selection",
+        name="unit_incompatible_producer",
+        family="test.preflight.selection",
+        input_slots=frozenset(),
+        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, other_currency)}),
+    )
+    consumer = replace(
+        template,
+        namespace="test.preflight.selection",
+        name="consumer",
+        family="test.preflight.selection",
+        input_slots=frozenset({SlotSpec("value", SlotType.SCALAR, usd)}),
+        output_slots=frozenset({SlotSpec("summary", SlotType.SCALAR, usd)}),
+    )
+    registry = isolated_binding_registry
+    closer_incompatible = [
+        replace(unit_incompatible, name=f"legacy_producer_{suffix}") for suffix in range(4)
+    ]
+    for signature in (*closer_incompatible, unit_incompatible, compatible, consumer):
+        method_type = type(
+            f"_{signature.name.title().replace('_', '')}Method",
+            (),
+            {
+                "metadata": ExAnteSimulationEstimator.metadata,
+                "pure_step": staticmethod(lambda state, params: {}),
+                "signature": signature,
+            },
+        )
+        registry.register(method_type, override=True)
+
+    producer_node = MethodDagNode(
+        node_id="producer.node",
+        method_fqn="test.preflight.selection.legacy_producer@1.0.0",
+        method_version="1.0.0",
+        backend=template.execution_backend.value,
+        reads_slots=[],
+        writes_slots=["result"],
+    )
+    consumer_node = MethodDagNode(
+        node_id="consumer.node",
+        method_fqn=consumer.fqn,
+        method_version=consumer.version,
+        backend=consumer.execution_backend.value,
+        reads_slots=["value"],
+        writes_slots=["summary"],
+        input_ports={
+            "value": MethodOutputInputPortSource(
+                source_kind="method_output",
+                producer_node_id="producer.node",
+                output_slot_id="result",
+            )
+        },
+    )
+    plan = ExecutionPlan(
+        plan_id="plan_explicit_method_output_alternatives",
+        schema_version="1.3",
+        method_dag=[producer_node, consumer_node],
+    )
+    snapshot = build_method_catalog_snapshot(
+        run_id="R_preflight_explicit_alternatives",
+        registry=registry,
+    )
+
+    report = preflight_execution_plan(plan, snapshot, registry=registry)
+
+    missing = next(
+        item for item in report.diagnostics if item.code == "method_catalog.method_missing"
+    )
+    alternatives = [item["fqn"] for item in missing.data["alternative_methods"]]
+    assert alternatives == [compatible.fqn]
+    assert unit_incompatible.fqn not in alternatives
 
 
 def test_preflight_blocks_changed_catalog_or_explicit_method_version() -> None:

@@ -17,7 +17,7 @@ from polisyos.core.artifacts.manifest import (
 from polisyos.core.artifacts.protocol import require_return_selected_profile_writer
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, fingerprint
-from polisyos.core.contracts import RegistrySlotInputPortSource
+from polisyos.core.contracts import MethodOutputInputPortSource, RegistrySlotInputPortSource
 from polisyos.core.contracts.execution_plan import (
     BudgetSpec,
     EvaluatorReport,
@@ -126,6 +126,129 @@ def build_default_execution_plan(
     )
 
 
+def _plan_nodes_for_method_selection(plan: ExecutionPlan) -> tuple[MethodDagNode, ...]:
+    """Project every persisted plan dependency into the advisor's node view."""
+    node_ids = {node.node_id for node in plan.method_dag}
+    dependencies = {node.node_id: set(node.depends_on) for node in plan.method_dag}
+    try:
+        edges = plan.normalized_method_edges()
+    except (TypeError, ValueError):
+        edges = plan.method_edges
+    for edge in edges:
+        if edge.relation == "depends_on" and edge.dst in dependencies:
+            dependencies[edge.dst].add(edge.src)
+
+    for node in plan.method_dag:
+        for source in (node.input_ports or {}).values():
+            if (
+                isinstance(source, MethodOutputInputPortSource)
+                and source.producer_node_id in node_ids
+            ):
+                dependencies[node.node_id].add(source.producer_node_id)
+
+    return tuple(
+        node.model_copy(update={"depends_on": sorted(dependencies[node.node_id])})
+        for node in plan.method_dag
+    )
+
+
+def _alternative_preserves_method_output_bindings(
+    plan: ExecutionPlan,
+    *,
+    node: MethodDagNode,
+    alternative: MethodCatalogEntry,
+    registry: MethodRegistry,
+    registry_content: RegistryBundleContent | None,
+) -> bool:
+    """Check a proposed substitution against the real linked method ABI."""
+    selected = resolve_selected_method_entry(alternative.fqn, registry=registry)
+    if selected is None:
+        return False
+    signature = selected.signature
+    alternative_node = node.model_copy(
+        update={
+            "method_fqn": signature.fqn,
+            "method_version": signature.version,
+            "backend": signature.execution_backend.value,
+            "reads_slots": sorted(signature.input_slot_names),
+            "writes_slots": sorted(signature.output_slot_names),
+        }
+    )
+    candidate_plan = plan.model_copy(
+        update={
+            "method_dag": [
+                alternative_node if item.node_id == node.node_id else item
+                for item in plan.method_dag
+            ]
+        }
+    )
+    try:
+        from polisyos.foundry.compile import resolve_method_output_input_bindings
+
+        resolve_method_output_input_bindings(
+            candidate_plan,
+            registry=registry,
+            registry_content=registry_content,
+            allow_method_output=True,
+        )
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _suggest_preflight_alternatives(
+    plan: ExecutionPlan,
+    catalog: MethodCatalogSnapshot,
+    *,
+    node: MethodDagNode,
+    target_entry: MethodCatalogEntry | None = None,
+    target_fqn: str | None = None,
+    limit: int = 3,
+    registry: MethodRegistry,
+    registry_content: RegistryBundleContent | None,
+) -> list[MethodCatalogEntry]:
+    """Suggest catalog alternatives that fit the plan's actual dataflow."""
+    projected = _plan_nodes_for_method_selection(plan)
+    ranked_node = next(item for item in projected if item.node_id == node.node_id)
+    explicit_links = any(
+        isinstance(source, MethodOutputInputPortSource)
+        for item in plan.method_dag
+        for source in (item.input_ports or {}).values()
+    )
+    # A rejected suggestion cannot consume one of the displayed positions.
+    # Rank the finite catalog once and stop resolving as soon as the list is full.
+    rank_limit = len(catalog.entries) if explicit_links else limit
+    candidates = suggest_plan_node_alternatives(
+        catalog,
+        node=ranked_node,
+        plan_nodes=projected,
+        target_entry=target_entry,
+        target_fqn=target_fqn,
+        limit=rank_limit,
+        registry=registry,
+    )
+    if target_fqn is not None:
+        candidates = _prepend_namespace_migration_alternatives(
+            candidates,
+            catalog_entries={item.fqn: item for item in catalog.entries},
+            target_fqn=target_fqn,
+            limit=rank_limit,
+        )
+    accepted: list[MethodCatalogEntry] = []
+    for candidate in candidates:
+        if len(accepted) >= limit:
+            break
+        if not explicit_links or _alternative_preserves_method_output_bindings(
+            plan,
+            node=node,
+            alternative=candidate,
+            registry=registry,
+            registry_content=registry_content,
+        ):
+            accepted.append(candidate)
+    return accepted
+
+
 def preflight_execution_plan(
     plan: ExecutionPlan,
     catalog: MethodCatalogSnapshot,
@@ -202,19 +325,14 @@ def preflight_execution_plan(
         entry = catalog_entries.get(node.method_fqn)
         if entry is None:
             can_resolve_method_dataflow = False
-            alternatives = suggest_plan_node_alternatives(
+            alternatives = _suggest_preflight_alternatives(
+                plan,
                 catalog,
                 node=node,
-                plan_nodes=plan.method_dag,
                 target_fqn=node.method_fqn,
                 limit=3,
                 registry=registry,
-            )
-            alternatives = _prepend_namespace_migration_alternatives(
-                alternatives,
-                catalog_entries=catalog_entries,
-                target_fqn=node.method_fqn,
-                limit=3,
+                registry_content=registry_content,
             )
             diagnostics.append(
                 PreflightDiagnostic(
@@ -250,13 +368,14 @@ def preflight_execution_plan(
                 )
             )
         if entry.runnable is False:
-            alternatives = suggest_plan_node_alternatives(
+            alternatives = _suggest_preflight_alternatives(
+                plan,
                 catalog,
                 node=node,
-                plan_nodes=plan.method_dag,
                 target_entry=entry,
                 limit=3,
                 registry=registry,
+                registry_content=registry_content,
             )
             diagnostics.append(
                 PreflightDiagnostic(
@@ -276,13 +395,14 @@ def preflight_execution_plan(
                 )
             )
         if entry.causal_available is False:
-            alternatives = suggest_plan_node_alternatives(
+            alternatives = _suggest_preflight_alternatives(
+                plan,
                 catalog,
                 node=node,
-                plan_nodes=plan.method_dag,
                 target_entry=entry,
                 limit=3,
                 registry=registry,
+                registry_content=registry_content,
             )
             diagnostics.append(
                 PreflightDiagnostic(

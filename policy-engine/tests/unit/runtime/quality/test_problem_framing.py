@@ -94,7 +94,7 @@ def _server_case_context(question: str, frame_payload: dict[str, Any]) -> Framin
         objectives=list(frame.objectives),
         constraints=list(frame.constraints),
         stakeholders=[
-            DesignStakeholder(stakeholder_id=row.population_id, name=row.name)
+            DesignStakeholder(stakeholder_id=row.population_id, name=row.name, role="beneficiary")
             for row in frame.target_population
         ],
         outcome_of_interest=frame.outcome,
@@ -389,6 +389,215 @@ def test_server_case_answer_is_bound_to_author_scope_and_option(tmp_path) -> Non
     mismatched_submission = ProblemFramingSubmission.model_validate(mismatched_data)
     with pytest.raises(ValidationError, match="case_answer_actor_mismatch"):
         repo.submit(mismatched_submission, **scope, **author)
+
+
+def test_refusal_binds_only_to_its_open_evidence_need(tmp_path) -> None:
+    """Bind each unknown to its own need through proposal, revision and N4 readback."""
+    from polisyos.runtime.http.services.control.framing_proposals import (
+        _answered_submission,
+        _drafts,
+    )
+
+    question = "Can the district shorten waits without adding staff?"
+    payload = _single_frame_payload(question=question)["frames"][0]
+    needs = [
+        {"need_id": "queue_length", "question": "How long is the queue?", "required_for": "model"},
+        {
+            "need_id": "staffing",
+            "question": "Which shifts are staffed?",
+            "required_for": "capacity",
+        },
+    ]
+    payload["evidence_needs"] = needs
+    case = _server_case_context(question, payload)
+    (frame,) = _drafts(case)
+    by_need = {row.evidence_need_id: row.unknown_id for row in frame.unknowns}
+    assert set(by_need) == {"queue_length", "staffing"}
+    assert len(set(by_need.values())) == 2
+    payload["evidence_needs"] = list(reversed(needs))
+    (reordered,) = _drafts(_server_case_context(question, payload))
+    assert reordered.scope_ref() == frame.scope_ref()
+    assert {row.evidence_need_id: row.unknown_id for row in reordered.unknowns} == by_need
+
+    owner = {"tenant_id": "tenant-a", "cell_id": "cell-a", "actor_subject": "analyst-a"}
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    first = repo.submit(
+        ProblemFramingSubmission(
+            question=question, language="en", frames=(frame,), case_context=case
+        ),
+        **owner,
+    )
+    answer = FramingAnswer(
+        case_id=case.case_id,
+        previous_revision_ref=first.revision_ref,
+        frame_id=frame.frame_id,
+        frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+        action="refuse_source",
+        unknown_id=by_need["staffing"],
+        evidence_need_id="staffing",
+    )
+    with pytest.raises(DesignProblemAuthorityError, match="refusal_need_not_open"):
+        _answered_submission(
+            first, answer.model_copy(update={"evidence_need_id": "queue_length"}), "analyst-a"
+        )
+    second = repo.submit(_answered_submission(first, answer, "analyst-a"), **owner)
+    selected = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas")).resolve_for_n4(
+        ProblemFramingSelectionRequest(
+            revision_ref=second.revision_ref,
+            frame_id=frame.frame_id,
+            frame_scope_ref=second.frame_scope_refs[frame.frame_id],
+        ),
+        question=question,
+        job_id="job-needs",
+        run_id="run-needs",
+        **owner,
+    )
+    assert {n.need_id for n in selected.evidence_acquisition_needs.needs} == set(by_need)
+    assert [c.constraint_id for c in selected.constraints] == ["source_refusal_staffing"]
+
+
+def test_each_target_interpretation_keeps_the_full_evidence_limit() -> None:
+    from polisyos.runtime.http.services.control.framing_proposals import _drafts
+
+    question = "From a 40% baseline, increase the outcome by 10%."
+    payload = _single_frame_payload(question=question)["frames"][0]
+    needs = [
+        {"need_id": f"metric_{i}", "question": f"Measure {i}?", "required_for": "outcome"}
+        for i in range(20)
+    ]
+    payload["evidence_needs"] = needs
+    left, right = _drafts(_server_case_context(question, payload))
+    assert left.scope_ref() != right.scope_ref()
+    for frame in (left, right):
+        choice, *facts = frame.unknowns
+        assert choice.unknown_id == "percent_interpretation" and choice.hard
+        assert {f.evidence_need_id for f in facts} == {n["need_id"] for n in needs}
+    needs.append({"need_id": "extra", "question": "Another?", "required_for": "outcome"})
+    with pytest.raises(ValidationError, match="evidence_needs"):
+        _server_case_context(question, payload)
+
+
+def test_deadline_basis_keeps_calendar_unverified_even_when_claimed_in_n4(tmp_path) -> None:
+    """Keep a chosen day-count basis and any unresolved calendar in the actual N4 input."""
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    author = {"actor_subject": "analyst-a"}
+    user_choice = {
+        "unknown_id": "deadline_basis",
+        "question": "Should the two-day duration count elapsed dates or dates in a work calendar?",
+        "next_work": "Keep the chosen counting basis and verify a calendar before assigning a date.",
+        "resolution_kind": "user_choice",
+        "hard": True,
+        "affected_scope_ids": ["jurisdiction_time"],
+        "allow_refusal": True,
+        "options": [
+            {
+                "option_id": "elapsed_calendar_days",
+                "label": "Elapsed calendar days",
+                "action_effect": "Count each elapsed date from the stated start.",
+                "admissibility_effect": "No absolute due date is computed by this candidate.",
+            },
+            {
+                "option_id": "scheduled_workdays",
+                "label": "Days admitted by the supplied work calendar",
+                "action_effect": "Count dates admitted by the supplied work calendar.",
+                "admissibility_effect": "A verified calendar is required before assigning a date.",
+            },
+        ],
+    }
+
+    for calendar_claimed in (True, False):
+        question = "Submitted Friday evening, deliver within two days."
+        if calendar_claimed:
+            question += " The supplied schedule closes on weekends and lists no holidays."
+        payload = _single_frame_payload(question=question)
+        frame_payload = payload["frames"][0]
+        frame_payload["source_excerpt"] = question
+        frame_payload["jurisdiction_time"] = {
+            "region": "unspecified",
+            "valid_time": "unspecified",
+            "as_of": "unspecified",
+            "policy_time": "unspecified",
+            "data_time": "unspecified",
+            "time_semantics": None,
+        }
+        frame_payload["unknowns"] = [deepcopy(user_choice)]
+        # A user-supplied calendar statement cannot discharge an external evidence need.
+        frame_payload["evidence_needs"] = [
+            {
+                "need_id": "service_calendar",
+                "question": "Which source establishes the working calendar for this service?",
+                "required_for": "absolute service deadline",
+            }
+        ]
+        frame_payload["unknowns"].append(
+            {
+                "unknown_id": "working_calendar",
+                "question": "Which effective working-day calendar applies?",
+                "next_work": "Verify the calendar source and its effective period.",
+                "resolution_kind": "external_fact",
+                "hard": False,
+                "evidence_need_id": "service_calendar",
+                "affected_scope_ids": ["jurisdiction_time"],
+            }
+        )
+
+        submission = ProblemFramingSubmission.model_validate(payload)
+        case_context = _server_case_context(question, submission.frames[0])
+        submission = submission.model_copy(update={"case_context": case_context})
+        repo = ProblemFramingRepository(FileSystemCAS(tmp_path / f"cas-{calendar_claimed}"))
+        first = repo.submit(submission, **scope, **author)
+        frame = first.revision.submission.frames[0]
+        answer = FramingAnswer(
+            case_id="case-a",
+            previous_revision_ref=first.revision_ref,
+            frame_id=frame.frame_id,
+            frame_scope_ref=first.frame_scope_refs[frame.frame_id],
+            unknown_id="deadline_basis",
+            action="select",
+            option_id="scheduled_workdays",
+        )
+        answer_record = FramingAnswerRecord(
+            answer=answer,
+            actor_subject=author["actor_subject"],
+            answered_at=datetime.now(UTC),
+        )
+        answered = submission.model_copy(
+            update={
+                "previous_revision_ref": first.revision_ref,
+                "case_context": case_context.model_copy(update={"answers": (answer_record,)}),
+            }
+        )
+        second = repo.submit(answered, **scope, **author)
+        selected = repo.resolve_for_n4(
+            ProblemFramingSelectionRequest(
+                revision_ref=second.revision_ref,
+                frame_id=frame.frame_id,
+                frame_scope_ref=second.frame_scope_refs[frame.frame_id],
+            ),
+            question=question,
+            **scope,
+            **author,
+            job_id=f"job-{calendar_claimed}",
+            run_id=f"run-{calendar_claimed}",
+        )
+
+        framing = selected.nl_provenance.source_context["policy_problem_framing"]
+        assert selected.nl_provenance.raw_request == question
+        assert framing["source_excerpt"] == question
+        assert framing["case_context"]["answers"][-1]["answer"]["option_id"] == (
+            "scheduled_workdays"
+        )
+        assert framing["unknowns"][0]["unknown_id"] == "deadline_basis"
+        assert [option["action_effect"] for option in framing["unknowns"][0]["options"]] == [
+            "Count each elapsed date from the stated start.",
+            "Count dates admitted by the supplied work calendar.",
+        ]
+        assert selected.jurisdiction_time.time_semantics is None
+        assert selected.evidence_acquisition_needs.needs == list(frame.evidence_needs)
+        assert framing["unknowns"][1]["unknown_id"] == "working_calendar"
+        assert framing["unknowns"][1]["resolution_kind"] == "external_fact"
+        assert selected.evidence_acquisition_needs.needs[0].need_id == "service_calendar"
+        assert selected.evidence_acquisition_needs.needs[0].status == "required"
 
 
 def test_manual_hard_unknown_requires_a_resolving_revision_not_an_assumption(tmp_path) -> None:

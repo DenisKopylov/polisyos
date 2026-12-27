@@ -533,7 +533,85 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
             refusal="nl_framing_selection_not_current",
         )
         assert "job_id" not in old_selection_refusal
-        assert len(observed) == 5
+
+        constrained_goal = (
+            "400 of 1,000 applications were completed on time. "
+            "From a 40% baseline, increase the outcome by 10%. Do not hire new staff."
+        )
+        constrained = append(
+            "proposal", _proposal_payload("goal-with-constraint", constrained_goal)
+        )
+        constrained_case = constrained.revision.submission.case_context
+        assert constrained_case is not None
+        assert [int(target.target_percent) for target in constrained_case.targets] == [44, 50]
+        assert {frame.frame_id for frame in constrained.revision.submission.frames} == {
+            "relative_percent_change",
+            "percentage_point_change",
+        }
+        for frame in constrained.revision.submission.frames:
+            assert frame.source_excerpt == constrained_goal
+            assert [row.description for row in frame.constraints] == ["Do not hire new staff."]
+
+        relative_constraint_frame = next(
+            frame
+            for frame in constrained.revision.submission.frames
+            if frame.frame_id == "relative_percent_change"
+        )
+        selected_constraint = append(
+            "answer",
+            {
+                "case_id": "goal-with-constraint",
+                "previous_revision_ref": constrained.revision_ref.model_dump(mode="json"),
+                "frame_id": relative_constraint_frame.frame_id,
+                "frame_scope_ref": constrained.frame_scope_refs[relative_constraint_frame.frame_id],
+                "unknown_id": "percent_interpretation",
+                "action": "select",
+                "option_id": "relative_percent_change",
+            },
+        )
+        selected_constraint_wire = run_selected(selected_constraint, "relative_percent_change")
+        assert "44%" in selected_constraint_wire["goals"][0]
+        assert selected_constraint_wire["constraints"] == ["Do not hire new staff."]
+
+        same_goal_without_constraint = (
+            "400 of 1,000 applications were completed on time. "
+            "From a 40% baseline, increase the outcome by 10%."
+        )
+        constraint_removed = append(
+            "proposal",
+            _proposal_payload(
+                "goal-with-constraint",
+                same_goal_without_constraint,
+                previous=selected_constraint.revision_ref,
+            ),
+        )
+        assert constraint_removed.revision.submission.case_context is not None
+        assert constraint_removed.revision.submission.case_context.question_sha256 == (
+            _question_digest(same_goal_without_constraint)
+        )
+        assert [
+            int(target.target_percent)
+            for target in constraint_removed.revision.submission.case_context.targets
+        ] == [
+            44,
+            50,
+        ]
+        assert all(not frame.constraints for frame in constraint_removed.revision.submission.frames)
+        assert (
+            constraint_removed.frame_scope_refs["relative_percent_change"]
+            != constrained.frame_scope_refs["relative_percent_change"]
+        )
+        stale_constraint_selection = _selection(
+            selected_constraint, "relative_percent_change"
+        ).model_copy(update={"revision_ref": constraint_removed.revision_ref})
+        _, stale_constraint_refusal = launch(
+            same_goal_without_constraint,
+            stale_constraint_selection,
+            refusal="nl_framing_selection_not_current",
+        )
+        assert "job_id" not in stale_constraint_refusal
+
+        assert len(observed) == 6
         assert external_dispatches == 0
         assert simulated_costs and all(cost == 0.0 for cost in simulated_costs)
     finally:

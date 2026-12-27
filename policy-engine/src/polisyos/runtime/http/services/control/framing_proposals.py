@@ -92,14 +92,20 @@ def _drafts(case: FramingCaseContext) -> tuple[ProblemFramingDraft, ...]:
             )
         )
     needs = problem.evidence_acquisition_needs.needs
-    if needs:
+    # A refusal binds to one need. Keep singleton proposals compatible and
+    # give each need a stable, bounded identifier regardless of response order.
+    for need in sorted(needs, key=lambda row: row.need_id):
         questions.append(
             FramingUnknown(
-                unknown_id="outcome_evidence",
-                question=needs[0].question,
+                unknown_id=(
+                    "outcome_evidence"
+                    if len(needs) == 1
+                    else f"evidence_{sha256(need.need_id.encode()).hexdigest()}"
+                ),
+                question=need.question,
                 next_work="Verify the measurement against an independent source.",
                 resolution_kind="external_fact",
-                evidence_need_id=needs[0].need_id,
+                evidence_need_id=need.need_id,
                 hard=False,
             )
         )

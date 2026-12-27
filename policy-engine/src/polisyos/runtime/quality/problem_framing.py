@@ -52,6 +52,7 @@ _PRODUCER = artifacts.ProducerInfo(
 )
 _CANON = canon.CanonSpec()
 _ID = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,127}$")]
+_MAX_FRAME_EVIDENCE_NEEDS = 20
 _IDENTITY = Annotated[str, Field(min_length=1, max_length=256)]
 _QUESTION = Annotated[str, Field(min_length=1, max_length=10_000, pattern=r"\S")]
 _DESCRIPTION = Annotated[str, Field(min_length=1, max_length=2000, pattern=r"\S")]
@@ -187,8 +188,13 @@ class ProblemFramingDraft(_Model):
     measurement_version: _DESCRIPTION
     candidate_lever_space: CandidateLeverSpace
     constraints: tuple[DesignConstraint, ...] = Field(default=(), max_length=40)
-    evidence_needs: tuple[EvidenceNeed, ...] = Field(default=(), max_length=20)
-    unknowns: tuple[FramingUnknown, ...] = Field(default=(), max_length=20)
+    evidence_needs: tuple[EvidenceNeed, ...] = Field(
+        default=(), max_length=_MAX_FRAME_EVIDENCE_NEEDS
+    )
+    # One unresolved question per need plus the choice between target interpretations.
+    unknowns: tuple[FramingUnknown, ...] = Field(
+        default=(), max_length=_MAX_FRAME_EVIDENCE_NEEDS + 1
+    )
     evidence_leads: tuple[FramingEvidenceLead, ...] = Field(default=(), max_length=30)
     admission_state: Literal["candidate_unverified"] = "candidate_unverified"
     capacity_parameters: dict[_ID, _CapacityParameter] | None = Field(

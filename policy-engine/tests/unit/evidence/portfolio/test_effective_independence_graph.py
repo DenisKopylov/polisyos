@@ -187,6 +187,81 @@ def test_graph_hard_collapses_multiple_publications_from_same_study() -> None:
     assert graph["mass_report"]["raw_count_authority"] == "diagnostic_only"
 
 
+def test_graph_separates_same_study_reprints_from_a_distinct_shared_instrument_study() -> None:
+    reprint_a = _line("reprint-a", primary_source="journal", study_id="study-shared")
+    reprint_b = _line("reprint-b", primary_source="working-paper", study_id="study-shared")
+    separate_study = _line(
+        "separate-study",
+        primary_source="journal-independent",
+        study_id="study-separate",
+        institution="publisher-a",
+        dataset="dataset-separate",
+        snapshot="snapshot-separate",
+        preprocessing="prep-separate",
+        identification="did-separate",
+    )
+    for line in (reprint_a, reprint_b, separate_study):
+        line["shared_failure_modes"] = ["shared-calibration-instrument"]
+
+    graph = build_effective_independence_graph(
+        [reprint_a, reprint_b, separate_study],
+        portfolio_designs=[_portfolio_design()],
+        graph_id="effective-independence-shared-instrument",
+    )
+
+    assert graph["raw_evidence_line_count"] == 3
+    assert graph["hard_effective_line_count"] == 2
+    duplicate = next(
+        cluster for cluster in graph["hard_collapse_clusters"] if cluster["raw_line_count"] == 2
+    )
+    assert set(duplicate["line_ids"]) == {"reprint-a", "reprint-b"}
+    assert "same_study_reported_multiple_times" in {
+        reason["reason_code"] for reason in duplicate["collapse_reasons"]
+    }
+    separate = next(
+        cluster
+        for cluster in graph["hard_collapse_clusters"]
+        if cluster["line_ids"] == ["separate-study"]
+    )
+    assert separate["collapse_reasons"] == []
+    review = graph["shared_failure_review"]
+    assert review["overlaps"] == [
+        {
+            "claim_id": graph["claim_ids"][0],
+            "polarity": graph["evidence_line_identities"][0]["polarity"],
+            "failure_mode": "shared-calibration-instrument",
+            "line_ids": ["reprint-a", "reprint-b", "separate-study"],
+        }
+    ]
+    annotated = annotate_pdc_graph_with_effective_independence(
+        {
+            "claims": [{"claim_id": "rec_1"}, {"claim_id": "other"}],
+            "effective_independence_summaries": [{"graph_id": graph["graph_id"]}],
+        },
+        graph,
+    )
+    assert (
+        annotated["effective_independence_summaries"][0]["shared_failure_overlaps"]
+        == review["overlaps"]
+    )
+    assert (
+        annotated["claims"][0]["effective_independence_summary"]["shared_failure_overlaps"]
+        == review["overlaps"]
+    )
+    assert "effective_independence_summary" not in annotated["claims"][1]
+    assert "shared_failure_mode_requires_review" in graph["mass_report"]["limiting_deficits"]
+    for change in ("remove", "reassign"):
+        damaged = deepcopy(graph)
+        if change == "remove":
+            del damaged["shared_failure_review"]
+        else:
+            damaged["shared_failure_review"]["overlaps"][0]["line_ids"].pop()
+        with pytest.raises(EffectiveIndependenceGraphError, match="shared_failure"):
+            validate_effective_independence_graph_record(damaged)
+    assert graph["graded_calculus"]["authority_posture"] == "strict_hard_collapse_only"
+    assert graph["mass_report"]["raw_count_authority"] == "diagnostic_only"
+
+
 def test_graph_graded_partial_collapse_uses_quality_times_novelty_mass() -> None:
     graph = build_effective_independence_graph(
         [

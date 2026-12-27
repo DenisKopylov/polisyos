@@ -130,6 +130,20 @@ def build_effective_independence_graph(
         "policy_design_effective_independence_graph_id_missing",
     )
     identities = [_line_identity(line, ordinal=index) for index, line in enumerate(lines)]
+    if len(identities) > 1:
+        for identity, line in zip(identities, lines, strict=True):
+            modes = _sorted_unique(
+                _values_from_line(
+                    line,
+                    "shared_failure_modes",
+                    "failure_mode_refs",
+                    "known_failure_modes",
+                    ("source_lineage", "shared_failure_modes"),
+                    ("method", "shared_failure_modes"),
+                )
+            )
+            if modes:
+                identity["identity_dimensions"]["shared_failure_modes"] = modes
     hard_edges = _hard_collapse_edges(identities)
     hard_clusters = _hard_collapse_clusters(identities, hard_edges)
     graded = _graded_calculus(
@@ -138,8 +152,10 @@ def build_effective_independence_graph(
         feature_flags=feature_flags,
         governed_config=graded_independence_config,
     )
+    review = _shared_failure_review(identities)
     mass_report = _mass_report(
         identities,
+        shared_failure_overlap=bool(review and review["overlaps"]),
         hard_clusters=hard_clusters,
         pairwise_dependencies=graded["pairwise_dependencies"],
         graded_enabled=bool(graded["enabled"]),
@@ -187,6 +203,8 @@ def build_effective_independence_graph(
             ],
         },
     }
+    if review is not None:
+        payload["shared_failure_review"] = review
     if independence_map_ref is not None:
         payload["independence_map_ref"] = str(independence_map_ref)
     if pdc_graph_ref is not None:
@@ -250,6 +268,17 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
         raw_count=raw_count,
     )
     normalized["evidence_line_identities"] = identities
+    review = _shared_failure_review(identities)
+    if record.get("shared_failure_review") != review or (
+        review is None and "shared_failure_review" in record
+    ):
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_shared_failure_mismatch",
+            "Declared common failure modes must replay from the claim-specific line identities.",
+            "shared_failure_review",
+        )
+    if review is not None:
+        normalized["shared_failure_review"] = review
     expected_claim_ids = _sorted_unique(
         claim_id
         for identity in identities
@@ -307,6 +336,7 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
     )
     expected_mass_report = _mass_report(
         identities,
+        shared_failure_overlap=bool(review and review["overlaps"]),
         hard_clusters=clusters,
         pairwise_dependencies=expected_graded["pairwise_dependencies"],
         graded_enabled=bool(expected_graded["enabled"]),
@@ -369,12 +399,16 @@ def annotate_pdc_graph_with_effective_independence(
         "raw_count_authority": graph["mass_report"]["raw_count_authority"],
     }
 
+    review = graph.get("shared_failure_review")
+    if review is not None:
+        summary["shared_failure_overlaps"] = review["overlaps"]
+
     annotated = _deep_copy_mapping(pdc_graph)
     refs = _unique((*_text_values(annotated.get("effective_independence_graph_refs")), graph_ref))
     annotated["effective_independence_graph_refs"] = list(refs)
     summaries = list(_mapping_sequence(annotated.get("effective_independence_summaries")))
-    if not any(item.get("graph_id") == graph_ref for item in summaries):
-        summaries.append(summary)
+    summaries = [item for item in summaries if item.get("graph_id") != graph_ref]
+    summaries.append(summary)
     annotated["effective_independence_summaries"] = summaries
     annotated["effective_independence_authority"] = {
         "authoritative_for": ["effective_independence_graph_annotation"],
@@ -403,6 +437,35 @@ def annotate_pdc_graph_with_effective_independence(
             ]
         annotated["claim_graph"] = claim_graph_copy
     return annotated
+
+
+def _shared_failure_review(identities: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Report same-claim, same-polarity overlaps without granting weight or merging studies."""
+    groups: dict[tuple[str, str, str], set[str]] = {}
+    for row in identities:
+        dimensions = row["identity_dimensions"]
+        if "shared_failure_modes" not in dimensions:
+            continue
+        modes = dimensions["shared_failure_modes"]
+        if not modes or modes != _sorted_unique(_text_values(modes)):
+            raise EffectiveIndependenceGraphError(
+                "policy_design_effective_independence_shared_failure_invalid",
+                "Declared failure mode references must be distinct, ordered, nonempty strings.",
+                "shared_failure_modes",
+            )
+        for claim_id in row["claim_ids"]:
+            for mode in modes:
+                groups.setdefault((claim_id, row["polarity"], mode), set()).add(row["line_id"])
+    if not groups:
+        return None
+    return {
+        "schema_version": "policyos.evidence.shared_failure_review.v1",
+        "overlaps": [
+            {"claim_id": claim, "polarity": polarity, "failure_mode": mode, "line_ids": sorted(ids)}
+            for (claim, polarity, mode), ids in sorted(groups.items())
+            if len(ids) > 1
+        ],
+    }
 
 
 def _line_identity(line: Mapping[str, Any], *, ordinal: int) -> dict[str, Any]:
@@ -1087,6 +1150,7 @@ def _pairwise_dependency(
 def _mass_report(
     identities: Sequence[Mapping[str, Any]],
     *,
+    shared_failure_overlap: bool,
     hard_clusters: Sequence[Mapping[str, Any]],
     pairwise_dependencies: Sequence[Mapping[str, Any]],
     graded_enabled: bool,
@@ -1172,6 +1236,8 @@ def _mass_report(
         deficits.append("dependent_evidence_collapsed")
     if not support_line_ids:
         deficits.append("no_support_evidence")
+    if shared_failure_overlap:
+        deficits.append("shared_failure_mode_requires_review")
     return {
         "raw_evidence_line_count": len(identities),
         "raw_support_line_count": len(support_line_ids),
@@ -1536,7 +1602,14 @@ def _annotate_claim(
     row["effective_independence_refs"] = list(
         _unique((*_text_values(row.get("effective_independence_refs")), graph_ref))
     )
-    row["effective_independence_summary"] = dict(summary)
+    local_summary = dict(summary)
+    if "shared_failure_overlaps" in local_summary:
+        local_summary["shared_failure_overlaps"] = [
+            overlap
+            for overlap in local_summary["shared_failure_overlaps"]
+            if overlap["claim_id"] in local_claim_ids
+        ]
+    row["effective_independence_summary"] = local_summary
     return row
 
 

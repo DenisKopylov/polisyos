@@ -3698,6 +3698,149 @@ def test_synthetic_independence_source_establishes_mechanics_but_never_authority
     assert mismatch.status == "not_established"
 
 
+def test_n9_replays_duplicate_reports_and_keeps_multi_study_evidence_unestablished(
+    actual_n4_source,
+    tmp_path,
+    monkeypatch,
+):
+    """A shared report is collapsed; a separate study cannot self-establish authority."""
+    import json
+
+    from polisyos.core import artifacts
+    from polisyos.runtime.quality.promotion_sequence import (
+        CanonicalPromotionInput,
+        N9DesignProblemBinding,
+        N9PromotionEvidenceBridgeRepository,
+    )
+    from tests.unit.runtime.quality.test_promotion_sequence import (
+        _independence_line,
+        _independence_portfolio_design,
+    )
+
+    problem, organ = actual_n4_source
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    promotion_input = CanonicalPromotionInput(
+        design_problem_binding=N9DesignProblemBinding.from_problem(problem),
+        candidate_summary=_source_summary(organ),
+        world_model_record=organ.cycle_substrate_context.world_model_record,
+        grounding_decision_certificate=organ.candidate_sources[0].grounding_decision_certificate,
+        credal_reference=organ.credal_reference,
+    )
+    repeated_a = _independence_line("repeat-a", primary_source="journal")
+    repeated_b = _independence_line("repeat-b", primary_source="working-paper")
+    separate_study = _independence_line("separate-study", primary_source="other-journal")
+    separate_study.update(
+        {
+            "underlying_study_id": "study-separate",
+            "dataset_id": "dataset-separate",
+            "corpus_ancestry": ["dataset-separate"],
+            "snapshot_id": "snapshot-separate",
+            "preprocessing_pipeline_id": "prep-separate",
+            "identification_strategy_id": "did-separate",
+        }
+    )
+    separate_study["source_lineage"] = {
+        **separate_study["source_lineage"],
+        "corpus_id": "dataset-separate",
+        "corpus_ancestry": ["dataset-separate"],
+        "snapshot_id": "snapshot-separate",
+        "preprocessing": "prep-separate",
+    }
+    for line in (repeated_a, repeated_b, separate_study):
+        line["shared_failure_modes"] = ["shared-calibration-instrument"]
+        line["source_refs"] = [*line["source_refs"], "instrument:shared-calibration-v1"]
+
+    owner = N9PromotionEvidenceBridgeRepository(store=store)
+    bridge_ref = owner.persist_effective_independence(
+        promotion_input=promotion_input,
+        evidence_lines=(repeated_a, repeated_b, separate_study),
+        portfolio_designs=(_independence_portfolio_design(),),
+        graph_id="n9-mixed-dependence-local",
+    )
+    bridge = json.loads(store.get_bytes(bridge_ref.artifact_id))
+    source = json.loads(store.get_bytes(bridge["source_artifact_id"]))
+    graph = source["graph"]
+
+    assert source.get("synthetic") is None
+    assert graph["raw_evidence_line_count"] == 3
+    assert graph["hard_effective_line_count"] == 2
+    repeated_cluster = next(
+        cluster for cluster in graph["hard_collapse_clusters"] if cluster["raw_line_count"] == 2
+    )
+    assert set(repeated_cluster["line_ids"]) == {"repeat-a", "repeat-b"}
+    assert graph["mass_report"]["raw_count_authority"] == "diagnostic_only"
+    assert bridge["source_disposition"] == "blocked"
+    assert bridge["source_limitation_code"] == "dependent_evidence_collapsed"
+
+    resolved = N9PromotionEvidenceBridgeRepository(
+        store=artifacts.FileSystemCAS(tmp_path / "cas")
+    ).resolve(
+        bridge_ref=bridge_ref,
+        promotion_input=promotion_input,
+        evidence_kind="effective_independence",
+    )
+    assert resolved.status == "refused"
+    assert resolved.limitation_code == "dependent_evidence_collapsed"
+
+    for mode, expected in (
+        ("shared-calibration-instrument", "shared_failure_mode_requires_review"),
+        ("other-instrument", "independence_not_established"),
+    ):
+        separate_study.pop("shared_failure_modes", None)
+        separate_study["failure_mode_refs"] = [mode]
+        pair = owner.persist_effective_independence(
+            promotion_input=promotion_input,
+            evidence_lines=(repeated_a, separate_study),
+            portfolio_designs=(_independence_portfolio_design(),),
+            graph_id="n9-distinct-studies-" + mode,
+        )
+        pair_result = N9PromotionEvidenceBridgeRepository(
+            store=artifacts.FileSystemCAS(tmp_path / "cas")
+        ).resolve(
+            bridge_ref=pair,
+            promotion_input=promotion_input,
+            evidence_kind="effective_independence",
+        )
+        assert pair_result.status == "refused"
+        assert pair_result.limitation_code == expected
+
+    # Reproduce a historical producer which kept the lines but dropped their
+    # declarations from both the identities and summary. Reopen without it.
+    from polisyos import evidence
+
+    build_graph = evidence.build_effective_independence_graph
+
+    def prior_projection(lines, **options):
+        cleaned = [
+            {
+                k: v
+                for k, v in line.items()
+                if k not in {"shared_failure_modes", "failure_mode_refs"}
+            }
+            for line in lines
+        ]
+        return build_graph(cleaned, **options)
+
+    separate_study["failure_mode_refs"] = ["shared-calibration-instrument"]
+    with monkeypatch.context() as patch:
+        patch.setattr(evidence, "build_effective_independence_graph", prior_projection)
+        prior = owner.persist_effective_independence(
+            promotion_input=promotion_input,
+            evidence_lines=(repeated_a, separate_study),
+            portfolio_designs=(_independence_portfolio_design(),),
+            graph_id="historical-omitted-dependence",
+        )
+    reopened = N9PromotionEvidenceBridgeRepository(store=artifacts.FileSystemCAS(tmp_path / "cas"))
+    stale = reopened.resolve(
+        bridge_ref=prior,
+        promotion_input=promotion_input,
+        evidence_kind="effective_independence",
+    )
+    assert stale.status == "not_established"
+    assert stale.limitation_code == "effective_independence_evidence_not_established"
+    assert store.get_bytes(prior.artifact_id)
+
+
 def test_effect_writer_json_projection_preserves_complete_cg1(actual_n4_source, tmp_path):
     """Use the writer's serializer only when the actual relation owner stays identical."""
     import json

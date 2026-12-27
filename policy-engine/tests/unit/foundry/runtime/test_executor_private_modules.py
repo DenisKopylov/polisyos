@@ -423,6 +423,21 @@ def test_selector_scalar_and_operator_paths() -> None:
         apply_operator(values, SelectorOperator.CONTAINS, 2, field_id="income")
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_ordered_integer_selector_preserves_adjacent_large_values(sign: int) -> None:
+    """Selecting a member at a large cutoff must not round a neighbor into the cohort."""
+    cutoff = sign * (2**24)
+    values = jnp.asarray([cutoff - 1, cutoff, cutoff + 1], dtype=jnp.int32)
+    for operator, bound, expected in (
+        (SelectorOperator.LESS_THAN, cutoff, [True, False, False]),
+        (SelectorOperator.LESS_EQUAL, cutoff, [True, True, False]),
+        (SelectorOperator.GREATER_THAN, cutoff, [False, False, True]),
+        (SelectorOperator.GREATER_EQUAL, cutoff, [False, True, True]),
+        (SelectorOperator.BETWEEN, [cutoff, cutoff], [False, True, False]),
+    ):
+        assert apply_operator(values, operator, bound).tolist() == expected
+
+
 def test_evaluate_selector_composes_all_any_not_and_scope_errors() -> None:
     state = GlobalState.empty(n_agents=3, n_firms=2).replace(
         agents=GlobalState.empty(n_agents=3, n_firms=2).agents.replace(
@@ -832,8 +847,30 @@ def test_build_state_delta_ops_uses_sum_diff_for_touched_slots(tmp_path, selecte
 
 def test_load_model_rejects_owner_version_drift_for_typed_core_artifact(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    payload = ProgramGraph(ir_ref=_ir_ref()).model_dump(mode="json")
-    payload["schema_version"] = "0.3"
+    from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+
+    with pytest.raises(ValueError, match="program_graph_input_ports_v03_requires_mapping"):
+        ProgramGraph(ir_ref=_ir_ref(), schema_version="0.3")
+    graph = ProgramGraph(
+        ir_ref=_ir_ref(),
+        schema_version="0.3",
+        nodes=[
+            ProgramNode(
+                node_id="read",
+                node_kind="method",
+                method_fqn="tests.read",
+                method_version="1.0.0",
+                inputs=["global.tax_rate"],
+                input_ports={
+                    "rate": RegistrySlotInputPortSource(
+                        source_kind="registry_slot", slot_id="global.tax_rate"
+                    )
+                },
+            )
+        ],
+    )
+    assert graph.artifact_schema_version != ProgramGraph.ARTIFACT_SCHEMA_VERSION
+    payload = graph.model_dump(mode="json")
     ref = store.put_json(
         payload,
         PutOptions(

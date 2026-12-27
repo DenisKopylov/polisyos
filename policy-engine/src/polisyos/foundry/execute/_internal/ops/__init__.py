@@ -76,7 +76,7 @@ def _require_numeric_selector_value(
     *,
     operator: SelectorOperator,
     field_id: str | None,
-) -> float:
+) -> int | float:
     if isinstance(value, bool):
         raise SelectorCoercionError(
             field_id,
@@ -85,7 +85,9 @@ def _require_numeric_selector_value(
             value=value,
         )
     if isinstance(value, (int, float)):
-        return float(value)
+        # A Python float would promote the whole int32 column to float32.
+        # Adjacent identifiers above 2**24 must remain distinct.
+        return value
     raise SelectorCoercionError(
         field_id,
         "value is not numeric for ordered comparison",

@@ -733,7 +733,7 @@ def _quality_probe_inputs():
             spend_identity="quality-test",
         )
         event = LLMProducerEvent(
-            event_id=f"event-{sha256(f'{code}:{case_id}'.encode()).hexdigest()[:16]}",
+            event_id=f"event-{sha256(f'{run_id}:{code}:{case_id}'.encode()).hexdigest()[:16]}",
             request_digest=f"{case.input_sha256[7:]}",
             response_digest=sha256(response_body).hexdigest(),
             model="same-visible-model",
@@ -741,7 +741,9 @@ def _quality_probe_inputs():
             amount=Decimal("0.001"),
             cost_origin="reported",
             operation_binding=binding,
-            physical_attempt_id=sha256(f"{profile_id}:{case_id}".encode()).hexdigest()[:32],
+            physical_attempt_id=sha256(f"{run_id}:{profile_id}:{case_id}".encode()).hexdigest()[
+                :32
+            ],
             physical_payload_sha256=case.input_sha256[7:],
         )
         return case, binding, event
@@ -1231,6 +1233,55 @@ def test_profile_selection_reconciles_every_pinned_round_after_a_complete_run(re
         assert row.price_status == ("not_established" if missing else "pass")
         assert len(row.price_evidence_refs) == row.complete_sample_count
         assert row.receipt_verified_cost_usd_per_run == 3 * costs[row.profile_id]
+
+
+def test_profile_selection_rejects_one_physical_attempt_reused_across_slots() -> None:
+    rule, pack, rubric, profiles, trials, pins = _profile_selection_scenario(
+        receipt_costs={
+            "profile-alpha": Decimal("0.01"),
+            "profile-beta": Decimal("0.002"),
+        }
+    )
+    valid = select_provider_profile_candidate(
+        rule=rule,
+        pack=pack,
+        rubric=rubric,
+        profiles=profiles,
+        selected_profile_pins=pins,
+        trials=trials,
+    )
+    assert valid.status == "candidate"
+
+    duplicate_attempt = trials[1].model_copy(
+        update={"physical_attempt_id": trials[0].physical_attempt_id}
+    )
+    duplicated_trials = (trials[0], duplicate_attempt, *trials[2:])
+    schedule, unblind = plan_blinded_provider_quality_trials(
+        pack=pack,
+        profiles=[(profile.profile_id, profile.profile_fingerprint) for profile in profiles],
+        run_id="selection-run",
+        blinding_salt="provider-selection-synthetic-salt-0123456789",
+    )
+    report = build_blinded_provider_quality_report(
+        pack=pack,
+        rubric=rubric,
+        run_id="selection-run",
+        assignments=schedule,
+        selected_profile_pins=unblind,
+        trials=duplicated_trials,
+    )
+    assert report.status == "not_established"
+    assert len(report.rows) == len(schedule)
+
+    with pytest.raises(ValueError, match="provider_quality_duplicate_physical_attempt"):
+        select_provider_profile_candidate(
+            rule=rule,
+            pack=pack,
+            rubric=rubric,
+            profiles=profiles,
+            selected_profile_pins=pins,
+            trials=duplicated_trials,
+        )
 
 
 def test_profile_selection_excludes_a_known_grant_failure_before_comparison() -> None:

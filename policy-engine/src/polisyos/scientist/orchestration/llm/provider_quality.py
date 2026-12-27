@@ -1043,6 +1043,7 @@ def build_blinded_provider_quality_report(
     """Project a pack-complete, pinned schedule while preserving absent trials."""
     schedule = tuple(assignments)
     parsed_trials = tuple(trials)
+    physical_attempts_unique = _physical_attempt_ids_unique(parsed_trials)
     pack_sha256 = _provider_quality_pack_sha256(pack)
     rubric_sha256 = _provider_quality_rubric_sha256(rubric)
     profile_pins = dict(selected_profile_pins)
@@ -1171,7 +1172,9 @@ def build_blinded_provider_quality_report(
             )
         )
     status: Literal["complete", "not_established"] = (
-        "complete" if len(trial_index) == len(schedule) and bool(schedule) else "not_established"
+        "complete"
+        if len(trial_index) == len(schedule) and bool(schedule) and physical_attempts_unique
+        else "not_established"
     )
     return ProviderQualityComparisonReport(
         run_id=run_id,
@@ -1187,6 +1190,19 @@ def build_blinded_provider_quality_report(
 def _provider_quality_pack_sha256(pack: ProviderQualityProbePack) -> str:
     canonical_pack = json.dumps(pack.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     return f"sha256:{hashlib.sha256(canonical_pack.encode()).hexdigest()}"
+
+
+def _physical_attempt_ids_unique(trials: Iterable[ProviderQualityProbeTrial]) -> bool:
+    """Return whether every identified physical call appears in at most one slot."""
+    attempt_ids: set[str] = set()
+    for trial in trials:
+        attempt_id = trial.physical_attempt_id
+        if attempt_id is None:
+            continue
+        if attempt_id in attempt_ids:
+            return False
+        attempt_ids.add(attempt_id)
+    return True
 
 
 def _provider_quality_rubric_sha256(rubric: ProviderQualityRubric) -> str:
@@ -1227,6 +1243,8 @@ def select_provider_profile_candidate(
 
     parsed_profiles = tuple(profiles)
     parsed_trials = tuple(trials)
+    if not _physical_attempt_ids_unique(parsed_trials):
+        raise ValueError("provider_quality_duplicate_physical_attempt")
     profile_index = {item.profile_id: item for item in parsed_profiles}
     pin_index = dict(selected_profile_pins)
     if len(profile_index) != len(parsed_profiles):

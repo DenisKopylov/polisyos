@@ -207,6 +207,15 @@ def test_structure_identity_covers_final_family_in_search_and_hybrids() -> None:
     restored = HierarchicalSearchState.model_validate_json(result.state.model_dump_json())
     for structure in restored.structure_candidates:
         assert structure.candidate_hash == structure.candidate.candidate_hash()
+    hybrid = next(
+        item for item in restored.structure_candidates if item.source == "hybrid_seed_deterministic"
+    )
+    assert hybrid.metadata["parent_structure_hash"] == initial_hash
+    hybrid.metadata["parent_structure_hash"] = "sha256:" + "f" * 64
+    with pytest.raises(ValueError, match="structure_candidate_parent_mismatch"):
+        restored.verify_structure_bindings()
+    with pytest.raises(ValueError, match="structure_candidate_parent_mismatch"):
+        HierarchicalSearchState.model_validate_json(restored.model_dump_json())
 
 
 def test_structure_identity_rejects_stale_wire_and_mutated_validator_input() -> None:

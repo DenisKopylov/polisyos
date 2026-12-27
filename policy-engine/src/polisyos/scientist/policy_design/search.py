@@ -221,6 +221,10 @@ class StructureCandidate(BaseModel):
 
     def _checked_identity(self, *, derive_missing: bool = False) -> tuple[str, str]:
         """Recheck the actual input before grouping or spending an evaluation."""
+        if "parent_structure_hash" in self.metadata and self.metadata[
+            "parent_structure_hash"
+        ] != self.candidate.metadata.get("parent_structure_hash"):
+            raise ValueError("structure_candidate_parent_mismatch")
         if self.accepted and self.rejection_reason is not None:
             raise ValueError("structure_candidate_conflicting_admission")
         if self.candidate_hash != self.candidate.candidate_hash():
@@ -257,7 +261,7 @@ class StructureCandidate(BaseModel):
                 "policy_family": self.policy_family,
                 "structure_candidate_hash": self.candidate_hash,
                 "candidate_hash": self.candidate_hash,
-                "parent_structure_hash": self.metadata.get("parent_structure_hash"),
+                "parent_structure_hash": self.candidate.metadata.get("parent_structure_hash"),
                 "task_family": task_family,
                 "domain": domain,
             },
@@ -613,6 +617,7 @@ class HierarchicalSearchCoordinator:
                     **candidate.metadata,
                     "policy_family": base_family,
                     "parent_candidate_hash": candidate.candidate_hash(),
+                    "parent_structure_hash": candidate.candidate_hash(),
                     "fallback_variant_id": variant.variant_id,
                 },
             ).model_copy(
@@ -993,7 +998,9 @@ class HierarchicalSearchCoordinator:
                     transfer_context=transfer_context,
                     metadata={
                         "structure_id": structure.structure_id,
-                        "parent_structure_hash": structure.metadata.get("parent_structure_hash"),
+                        "parent_structure_hash": structure.candidate.metadata.get(
+                            "parent_structure_hash"
+                        ),
                     },
                 )
             result.pareto_front = self._pareto_registry.as_legacy_frontier_payload(
@@ -1241,9 +1248,14 @@ class HierarchicalSearchCoordinator:
             candidates.append(evidence_seed)
 
         seeds: list[StructureCandidate] = []
-        seen_hashes = {self._with_policy_family(candidate, policy_family).candidate_hash()}
+        parent = candidate.candidate_hash()
+        seen_hashes = {
+            self._with_policy_family(candidate, policy_family, parent=parent).candidate_hash()
+        }
         for index, hybrid_candidate in enumerate(candidates, start=1):
-            hybrid_candidate = self._with_policy_family(hybrid_candidate, policy_family)
+            hybrid_candidate = self._with_policy_family(
+                hybrid_candidate, policy_family, parent=parent
+            )
             candidate_hash = hybrid_candidate.candidate_hash()
             if candidate_hash in seen_hashes:
                 continue
@@ -1256,7 +1268,7 @@ class HierarchicalSearchCoordinator:
                     policy_family=policy_family,
                     source="hybrid_seed_deterministic",
                     metadata={
-                        "parent_structure_hash": candidate.candidate_hash(),
+                        "parent_structure_hash": parent,
                         "hybrid_gateway_available": gateway_available,
                     },
                 )
@@ -1359,10 +1371,13 @@ class HierarchicalSearchCoordinator:
         self,
         candidate: PolicyCandidateSchema,
         policy_family: str,
+        *,
+        parent: str | None = None,
     ) -> PolicyCandidateSchema:
-        return candidate.model_copy(
-            update={"metadata": {**candidate.metadata, "policy_family": policy_family}}
-        )
+        metadata = {**candidate.metadata, "policy_family": policy_family}
+        if parent is not None:
+            metadata["parent_structure_hash"] = parent
+        return candidate.model_copy(update={"metadata": metadata})
 
     def _record_rejection_lessons(
         self,

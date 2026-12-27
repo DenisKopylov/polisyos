@@ -674,7 +674,7 @@ async def test_closed_program_group_reopens_selects_and_executes_exact_members(
         ExactSourceSpan,
         formalize_candidate_group,
     )
-    from polisyos.scientist.policy_design.program_groups import (
+    from polisyos.scientist.policy_design import (
         persist_program_group,
         read_program_options,
         select_program_for_analysis,

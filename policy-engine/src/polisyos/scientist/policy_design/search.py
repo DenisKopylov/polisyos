@@ -9,7 +9,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -526,10 +526,19 @@ class PolicyParameterCodec:
         for name, path in self.parameter_paths.items():
             value = _get_path(candidate, path)
             exemplar = self.template_values.get(name)
-            if isinstance(value, dict) and isinstance(
-                exemplar, (MoneyValue, RateValue, CountValue, DurationValue)
-            ):
-                value = type(exemplar).model_validate(value)
+            if isinstance(exemplar, (MoneyValue, RateValue, CountValue, DurationValue)):
+                if isinstance(value, dict):
+                    if (
+                        isinstance(exemplar, (CountValue, DurationValue))
+                        and type(value.get("value")) is not int
+                    ):
+                        raise ValueError("policy_search_quantity_integer_required")
+                    value = type(exemplar).model_validate(value)
+                if not isinstance(value, type(exemplar)):
+                    raise ValueError("policy_search_quantity_type_mismatch")
+                _check_quantity_unit(value, exemplar)
+            if type(exemplar) in (int, bool):
+                value = _restore_value_like(value, exemplar)
             encoded[name] = _normalize_value_like(value)
         return encoded
 
@@ -2109,55 +2118,105 @@ def _always_pass_stage_a(candidate: dict[str, Any], context: dict[str, Any]) -> 
     return 0.0, True
 
 
+def _check_quantity_unit(value: Any, exemplar: Any) -> None:
+    if isinstance(exemplar, MoneyValue):
+        matches = (value.currency, value.nominal_year) == (exemplar.currency, exemplar.nominal_year)
+    elif isinstance(exemplar, CountValue):
+        matches = value.label == exemplar.label
+    elif isinstance(exemplar, DurationValue):
+        matches = value.unit == exemplar.unit
+    else:
+        # Both rate bases have an explicit, lossless conversion to a ratio.
+        matches = True
+    if not matches:
+        raise ValueError("policy_search_quantity_unit_mismatch")
+
+
+def _search_decimal(value: Any) -> Decimal:
+    if isinstance(value, bool):
+        raise ValueError("policy_search_numeric_value_required")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("policy_search_numeric_value_required") from exc
+    if not number.is_finite():
+        raise ValueError("policy_search_finite_value_required")
+    return number
+
+
+def _scale_percent(value: Decimal, places: int) -> Decimal:
+    # Shifting the exponent doesn't round long decimal coefficients to the
+    # ambient precision before the search representation is checked.
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):
+        raise ValueError("policy_search_finite_value_required")
+    return Decimal((sign, digits, exponent + places))
+
+
+def _continuous_search_value(value: Decimal) -> float:
+    numeric = float(value)
+    if not math.isfinite(numeric) or Decimal(str(numeric)) != value:
+        raise ValueError("policy_search_decimal_precision_loss")
+    return numeric
+
+
 def _normalize_value_like(value: Any) -> float | int:
     if value is None:
-        return 0.0
+        raise ValueError("policy_search_numeric_value_required")
     if isinstance(value, bool):
-        return int(value)
+        raise ValueError("policy_search_boolean_requires_categorical")
     if isinstance(value, int):
         return value
-    if isinstance(value, float):
-        return value
     if isinstance(value, Decimal):
-        return float(value)
+        return _continuous_search_value(value)
     if isinstance(value, MoneyValue):
-        return float(value.amount)
+        return _continuous_search_value(value.amount)
     if isinstance(value, RateValue):
-        return float(value.as_ratio())
-    if isinstance(value, CountValue):
-        return int(value.value)
-    if isinstance(value, DurationValue):
-        return float(value.value)
-    return float(value)
+        ratio = _scale_percent(value.value, -2) if value.base == "percent" else value.value
+        return _continuous_search_value(ratio)
+    if isinstance(value, (CountValue, DurationValue)):
+        return value.value
+    return _continuous_search_value(_search_decimal(value))
 
 
 def _restore_value_like(value: Any, exemplar: Any) -> Any:
+    if isinstance(exemplar, bool):
+        raise ValueError("policy_search_boolean_requires_categorical")
     if exemplar is None:
         return value
     if isinstance(exemplar, Decimal):
-        return Decimal(str(value))
-    if isinstance(exemplar, CountValue) or (
-        isinstance(exemplar, int) and not isinstance(exemplar, bool)
-    ):
-        integer = value if type(value) is int else round(float(value))
+        return _search_decimal(value)
+    if isinstance(exemplar, (CountValue, DurationValue)) or type(exemplar) is int:
+        if isinstance(value, bool):
+            raise ValueError("policy_search_integer_required")
+        numeric = _search_decimal(value)
+        if numeric != numeric.to_integral_value():
+            raise ValueError("policy_search_integer_required")
+        integer = int(numeric)
         if isinstance(exemplar, CountValue):
-            return exemplar.model_copy(update={"value": integer})
+            return CountValue(value=integer, label=exemplar.label)
+        if isinstance(exemplar, DurationValue):
+            return DurationValue(value=integer, unit=exemplar.unit)
         return integer
     if isinstance(exemplar, float):
-        return float(value)
+        return _continuous_search_value(_search_decimal(value))
     if isinstance(exemplar, MoneyValue):
-        return exemplar.model_copy(update={"amount": Decimal(str(value))})
+        return MoneyValue(
+            amount=_search_decimal(value),
+            currency=exemplar.currency,
+            nominal_year=exemplar.nominal_year,
+        )
     if isinstance(exemplar, RateValue):
-        if exemplar.base == "percent":
-            return exemplar.model_copy(update={"value": float(value) * 100.0})
-        return exemplar.model_copy(update={"value": float(value)})
-    if isinstance(exemplar, DurationValue):
-        return exemplar.model_copy(update={"value": float(value)})
+        numeric = _search_decimal(value)
+        return RateValue(
+            value=_scale_percent(numeric, 2) if exemplar.base == "percent" else numeric,
+            base=exemplar.base,
+        )
     return value
 
 
 def _parameter_type(value: Any) -> ParameterType:
-    if isinstance(value, (int, CountValue)) and not isinstance(value, bool):
+    if isinstance(value, (int, CountValue, DurationValue)) and not isinstance(value, bool):
         return ParameterType.INTEGER
     return ParameterType.CONTINUOUS
 

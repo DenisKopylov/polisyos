@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from polisyos.ir.kernel.values import CountValue, MoneyValue
+from polisyos.ir.kernel.values import CountValue, DurationValue, MoneyValue, RateValue
 from polisyos.scientist.methods.search.contracts import CandidateProposal
 from polisyos.scientist.methods.search.frontier import (
     materialize_candidate_proposal,
@@ -484,6 +484,119 @@ def test_explicit_schedule_search_reuses_referenced_parameter_bounds() -> None:
         bound.name == "schedule::schedule_tax_rate" and bound.lower == 0.05 and bound.upper == 0.2
         for bound in spec.search_space.bounds
     )
+
+
+@pytest.mark.parametrize("exemplar", [1, CountValue(value=1), DurationValue(value=1, unit="day")])
+def test_declared_parameter_codec_rejects_fractional_or_boolean_counts(exemplar) -> None:
+    codec = PolicyParameterCodec({"step": "slot"}, {"step": exemplar})
+    for invalid in (1.5, True, Decimal("1.00000000000000000001")):
+        with pytest.raises(ValueError, match="policy_search_integer_required"):
+            codec.decode({"step": invalid}, template={"slot": exemplar})
+    changed = codec.decode({"step": 2.0}, template={"slot": exemplar})["slot"]
+    assert type(changed) is type(exemplar)
+    assert (changed if type(changed) is int else changed.value) == 2
+    if isinstance(changed, DurationValue):
+        assert type(changed.value) is int and changed.unit == "day"
+
+
+def test_declared_parameter_codec_preserves_continuous_choices_and_units() -> None:
+    money = MoneyValue(amount=Decimal("1"), currency="EUR", nominal_year=2025)
+    rate = RateValue(value=Decimal("1"), base="percent")
+    codec = PolicyParameterCodec(
+        {"amount": "amount", "rate": "rate"}, {"amount": money, "rate": rate}
+    )
+    template = {"amount": money, "rate": rate}
+    for value in (1, 1.5, 2):
+        changed = codec.decode({"amount": value, "rate": 0.29}, template=template)
+        assert changed["amount"] == MoneyValue(
+            amount=Decimal(str(value)), currency="EUR", nominal_year=2025
+        )
+        assert changed["rate"] == RateValue(value=Decimal("29"), base="percent")
+        assert codec.encode(changed) == {"amount": value, "rate": 0.29}
+    assert template["amount"].amount == 1 and template["rate"].value == 1
+    with pytest.raises(ValueError, match="rate out of range"):
+        codec.decode({"rate": 1.1}, template=template)
+    with pytest.raises(ValueError, match="policy_search_decimal_precision_loss"):
+        codec.encode(
+            {
+                **template,
+                "amount": MoneyValue(
+                    amount=Decimal("9007199254740993.01"), currency="EUR", nominal_year=2025
+                ),
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("exemplar", "other"),
+    [
+        (DurationValue(value=1, unit="day"), {"value": 1, "unit": "month"}),
+        (DurationValue(value=1, unit="day"), {"value": True, "unit": "day"}),
+        (CountValue(value=1, label="people"), {"value": 1, "label": "households"}),
+        (MoneyValue(amount=1, currency="EUR"), {"amount": "1", "currency": "USD"}),
+        (
+            MoneyValue(amount=1, currency="EUR", nominal_year=2025),
+            {"amount": "1", "currency": "EUR"},
+        ),
+        (CountValue(value=1), None),
+    ],
+)
+def test_declared_parameter_codec_refuses_anonymous_or_relabelled_units(exemplar, other) -> None:
+    codec = PolicyParameterCodec({"quantity": "slot"}, {"quantity": exemplar})
+    with pytest.raises(ValueError, match="policy_search_quantity_"):
+        codec.encode({"slot": other})
+    with pytest.raises(ValueError, match="policy_search_numeric_value_required"):
+        codec.decode({"quantity": "unmeasured"}, template={"slot": exemplar})
+
+
+def test_numeric_search_does_not_replace_a_boolean_switch_with_a_fraction() -> None:
+    codec = PolicyParameterCodec({"enabled": "enabled"}, {"enabled": True})
+    with pytest.raises(ValueError, match="policy_search_boolean_requires_categorical"):
+        codec.decode({"enabled": 1.5}, template={"enabled": True})
+    with pytest.raises(ValueError, match="policy_search_boolean_requires_categorical"):
+        codec.encode({"enabled": True})
+
+    trinity = _integer_parameter_candidate(0, 1, False).trinity_bundle
+    policy = trinity.policy_spec
+    parameter = policy.parameters[0].model_copy(update={"default_value": False})
+    action = policy.interventions[0].model_copy(update={"params": {"count": False}})
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        trinity.model_copy(
+            update={
+                "policy_spec": policy.model_copy(
+                    update={
+                        "parameters": [parameter],
+                        "interventions": [action, *policy.interventions[1:]],
+                    }
+                )
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="policy_search_boolean_requires_categorical"):
+        HierarchicalSearchCoordinator().build_parameter_search_spec(candidate)
+
+
+def test_declared_parameter_codec_duration_search_has_discrete_steps() -> None:
+    trinity = _integer_parameter_candidate(1, 3, False).trinity_bundle
+    policy = trinity.policy_spec
+    duration = DurationValue(value=1, unit="day")
+    parameter = policy.parameters[0].model_copy(update={"default_value": duration})
+    action = policy.interventions[0].model_copy(update={"params": {"count": duration}})
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        trinity.model_copy(
+            update={
+                "policy_spec": policy.model_copy(
+                    update={
+                        "parameters": [parameter],
+                        "interventions": [action, *policy.interventions[1:]],
+                    }
+                )
+            }
+        )
+    )
+    spec = HierarchicalSearchCoordinator().build_parameter_search_spec(candidate)
+    assert len(spec.search_space.bounds) == 2
+    assert all(bound.dtype.name == "INTEGER" for bound in spec.search_space.bounds)
 
 
 def _integer_parameter_candidate(

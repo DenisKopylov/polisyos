@@ -20,6 +20,22 @@ views and binds them to the actual prepared plain-completion request; the indepe
 authorizer still decides current access. A missing or mismatched view leaves the call
 physical-only. Materialization is neither permission nor authority for the brief.
 
+## Comparing declared groups
+
+Use `scientist.agent.formalizer_composition.formalize_candidate_group` for a
+draft whose complete membership, relation and exact source span were supplied
+by a caller. The span locates text. Its meaning remains a candidate assertion.
+An `all_of` option keeps the full draft. A `one_of` option contains one action
+and shares the problem, policy context and model basis with its siblings.
+
+Use the policy design facade to call `persist_program_group` with the selected
+data snapshot and registry profiles. Compare `read_program_options` against the
+original source, draft and relation. Pass the entire membership of one option
+to `select_program_for_analysis` to obtain an ordinary candidate reference.
+The group ID identifies the declaration. The selected artifact reference binds
+the actual formalization and its inputs. Selection grants no publishing or
+deployment authority.
+
 ## Local policy comparisons
 
 Use the installed `polisyos scientist` commands with a selected `--cas-root`.

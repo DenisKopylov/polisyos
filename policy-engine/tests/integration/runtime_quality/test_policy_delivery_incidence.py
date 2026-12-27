@@ -621,6 +621,42 @@ def test_selected_delivery_ledger_replays_equal_effect_and_different_incidence(
     )
 
 
+def test_isolated_channel_requires_a_determined_share_of_operator_minutes() -> None:
+    """A calendar alone cannot assign a scarce shared pool to every channel."""
+    end = _START + timedelta(days=1)
+    desk = DeliveryCapacityBucket(
+        start_on=_START,
+        until_on=end,
+        channel="desk",
+        slots=11,
+        incumbent_slots=1,
+        operator_pool_id="team",
+        operator_minutes_per_delivery=3,
+    )
+    mobile = desk.model_copy(update={"channel": "mobile", "operator_minutes_per_delivery": 2})
+    pool = OperatorCapacityPool(pool_id="team", start_on=_START, until_on=end, available_minutes=29)
+    calendar = PolicyDeliveryCapacity(
+        case_id="district-access",
+        district="north",
+        revision="one-channel",
+        buckets=(desk,),
+        operator_pools=(pool,),
+    )
+    assert calendar.isolated_channel_limit(desk) == 9
+    with pytest.raises(ValueError, match="delivery_capacity_bucket_outside_selection"):
+        calendar.isolated_channel_limit(mobile)
+    for minutes, expected in ((0, 0), (29, None), (49, None), (50, 10)):
+        joint = PolicyDeliveryCapacity(
+            case_id=calendar.case_id,
+            district=calendar.district,
+            revision=f"both-{minutes}",
+            buckets=(desk, mobile),
+            operator_pools=(pool.model_copy(update={"available_minutes": minutes}),),
+        )
+        assert joint.isolated_channel_limit(desk) == expected
+        assert joint.isolated_channel_limit(mobile) == expected
+
+
 def test_delivery_capacity_rejects_conflicting_operator_pool_periods() -> None:
     """A shared pool has one capacity declaration for each exact period."""
     period_end = _START + timedelta(days=1)

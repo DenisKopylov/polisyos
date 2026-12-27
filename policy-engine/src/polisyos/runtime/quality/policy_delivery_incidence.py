@@ -184,6 +184,43 @@ class PolicyDeliveryCapacity(_Record):
             raise ValueError("delivery_operator_pool_period_uncovered")
         return self
 
+    def isolated_channel_limit(self, bucket: DeliveryCapacityBucket) -> int | None:
+        """Return an exact single-channel limit when no competing workload is needed.
+
+        A shared pool has no per-channel entitlement. Its full capacity is
+        available to a channel only when it is the sole user, or all users'
+        physical maxima fit together. Otherwise the joint schedule is required.
+        """
+        if bucket not in self.buckets:
+            raise ValueError("delivery_capacity_bucket_outside_selection")
+        if bucket.operator_pool_id is None:
+            return bucket.service_slot_limit
+        pool = next(
+            item
+            for item in self.operator_pools
+            if (item.pool_id, item.start_on, item.until_on)
+            == (bucket.operator_pool_id, bucket.start_on, bucket.until_on)
+        )
+        own_maximum = min(
+            bucket.available_slots, pool.available_minutes // bucket.operator_minutes_per_delivery
+        )
+        if own_maximum == 0:
+            return 0
+        other_minutes = sum(
+            row.available_slots * row.operator_minutes_per_delivery
+            for row in self.buckets
+            if row.operator_pool_id == pool.pool_id
+            and row.start_on == pool.start_on
+            and row.until_on == pool.until_on
+            and row.channel != bucket.channel
+        )
+        if (
+            other_minutes + own_maximum * bucket.operator_minutes_per_delivery
+            > pool.available_minutes
+        ):
+            return None
+        return own_maximum
+
 
 class _LegacyDeliveryCapacityBucket(_Record):
     """The exact v1 bucket wire shape, without later operator-capacity fields."""

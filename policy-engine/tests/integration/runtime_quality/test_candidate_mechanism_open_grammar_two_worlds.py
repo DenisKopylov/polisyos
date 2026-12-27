@@ -41,6 +41,7 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
                 "params": {
                     "employment_threshold": "0.4",
                     "target_world_slot": "agents.income",
+                    "candidate_lever_id": "labor_market_0",
                 }
             }
         )
@@ -127,7 +128,18 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
         ).mechanism_registry
         with pytest.raises(ValueError, match="candidate_operator_or_world_slot_unresolved"):
             candidate_registry._classify(
-                district_funding_policy("ambiguous_employment_pathway", new_action),
+                district_funding_policy(
+                    "ambiguous_employment_pathway",
+                    new_action.model_copy(
+                        update={
+                            "params": {
+                                key: value
+                                for key, value in new_action.params.items()
+                                if key != "candidate_lever_id"
+                            }
+                        }
+                    ),
+                ),
                 ambiguous_problem,
                 world,
                 mechanism_registry,
@@ -252,3 +264,72 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
             assert "selected_instrument" not in legacy_employment.actions[0].direct_change
 
     assert len(execution_keys) == 2
+
+    from polisyos.runtime.quality.temporal_policy_baseline import (
+        execute_temporal_policy_baseline,
+        read_temporal_policy_baseline,
+    )
+    from polisyos.runtime.quality.world_model_record import (
+        load_world_model_record,
+        persist_world_model_record,
+        world_model_record_content_hash_from_fields,
+    )
+
+    # Keep the selected frame, authored grammar, operator and lever fixed. The
+    # third world removes only the owner-issued binding for that lever's slot.
+    baseline = read_temporal_policy_baseline(
+        case.store, case.request.baseline_ref, trust=case.trust
+    )
+    world = load_world_model_record(case.store, baseline.request.world_ref)
+    assert world.slot_binding("agents.income") is not None
+    world_payload = world.model_dump(mode="json")
+    world_payload["policy_slot_map"] = [
+        binding
+        for binding in world_payload["policy_slot_map"]
+        if binding["slot_id"] != "agents.income"
+    ]
+    assert world_payload["policy_slot_map"]
+    missing_slot_hash = world_model_record_content_hash_from_fields(world_payload)
+    world_payload["content_hash"] = missing_slot_hash
+    world_payload["world_model_record_id"] = (
+        "world_model_record_" + missing_slot_hash.removeprefix("sha256:")[:16]
+    )
+    missing_slot_world = type(world).model_validate(world_payload)
+    assert missing_slot_world.slot_binding("agents.income") is None
+    assert missing_slot_world.content_hash != world.content_hash
+    missing_slot_world_ref = persist_world_model_record(
+        case.store, missing_slot_world, return_selected_profile=True
+    )
+    # The baseline itself requires compatible funding and income units.
+    # It must refuse this world before any downstream simulation or model call.
+    with pytest.raises(ValueError, match="temporal_policy_funding_slot_unit_unestablished"):
+        execute_temporal_policy_baseline(
+            case.store,
+            baseline.request.model_copy(update={"world_ref": missing_slot_world_ref}),
+            trust=case.trust,
+        )
+
+    # Check the registry's own discriminator independently, using precisely
+    # the same authored action and the third world's reopened bytes.
+    with pytest.raises(ValueError, match="candidate_operator_or_world_slot_unresolved"):
+        candidate_registry._classify(
+            district_funding_policy("indexed_employment_pathway", new_action),
+            problem,
+            load_world_model_record(case.store, missing_slot_world_ref),
+            mechanism_registry,
+            "grammar",
+            "authored",
+            new_grammar,
+        )
+
+    recovered_ref = asyncio.run(
+        execute_candidate_mechanism_registry(case.store, request, trust=case.trust)
+    )
+    recovered = read_candidate_mechanism_registry(case.store, recovered_ref, trust=case.trust)
+    assert recovered.candidate_set_digest == readback.candidate_set_digest
+    assert recovered.execution_key == readback.execution_key
+    [recovered_candidate] = [
+        row for row in recovered.candidates if row.policy.policy_id == "indexed_employment_pathway"
+    ]
+    assert recovered_candidate.actions[0].operator == "labor_market"
+    assert recovered_candidate.actions[0].target_slot == "agents.income"

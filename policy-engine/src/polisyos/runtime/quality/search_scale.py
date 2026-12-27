@@ -24,6 +24,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
+from polisyos.scientist.methods.search.finite_programs import FiniteProgramLegacyHistory
 from polisyos.scientist.policy_design import (
     FiniteProgramAxis,
     FiniteProgramBudget,
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 _CANON = CanonSpec(forbid_floats=False)
 _VERSION = "1.0"
 _PRODUCER = ProducerInfo(component=__name__, version=_VERSION)
+_RECEIVED_VERSION = "2.0"
+_RECEIVED_PRODUCER = ProducerInfo(component=__name__, version=_RECEIVED_VERSION)
 _MODEL_ID = "selected_model"
 _STRATEGY = "coverage_reserved"
 _Text = Annotated[str, Field(min_length=1, max_length=200)]
@@ -191,7 +194,7 @@ class SearchScaleRead(_ScaleModel):
     """Expose rederived counts and the exact primary evidence selected by the reader."""
 
     result_ref: ArtifactRef
-    status: Literal["complete", "limited", "unreconciled"]
+    status: Literal["complete", "limited", "unreconciled", "legacy_history_only"]
     authority: Literal["candidate_only"] = "candidate_only"
     profile: ScaleProfile | None = None
     source_refs: dict[str, ArtifactRef]
@@ -199,6 +202,7 @@ class SearchScaleRead(_ScaleModel):
     topology: dict[str, int] = Field(default_factory=dict)
     terminal_results: dict[_Selector, ArtifactRef] = Field(default_factory=dict)
     frontier: tuple[_Selector, ...] = ()
+    legacy_history: FiniteProgramLegacyHistory | None = None
     reason: str
 
 
@@ -247,13 +251,15 @@ def _put(
     refs: dict[str, ArtifactRef],
 ) -> ArtifactRef:
     kind = _kind(role)
+    version = _RECEIVED_VERSION if role == "received" else _VERSION
+    producer = _RECEIVED_PRODUCER if role == "received" else _PRODUCER
     return store.put_json(
         value,
         PutOptions(
             kind=kind,
             media_type="application/json",
-            schema=SchemaInfo(name=kind, version=_VERSION),
-            producer=_PRODUCER,
+            schema=SchemaInfo(name=kind, version=version),
+            producer=producer,
             inputs=_edges(refs),
         ),
         canon_spec=_CANON,
@@ -276,13 +282,111 @@ def _read[ValueT: BaseModel](
         f"scale_{role}_not_selected",
     )
     manifest = store.get_manifest(ref)
+    admitted_versions = (
+        ((SchemaInfo(name=kind, version=_VERSION), _PRODUCER),)
+        if role != "received"
+        else (
+            (SchemaInfo(name=kind, version=_VERSION), _PRODUCER),
+            (SchemaInfo(name=kind, version=_RECEIVED_VERSION), _RECEIVED_PRODUCER),
+        )
+    )
     _refuse(
-        manifest.artifact_schema == SchemaInfo(name=kind, version=_VERSION)
-        and manifest.producer == _PRODUCER
+        (manifest.artifact_schema, manifest.producer) in admitted_versions
         and (refs is None or (manifest.inputs or []) == _edges(refs)),
         f"scale_{role}_source_mismatch",
     )
     return model.model_validate(load_core_json_artifact(store, ref))
+
+
+def _legacy_received_history(
+    store: ArtifactStore,
+    selected: _ScaleSelection,
+) -> tuple[FiniteProgramLegacyHistory, str] | None:
+    """Retain a v1 run with pre-screen rows without assigning current status meaning."""
+    ref = selected.received
+    kind = _kind("received")
+    manifest = store.get_manifest(ref)
+    if (
+        not store.verify(ref).ok
+        or ref.kind != kind
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+        or manifest.artifact_schema != SchemaInfo(name=kind, version=_VERSION)
+        or manifest.producer != _PRODUCER
+        or (manifest.inputs or [])
+        != _edges({"planned": selected.planned, "calculated": selected.calculated})
+    ):
+        return None
+    payload = load_core_json_artifact(store, ref)
+    if not isinstance(payload, dict):
+        return None
+    run = payload.get("run")
+    if not isinstance(run, dict) or not isinstance(run.get("trials"), list):
+        return None
+    legacy_rows = [
+        row
+        for row in run["trials"]
+        if isinstance(row, dict)
+        and row.get("status") == "infeasible"
+        and row.get("joint_result_ref") is None
+    ]
+    if not legacy_rows:
+        return None
+    history = FiniteProgramLegacyHistory(
+        source_schema=f"{kind}@{_VERSION}",
+        artifact_payload=payload,
+    )
+    try:
+        request = _read_request(store, selected.request)
+        basis = _basis(store, request)
+        generated = _read(
+            store, "generated", selected.generated, _Generated, {"request": selected.request}
+        )
+        if generated.rows != basis.rows:
+            return history, "scale_legacy_exclusion_replay_mismatch"
+        planned = _read(
+            store, "planned", selected.planned, _ScalePlan, {"generated": selected.generated}
+        )
+        expected_plan = _select_plan(basis, request.profile)
+        expected_trials = tuple(
+            (row.candidate_id, row.mechanism_id, row.cheap_score, row.protected_exposures)
+            for row in basis.candidates
+        )
+        actual_trials = tuple(
+            (
+                row.get("candidate_id"),
+                row.get("mechanism_id"),
+                row.get("cheap_score"),
+                tuple(row.get("protected_exposures", ())),
+            )
+            for row in run["trials"]
+            if isinstance(row, dict)
+        )
+        if (
+            planned != expected_plan
+            or run.get("cheap_order") != list(expected_plan.cheap_order)
+            or run.get("scheduled") != list(expected_plan.scheduled)
+            or run.get("strategy") != _STRATEGY
+            or run.get("budget") != request.profile.budget.model_dump(mode="json")
+            or actual_trials != expected_trials
+        ):
+            return history, "scale_legacy_exclusion_replay_mismatch"
+        candidates = {row.candidate_id: row for row in basis.candidates}
+        scheduled = set(expected_plan.scheduled)
+        if any(
+            row.get("candidate_id") not in candidates
+            or not candidates[row["candidate_id"]].exclusion_reasons
+            or row["candidate_id"] in scheduled
+            or row.get("reasons") != list(candidates[row["candidate_id"]].exclusion_reasons)
+            or row.get("model_values")
+            or row.get("work_units") != 0
+            or row.get("cache_hit") is not False
+            for row in legacy_rows
+        ):
+            return history, "scale_legacy_exclusion_replay_mismatch"
+    except (KeyError, OSError, ValueError):
+        return history, "scale_legacy_exclusion_replay_mismatch"
+    return history, "scale_legacy_history_only"
 
 
 class _Generated(_ScaleModel):
@@ -758,6 +862,7 @@ def _observed(
                 and (row.terminal != "completed" or number == len(rows)),
                 "scale_repeated_or_unbound_terminal",
             )
+    candidate_by_id = {candidate.candidate_id: candidate for candidate in basis.candidates}
     for trial in output.run.trials:
         key = trial.candidate_id
         rows = grouped.get(key, [])
@@ -776,10 +881,18 @@ def _observed(
                 "scale_reader_value_changed",
             )
             all_terminals[key] = result
+        elif trial.status == "excluded":
+            candidate = candidate_by_id.get(key)
+            _refuse(
+                candidate is not None
+                and bool(candidate.exclusion_reasons)
+                and trial.reasons == candidate.exclusion_reasons
+                and key not in output.run.scheduled,
+                "scale_exclusion_basis_changed",
+            )
         else:
             _refuse(
-                trial.status in {"open", "limited"}
-                or (trial.status == "infeasible" and key not in output.run.scheduled),
+                trial.status in {"open", "limited"},
                 "scale_missing_terminal",
             )
         _refuse(
@@ -895,6 +1008,23 @@ def read_search_scale(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRead
             if isinstance(error, _ScaleRefusalError)
             else "scale_selected_source_unreadable"
         )
+        try:
+            legacy = _legacy_received_history(store, selection)
+        except (KeyError, OSError, ValueError):
+            legacy = None
+        if legacy is not None:
+            history, legacy_reason = legacy
+            return SearchScaleRead(
+                result_ref=ref,
+                status=(
+                    "legacy_history_only"
+                    if legacy_reason == "scale_legacy_history_only"
+                    else "unreconciled"
+                ),
+                source_refs=refs,
+                legacy_history=history,
+                reason=legacy_reason,
+            )
         return SearchScaleRead(
             result_ref=ref,
             status="unreconciled",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from time import monotonic_ns
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
 
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from polisyos.scientist.methods.search.contracts import SearchIteration
 
 type FiniteProgramStrategy = Literal["approximation_first", "coverage_reserved"]
-type TrialStatus = Literal["feasible", "infeasible", "limited", "open"]
+type TrialStatus = Literal["feasible", "infeasible", "excluded", "limited", "open"]
 _Text = Annotated[str, Field(min_length=1)]
 _Units = Annotated[int, Field(strict=True, ge=0)]
 _Positive = Annotated[int, Field(strict=True, gt=0)]
@@ -85,13 +85,18 @@ class FiniteProgramOutcome(_Record):
 
     @model_validator(mode="after")
     def _validate_outcome(self) -> Self:
-        if self.status == "feasible" and (
+        if self.status in {"feasible", "infeasible"} and (
             not self.model_values
             or self.joint_result_ref is None
             or self.joint_result_ref.manifest_profile_sha256 is None
             or (not self.cache_hit and self.work_units == 0)
         ):
-            raise ValueError("finite_program_feasibility_requires_selected_native_result")
+            code = (
+                "finite_program_feasibility_requires_selected_native_result"
+                if self.status == "feasible"
+                else "finite_program_infeasibility_requires_selected_native_result"
+            )
+            raise ValueError(code)
         if self.cache_hit and (self.work_units or self.joint_result_ref is None):
             raise ValueError("finite_program_cache_hit_requires_only_exact_reused_work")
         if self.status != "feasible" and not self.reasons:
@@ -117,15 +122,27 @@ class FiniteProgramTrial(_Record):
 
     @model_validator(mode="after")
     def _validate_trial(self) -> Self:
-        if self.status == "feasible" and (
+        if self.status in {"feasible", "infeasible"} and (
             not self.model_values
             or self.joint_result_ref is None
             or self.joint_result_ref.manifest_profile_sha256 is None
             or (not self.cache_hit and self.work_units == 0)
         ):
-            raise ValueError("finite_program_feasibility_requires_selected_native_result")
+            code = (
+                "finite_program_feasibility_requires_selected_native_result"
+                if self.status == "feasible"
+                else "finite_program_infeasibility_requires_selected_native_result"
+            )
+            raise ValueError(code)
         if self.cache_hit and (self.work_units or self.joint_result_ref is None):
             raise ValueError("finite_program_cache_hit_requires_only_exact_reused_work")
+        if self.status == "excluded" and (
+            self.joint_result_ref is not None
+            or self.model_values
+            or self.work_units
+            or self.cache_hit
+        ):
+            raise ValueError("finite_program_exclusion_cannot_claim_native_execution")
         if self.status != "feasible" and not self.reasons:
             raise ValueError("finite_program_unavailable_trial_needs_reason")
         return self
@@ -143,6 +160,14 @@ class FiniteProgramRun(_Record):
     elapsed_ns: _Units
     native_stage_a: _Units
     native_stage_b: _Units
+
+
+class FiniteProgramLegacyHistory(_Record):
+    """Preserve a prior serialized run without interpreting its trial labels."""
+
+    source_schema: _Text
+    artifact_payload: dict[str, Any]
+    authority: Literal["history_only"] = "history_only"
 
 
 def _cheap_order(candidates: Sequence[FiniteProgramCandidate]) -> list[FiniteProgramCandidate]:
@@ -313,7 +338,7 @@ def run_finite_program_search(
         if item.candidate_id in observed
         else _trial(
             item,
-            status="infeasible" if item.exclusion_reasons else "open",
+            status="excluded" if item.exclusion_reasons else "open",
             reasons=item.exclusion_reasons or (pending_reason,),
         )
         for item in candidates
@@ -323,6 +348,8 @@ def run_finite_program_search(
         if len(observed) < len(scheduled)
         else pending_reason
         if any(row.status == "open" for row in trials)
+        else "evaluator_limited"
+        if any(row.status == "limited" for row in trials)
         else "finite_space_examined"
     )
     return FiniteProgramRun(

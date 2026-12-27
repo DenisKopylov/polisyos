@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING
 from polisyos.core.artifacts import (
     ArtifactRef,
     FileSystemCAS,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
@@ -18,12 +21,18 @@ from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, StructuralEquation, persist_ncm_spec
 from polisyos.runtime.quality.search_scale import (
+    _CANON,
+    _PRODUCER,
     ScaleOutcomePoint,
     ScaleProfile,
     ScaleProposal,
     SearchScaleRequest,
     _bundle,
+    _edges,
+    _kind,
     _put,
+    _read,
+    _ScaleOutput,
     execute_search_scale,
     read_search_scale,
 )
@@ -229,6 +238,154 @@ def test_search_scale_reconciles_real_attempts_cache_and_complete_small_frontier
         ),
         encoding="utf-8",
     )
+
+
+def test_search_scale_keeps_a_pre_screen_exclusion_out_of_confirmed_infeasibility(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality.search_scale import _read, _ScaleOutput
+
+    store = FileSystemCAS(tmp_path)
+    request = make_scale_case(store, side=(1, 1))
+    proposals = (
+        *request.proposals,
+        ScaleProposal(label="no-outcome-path", do={"unmodelled_slot": 1.0}, resource_units=0),
+    )
+    budget = request.profile.budget.model_copy(
+        update={"joint_trials": request.profile.budget.joint_trials + 1}
+    )
+    request = request.model_copy(
+        update={
+            "proposals": proposals,
+            "profile": request.profile.model_copy(update={"budget": budget}),
+        }
+    )
+
+    result_ref = execute_search_scale(store, request)
+    result = read_search_scale(FileSystemCAS(tmp_path), result_ref)
+
+    assert result.status == "complete"
+    assert result.counts is not None
+    assert result.counts.unique_programs == 3
+    assert result.counts.excluded_programs == 1
+    assert result.counts.scheduled_programs == 2
+    assert result.counts.confirmed_infeasible <= result.counts.reader_programs
+    assert result.reason == "finite_space_examined"
+
+    selection = _bundle(store, result_ref)
+    output = _read(store, "received", selection.received, _ScaleOutput)
+    excluded_trials = [trial for trial in output.run.trials if trial.status == "excluded"]
+    assert len(excluded_trials) == result.counts.excluded_programs == 1
+    assert excluded_trials[0].joint_result_ref is None
+    altered_trials = tuple(
+        trial.model_copy(update={"reasons": ("substituted_exclusion_basis",)})
+        if trial.status == "excluded"
+        else trial
+        for trial in output.run.trials
+    )
+    altered_output = output.model_copy(
+        update={"run": output.run.model_copy(update={"trials": altered_trials})}
+    )
+    altered_received = _put(
+        store,
+        "received",
+        altered_output,
+        {"planned": selection.planned, "calculated": selection.calculated},
+    )
+    altered_selection = selection.model_copy(update={"received": altered_received})
+    altered_ref = _put(store, "selection", altered_selection, altered_selection.sources())
+
+    refused = read_search_scale(FileSystemCAS(tmp_path), altered_ref)
+    assert refused.status == "unreconciled"
+    assert refused.reason == "scale_exclusion_basis_changed"
+    assert refused.counts is None
+    assert refused.frontier == ()
+
+
+def test_v1_pre_screen_status_remains_history_only_and_reason_substitution_is_refused(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    request = make_scale_case(store, side=(1, 1))
+    proposals = (
+        *request.proposals,
+        ScaleProposal(label="no-outcome-path", do={"unmodelled_slot": 1.0}, resource_units=0),
+    )
+    budget = request.profile.budget.model_copy(
+        update={"joint_trials": request.profile.budget.joint_trials + 1}
+    )
+    request = request.model_copy(
+        update={
+            "proposals": proposals,
+            "profile": request.profile.model_copy(update={"budget": budget}),
+        }
+    )
+    selected_ref = execute_search_scale(store, request)
+    selected = _bundle(store, selected_ref)
+    output = _read(
+        store,
+        "received",
+        selected.received,
+        _ScaleOutput,
+        {"planned": selected.planned, "calculated": selected.calculated},
+    )
+    legacy_payload = output.model_dump(mode="json")
+    row = next(row for row in legacy_payload["run"]["trials"] if row["status"] == "excluded")
+    row["status"] = "infeasible"
+
+    def put_v1_received(payload: dict[str, object]):
+        kind = _kind("received")
+        return store.put_json(
+            payload,
+            PutOptions(
+                kind=kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=kind, version="1.0"),
+                producer=ProducerInfo(component=_PRODUCER.component, version="1.0"),
+                inputs=_edges({"planned": selected.planned, "calculated": selected.calculated}),
+            ),
+            canon_spec=_CANON,
+            return_selected_profile=True,
+        )
+
+    old_received = put_v1_received(legacy_payload)
+    assert store.verify(old_received).ok
+    assert store.get_manifest(old_received).artifact_schema == SchemaInfo(
+        name=_kind("received"), version="1.0"
+    )
+    old_selection = selected.model_copy(update={"received": old_received})
+    old_ref = _put(store, "selection", old_selection, old_selection.sources())
+
+    history_read = read_search_scale(FileSystemCAS(tmp_path), old_ref)
+    assert history_read.status == "legacy_history_only"
+    assert history_read.legacy_history is not None
+    assert history_read.legacy_history.authority == "history_only"
+    assert history_read.legacy_history.source_schema == f"{_kind('received')}@1.0"
+    assert history_read.legacy_history.artifact_payload == legacy_payload
+    assert history_read.counts is None
+    assert history_read.frontier == ()
+    assert history_read.terminal_results == {}
+
+    tampered_payload = legacy_payload.copy()
+    tampered_payload["run"] = {**legacy_payload["run"]}
+    tampered_payload["run"]["trials"] = [
+        {**trial, "reasons": ["substituted exclusion reason"]}
+        if trial["status"] == "infeasible" and trial["joint_result_ref"] is None
+        else trial
+        for trial in legacy_payload["run"]["trials"]
+    ]
+    tampered_received = put_v1_received(tampered_payload)
+    tampered_selection = selected.model_copy(update={"received": tampered_received})
+    tampered_ref = _put(store, "selection", tampered_selection, tampered_selection.sources())
+
+    refused = read_search_scale(FileSystemCAS(tmp_path), tampered_ref)
+    assert refused.status == "unreconciled"
+    assert refused.reason == "scale_legacy_exclusion_replay_mismatch"
+    assert refused.legacy_history is not None
+    assert refused.legacy_history.artifact_payload == tampered_payload
+    assert refused.counts is None
+    assert refused.frontier == ()
+    assert refused.terminal_results == {}
 
 
 def test_scale_withholds_counts_if_duplicate_replaces_terminal(tmp_path: Path) -> None:

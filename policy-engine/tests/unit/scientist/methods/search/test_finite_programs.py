@@ -40,9 +40,9 @@ def _trial(
         protected_exposures=(),
         status=status,
         reasons=reasons,
-        joint_result_ref=_ref(index) if status == "feasible" else None,
+        joint_result_ref=_ref(index) if status in {"feasible", "infeasible"} else None,
         model_values=model_values,
-        work_units=1 if status == "feasible" else 0,
+        work_units=1 if status in {"feasible", "infeasible"} else 0,
     )
 
 
@@ -229,6 +229,60 @@ def test_feasible_trial_requires_selected_native_output_and_actual_work_or_cache
             model_values={"world": {"benefit": 1.0}},
             work_units=1,
         )
+
+
+def test_infeasibility_requires_selected_native_result_and_exclusion_has_no_execution() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="finite_program_infeasibility_requires_selected_native_result",
+    ):
+        FiniteProgramOutcome(
+            status="infeasible",
+            joint_result_ref=None,
+            reasons=("protected_limit_claimed_without_native_result",),
+        )
+
+    with pytest.raises(
+        ValidationError,
+        match="finite_program_exclusion_cannot_claim_native_execution",
+    ):
+        FiniteProgramTrial(
+            candidate_id="excluded",
+            mechanism_id="mechanism:excluded",
+            cheap_score=None,
+            protected_exposures=(),
+            status="excluded",
+            reasons=("source_path_missing",),
+            joint_result_ref=_ref(90),
+            model_values={"world": {"benefit": 0.0}},
+            work_units=1,
+        )
+
+
+def test_native_infeasible_trial_retains_verified_result_without_global_claim() -> None:
+    candidate = FiniteProgramCandidate(
+        candidate_id="evaluated-below-threshold",
+        mechanism_id="mechanism:test",
+        effort_limit=1,
+    )
+
+    run = run_finite_program_search(
+        (candidate,),
+        FiniteProgramBudget(joint_trials=1, work_units=1),
+        "approximation_first",
+        lambda _candidate: FiniteProgramOutcome(
+            status="infeasible",
+            joint_result_ref=_ref(91),
+            model_values={"world": {"benefit": 480.0}},
+            work_units=1,
+            reasons=("target_not_met_in_this_program",),
+        ),
+    )
+
+    assert run.trials[0].status == "infeasible"
+    assert run.trials[0].joint_result_ref == _ref(91)
+    assert run.trials[0].model_values == {"world": {"benefit": 480.0}}
+    assert run.stopping_reason == "finite_space_examined"
 
 
 def test_dispatch_budget_keeps_unstarted_programs_open() -> None:
@@ -466,11 +520,11 @@ def test_three_action_order_search_matches_exact_oracle_and_preserves_open_remai
     assert full.native_stage_b == len(orders) + 1
     assert set(calls) == set(orders) | {limited}
     assert incompatible not in calls
-    assert full.stopping_reason == "finite_space_examined"
+    assert full.stopping_reason == "evaluator_limited"
     full_by_id = {row.candidate_id: row for row in full.trials}
-    assert full_by_id[incompatible].status == "infeasible"
+    assert full_by_id[incompatible].status == "excluded"
     assert full_by_id[incompatible].reasons == ("incompatible_action_pair:B+X",)
-    assert full_by_id[missing_required].status == "infeasible"
+    assert full_by_id[missing_required].status == "excluded"
     assert full_by_id[missing_required].reasons == ("required_action_missing:A",)
     assert full_by_id[limited].status == "limited"
     assert full_by_id[limited].reasons == ("cost_not_measured",)
@@ -510,5 +564,5 @@ def test_three_action_order_search_matches_exact_oracle_and_preserves_open_remai
     for candidate_id in (set(orders) | {limited}) - set(early_calls):
         assert early_by_id[candidate_id].status == "open"
         assert early_by_id[candidate_id].reasons == ("joint_trial_limit",)
-    assert early_by_id[incompatible].status == "infeasible"
-    assert early_by_id[missing_required].status == "infeasible"
+    assert early_by_id[incompatible].status == "excluded"
+    assert early_by_id[missing_required].status == "excluded"

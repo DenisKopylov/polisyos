@@ -572,13 +572,18 @@ def test_hds_rejection_never_establishes_monitoring_consent(
 
 
 class _FixtureMonitoringSourceDispatcher:
-    """Write a synthetic, consent-scoped source receipt with stable retry identity."""
+    """Record test-only dispatch events and write a synthetic source receipt.
+
+    The event list observes requests accepted by this fixture boundary. It does
+    not model provider billing or establish that an external read was paid.
+    """
 
     def __init__(self, store: Any) -> None:
         self._store = store
         self._receipts: dict[str, tuple[str, Any]] = {}
         self.calls = 0
         self.requests: list[DecisionMonitoringSourceDispatchRequest] = []
+        self.receiver_events: list[dict[str, str]] = []
 
     def dispatch(self, request: DecisionMonitoringSourceDispatchRequest) -> Any:
         existing = self._receipts.get(request.idempotency_key)
@@ -652,6 +657,14 @@ class _FixtureMonitoringSourceDispatcher:
             return_selected_profile=True,
         )
         self._receipts[request.idempotency_key] = (request.content_digest(), ref)
+        self.receiver_events.append(
+            {
+                "event": "source_read_completed",
+                "idempotency_key": request.idempotency_key,
+                "request_digest": request.content_digest(),
+                "source_read_ref": str(ref.artifact_id),
+            }
+        )
         return ref
 
 
@@ -913,6 +926,60 @@ def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
             assert lifecycle.completed_at is None
             assert validity.list_pending_monitoring_jobs() == ()
             assert control.reconcile_pending_decision_monitoring_jobs() == 0
+            receiver_events_before_restart = tuple(source_dispatcher.receiver_events)
+            assert len(receiver_events_before_restart) == 1
+            assert receiver_events_before_restart[0] == {
+                "event": "source_read_completed",
+                "idempotency_key": lifecycle_job.job_id,
+                "request_digest": source_dispatcher.requests[0].content_digest(),
+                "source_read_ref": str(source_ref.artifact_id),
+            }
+
+            # Reopen both owners against their persisted local state. The new
+            # validity service must observe the cancelled lifecycle row, and a
+            # newly constructed control service must find no retry to dispatch.
+            restarted_validity = DecisionValidityService(case["base"].store)
+            restarted_validity.bind_monitoring_consent_authorities(
+                record_reader=case["base"].service,
+                cost_assessment_reader=cost_reader,
+            )
+            restarted_control = _build_control_service(
+                tmp_path,
+                artifact_store=case["base"].store,
+            )
+            restarted_control._decision_validity_service = restarted_validity
+            restarted_control._registry_providers = replace(
+                restarted_control._registry_providers,
+                decision_monitoring_source_dispatcher=source_dispatcher,
+            )
+            restarted_state = restarted_validity._state.load_packet(packet_id)
+            assert restarted_state is not None
+            restarted_lifecycle = next(
+                job for job in restarted_state.lifecycle_jobs if job.job_id == lifecycle_job.job_id
+            )
+            assert restarted_lifecycle.state == "cancelled"
+            assert restarted_state.monitoring_consent_binding is not None
+            assert (
+                restarted_state.monitoring_consent_binding.revocation_record_ref
+                == revocation_refs[0]
+            )
+            assert restarted_state.latest_monitoring_report_ref is None
+            assert restarted_validity.list_pending_monitoring_jobs() == ()
+            assert restarted_control.reconcile_pending_decision_monitoring_jobs() == 0
+            assert (
+                dispatch_one_control_job(
+                    store=restarted_control._control_store,
+                    handler=restarted_control._process_control_job,
+                )
+                is None
+            )
+            assert tuple(source_dispatcher.receiver_events) == receiver_events_before_restart
+            restarted_job = restarted_control._control_store.get_job(lifecycle_job.job_id)
+            assert restarted_job is not None
+            assert restarted_job.state == "failed"
+            assert restarted_job.progress["decision_monitoring"]["authority_status"] == (
+                "not_current"
+            )
         else:
             assert completed_job.state == "completed", completed_job.error_message
             assert completed_job.progress["state"] == "completed"

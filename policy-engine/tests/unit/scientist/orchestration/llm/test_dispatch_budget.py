@@ -471,6 +471,47 @@ def test_distinct_scoped_operation_is_denied_when_aggregate_holds_exceed_cap(
     assert len(snapshot.compute_reservations) == 1
 
 
+def test_unknown_reservation_survives_restart_and_binds_the_next_history_to_same_cap(
+    tmp_path: Path,
+) -> None:
+    ledger_path = tmp_path / "budget.json"
+    ledger = _bootstrap(ledger_path)
+    cas = FileSystemCAS(tmp_path / "cas")
+    first_tariff = _tariff("https://primary.invalid/v1", maximum=Decimal("0.60"))
+    next_tariff = _tariff("https://alternate.invalid/v1", maximum=Decimal("0.50"))
+    first_binding = _binding(operation_id="history-search")
+    next_binding = _binding(operation_id="history-review")
+    first = GatewayRouteBudget(
+        ledger, cas, first_tariff, _ACCOUNT, 1, operation_binding=first_binding
+    )
+    first_dispatch = _dispatch(
+        first_tariff, first_binding, attempt_id="a" * 32, payload_sha256="b" * 64
+    )
+
+    first.admit(first_dispatch)
+    unresolved = first.mark_unknown(first_dispatch)
+    resumed = GatewayRouteBudget(
+        FileBudgetLedger(ledger_path),
+        cas,
+        next_tariff,
+        _ACCOUNT,
+        2,
+        operation_binding=next_binding,
+    )
+    next_dispatch = _dispatch(
+        next_tariff, next_binding, attempt_id="c" * 32, payload_sha256="d" * 64
+    )
+
+    with pytest.raises(GatewayRouteUnavailable, match="gateway_route_budget_not_admitted"):
+        resumed.admit(next_dispatch)
+
+    snapshot = FileBudgetLedger(ledger_path).snapshot()
+    assert unresolved.status == "unknown"
+    assert snapshot.compute_reservations == {f"gateway:{first_dispatch.attempt_id}": unresolved}
+    assert snapshot.state.reserved[_ACCOUNT] == first_tariff.max_charge_usd
+    assert snapshot.state.spent.get(_ACCOUNT, Decimal(0)) == 0
+
+
 @pytest.mark.parametrize("mismatch", ["ledger", "key"])
 def test_rejects_route_budgets_that_cannot_enforce_one_shared_cap(
     tmp_path: Path,

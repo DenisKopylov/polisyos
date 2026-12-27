@@ -337,10 +337,11 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
         cas_root = tmp_path / "cas"
         ledger = FileBudgetLedger(ledger_path)
         tariff = _route_tariff("primary", endpoints["primary"])
+        cap = tariff.max_charge_usd
         ledger.load_or_bootstrap(
             BudgetState(
                 limits={
-                    _ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=tariff.max_charge_usd),
+                    _ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=cap),
                 }
             )
         )
@@ -348,7 +349,9 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
         alternate = GatewayRouteBudget(
             ledger,
             primary.cas,
-            _route_tariff("alternate", endpoints["alternate"]),
+            _route_tariff("alternate", endpoints["alternate"]).model_copy(
+                update={"max_charge_usd": Decimal("0.01")}
+            ),
             _ACCOUNT,
             1,
         )
@@ -480,7 +483,102 @@ async def test_shared_gateway_and_nested_attempt_keep_reserve_until_signed_late_
         assert set(snapshot.compute_reservations) == {event_id}
         assert snapshot.state.spent == {_ACCOUNT: expected_usd}
         assert snapshot.state.reserved[_ACCOUNT] == 0
-        assert snapshot.state.remaining(_ACCOUNT) == tariff.max_charge_usd - expected_usd
+        assert snapshot.state.remaining(_ACCOUNT) == cap - expected_usd
+
+        # A new history and an alternate profile reopen the same account after
+        # restart. Use a separate public exercise: the previous source grant is
+        # still restricted to the primary recipient.
+        public_prompt = "29 minus 8\nOpen arithmetic exercise."
+        assert _SOURCE not in public_prompt
+        history_budget = GatewayRouteBudget(
+            FileBudgetLedger(ledger_path),
+            FileSystemCAS(cas_root),
+            alternate.tariff,
+            _ACCOUNT,
+            2,
+        )
+        history_trace: list[GatewayDispatch] = []
+
+        def admit_public_history(call: GatewayDispatch) -> None:
+            assert call.url == alternate_url
+            history_trace.append(call)
+
+        history_client = create_traced_gateway_client(
+            model_name=_MODEL,
+            config=GatewayLLMConfig(
+                base_url=alternate_url,
+                api_key="",
+                timeout_s=2,
+                max_retries=0,
+                cache_maxsize=0,
+            ),
+            dispatch_admission=admit_public_history,
+            allow_simulation=False,
+            route_budgets={alternate_url: history_budget},
+        )
+        assert history_client is not None
+        try:
+            await history_client.generate(user=public_prompt, max_tokens=12)
+        finally:
+            await history_client.aclose()
+        (history_dispatch,) = history_trace
+        history_attempt = history_dispatch.attempt_id
+        assert history_attempt and history_attempt != started.attempt_id
+        public_received = json.loads(
+            await _read_when_present(provider_root / "received" / f"{history_attempt}.json")
+        )
+        assert public_received["sha256"] == history_dispatch.payload_sha256
+        history_receipt_path = provider_root / "receipts" / f"{history_attempt}.json"
+        history_signed = SignedGatewayProviderReceipt.model_validate_json(
+            await _read_when_present(history_receipt_path)
+        )
+        assert history_signed.receipt.provider_route == alternate_url
+        assert history_signed.receipt.payload_sha256 == history_dispatch.payload_sha256
+        history_budget.settle(history_signed)
+        after_history = FileBudgetLedger(ledger_path).snapshot()
+        assert set(after_history.compute_reservations) == {
+            f"gateway:{started.attempt_id}",
+            f"gateway:{history_attempt}",
+        }
+        assert after_history.state.spent[_ACCOUNT] == (
+            expected_usd + Decimal(history_signed.receipt.cost_usd)
+        )
+        assert after_history.state.reserved[_ACCOUNT] == 0
+        assert after_history.state.remaining(_ACCOUNT) == cap - after_history.state.spent[_ACCOUNT]
+
+        # Another fresh budget object cannot reset the group ceiling or move
+        # the charge to another profile. This denial happens before ingress.
+        third_budget = GatewayRouteBudget(
+            FileBudgetLedger(ledger_path),
+            FileSystemCAS(cas_root),
+            tariff,
+            _ACCOUNT,
+            3,
+        )
+        third_client = create_traced_gateway_client(
+            model_name=_MODEL,
+            config=GatewayLLMConfig(
+                base_url=primary_url,
+                api_key="",
+                timeout_s=2,
+                max_retries=0,
+                cache_maxsize=0,
+            ),
+            dispatch_admission=lambda _dispatch: nullcontext(),
+            allow_simulation=False,
+            route_budgets={primary_url: third_budget},
+        )
+        assert third_client is not None
+        ingress_count = len(list((provider_root / "received").glob("*.json")))
+        try:
+            with pytest.raises(GatewayRouteUnavailable, match="gateway_no_admitted_model_route"):
+                await third_client.generate(
+                    user="19 minus 5\nOpen arithmetic exercise.", max_tokens=12
+                )
+        finally:
+            await third_client.aclose()
+        assert len(list((provider_root / "received").glob("*.json"))) == ingress_count == 2
+        assert len(FileBudgetLedger(ledger_path).snapshot().compute_reservations) == 2
         _publish(
             tmp_path / "gateway-race-v32.json",
             {

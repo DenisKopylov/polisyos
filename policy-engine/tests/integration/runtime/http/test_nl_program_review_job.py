@@ -56,6 +56,35 @@ _CASES = (
         "complete_options": (("home_repair",), ("cash_support",)),
     },
     {
+        "case_id": "one-of-bundles",
+        "request": (
+            "For the fictional north and south districts, choose either home repair and cash "
+            "support or cash support and relocation. Keep the options candidate-only."
+        ),
+        "proposal": {
+            "status": "candidate_relation",
+            "relation": "one_of_bundles",
+            "source_quote": ("either home repair and cash support or cash support and relocation"),
+            "member_ids": ["home_repair", "cash_support", "relocation"],
+            "options": [
+                {
+                    "source_quote": "home repair and cash support",
+                    "member_ids": ["home_repair", "cash_support"],
+                },
+                {
+                    "source_quote": "cash support and relocation",
+                    "member_ids": ["cash_support", "relocation"],
+                },
+            ],
+        },
+        "review_status": "candidate_relation",
+        "relation": "one_of_bundles",
+        "complete_options": (
+            ("home_repair", "cash_support"),
+            ("cash_support", "relocation"),
+        ),
+    },
+    {
         "case_id": "partial-group",
         "request": (
             "For the fictional north and south districts, apply home repair and cash support "
@@ -123,7 +152,19 @@ def _two_lever_problem_payload(payload: dict[str, object]) -> dict[str, object]:
     return payload
 
 
+# Each family gets a fresh API and its ordinary launch budget. Keep related
+# choices in the same queue to exercise replay and cross-job isolation.
+@pytest.mark.parametrize(
+    "cases",
+    [
+        pytest.param(
+            tuple(c for c in _CASES if c["case_id"] != "one-of-bundles"), id="single-group"
+        ),
+        pytest.param(tuple(c for c in _CASES if c["case_id"] == "one-of-bundles"), id="bundles"),
+    ],
+)
 def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
+    cases: tuple[dict[str, object], ...],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -156,7 +197,8 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         raise AssertionError("A local dev review or choice must never preflight a provider")
 
     monkeypatch.setattr(run_lifecycle, "run_provider_preflight", forbid_provider_preflight)
-    cases_by_request = {str(case["request"]): case for case in _CASES}
+    assert cases
+    cases_by_request = {str(case["request"]): case for case in cases}
     compiler_requests: list[str] = []
     original_problem_payload = simulated_gateway._design_problem_payload
 
@@ -173,11 +215,16 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         case = cases_by_request[raw_request]
         compiler_requests.append(raw_request)
         _two_lever_problem_payload(payload)
-        if case["case_id"] == "partial-group":
+        if case["case_id"] in {"partial-group", "one-of-bundles"}:
             space = payload["candidate_lever_space"]
             assert isinstance(space, dict)
             levers = space["candidate_levers"]
-            levers.insert(1, {**levers[0], "lever_id": "relocation", "instrument": "relocation"})
+            # The remainder case deliberately interleaves a missing action;
+            # complete alternatives keep every lever in declared order.
+            index = 1 if case["case_id"] == "partial-group" else len(levers)
+            levers.insert(
+                index, {**levers[0], "lever_id": "relocation", "instrument": "relocation"}
+            )
         proposal = case["proposal"]
         if proposal is not None:
             assert isinstance(proposal, dict)
@@ -186,7 +233,25 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
             assert raw_request.count(source_quote) == 1
             member_ids = proposal.get("member_ids")
             if member_ids:
-                assert member_ids == ["home_repair", "cash_support"]
+                space = payload["candidate_lever_space"]
+                assert isinstance(space, dict)
+                offered = space["candidate_levers"]
+                assert isinstance(offered, list)
+                offered_ids = {lever["lever_id"] for lever in offered}
+                assert len(member_ids) == len(set(member_ids))
+                assert set(member_ids) <= offered_ids
+            if case["case_id"] == "one-of-bundles":
+                options = proposal["options"]
+                assert isinstance(options, list) and len(options) == 2
+                parent_quote = str(proposal["source_quote"])
+                parent_start = raw_request.index(parent_quote)
+                parent_end = parent_start + len(parent_quote)
+                for option in options:
+                    option_quote = str(option["source_quote"])
+                    assert raw_request.count(option_quote) == 1
+                    option_start = raw_request.index(option_quote)
+                    assert parent_start <= option_start
+                    assert option_start + len(option_quote) <= parent_end
             payload["candidate_program_composition"] = proposal
         return payload
 
@@ -212,7 +277,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         store = FileSystemCAS(cas_root).for_tenant(principal.tenant_id, principal.cell_id)
 
         with client:
-            for case in _CASES:
+            for case in cases:
                 raw_request = str(case["request"])
                 response = client.post(
                     _LAUNCH,
@@ -290,6 +355,11 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                 }
                 if case["case_id"] == "one-of":
                     choice["member_ids"] = ["cash_support"]
+                elif case["case_id"] == "one-of-bundles":
+                    choice["member_ids"] = ["cash_support", "relocation"]
+                selected_options = (tuple(choice["member_ids"]),)
+                if case["case_id"] == "one-of-bundles":
+                    selected_options = case["complete_options"]
 
                 def submit_choice(key, selected, *, question=raw_request, origin=job_id):
                     return client.post(
@@ -308,59 +378,90 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     assert refused.status_code == 422, refused.text
                     assert "nl_program_choice_not_admitted" in refused.text
                 else:
-                    invalid = (
-                        ["home_repair"]
-                        if case["case_id"] == "all-of"
-                        else ["home_repair", "cash_support"]
-                    )
-                    for name, modified in (
-                        ("split", {**choice, "member_ids": invalid}),
+                    if case["case_id"] == "one-of-bundles":
+                        invalid_choices = (
+                            ("split-first", ["home_repair"]),
+                            ("split-shared", ["cash_support"]),
+                            ("split-second", ["relocation"]),
+                            ("hybrid", ["home_repair", "relocation"]),
+                            ("whole-union", ["home_repair", "cash_support", "relocation"]),
+                        )
+                    else:
+                        invalid = (
+                            ["home_repair"]
+                            if case["case_id"] == "all-of"
+                            else ["home_repair", "cash_support"]
+                        )
+                        invalid_choices = (("split", invalid),)
+                    invalid_rows = (
+                        *(
+                            (name, {**choice, "member_ids": member_ids})
+                            for name, member_ids in invalid_choices
+                        ),
                         ("foreign", {**choice, "parent_job_id": "not-the-origin"}),
                         ("unknown", {**choice, "member_ids": ["not-a-lever"]}),
-                    ):
+                    )
+                    for name, modified in invalid_rows:
                         refused = submit_choice(name, modified)
                         assert refused.status_code == 422, refused.text
                         assert "nl_program_choice_not_admitted" in refused.text
                     changed = submit_choice("question", choice, question=raw_request + " Revised.")
                     assert changed.status_code == 422, changed.text
-                    child = submit_choice("selected", choice)
-                    assert child.status_code == 200, child.text
-                    child_id = child.json()["job_id"]
-                    assert child_id != job_id
-                    assert submit_choice("selected", choice).json()["job_id"] == child_id
-                    assert (
-                        dispatch_one_control_job(
-                            store=queue,
-                            handler=service._process_control_job,
-                            expected_job_id=child_id,
+                    child_id = None
+                    for option_index, member_ids in enumerate(selected_options):
+                        selected_choice = {**choice, "member_ids": list(member_ids)}
+                        key = f"selected-option-{option_index}"
+                        child = submit_choice(key, selected_choice)
+                        assert child.status_code == 200, child.text
+                        selected_child_id = child.json()["job_id"]
+                        assert selected_child_id != job_id
+                        assert (
+                            submit_choice(key, selected_choice).json()["job_id"]
+                            == selected_child_id
                         )
-                        == child_id
-                    )
-                    child_job = queue.get_job(child_id)
-                    assert child_job is not None and child_job.state == "completed", (
-                        None if child_job is None else child_job.error_message
-                    )
-                    assert child_job.run_id != job.run_id
-                    child_progress = client.get(f"/api/v1/control/jobs/{child_id}").json()[
-                        "progress"
-                    ]
-                    assert child_progress["program_selection_status"] == "selected_for_planning"
-                    assert (
-                        child_progress["program_selection_authority_purpose"]
-                        == "candidate_planning_only"
-                    )
-                    assert child_progress["program_selection_choice"] == choice
-                    assert child_progress["program_selection_relation"] == case["relation"]
-                    assert [
-                        lever["lever_id"] for lever in child_progress["program_selection_levers"]
-                    ] == choice["member_ids"]
-                    assert child_progress["program_selection_ref"]["manifest_profile_sha256"]
-                    assert child_progress["producer_cost_projection_status"] == "reconciled"
-                    assert child_progress["cost_events"] == []
-                    assert all(
-                        child_progress[f"{stage}_status"] == "not_run"
-                        for stage in ("n4", "n5", "n8", "n9", "s8", "simulation", "publication")
-                    )
+                        assert (
+                            dispatch_one_control_job(
+                                store=queue,
+                                handler=service._process_control_job,
+                                expected_job_id=selected_child_id,
+                            )
+                            == selected_child_id
+                        )
+                        child_job = queue.get_job(selected_child_id)
+                        assert child_job is not None and child_job.state == "completed", (
+                            None if child_job is None else child_job.error_message
+                        )
+                        assert child_job.run_id != job.run_id
+                        child_progress = client.get(
+                            f"/api/v1/control/jobs/{selected_child_id}"
+                        ).json()["progress"]
+                        assert child_progress["program_selection_status"] == "selected_for_planning"
+                        assert (
+                            child_progress["program_selection_authority_purpose"]
+                            == "candidate_planning_only"
+                        )
+                        assert child_progress["program_selection_choice"] == selected_choice
+                        assert child_progress["program_selection_relation"] == case["relation"]
+                        assert [
+                            lever["lever_id"]
+                            for lever in child_progress["program_selection_levers"]
+                        ] == list(member_ids)
+                        assert child_progress["program_selection_ref"]["manifest_profile_sha256"]
+                        assert child_progress["producer_cost_projection_status"] == "reconciled"
+                        assert child_progress["cost_events"] == []
+                        assert all(
+                            child_progress[f"{stage}_status"] == "not_run"
+                            for stage in (
+                                "n4",
+                                "n5",
+                                "n8",
+                                "n9",
+                                "s8",
+                                "simulation",
+                                "publication",
+                            )
+                        )
+                        child_id = selected_child_id
                     assert queue.get_job(job_id) == job
                     if case["case_id"] == "all-of":
                         # Loss between successful POST and worker lease must not
@@ -409,6 +510,13 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     assert reviewed.review.status == case["review_status"]
                     assert reviewed.review.relation == case["relation"]
                     assert reviewed.review.complete_options() == case["complete_options"]
+                    if case["case_id"] == "one-of-bundles":
+                        assert (
+                            reviewed.schema_version
+                            == "polisyos.runtime.program_composition_review.v2"
+                        )
+                        assert reviewed.review.proposal is not None
+                        assert reviewed.review.proposal.model_dump(mode="json") == case["proposal"]
                     for override in (
                         {"attempt": job.attempt + 1},
                         {"raw_request": raw_request + " Changed after persistence."},
@@ -432,6 +540,13 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     assert projected["program_review_options"] == [
                         list(option) for option in reviewed.review.complete_options()
                     ]
+                    if case["case_id"] == "one-of-bundles":
+                        spans = projected["program_review_option_spans"]
+                        assert [raw_request[row["start"] : row["end"]] for row in spans] == [
+                            option["source_quote"] for option in case["proposal"]["options"]
+                        ]
+                    else:
+                        assert "program_review_option_spans" not in projected
                     assert projected["program_review_option_count"] == len(
                         reviewed.review.complete_options()
                     )
@@ -449,7 +564,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             "program_membership_unresolved"
                         )
                         assert projected["n5_status"] == "not_run"
-                    if case["case_id"] in {"all-of", "partial-group"}:
+                    if case["case_id"] in {"all-of", "partial-group", "one-of-bundles"}:
                         # The durable job row still exists after losing this test's CAS bytes.
                         body_path = store._paths(review_ref.artifact_id)[0]
                         held = body_path.with_name(body_path.name + ".held")
@@ -462,6 +577,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             assert withdrawn["program_review_option_count"] == 0
                             assert "program_review_ref" not in withdrawn
                             assert "program_review_options" not in withdrawn
+                            assert "program_review_option_spans" not in withdrawn
                             assert "program_review_group_member_ids" not in withdrawn
                             assert "program_review_unresolved_member_ids" not in withdrawn
                             assert "cost_events" not in withdrawn
@@ -482,7 +598,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             == projected["program_review_ref"]
                         )
 
-        assert compiler_requests == [str(case["request"]) for case in _CASES]
+        assert compiler_requests == [str(case["request"]) for case in cases]
     finally:
         if env is not None:
             close_runtime_api_env(env)

@@ -16323,6 +16323,10 @@ class ControlPlaneService(
                     program_review_options=[list(option) for option in review.complete_options()],
                     program_review_authority_purpose=review.authority_purpose,
                 )
+                if spans := review.option_source_spans():
+                    progress["program_review_option_spans"] = [
+                        {"start": start, "end": end} for start, end in spans
+                    ]
                 if review.unresolved_member_ids:
                     progress["program_review_limitation_code"] = "program_membership_unresolved"
                 selected_events = source.nl_preflight_cost_events

@@ -11,17 +11,26 @@ from polisyos.core import artifacts, canon
 from polisyos.core.contracts import AgentPipelineCostEvent
 from polisyos.runtime.quality.design_problem import CandidateLever, DesignProblem
 from polisyos.runtime.quality.program_composition import (
+    CandidateProgramAlternatives,
     CandidateProgramReview,
     candidate_program_review,
 )
 
 PROGRAM_REVIEW_SOURCE_KIND = "runtime.quality.program_composition_review"
 PROGRAM_REVIEW_SOURCE_SCHEMA = "polisyos.runtime.program_composition_review.v1"
+PROGRAM_ALTERNATIVES_REVIEW_SCHEMA = "polisyos.runtime.program_composition_review.v2"
 PROGRAM_CHOICE_KEY = "program_review_choice"
 PROGRAM_SELECTION_SOURCE_KIND = "runtime.quality.program_composition_selection"
 PROGRAM_SELECTION_SOURCE_SCHEMA = "polisyos.runtime.program_composition_selection.v1"
 _PRODUCER_VERSION = "1.0"
 _CANON = canon.CanonSpec(forbid_floats=False, exclude_none=False)
+
+
+def _review_schema(review: CandidateProgramReview) -> artifacts.SchemaInfo:
+    """Retain the original wire contract for a single group."""
+    if isinstance(review.proposal, CandidateProgramAlternatives):
+        return artifacts.SchemaInfo(name=PROGRAM_ALTERNATIVES_REVIEW_SCHEMA, version="2.0")
+    return artifacts.SchemaInfo(name=PROGRAM_REVIEW_SOURCE_SCHEMA, version="1.0")
 
 
 class ProgramReviewSource(BaseModel):
@@ -33,9 +42,10 @@ class ProgramReviewSource(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["polisyos.runtime.program_composition_review.v1"] = (
-        PROGRAM_REVIEW_SOURCE_SCHEMA
-    )
+    schema_version: Literal[
+        "polisyos.runtime.program_composition_review.v1",
+        "polisyos.runtime.program_composition_review.v2",
+    ] = PROGRAM_REVIEW_SOURCE_SCHEMA
     authority_purpose: Literal["candidate_review_only"] = "candidate_review_only"
     job_id: StrictStr = Field(min_length=1)
     run_id: StrictStr = Field(min_length=1)
@@ -67,6 +77,8 @@ class ProgramReviewSource(BaseModel):
         expected = candidate_program_review(self.problem)
         if expected is None or self.review != expected:
             raise ValueError("program_review_candidate_does_not_match_problem")
+        if self.schema_version != _review_schema(expected).name:
+            raise ValueError("program_review_schema_mismatch")
         if self.review.authority_purpose != "candidate_review_only":
             raise ValueError("program_review_authority_purpose_invalid")
         for name in ("job_id", "run_id", "core_run_id", "tenant_id", "cell_id"):
@@ -80,7 +92,7 @@ def _write_options(source: ProgramReviewSource) -> artifacts.ArtifactWriteOption
     return artifacts.ArtifactWriteOptions(
         kind=PROGRAM_REVIEW_SOURCE_KIND,
         media_type="application/json",
-        schema=artifacts.SchemaInfo(name=PROGRAM_REVIEW_SOURCE_SCHEMA, version="1.0"),
+        schema=_review_schema(source.review),
         producer=artifacts.ProducerInfo(component=__name__, version=_PRODUCER_VERSION),
         canon=artifacts.CanonInfo.from_spec(_CANON),
         tenant_context=artifacts.ArtifactTenantContextInfo(
@@ -122,6 +134,7 @@ def _source(
     if review is None:
         raise ValueError("program_review_candidate_missing")
     return ProgramReviewSource(
+        schema_version=_review_schema(review).name,
         problem=problem,
         review=review,
         job_id=job_id,
@@ -213,8 +226,7 @@ def read_program_review_source(
         artifacts.artifact_ref_for_manifest(manifest) != ref
         or manifest.kind != PROGRAM_REVIEW_SOURCE_KIND
         or manifest.media_type != "application/json"
-        or manifest.artifact_schema
-        != artifacts.SchemaInfo(name=PROGRAM_REVIEW_SOURCE_SCHEMA, version="1.0")
+        or manifest.artifact_schema != _review_schema(source.review)
         or manifest.producer
         != artifacts.ProducerInfo(component=__name__, version=_PRODUCER_VERSION)
         or manifest.canon != artifacts.CanonInfo.from_spec(_CANON)

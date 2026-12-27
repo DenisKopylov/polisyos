@@ -97,6 +97,7 @@ from polisyos.runtime.quality.evidence_spine import (
     EvidenceSpineValidationError,
 )
 from polisyos.runtime.quality.program_composition import (
+    PROGRAM_COMPOSITION_ADAPTER,
     PROGRAM_COMPOSITION_FIELD,
     PROGRAM_COMPOSITION_HINT,
     candidate_program_review,
@@ -1142,7 +1143,11 @@ def prepare_design_problem_compiler_request(
             "and its member_ids in candidate lever order. Keep other proposed levers in "
             "the lever space, outside that group. If multiple groups cannot be expressed, "
             "mark the composition ambiguous and explain why. Propose candidate_relation all_of "
-            "for a joint package or one_of for alternatives. For a conditional or ambiguous "
+            "for a joint package or one_of for alternatives. For explicitly named alternative "
+            "packages use one_of_bundles and list each whole option in source order, with "
+            "its own exact unique quote inside the outer quote and its IDs in lever order. "
+            "Keep shared levers in every option that names them. Do not invent combinations. "
+            "For a conditional or ambiguous "
             "relationship, emit that status, no relation, and its limitation. Do not flatten "
             "a package into a single lever or assume separability when a relation is missing. "
             "Emit candidate_acquisition_intent only for existing required evidence needs; "
@@ -1444,10 +1449,8 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
         "const": DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
         "type": "string",
     }
-    from polisyos.scientist import DraftCompositionProposal
-
     schema_properties[PROGRAM_COMPOSITION_FIELD] = _inline_json_schema_refs(
-        DraftCompositionProposal.model_json_schema()
+        PROGRAM_COMPOSITION_ADAPTER.json_schema()
     )
     schema_properties[NL_COMPILER_CANDIDATE_ACQUISITION_FIELD] = {
         **_inline_json_schema_refs(CandidateAcquisitionIntentEnvelopeV1.model_json_schema()),
@@ -1648,10 +1651,8 @@ def _merge_design_problem_runtime_context(
     ):
         raise DesignProblemAuthorityError("program_composition_not_compiler_owned")
     if PROGRAM_COMPOSITION_FIELD in merged:
-        from polisyos.scientist import DraftCompositionProposal
-
         try:
-            composition = DraftCompositionProposal.model_validate(
+            composition = PROGRAM_COMPOSITION_ADAPTER.validate_python(
                 merged.pop(PROGRAM_COMPOSITION_FIELD)
             )
             composition.bind_source_quote(nl_request)

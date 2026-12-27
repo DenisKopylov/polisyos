@@ -211,25 +211,37 @@ class DraftCompositionProposal(BaseModel):
 
     def bind_source_quote(self, raw_request: str) -> tuple[int, int]:
         """Locate the exact unique quote, counting overlapping matches."""
+        return self.locate_source_quote(self.source_quote, raw_request)
+
+    @staticmethod
+    def locate_source_quote(quote: str, raw_request: str) -> tuple[int, int]:
+        """Resolve a unique literal span for a group or a nested option."""
+        if not isinstance(quote, str) or not quote.strip() or quote.strip() != quote:
+            raise ValueError("draft_composition_source_quote_invalid")
         if not isinstance(raw_request, str) or not raw_request:
             raise ValueError("candidate_group_original_source_required")
-        start = raw_request.find(self.source_quote)
+        start = raw_request.find(quote)
         if start < 0:
             raise ValueError("candidate_group_source_span_mismatch")
-        if raw_request.find(self.source_quote, start + 1) >= 0:
+        if raw_request.find(quote, start + 1) >= 0:
             raise ValueError("candidate_group_source_span_ambiguous")
-        return start, start + len(self.source_quote)
+        return start, start + len(quote)
 
     def unresolved_members(self, offered: tuple[str, ...]) -> tuple[str, ...]:
         """Return offered actions outside this ordered group, without inferring independence."""
+        return self.ordered_remainder(self.member_ids, offered)
+
+    @staticmethod
+    def ordered_remainder(members: tuple[str, ...], offered: tuple[str, ...]) -> tuple[str, ...]:
+        """Check declared action membership before exposing any complete choice."""
         if (
             not offered
             or any(type(item) is not str or not item or item.strip() != item for item in offered)
             or len(set(offered)) != len(offered)
         ):
             raise ValueError("program_composition_lever_identity_not_unique")
-        grouped = frozenset(self.member_ids)
-        if tuple(item for item in offered if item in grouped) != self.member_ids:
+        grouped = frozenset(members)
+        if tuple(item for item in offered if item in grouped) != members:
             raise ValueError("program_composition_binding_invalid")
         return tuple(item for item in offered if item not in grouped)
 

@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from pydantic import ValidationError
 
@@ -19,14 +19,14 @@ from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.canon import CanonSpec, to_canonical_bytes, truncated_hash
 from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
+from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION, schedule_range
 from polisyos.ir.governance.policy_spec import InterventionSpec as TrinityInterventionSpec
 from polisyos.ir.governance.policy_spec import ParameterSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain
 from polisyos.ir.governance.problem_frame import (
     ProblemFrame as TrinityProblemFrame,
 )
-from polisyos.ir.governance.schedule import schedule_range
-from polisyos.ir.kernel.mechanisms import DEFAULT_MECHANISM_REGISTRY
+from polisyos.ir.kernel import DEFAULT_MECHANISM_REGISTRY
 from polisyos.ir.kernel.metrics import (
     ProductionMetricTaxonomy,
     build_production_metric_taxonomy,
@@ -153,7 +153,37 @@ _DRAFT_FIELDS = frozenset(TrinityInterventionSpec.model_fields) | {
     "claim_refs",
     "evidence_refs",
     "data_refs",
+    "unsupported_composition",
 }
+# Reject relation-shaped top-level draft terms. Nested `params` remain operator-owned.
+_UNSUPPORTED_DRAFT_COMPOSITION_FIELDS = frozenset(
+    {
+        "after",
+        "all_of",
+        "alternatives",
+        "alternative_group",
+        "any_of",
+        "before",
+        "conditional",
+        "condition",
+        "depends_on",
+        "else",
+        "exclusive_with",
+        "guard",
+        "if",
+        "must_together",
+        "must_together_with",
+        "mutually_exclusive_with",
+        "not",
+        "one_of",
+        "on_missing",
+        "precedes",
+        "requires",
+        "then",
+        "unless",
+        "when",
+    }
+)
 
 
 _MODEL_INTERACTION_TOPOLOGY_ALIASES = {
@@ -1583,6 +1613,7 @@ def _require_resolved_target(params: Mapping[str, Any], index: int, draft_id: st
 def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> None:
     """Reconcile explicit terms with the model response before returning a candidate."""
     actions = bundle.policy_spec.interventions
+    draft_items, expected_ids, expected_prerequisites = _draft_program_relations(draft)
 
     def conflict(path: str) -> None:
         raise FormalizerSchemaValidationError(
@@ -1592,9 +1623,16 @@ def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> Non
             draft_id=draft.draft_id,
         )
 
-    if len(actions) != len(draft.interventions):
+    if len(actions) != len(draft_items):
         conflict("")
-    for index, (raw, action) in enumerate(zip(draft.interventions, actions, strict=True)):
+    ordered_program = any(expected_prerequisites)
+    for index, (raw, action, expected_id, expected_needs) in enumerate(
+        zip(draft_items, actions, expected_ids, expected_prerequisites, strict=True)
+    ):
+        if ordered_program and action.intervention_id != expected_id:
+            conflict(f"[{index}].intervention_id")
+        if action.execution_prerequisites != expected_needs:
+            conflict(f"[{index}].execution_prerequisites")
         kind, params = _draft_mechanism(raw, index, draft.draft_id)
         if kind is not None and kind != action.kind:
             conflict(f"[{index}].kind")
@@ -1621,7 +1659,8 @@ def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> Non
         declared = {
             key: raw[key]
             for key in TrinityInterventionSpec.model_fields
-            if key in raw and key not in {"kind", "params", "notes", "intervention_id"}
+            if key in raw
+            and key not in {"kind", "params", "notes", "intervention_id", "execution_prerequisites"}
         }
         try:
             expected = TrinityInterventionSpec.model_validate(
@@ -1644,6 +1683,96 @@ def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> Non
                 conflict(f"[{index}].{key}")
 
 
+def _draft_program_relations(
+    draft: DraftResult,
+) -> tuple[list[dict[str, Any]], list[str], list[list[str]]]:
+    """Resolve explicit ordered action references to canonical policy IDs.
+
+    The draft may use its declared source ID or display name as a prerequisite
+    reference. Ambiguous, unknown, duplicate, and self references are refused.
+    No relation is inferred from prose or the order of the intervention list.
+    """
+    items: list[dict[str, Any]] = []
+    intervention_ids: list[str] = []
+    aliases: dict[str, set[str]] = {}
+    used_intervention_ids: set[str] = set()
+
+    def invalid(index: int, field: str, reason: str) -> NoReturn:
+        raise FormalizerSchemaValidationError(
+            "The draft contains an unsupported or unresolved program relation.",
+            phase="draft_intervention_composition",
+            field_errors=[{"path": f"interventions[{index}].{field}", "error": reason}],
+            draft_id=draft.draft_id,
+        )
+
+    for index, raw_item in enumerate(draft.interventions):
+        try:
+            item = dict(raw_item)
+        except (TypeError, ValueError):
+            invalid(index, "", "invalid_intervention_object")
+
+        for field in sorted(_UNSUPPORTED_DRAFT_COMPOSITION_FIELDS):
+            if field not in item:
+                continue
+            value = item[field]
+            if value is not None and value != "" and value != [] and value != {}:
+                invalid(index, field, "unsupported_program_composition")
+
+        if "unsupported_composition" in item:
+            unsupported = item["unsupported_composition"]
+            if not isinstance(unsupported, list) or any(
+                not isinstance(value, str) or not value.strip() for value in unsupported
+            ):
+                invalid(index, "unsupported_composition", "invalid_limitation_marker")
+            if unsupported:
+                invalid(index, "unsupported_composition", "unsupported_program_composition")
+
+        raw_intervention_id = str(
+            item.get("intervention_id") or item.get("name") or f"intervention_{index + 1}"
+        )
+        canonical_id = _unique_id(
+            _normalize_id(raw_intervention_id, prefix="intervention"),
+            used_intervention_ids,
+            prefix="intervention",
+            discriminator=f"{index}:{raw_intervention_id}:{item.get('description', '')}",
+        )
+        items.append(item)
+        intervention_ids.append(canonical_id)
+
+        source_aliases = [canonical_id, raw_intervention_id]
+        for name in (item.get("intervention_id"), item.get("name")):
+            if isinstance(name, str) and name:
+                source_aliases.append(name)
+        for alias in source_aliases:
+            normalized_alias = alias.strip()
+            if normalized_alias:
+                aliases.setdefault(normalized_alias, set()).add(canonical_id)
+
+    prerequisites: list[list[str]] = []
+    for index, item in enumerate(items):
+        raw_refs = item.get("execution_prerequisites", [])
+        if not isinstance(raw_refs, list):
+            invalid(index, "execution_prerequisites", "invalid_prerequisite_list")
+        resolved: list[str] = []
+        for raw_ref in raw_refs:
+            if not isinstance(raw_ref, str) or not raw_ref or raw_ref != raw_ref.strip():
+                invalid(index, "execution_prerequisites", "invalid_prerequisite_reference")
+            matches = aliases.get(raw_ref, set())
+            if not matches:
+                invalid(index, "execution_prerequisites", "unknown_prerequisite_reference")
+            if len(matches) != 1:
+                invalid(index, "execution_prerequisites", "ambiguous_prerequisite_reference")
+            (canonical_ref,) = tuple(matches)
+            if canonical_ref == intervention_ids[index]:
+                invalid(index, "execution_prerequisites", "self_prerequisite_reference")
+            if canonical_ref in resolved:
+                invalid(index, "execution_prerequisites", "duplicate_prerequisite_reference")
+            resolved.append(canonical_ref)
+        prerequisites.append(resolved)
+
+    return items, intervention_ids, prerequisites
+
+
 def _draft_interventions_to_policy_spec(
     draft: DraftResult,
     *,
@@ -1652,19 +1781,11 @@ def _draft_interventions_to_policy_spec(
 ) -> PolicySpec:
     interventions: list[TrinityInterventionSpec] = []
     params_specs: list[ParameterSpec] = []
-    used_intervention_ids: set[str] = set()
+    items, intervention_ids, prerequisites = _draft_program_relations(draft)
 
-    for idx, raw_item in enumerate(draft.interventions):
-        item = dict(raw_item)
-        raw_intervention_id = str(
-            item.get("intervention_id") or item.get("name") or f"intervention_{idx + 1}"
-        )
-        intervention_id = _unique_id(
-            _normalize_id(raw_intervention_id, prefix="intervention"),
-            used_intervention_ids,
-            prefix="intervention",
-            discriminator=f"{idx}:{raw_intervention_id}:{item.get('description', '')}",
-        )
+    for idx, (item, intervention_id, execution_prerequisites) in enumerate(
+        zip(items, intervention_ids, prerequisites, strict=True)
+    ):
         kind, params = _draft_mechanism(item, idx, draft.draft_id)
         _require_resolved_target(params, idx, draft.draft_id)
         if not kind:
@@ -1677,7 +1798,13 @@ def _draft_interventions_to_policy_spec(
         notes = list(item.get("notes") or [])
         if item.get("description"):
             notes.append(str(item["description"]).strip())
-        fields = {key: item[key] for key in TrinityInterventionSpec.model_fields if key in item}
+        fields = {
+            key: item[key]
+            for key in TrinityInterventionSpec.model_fields
+            if key in item and key != "execution_prerequisites"
+        }
+        if "execution_prerequisites" in item:
+            fields["execution_prerequisites"] = execution_prerequisites
         intervention = TrinityInterventionSpec.model_validate(
             {
                 **fields,
@@ -1704,8 +1831,11 @@ def _draft_interventions_to_policy_spec(
                 )
             )
 
+    policy_schema_version = (
+        ORDERED_POLICY_SPEC_SCHEMA_VERSION if any(prerequisites) else schema_version
+    )
     return PolicySpec(
-        schema_version=schema_version,
+        schema_version=policy_schema_version,
         policy_id=policy_id,
         interventions=interventions,
         parameters=params_specs,
@@ -1930,6 +2060,7 @@ class LLMFormalizerAgent:
                 field_errors=[{"path": "schema_version", "error": "unsupported_version"}],
                 draft_id=draft.draft_id,
             )
+        _draft_program_relations(draft)
         if not draft.interventions:
             # An empty proposal needs clarification. A model response cannot
             # reintroduce actions explicitly removed during consolidation.

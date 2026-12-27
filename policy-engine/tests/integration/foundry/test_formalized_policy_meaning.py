@@ -33,7 +33,10 @@ from polisyos.foundry.data_plane.bindings import load_input_bindings
 from polisyos.foundry.execute.api import execute as execute_foundry
 from polisyos.foundry.execute.executor import load_state_snapshot, put_state_snapshot
 from polisyos.ir.linker import LinkIssueCode, LinkReport
+from polisyos.scientist.agent.critic import create_mock_problem_frame
+from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent, MockDrafterAgent
 from polisyos.scientist.agent.formalizer import (
+    FormalizerSchemaValidationError,
     LLMFormalizerAgent,
     MockFormalizerAgent,
     create_mock_draft,
@@ -109,16 +112,7 @@ async def _formalize(
     if path == "structured":
         return await MockFormalizerAgent().formalize(draft)
 
-    template_draft = create_mock_draft(
-        draft_id=draft.draft_id,
-        narrative=draft.narrative,
-        interventions=[],
-    )
-    payload = (await MockFormalizerAgent().formalize(template_draft)).model_dump(mode="json")
-    payload["policy_spec"]["interventions"] = actions
-    payload["policy_spec"]["parameters"] = []
-    if actions:
-        payload["policy_spec"]["notes"] = []
+    payload = (await MockFormalizerAgent().formalize(draft)).model_dump(mode="json")
     response = _FakeJSONLLMClient(payload)
     bundle = await LLMFormalizerAgent(response).formalize(draft)
     assert len(response.calls) == (1 if kind is not None else 0)
@@ -254,11 +248,9 @@ def _simulate_candidate(
         candidate_id=candidate_id,
     )
     reopened = load_policy_candidate_schema(fresh, candidate_ref)
-    if has_action:
-        (persisted_action,) = reopened.trinity_bundle.policy_spec.interventions
-        assert Decimal(str(persisted_action.params["rate"])) == Decimal("0.2")
-    else:
-        assert reopened.trinity_bundle.policy_spec.interventions == []
+    persisted_actions = tuple(reopened.trinity_bundle.policy_spec.interventions)
+    assert persisted_actions == tuple(bundle.policy_spec.interventions)
+    assert bool(persisted_actions) is has_action
     assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
     executed = execute_foundry(
         fresh,
@@ -290,6 +282,219 @@ def _simulate_candidate(
     )
     incomes = tuple(float(value) for value in world.agents.income.tolist())
     return float(world.agents.income.mean()), float(world.government_balance), incomes
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_ordinary_problem_request_reaches_foundry_without_action_override(
+    tmp_path: Path,
+) -> None:
+    """Carry a request through the standard drafter and executor without replacing its actions."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    input_bindings_ref = prepare_trivial_input_bindings(
+        store,
+        registry.bundle_ref,
+        n_agents=2,
+        n_firms=1,
+        agent_income=100,
+    )
+    input_bindings = load_input_bindings(store, input_bindings_ref)
+    problem = create_mock_problem_frame(
+        frame_id="ordinary_request_progressive_support",
+        domain="economic",
+        problem_statement="Improve household income while keeping transfers within the budget.",
+    )
+
+    draft = await MockDrafterAgent().draft_policy(problem)
+    assert [item["kind"] for item in draft.interventions] == ["tax_subsidy", "income_tax"]
+    bundle = await MockFormalizerAgent().formalize(draft)
+    assert [action.kind for action in bundle.policy_spec.interventions] == [
+        item["kind"] for item in draft.interventions
+    ]
+    assert tuple(
+        Decimal(str(action.params["rate"])) for action in bundle.policy_spec.interventions
+    ) == (Decimal("0.15"), Decimal("0.25"))
+
+    observed = _simulate_candidate(
+        store=store,
+        registry_ref=registry.bundle_ref,
+        input_bindings_ref=input_bindings_ref,
+        data_snapshot_ref=input_bindings.data_snapshot_ref,
+        bundle=bundle,
+        candidate_id="candidate_ordinary_economic_request",
+        has_action=True,
+    )
+
+    assert observed[:2] == pytest.approx((115.0, -30.0))
+    assert observed[2] == pytest.approx((115.0, 115.0))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_explicit_prerequisite_survives_draft_formalization_and_execution(
+    tmp_path: Path,
+) -> None:
+    """Resolve draft aliases once and preserve the selected predecessor through Foundry."""
+    from polisyos.core.contracts.foundry import LoweredIR, MethodExecutionBundle, ProgramGraph
+
+    problem = create_mock_problem_frame(
+        frame_id="ordinary_request_ordered_actions",
+        domain="economic",
+        problem_statement="Apply the first measure before the income threshold measure.",
+    )
+    draft_client = _FakeJSONLLMClient(
+        {
+            "draft_id": "draft_ordered_actions",
+            "problem_frame_ref": problem.frame_id,
+            "narrative": "Apply the first measure before the income threshold measure.",
+            "interventions": [
+                {
+                    "intervention_id": "seed-action",
+                    "name": "Seed action",
+                    "description": "Apply the first subsidy.",
+                    "mechanism_type": "tax_subsidy",
+                    "target": {
+                        "kind": "predicate",
+                        "field": "id",
+                        "operator": "==",
+                        "value": 0,
+                    },
+                    "parameters": {"rate": "0.125"},
+                    "execution_prerequisites": [],
+                    "unsupported_composition": [],
+                },
+                {
+                    "intervention_id": "follow-action",
+                    "name": "Follow action",
+                    "description": "Apply the second subsidy after the first action.",
+                    "mechanism_type": "tax_subsidy",
+                    "target": {
+                        "kind": "predicate",
+                        "field": "income",
+                        "operator": ">=",
+                        "value": 110,
+                    },
+                    "parameters": {"rate": "0.25"},
+                    "execution_prerequisites": ["seed-action"],
+                    "unsupported_composition": [],
+                },
+            ],
+        }
+    )
+    draft = await LLMDrafterAgent(draft_client).draft_policy(problem)
+    assert len(draft_client.calls) == 1
+
+    expected_bundle = await MockFormalizerAgent().formalize(draft)
+    actions = expected_bundle.policy_spec.interventions
+    assert expected_bundle.policy_spec.schema_version == "1.1"
+    assert [(action.intervention_id, action.execution_prerequisites) for action in actions] == [
+        ("seed_action", []),
+        ("follow_action", ["seed_action"]),
+    ]
+
+    formalizer_client = _FakeJSONLLMClient(expected_bundle.model_dump(mode="json"))
+    bundle = await LLMFormalizerAgent(formalizer_client).formalize(draft)
+    assert len(formalizer_client.calls) == 1
+
+    flattened_payload = expected_bundle.model_dump(mode="json")
+    flattened_payload["policy_spec"]["interventions"][1]["execution_prerequisites"] = []
+    with pytest.raises(FormalizerSchemaValidationError):
+        await LLMFormalizerAgent(_FakeJSONLLMClient(flattened_payload)).formalize(draft)
+
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    input_bindings_ref = prepare_trivial_input_bindings(
+        store,
+        registry.bundle_ref,
+        n_agents=2,
+        n_firms=1,
+        agent_income=100,
+    )
+    input_bindings = load_input_bindings(store, input_bindings_ref)
+    fresh, candidate_ref, _trinity_ref, compiled = _compile_candidate(
+        store=store,
+        registry_ref=registry.bundle_ref,
+        input_bindings_ref=input_bindings_ref,
+        data_snapshot_ref=input_bindings.data_snapshot_ref,
+        bundle=bundle,
+        candidate_id="candidate_ordered_actions",
+    )
+    persisted = load_policy_candidate_schema(fresh, candidate_ref)
+    assert persisted.trinity_bundle.policy_spec.schema_version == "1.1"
+    assert [
+        (action.intervention_id, action.execution_prerequisites)
+        for action in persisted.trinity_bundle.policy_spec.interventions
+    ] == [("seed_action", []), ("follow_action", ["seed_action"])]
+    assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+
+    graph_ref = next(item.ref for item in compiled.derived_refs if item.role == "program_graph")
+    lowering_ref = next(item.ref for item in compiled.derived_refs if item.role == "lowered_ir")
+    graph = validate_core_model_json_artifact(ProgramGraph, fresh, graph_ref)
+    lowering = validate_core_model_json_artifact(LoweredIR, fresh, lowering_ref)
+    assert lowering.composition_rule == "priority_and_preconditions.v1"
+    binding_for = {row.intervention_ids[0]: row.binding_id for row in lowering.mechanisms}
+    apply_node_for = {
+        node.op.params["binding_id"]: node.node_id
+        for node in graph.nodes
+        if node.op is not None and node.op.op_kind == "apply_mechanism"
+    }
+    seed_node = apply_node_for[binding_for["seed_action"]]
+    follow_node = apply_node_for[binding_for["follow_action"]]
+    assert any(
+        (edge.src, edge.dst, edge.relation) == (seed_node, follow_node, "execution_precondition")
+        for edge in graph.edges
+    )
+
+    executed = execute_foundry(
+        fresh,
+        ExecuteRequest(
+            exec_plan_ref=compiled.exec_plan_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=input_bindings_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+    assert executed.method_execution_bundle_ref is not None, executed.notes
+    occurrence = validate_core_model_json_artifact(
+        MethodExecutionBundle, fresh, executed.method_execution_bundle_ref
+    )
+    called = [
+        row.node_id
+        for row in occurrence.occurrences
+        if row.node_id in {seed_node, follow_node} and row.status == "succeeded"
+    ]
+    assert called == [seed_node, follow_node]
+    simulation = validate_core_model_json_artifact(
+        SimulationResult, fresh, executed.simulation_result_ref
+    )
+    assert simulation.state_snapshot_ref is not None
+    state = load_state_snapshot(fresh, snapshot_ref=simulation.state_snapshot_ref)
+    assert state.agents.income.tolist() == pytest.approx([140.625, 100.0])
+
+    invalid_updates = (
+        {"execution_prerequisites": ["missing-action"]},
+        {"alternatives": ["seed-action", "follow-action"]},
+        {"must_together": ["seed-action", "follow-action"]},
+        {"guard": {"queue": ">10"}},
+        {"one_of": ["seed-action", "follow-action"]},
+        {"all_of": ["seed-action", "follow-action"]},
+        {"if": {"queue": ">10"}},
+        {"unsupported_composition": ["A or B"]},
+    )
+    for index, update in enumerate(invalid_updates):
+        invalid_items = [dict(item) for item in draft.interventions]
+        invalid_items[1].update(update)
+        invalid_draft = create_mock_draft(
+            draft_id=f"draft_invalid_relation_{index}",
+            narrative=draft.narrative,
+            interventions=invalid_items,
+        )
+        invalid_client = _FakeJSONLLMClient({})
+        with pytest.raises(FormalizerSchemaValidationError):
+            await LLMFormalizerAgent(invalid_client).formalize(invalid_draft)
+        assert invalid_client.calls == []
 
 
 @pytest.mark.integration

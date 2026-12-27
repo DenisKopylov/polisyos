@@ -96,6 +96,12 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
    infer an action from a label or add undeclared behavior settings.
    Copy the declared target selector. A population label in parameters cannot
    establish a selector. Do not guess that everyone qualifies.
+9. Preserve explicit `execution_prerequisites` references while canonicalizing
+   intervention IDs; every reference must resolve to the canonical ID for the
+   same declared action. Never infer dependencies from prose order or list
+   position. When any prerequisite is present, set the nested
+   `policy_spec.schema_version` to `1.1`. Other relation types cannot be
+   rewritten as prerequisites or flattened into independent actions.
 
 # AVAILABLE MECHANISMS
 {mechanisms_json}
@@ -208,12 +214,15 @@ Your output must be valid JSON with these fields:
   "narrative": "string (2-5 paragraphs describing the policy)",
   "interventions": [
     {
+      "intervention_id": "stable unique lowercase snake_case id used by prerequisites",
       "name": "string (intervention name)",
       "description": "string (what it does)",
       "mechanism_type": "string (tax_subsidy|income_tax|adaptive_agent|etc)",
       "target_population": "unresolved population description, only if no structured target",
       "parameters": {"key": "value"},
-      "rationale": "string (why this helps achieve goals)"
+      "rationale": "string (why this helps achieve goals)",
+      "execution_prerequisites": [],
+      "unsupported_composition": []
     }
   ],
   "rationale": "string (overall justification)",
@@ -236,6 +245,19 @@ If you receive hints from a previous Critic review, prioritize addressing them:
   exact candidate lever for the runtime's content-bound resolver.
 - When no derived lever-space slice is present, use only mechanisms available in
   the registry (tax_subsidy, income_tax, etc.).
+- Give each action a stable lowercase snake_case `intervention_id`. Set
+  `execution_prerequisites` to the exact IDs of actions that must complete in
+  the same execution step before this action. Leave it empty when there is
+  no such dependency. Preserve the input relation exactly.
+  Do not infer order from list position.
+- `execution_prerequisites` expresses a predecessor requirement only. It does
+  not mean that two actions form a required bundle or that they are alternatives.
+  For an explicitly requested exclusive choice, must-together group, guard, or
+  conditional branch, copy the exact source phrase into `unsupported_composition`
+  and do not flatten it into independent actions. The Formalizer will report
+  that this relation has no executable contract.
+- `alternatives_considered` names rejected approaches and does not encode an
+  executable choice among interventions.
 - Parameters should be realistic (e.g., tax rates 0-0.5, not 10.0)
 - Consider equity, efficiency, and political feasibility
 """

@@ -31,6 +31,7 @@ from polisyos.core.contracts import (
     FoundryInputBindingsRef,
     ProgramGraph,
 )
+from polisyos.data_forge.read_api.legal import LegalCitationTarget
 from polisyos.foundry import compile as compile_foundry
 from polisyos.foundry.execute import admit_execution_source, load_state_snapshot
 from polisyos.ir.governance import (
@@ -89,6 +90,7 @@ from tests._helpers.legal_action_applicability import (
     LEGAL_SCOPE,
     build_legal_action_fixture,
 )
+from tests._helpers.legal_corpus_review import LegalCorpusFixture, make_legal_corpus_fixture
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -115,6 +117,7 @@ def _compile_rollout(
     first_start: int = 0,
     second_start: int,
     last_channel: str,
+    last_start: int = 2,
     second_channel: str = "counter",
     stop_after_pilot: bool = False,
 ) -> tuple[TrajectoryAlternative, ArtifactRef]:
@@ -127,7 +130,7 @@ def _compile_rollout(
     actions = (
         ("a", "priority", first_start, "counter", ".125"),
         ("b", "standard", second_start, second_channel, ".25"),
-        ("c", "residents", 2, last_channel, ".375"),
+        ("c", "residents", last_start, last_channel, ".375"),
     )
     if stop_after_pilot:
         actions = (("a", "priority", 1, "counter", ".125"),)
@@ -1175,3 +1178,260 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
     assert rebound.manifest_profile_sha256 != second.result_ref.manifest_profile_sha256
     with pytest.raises(ValueError, match="trajectory_receipt_selected_lineage_mismatch"):
         read_policy_trajectory(store, rebound, trust=trust)
+
+
+def test_repeal_does_not_reopen_trajectory_without_scoped_successor(tmp_path: Path) -> None:
+    """A repeal leaves the old option unresolved; a separately scoped successor permits a new suffix."""
+    store, opening_ref, incumbent_trust = _produce_baseline(tmp_path, (8.0, 16.0), "counter")
+    initial_baseline = read_temporal_policy_baseline(store, opening_ref, trust=incumbent_trust)
+    baseline_ref = execute_temporal_policy_baseline(
+        store,
+        initial_baseline.request.model_copy(update={"until_on": _END}),
+        trust=incumbent_trust,
+    )
+    baseline = read_temporal_policy_baseline(store, baseline_ref, trust=incumbent_trust)
+
+    effective_on = date(2026, 4, 23)
+    decision_at = datetime(2026, 4, 22, 12, tzinfo=UTC)
+    late_start = (effective_on - _START).days
+    staged, _ = _compile_rollout(
+        store,
+        baseline,
+        "staged_late",
+        second_start=1,
+        last_channel="counter",
+        last_start=late_start,
+    )
+    successor, successor_source = _compile_rollout(
+        store,
+        baseline,
+        "successor_late",
+        second_start=1,
+        last_channel="remote",
+        last_start=late_start,
+    )
+
+    history = _controlled_history(store, baseline, baseline_ref)
+    prior_capacity = read_policy_delivery_capacity(store, history.capacity_ref)
+    late_capacity = tuple(
+        DeliveryCapacityBucket(
+            start_on=effective_on,
+            until_on=effective_on + timedelta(days=1),
+            channel=channel,
+            slots=slots,
+            incumbent_slots=incumbents,
+            operator_minutes_per_delivery=minutes,
+            available_operator_minutes=(slots - incumbents) * minutes,
+        )
+        for channel, slots, incumbents, minutes in (
+            ("counter", 12, 2, 15),
+            ("remote", 7, 0, 5),
+        )
+    )
+    capacity_ref = persist_policy_delivery_capacity(
+        store,
+        PolicyDeliveryCapacity(
+            case_id=prior_capacity.case_id,
+            district=prior_capacity.district,
+            revision="late-successor-comparison",
+            buckets=(*prior_capacity.buckets, *late_capacity),
+            operator_pools=prior_capacity.operator_pools,
+        ),
+    )
+    history = history.model_copy(
+        update={
+            "capacity_ref": capacity_ref,
+            "cohorts": tuple(
+                row.model_copy(update={"due_on": effective_on}) if row.id == "c" else row
+                for row in history.cohorts
+            ),
+            "commitments": (
+                history.commitments[0].model_copy(
+                    update={"due_on": effective_on + timedelta(days=1)}
+                ),
+                history.commitments[1].model_copy(
+                    update={"due_on": effective_on + timedelta(days=2)}
+                ),
+            ),
+        }
+    )
+    observer = KeyPair.generate()
+    history_ref = _sign(store, observer, persist_trajectory_history(store, history))
+    observation = TrajectoryObservation(
+        history_ref=history_ref,
+        source_kind="observation",
+        signal_id=history.signal_id,
+        measured_at=_EARLY - timedelta(hours=1),
+        received_at=decision_at - timedelta(hours=2),
+        verified_at=decision_at - timedelta(hours=1),
+        lower=72,
+        upper=76,
+    )
+    observation_ref = _sign(store, observer, persist_trajectory_observation(store, observation))
+
+    target = LegalActionTarget(
+        step_id="c",
+        policy_ref=successor_source,
+        requirement_id="notice_rule",
+        scope=LEGAL_SCOPE,
+    )
+    source_corpus = make_legal_corpus_fixture(
+        tmp_path / "legal-corpus",
+        store=store,
+        start=date(2026, 1, 1),
+        population=LEGAL_SCOPE.population,
+        purpose=LEGAL_SCOPE.purpose,
+    )
+    repeal_corpus = LegalCorpusFixture(
+        source=source_corpus.source,
+        profile=source_corpus.profile,
+        request=source_corpus.request.model_copy(update={"end": _END}),
+        review_ref=source_corpus.review_ref,
+        versions=source_corpus.versions,
+    )
+    repeal_only = build_legal_action_fixture(
+        store,
+        targets=(target,),
+        as_of=effective_on,
+        known_at=decision_at,
+        blocked_steps=("c",),
+        tmp_path=tmp_path / "repeal-only-docket",
+        corpus=repeal_corpus,
+    )
+    repeal_action = read_legal_action_applicability(
+        store, repeal_only.ref, trust=repeal_only.trust
+    ).actions[0]
+    assert repeal_action.source_status == "repealed"
+    assert repeal_action.status == "inapplicable"
+    assert repeal_action.effect_status == "repealed"
+    assert not repeal_action.act_refs
+
+    successor_version = source_corpus.source.version(
+        "notice-successor",
+        target=LegalCitationTarget(
+            act_id="notice-act", version_id="n4", provision_id="section-8", language="en"
+        ),
+        level="statute",
+        quote="The successor notice requirement applies from the new commencement date.",
+        starts=date(2026, 4, 20),
+        known=date(2026, 4, 10),
+        dependencies=source_corpus.versions["notice_v1"].dependencies,
+    )
+    successor_requirements = tuple(
+        requirement.model_copy(update={"versions": (*requirement.versions, successor_version)})
+        if requirement.requirement_id == "notice_rule"
+        else requirement
+        for requirement in source_corpus.profile.requirements
+    )
+    successor_profile = source_corpus.profile.model_copy(
+        update={"requirements": successor_requirements}
+    )
+    successor_request = source_corpus.request.model_copy(
+        update={
+            "profile_ref": source_corpus.source.sign_profile(successor_profile),
+            "relation_refs": (*source_corpus.request.relation_refs, successor_version.relation_ref),
+            "end": _END,
+        }
+    )
+    successor_corpus = LegalCorpusFixture(
+        source=source_corpus.source,
+        profile=successor_profile,
+        request=successor_request,
+        review_ref=source_corpus.review_ref,
+        versions={**source_corpus.versions, "successor": successor_version},
+    )
+    independently_supported = build_legal_action_fixture(
+        store,
+        targets=(target,),
+        as_of=effective_on,
+        known_at=decision_at,
+        tmp_path=tmp_path / "successor-docket",
+        corpus=successor_corpus,
+    )
+    successor_action = read_legal_action_applicability(
+        store, independently_supported.ref, trust=independently_supported.trust
+    ).actions[0]
+    assert successor_action.status == "admissible"
+    assert successor_action.effect_status == "effective"
+    assert successor_action.competence_status == "verified"
+    assert successor_action.relation_ref == successor_version.relation_ref
+    assert successor_action.act_refs
+    assert successor_action.external_owner == LEGAL_OWNER
+
+    wrong_scope_target = target.model_copy(
+        update={"scope": LEGAL_SCOPE.model_copy(update={"territory": "south"})}
+    )
+    wrong_scope = build_legal_action_fixture(
+        store,
+        targets=(wrong_scope_target,),
+        as_of=effective_on,
+        known_at=decision_at,
+        tmp_path=tmp_path / "wrong-scope-docket",
+        corpus=successor_corpus,
+    )
+    wrong_scope_action = read_legal_action_applicability(
+        store, wrong_scope.ref, trust=wrong_scope.trust
+    ).actions[0]
+    assert wrong_scope_action.status == "conditional"
+    assert wrong_scope_action.reason == "legal_action_corpus_scope_mismatch"
+
+    trajectory_trust = PolicyTrajectoryTrust(
+        incumbent=incumbent_trust,
+        legal=independently_supported.trust,
+        history_owner=_OBSERVER,
+        history_key_pem=observer.public_pem().decode(),
+    )
+    opening = PolicyTrajectoryRequest(
+        history_ref=history_ref,
+        as_of=_EARLY,
+        alternatives=(staged, successor),
+        initial_id=staged.id,
+        switching=TrajectorySwitch(
+            target_id=successor.id,
+            earliest_on=effective_on,
+            decision_deadline=decision_at + timedelta(hours=1),
+            threshold=70,
+        ),
+        observation_refs=(observation_ref,),
+    )
+    opening_ref = execute_policy_trajectory(store, opening, trust=trajectory_trust)
+    opening_read = read_policy_trajectory(store, opening_ref, trust=trajectory_trust)
+    assert opening_read.selected_id == staged.id
+    assert opening_read.decision.reasons == ("signpost_unavailable_at_decision",)
+
+    late_request = opening.model_copy(
+        update={"as_of": decision_at, "previous_ref": opening_ref, "legal_ref": repeal_only.ref}
+    )
+    repeal_trust = trajectory_trust.model_copy(update={"legal": repeal_only.trust})
+    repeal_ref = execute_policy_trajectory(store, late_request, trust=repeal_trust)
+    repeal_read = read_policy_trajectory(store, repeal_ref, trust=repeal_trust)
+    assert repeal_read.selected_id == staged.id
+    assert repeal_read.decision.reasons == ("switching_authority_unestablished",)
+    assert repeal_read.selected_path == opening_read.selected_path
+
+    successor_request = late_request.model_copy(update={"legal_ref": independently_supported.ref})
+    successor_ref = execute_policy_trajectory(store, successor_request, trust=trajectory_trust)
+    successor_read = read_policy_trajectory(store, successor_ref, trust=trajectory_trust)
+    assert successor_read.selected_id == successor.id
+    assert successor_read.decision.state == "modeled_switch"
+    assert successor_read.decision.effective_on == effective_on
+    assert successor_read.decision.selected_legal_ref == independently_supported.ref
+    assert successor_read.decision.external_legal_owner == LEGAL_OWNER
+    assert (
+        successor_read.decision.next_step == "review_the_candidate_suffix_with_the_operating_owner"
+    )
+    assert successor_read.decision.retained_commitments == history.commitments
+    assert successor_read.request.history_ref == history_ref
+    assert tuple(
+        row for row in successor_read.selected_path.calendar if row.on < effective_on
+    ) == tuple(row for row in opening_read.selected_path.calendar if row.on < effective_on)
+    assert read_policy_trajectory(store, opening_ref, trust=trajectory_trust) == opening_read
+    assert read_policy_trajectory(store, repeal_ref, trust=repeal_trust) == repeal_read
+
+    wrong_scope_request = late_request.model_copy(update={"legal_ref": wrong_scope.ref})
+    wrong_scope_trust = trajectory_trust.model_copy(update={"legal": wrong_scope.trust})
+    wrong_scope_ref = execute_policy_trajectory(store, wrong_scope_request, trust=wrong_scope_trust)
+    wrong_scope_read = read_policy_trajectory(store, wrong_scope_ref, trust=wrong_scope_trust)
+    assert wrong_scope_read.selected_id == staged.id
+    assert wrong_scope_read.decision.reasons == ("switching_authority_unestablished",)
+    assert wrong_scope_read.selected_path == opening_read.selected_path

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from datetime import date
 from enum import Enum
+from itertools import pairwise
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import AwareDatetime, Field, model_validator
@@ -143,6 +144,11 @@ class SyntheticTemporalAdaptationRule(KernelModel):
     on_trigger: SyntheticDTRAction
     on_no_trigger: SyntheticDTRAction
     on_missing: SyntheticDTRAction
+    # Legacy binary assignments apply to the entire sequence. Per-member
+    # changes must be explicit so that old histories keep their meaning.
+    assignment_scope: Literal["sequence", "intervention"] = Field(
+        default="sequence", exclude_if=lambda value: value == "sequence"
+    )
 
     @model_validator(mode="after")
     def validate_decision_window(self) -> SyntheticTemporalAdaptationRule:
@@ -206,6 +212,22 @@ class TemporalInterventionSequence(KernelModel):
             key_fn=lambda step: step.step_id,
             label="temporal intervention step_id",
         )
+        rules = [step.adaptation_rule for step in self.steps if step.adaptation_rule is not None]
+        if any(rule.assignment_scope == "intervention" for rule in rules):
+            if any(rule.assignment_scope != "intervention" for rule in rules):
+                raise ValueError("temporal_program_assignment_scopes_mixed")
+            if self.schema_version != "1.1":
+                if "schema_version" in self.model_fields_set:
+                    raise ValueError("temporal_program_requires_sequence_1_1")
+                object.__setattr__(self, "schema_version", "1.1")
+            if any(
+                "synthetic_treatment_assignment" in step.parameter_overrides for step in self.steps
+            ):
+                raise ValueError("temporal_program_assignment_must_come_from_rule")
+            if any(left.decision_at > right.decision_at for left, right in pairwise(rules)):
+                raise ValueError("temporal_program_decisions_out_of_order")
+        elif self.schema_version == "1.1":
+            raise ValueError("temporal_program_requires_intervention_scope")
         effective_dates = [_temporal_date_key(step.effective_date) for step in self.steps]
         if effective_dates != sorted(effective_dates):
             raise ValueError("temporal intervention steps must be ordered by effective_date")

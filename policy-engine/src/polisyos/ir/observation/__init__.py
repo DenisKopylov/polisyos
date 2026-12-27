@@ -170,6 +170,7 @@ __all__ = [
     "TemporalDTRAdaptiveDecision",
     "TemporalDTRExecutionEntry",
     "TemporalDTRObservation",
+    "TemporalDTRProgramTrajectory",
     "TemporalDTRTask",
     "TransportabilityCheckBundle",
     "TransportabilityCheckEntry",
@@ -654,6 +655,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "TemporalDTRObservation": (
         "polisyos.ir.observation.causal_execution",
         "TemporalDTRObservation",
+    ),
+    "TemporalDTRProgramTrajectory": (
+        "polisyos.ir.observation.causal_execution",
+        "TemporalDTRProgramTrajectory",
     ),
     "TemporalDTRAdaptiveDecision": (
         "polisyos.ir.observation.causal_execution",

@@ -2645,7 +2645,7 @@ security
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.artifacts` | `src/polisyos/ir/artifacts/__init__.py` | `eager_exports` | 34 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 109 |
-| `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 177 |
+| `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 178 |
 | `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 53 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
 | `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 14 |
@@ -3818,7 +3818,7 @@ summarize_issues
 - Facade: `lazy_facade`
 - Summary: Expose the observation contract stack through a lazy package facade.
 
-<details><summary>Entrypoint exports (177)</summary>
+<details><summary>Entrypoint exports (178)</summary>
 
 ```text
 BACKTEST_PLAN_TARGET
@@ -3979,6 +3979,7 @@ SurvivalHazardBundle
 TemporalDTRAdaptiveDecision
 TemporalDTRExecutionEntry
 TemporalDTRObservation
+TemporalDTRProgramTrajectory
 TemporalDTRTask
 TransportabilityCheckBundle
 TransportabilityCheckEntry

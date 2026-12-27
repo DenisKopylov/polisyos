@@ -39,6 +39,9 @@ from polisyos.ir.registry.refs import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from datetime import datetime
+
     from polisyos.ir.analytics.dynamic_regime import (
         ContinuousTimeQuery,
         TemporalInterventionTrajectory,
@@ -66,6 +69,7 @@ SCHEMA_VERSION_PATTERN = r"^\d+\.\d+$"
 _CAUSAL_EXECUTION_SCHEMA_NAME = "ir.causal_execution_bundle"
 _CAUSAL_EXECUTION_SCHEMA_VERSION = "1.0"
 _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION = "1.1"
+_CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION = "1.2"
 
 
 class BoundsEstimationTask(KernelModel):
@@ -254,6 +258,185 @@ class TemporalDTRAdaptiveDecision(KernelModel):
                 raise ValueError("adaptive_decision_branch_does_not_match_observation")
         return self
 
+    @classmethod
+    def select(
+        cls,
+        sequence: TemporalInterventionSequence,
+        observations: Sequence[TemporalDTRObservation],
+    ) -> list[TemporalDTRAdaptiveDecision]:
+        """Select predeclared actions from only observations known at each decision."""
+
+        decisions: list[TemporalDTRAdaptiveDecision] = []
+        for step in sequence.steps:
+            rule = step.adaptation_rule
+            if rule is None:
+                continue
+
+            matching = [
+                row
+                for row in observations
+                if row.metric == rule.observed_metric and row.unit == rule.unit
+            ]
+            known = [
+                row
+                for row in matching
+                if row.event_at <= rule.decision_at and row.available_at <= rule.decision_at
+            ]
+            visible = [
+                row
+                for row in known
+                if (rule.decision_at - row.event_at).total_seconds() <= rule.max_signal_age_seconds
+            ]
+            selected_observation: TemporalDTRObservation | None = None
+            branch: str
+            fallback_reason: str | None = None
+            if not visible:
+                branch = "missing"
+                if any(
+                    (rule.decision_at - row.event_at).total_seconds() > rule.max_signal_age_seconds
+                    for row in known
+                ):
+                    fallback_reason = "observation_expired_before_decision"
+                else:
+                    fallback_reason = "no_matching_observation"
+                action = rule.on_missing
+            else:
+                latest_key = max((row.available_at, row.event_at) for row in visible)
+                latest = [row for row in visible if (row.available_at, row.event_at) == latest_key]
+                if len(latest) != 1:
+                    branch = "missing"
+                    fallback_reason = "ambiguous_latest_observations"
+                    action = rule.on_missing
+                else:
+                    selected_observation = latest[0]
+                    matches = {
+                        "gt": selected_observation.value > rule.threshold,
+                        "gte": selected_observation.value >= rule.threshold,
+                        "lt": selected_observation.value < rule.threshold,
+                        "lte": selected_observation.value <= rule.threshold,
+                    }[rule.comparison]
+                    branch = "triggered" if matches else "not_triggered"
+                    action = rule.on_trigger if matches else rule.on_no_trigger
+
+            decisions.append(
+                cls(
+                    step_id=step.step_id,
+                    rule_id=rule.rule_id,
+                    rule_version=rule.rule_version,
+                    rule_snapshot=rule,
+                    decision_at=rule.decision_at,
+                    decision_deadline=rule.decision_deadline,
+                    branch=branch,
+                    action_id=action.action_id,
+                    used_observations=(
+                        [] if selected_observation is None else [selected_observation]
+                    ),
+                    fallback_reason=fallback_reason,
+                )
+            )
+        return decisions
+
+    def assignment(self) -> int:
+        """Return the declared branch value, independently of the action label."""
+        return {
+            "triggered": self.rule_snapshot.on_trigger,
+            "not_triggered": self.rule_snapshot.on_no_trigger,
+            "missing": self.rule_snapshot.on_missing,
+        }[self.branch].treatment_assignment
+
+
+class TemporalDTRProgramTrajectory(KernelModel):
+    """Record active members after each synthetic step, including explicit holds."""
+
+    sequence: TemporalInterventionSequence
+    observations: list[TemporalDTRObservation]
+    active_intervention_ids_by_step: list[list[str]]
+
+    @staticmethod
+    def _available(
+        sequence: TemporalInterventionSequence, observations: Sequence[TemporalDTRObservation]
+    ) -> list[TemporalDTRObservation]:
+        cutoffs: dict[tuple[str, str], datetime] = {}
+        for step in sequence.steps:
+            rule = step.adaptation_rule
+            if rule is not None:
+                if rule.assignment_scope != "intervention":
+                    raise ValueError("temporal_program_requires_intervention_scope")
+                key = (rule.observed_metric, rule.unit)
+                cutoffs[key] = max(rule.decision_at, cutoffs.get(key, rule.decision_at))
+        if not cutoffs:
+            raise ValueError("temporal_program_requires_adaptation")
+        return [
+            row
+            for row in observations
+            if (cutoff := cutoffs.get((row.metric, row.unit))) is not None
+            and row.event_at <= cutoff
+            and row.available_at <= cutoff
+        ]
+
+    @staticmethod
+    def _members(
+        sequence: TemporalInterventionSequence, decisions: Sequence[TemporalDTRAdaptiveDecision]
+    ) -> list[list[str]]:
+        assignments = {decision.step_id: decision.assignment() for decision in decisions}
+        active: dict[str, None] = {}
+        history: list[list[str]] = []
+        for step in sequence.steps:
+            if step.adaptation_rule is None or assignments[step.step_id]:
+                active[step.intervention_id] = None
+            else:
+                active.pop(step.intervention_id, None)
+            history.append(list(active))
+        return history
+
+    @classmethod
+    def resolve(
+        cls, sequence: TemporalInterventionSequence, observations: Sequence[TemporalDTRObservation]
+    ) -> TemporalDTRProgramTrajectory:
+        """Apply each branch only to its own intervention, in sequence order."""
+        available = cls._available(sequence, observations)
+        decisions = TemporalDTRAdaptiveDecision.select(sequence, available)
+        return cls(
+            sequence=sequence,
+            observations=available,
+            active_intervention_ids_by_step=cls._members(sequence, decisions),
+        )
+
+    def late_observations(
+        self, *, step_id: str, as_of: datetime
+    ) -> tuple[TemporalDTRObservation, ...]:
+        """Explain a late release only when a later decision has made it visible.
+
+        The original choice and its explanation are never revised. Observations
+        released after every relevant decision are outside this recorded history.
+        """
+        if as_of.utcoffset() is None:
+            raise ValueError("temporal_program_audit_requires_aware_time")
+        step = next((step for step in self.sequence.steps if step.step_id == step_id), None)
+        if step is None or step.adaptation_rule is None:
+            raise ValueError("temporal_program_adaptive_step_required")
+        rule = step.adaptation_rule
+        return tuple(
+            row
+            for row in self.observations
+            if row.metric == rule.observed_metric
+            and row.unit == rule.unit
+            and row.event_at <= rule.decision_at < row.available_at <= as_of
+        )
+
+    @model_validator(mode="after")
+    def _replay_members(self) -> TemporalDTRProgramTrajectory:
+        if (
+            self.observations != self._available(self.sequence, self.observations)
+            or len({row.observation_id for row in self.observations}) != len(self.observations)
+            or any(not row.source.strip() for row in self.observations)
+        ):
+            raise ValueError("temporal_program_observation_set_invalid")
+        decisions = TemporalDTRAdaptiveDecision.select(self.sequence, self.observations)
+        if self.active_intervention_ids_by_step != self._members(self.sequence, decisions):
+            raise ValueError("temporal_program_membership_replay_mismatch")
+        return self
+
 
 class TemporalDTRExecutionEntry(KernelModel):
     """Store one dynamic-treatment execution result and its artifact refs.
@@ -275,7 +458,37 @@ class TemporalDTRExecutionEntry(KernelModel):
     adaptive_decisions: list[TemporalDTRAdaptiveDecision] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    program_trajectory: TemporalDTRProgramTrajectory | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_program(self) -> TemporalDTRExecutionEntry:
+        trajectory = self.program_trajectory
+        if trajectory is None:
+            if any(
+                row.rule_snapshot.assignment_scope == "intervention"
+                for row in self.adaptive_decisions or ()
+            ):
+                raise ValueError("temporal_program_trajectory_missing")
+            return self
+        if (
+            self.status != "blocked"
+            or self.value_estimate is not None
+            or self.dynamic_treatment_regime_ref is not None
+            or self.effect_trajectory_bundle_ref is not None
+            or self.metadata.get("dynamic_treatment_evidence") != "synthetic_not_observed"
+        ):
+            raise ValueError("temporal_program_synthetic_only")
+        if (
+            self.sequence_id != trajectory.sequence.sequence_id
+            or self.dynamic_intervention_id != trajectory.sequence.dynamic_intervention_id
+            or self.adaptive_decisions
+            != TemporalDTRAdaptiveDecision.select(trajectory.sequence, trajectory.observations)
+        ):
+            raise ValueError("temporal_program_decision_replay_mismatch")
+        return self
 
 
 class CausalExecutionBundle(KernelModel):
@@ -299,8 +512,16 @@ class CausalExecutionBundle(KernelModel):
         if self.schema_version not in {
             _CAUSAL_EXECUTION_SCHEMA_VERSION,
             _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION,
+            _CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION,
         }:
             raise ValueError("causal_execution_bundle_schema_version_unsupported")
+        has_program = any(entry.program_trajectory is not None for entry in self.temporal_results)
+        if has_program and self.schema_version != _CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION:
+            if "schema_version" in self.model_fields_set:
+                raise ValueError("temporal_program_requires_schema_1_2")
+            object.__setattr__(self, "schema_version", _CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION)
+        if not has_program and self.schema_version == _CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION:
+            raise ValueError("temporal_program_trajectory_missing")
         if has_adaptive_decisions and self.schema_version == _CAUSAL_EXECUTION_SCHEMA_VERSION:
             if "schema_version" in self.model_fields_set:
                 raise ValueError("adaptive_causal_execution_bundle_requires_schema_1_1")
@@ -363,7 +584,7 @@ class CausalExecutionBundle(KernelModel):
 
 
 _OWNER_SCHEMA_NAME = "ir.causal_execution_bundle"
-_OWNER_SCHEMA_VERSION = _CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION
+_OWNER_SCHEMA_VERSION = _CAUSAL_EXECUTION_PROGRAM_SCHEMA_VERSION
 _OWNER_WIRE_POLICY = ("ir.owner.causalexecutionbundle.wire", "1")
 
 
@@ -431,6 +652,7 @@ _causalexecutionbundle_owner = ArtifactOwnerDeclaration(
 
 for _registered_version, _is_current in (
     (_CAUSAL_EXECUTION_SCHEMA_VERSION, False),
+    (_CAUSAL_EXECUTION_ADAPTIVE_SCHEMA_VERSION, False),
     (_OWNER_SCHEMA_VERSION, True),
 ):
     register_schema_version(
@@ -439,7 +661,11 @@ for _registered_version, _is_current in (
         compatibility=CompatibilityMode.NONE,
         notes=(
             "CausalExecutionBundle exact owner-admitted representation "
-            + ("with adaptive decisions." if _is_current else "retained for existing artifacts."),
+            + (
+                "with synthetic program trajectories."
+                if _is_current
+                else "retained for existing artifacts."
+            ),
         ),
     )
     register_ir_representation(

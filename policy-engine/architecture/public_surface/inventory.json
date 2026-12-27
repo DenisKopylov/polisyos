@@ -8462,8 +8462,8 @@
         {
           "module": "polisyos.ir.observation",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 177,
-          "known_export_count": 177,
+          "export_count": 178,
+          "known_export_count": 178,
           "exports": [
             "BACKTEST_PLAN_TARGET",
             "DEFAULT_GOVERNANCE_PASS_ALIAS_REGISTRY",
@@ -8623,6 +8623,7 @@
             "TemporalDTRAdaptiveDecision",
             "TemporalDTRExecutionEntry",
             "TemporalDTRObservation",
+            "TemporalDTRProgramTrajectory",
             "TemporalDTRTask",
             "TransportabilityCheckBundle",
             "TransportabilityCheckEntry",
@@ -8667,8 +8668,8 @@
                 "path": "src/polisyos/ir/observation/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 27229,
-                "sha256": "d6f36073cc8a7219dd6a591bea5a4909e09e669b7f2404a8072c04a0f7ee222f"
+                "bytes": 27402,
+                "sha256": "4bb445c718b810d70827d3b0c1845bb2f1142e412a62764d2bcc0fc53b0f2b0d"
               },
               {
                 "path": "src/polisyos/ir/observation",

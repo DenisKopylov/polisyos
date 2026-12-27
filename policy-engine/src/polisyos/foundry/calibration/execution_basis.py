@@ -1834,11 +1834,15 @@ def _replay_ordered_scalar_hessian_projection(
     if len(config.targets) != 1:
         return "not_established", ("ordered_scalar_hessian_target_scope_not_established",)
     target = config.targets[0]
-    from polisyos.ir.analytics.calibration import TargetAlignConfig
+    from polisyos.ir.analytics.calibration import TargetAlignConfig, TrainableParamRef
 
+    # An explicit singleton is equivalent to the implicit layout only when
+    # it names this exact compiled coordinate without a selector or tie.
+    handle = bundle.trainables[0]
+    declared = [*config.trainables, *target.trainables]
+    expected = TrainableParamRef(node_id=handle.node_id, param_id=handle.field_name)
     if (
-        config.trainables
-        or target.trainables
+        (declared and declared != [expected])
         or target.loss.kind != "mse"
         or target.loss.relative
         or target.aggregation != "none"
@@ -1882,7 +1886,6 @@ def _replay_ordered_scalar_hessian_projection(
     if report.uncertainties is None or report.schema_version not in {"2.1", "2.3"}:
         return "not_established", ("ordered_scalar_hessian_report_projection_not_established",)
 
-    handle = bundle.trainables[0]
     parameter_name = f"{bundle.nodes[handle.node_index].node_id}.{handle.field_name}"
     expected_scope = (parameter_name,) if report.schema_version == "2.3" else None
     if (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import struct
 from decimal import Decimal
@@ -1587,6 +1588,187 @@ def test_nested_state_npz_bytes_are_verified_before_state_interpretation(
     assert type(refusal.value) is ArtifactIntegrityError
 
 
+def _reselect_with_ledger(store, output_simulation_ref, new_edge):
+    output_simulation = SimulationResult.model_validate(
+        get_json_artifact(ensure_ir_artifact_store(store), output_simulation_ref)
+    )
+    propagated_report_ref = output_simulation.propagation_report_ref
+    report_manifest = store.get_manifest(propagated_report_ref)
+    ledger_edge = next(
+        edge for edge in report_manifest.inputs if edge.role == "draw_outcome_ledger"
+    )
+    # Keep the exact real report bytes and replace only the selected ledger edge.
+    altered_report_ref = store.put_bytes(
+        store.get_bytes(propagated_report_ref),
+        PutOptions(
+            kind=report_manifest.kind,
+            media_type=report_manifest.media_type,
+            schema=report_manifest.artifact_schema,
+            producer=report_manifest.producer,
+            canon=report_manifest.canon,
+            inputs=[edge for edge in report_manifest.inputs if edge != ledger_edge]
+            + ([new_edge] if new_edge is not None else []),
+        ),
+        return_selected_profile=True,
+    )
+    assert altered_report_ref.artifact_id == propagated_report_ref.artifact_id
+    assert (
+        altered_report_ref.manifest_profile_sha256 != propagated_report_ref.manifest_profile_sha256
+    )
+    simulation_manifest = store.get_manifest(output_simulation_ref)
+    selected = output_simulation.model_copy(update={"propagation_report_ref": altered_report_ref})
+    return store.put_json(
+        selected.to_artifact_payload(),
+        PutOptions(
+            kind=simulation_manifest.kind,
+            media_type=simulation_manifest.media_type,
+            schema=simulation_manifest.artifact_schema,
+            producer=simulation_manifest.producer,
+            inputs=[
+                input_ref_from_artifact_ref(altered_report_ref, role=edge.role)
+                if edge.role == "propagation_report"
+                else edge
+                for edge in simulation_manifest.inputs
+            ],
+        ),
+        return_selected_profile=True,
+    )
+
+
+def _assert_joint_state_slot_replay(
+    tmp_path, store, source_simulation_ref, parameter, report_ref, execute_node
+):
+    from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
+        VerifiedStateSlotDrawProjection,
+        load_science_simulation_result_subject_uncertainty_projection,
+    )
+
+    slots = {"balance": "government.balance", "rate": "global.tax_rate"}
+    diagnostic = identifiability_diagnostic(
+        store,
+        simulation_result_ref=source_simulation_ref,
+        observed_moment_bundle={"balance": 0.0, "rate": 0.125},
+        parameter_center={parameter: 0.5},
+        response_slots=slots,
+        config=IdentifiabilityDiagnosticConfig(
+            simulation_reps=2,
+            bootstrap_reps=0,
+            profile_grid_size=0,
+            seed=29,
+            finite_diff_rel_step=0.01,
+        ),
+    )
+    selected = attach_identifiability_diagnostic_ref(
+        store,
+        simulation_result_ref=source_simulation_ref,
+        diagnostic_ref=diagnostic.diagnostic_ref,
+    )
+
+    def read(ref, subject="government.balance"):
+        return load_science_simulation_result_subject_uncertainty_projection(
+            FileSystemCAS(tmp_path / "cas"),
+            ref,
+            subject_kind="state_slot",
+            subject_id=subject,
+        )
+
+    prior = None
+    for index, order in enumerate((list(slots.values()), list(reversed(slots.values())))):
+        outcome, _ = execute_node(
+            selected_report_ref=report_ref,
+            run_id=f"joint-state-slot-{index}",
+            source_ref=selected,
+            subjects=order,
+        )
+        assert outcome.status == "ok", outcome.error
+        result_ref = outcome.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]
+        view = read(result_ref)
+        assert isinstance(view, VerifiedStateSlotDrawProjection), view.limitation_codes
+        assert view.candidate_only and not view.gate_eligible
+        assert "calibration_source_attestation_not_established" in view.limitation_codes
+        assert view.joint_draw_indices == tuple(range(100))
+        assert [item.subject_id for item in view.joint_columns] == order
+        samples = {item.subject_id: item.samples for item in view.joint_columns}
+        assert len(set(samples["government.balance"])) > 1
+        assert set(samples["global.tax_rate"]) == {0.125}
+        assert all(len(column) == 100 for column in samples.values())
+        if prior is not None:
+            assert prior == samples
+        prior = samples
+        peer = read(result_ref, "global.tax_rate")
+        assert isinstance(peer, VerifiedStateSlotDrawProjection), peer.limitation_codes
+        assert peer.draw_ledger_ref == view.draw_ledger_ref
+        assert peer.joint_columns == view.joint_columns
+        assert view.draw_ledger_ref.manifest_profile_sha256 is not None
+
+    # Keep the selected envelope and simulation payload unchanged. Remove,
+    # redirect or add only a different output's manifest edge.
+    manifest = store.get_manifest(result_ref)
+    peer_role = "state_slot_envelope.global.tax_rate"
+    kept = [edge for edge in manifest.inputs if edge.role != peer_role]
+    assert len(kept) == len(manifest.inputs) - 1
+    for replacement in (
+        kept,
+        [*kept, input_ref_from_artifact_ref(view.envelope_ref, role=peer_role)],
+        [
+            *manifest.inputs,
+            input_ref_from_artifact_ref(view.envelope_ref, role="state_slot_envelope.extra"),
+        ],
+    ):
+        changed = store.put_bytes(
+            store.get_bytes(result_ref),
+            PutOptions(
+                kind=manifest.kind,
+                media_type=manifest.media_type,
+                schema=manifest.artifact_schema,
+                producer=manifest.producer,
+                canon=manifest.canon,
+                inputs=replacement,
+            ),
+            return_selected_profile=True,
+        )
+        assert changed.artifact_id == result_ref.artifact_id
+        assert changed.manifest_profile_sha256 != result_ref.manifest_profile_sha256
+        refused = read(changed)
+        assert refused.envelope == view.envelope
+        assert not isinstance(refused, VerifiedStateSlotDrawProjection)
+        assert "draw_basis_revalidation_refused" in refused.limitation_codes
+        assert "draw_success_ledger_missing" in refused.limitation_codes
+        assert not refused.gate_eligible
+    # A valid ledger can describe different successful rows per output.
+    # The common subset must not be presented as the full original sample.
+    from polisyos.foundry.uncertainty.monte_carlo import MonteCarloDrawOutcomeLedger
+
+    joint_ledger_ref = ArtifactRef.model_validate(view.draw_ledger_ref.model_dump(mode="python"))
+    ledger_manifest = store.get_manifest(joint_ledger_ref)
+    raw = from_canonical_bytes(store.get_bytes(joint_ledger_ref))
+    raw["output_success_draw_indices_by_metric"]["global.tax_rate"] = list(range(1, 100))
+    raw["output_failure_draw_indices_by_metric"]["global.tax_rate"] = [0]
+    raw["fully_successful_draw_count"] = 99
+    partial = MonteCarloDrawOutcomeLedger.model_validate_json(json.dumps(raw))
+    partial_ref = store.put_json(
+        partial,
+        PutOptions(
+            kind=ledger_manifest.kind,
+            media_type=ledger_manifest.media_type,
+            schema=ledger_manifest.artifact_schema,
+            producer=ledger_manifest.producer,
+            inputs=ledger_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    changed = _reselect_with_ledger(
+        store, result_ref, input_ref_from_artifact_ref(partial_ref, role="draw_outcome_ledger")
+    )
+    refused = read(changed)
+    assert refused.envelope == view.envelope
+    assert not isinstance(refused, VerifiedStateSlotDrawProjection)
+    assert "draw_basis_revalidation_refused" in refused.limitation_codes
+    assert not refused.gate_eligible
+    assert read(result_ref) == view
+
+
 @pytest.mark.parametrize("scoped_subset", [False, True], ids=["legacy", "scoped-subset"])
 def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
     tmp_path, monkeypatch, scoped_subset
@@ -1713,7 +1895,9 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
         assert calibration_basis.schema_version == "1.1"
         assert set(calibration_basis.report_envelope_sha256) == {parameter}
 
-    def execute_node(*, selected_report_ref, run_id):
+    def execute_node(
+        *, selected_report_ref, run_id, source_ref=selected_simulation_ref, subjects=None
+    ):
         intake_store = FileSystemCAS(tmp_path / "cas") if scoped_subset else store
         run = RunContext.start(
             store=intake_store,
@@ -1733,11 +1917,11 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
                 if selected_report_ref is not None
                 else {}
             ),
-            artifacts_index={ARTIFACT_SIMULATION_RESULT_REF: selected_simulation_ref},
+            artifacts_index={ARTIFACT_SIMULATION_RESULT_REF: source_ref},
             params={
                 "propagation_response_basis": {
                     "schema_version": "1.0",
-                    "state_slot_ids": ["government.balance"],
+                    "state_slot_ids": ["government.balance"] if subjects is None else subjects,
                 },
                 "propagation_config": {
                     "preferred_method": "monte_carlo",
@@ -1840,46 +2024,10 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
         assert "external_parameter_unit_authority_not_established" in verified.limitation_codes
         assert "calibration_source_attestation_not_established" in verified.limitation_codes
 
-        def reselect_with_ledger(new_edge):
-            # Keep the exact real report bytes and replace only the selected ledger edge.
-            altered_report_ref = store.put_bytes(
-                store.get_bytes(propagated_report_ref),
-                PutOptions(
-                    kind=report_manifest.kind,
-                    media_type=report_manifest.media_type,
-                    schema=report_manifest.artifact_schema,
-                    producer=report_manifest.producer,
-                    canon=report_manifest.canon,
-                    inputs=[edge for edge in report_manifest.inputs if edge != ledger_edge]
-                    + ([new_edge] if new_edge is not None else []),
-                ),
-                return_selected_profile=True,
-            )
-            assert altered_report_ref.artifact_id == propagated_report_ref.artifact_id
-            assert (
-                altered_report_ref.manifest_profile_sha256
-                != propagated_report_ref.manifest_profile_sha256
-            )
-            simulation_manifest = store.get_manifest(output_simulation_ref)
-            selected = output_simulation.model_copy(
-                update={"propagation_report_ref": altered_report_ref}
-            )
-            return store.put_json(
-                selected.to_artifact_payload(),
-                PutOptions(
-                    kind=simulation_manifest.kind,
-                    media_type=simulation_manifest.media_type,
-                    schema=simulation_manifest.artifact_schema,
-                    producer=simulation_manifest.producer,
-                    inputs=[
-                        input_ref_from_artifact_ref(altered_report_ref, role=edge.role)
-                        if edge.role == "propagation_report"
-                        else edge
-                        for edge in simulation_manifest.inputs
-                    ],
-                ),
-                return_selected_profile=True,
-            )
+        assert verified.joint_columns == ()
+        _assert_joint_state_slot_replay(
+            tmp_path, store, source_simulation_ref, parameter, report_ref, execute_node
+        )
 
         source_ledger_ref = ArtifactRef(
             artifact_id=ledger_edge.artifact_id,
@@ -1936,7 +2084,7 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
                 "draw_basis_revalidation_refused",
             ),
         ):
-            altered = reselect_with_ledger(edge)
+            altered = _reselect_with_ledger(store, output_simulation_ref, edge)
             refused = load_science_simulation_result_subject_uncertainty_projection(
                 FileSystemCAS(tmp_path / "cas"),
                 altered,
@@ -2482,8 +2630,14 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
     assert not calls
 
 
-@pytest.mark.parametrize("scoped_subset", [False, True], ids=["legacy", "scoped-subset"])
-def test_response_reader_does_not_reinterpret_new_batch_basis_as_v1_0(tmp_path, scoped_subset):
+@pytest.mark.parametrize(
+    ("scoped_subset", "tie_id"),
+    [(False, None), (True, None), (False, "explicit_tie")],
+    ids=["legacy", "scoped-subset", "tied-coordinate"],
+)
+def test_response_reader_does_not_reinterpret_new_batch_basis_as_v1_0(
+    tmp_path, scoped_subset, tie_id
+):
     import jax
 
     from polisyos.foundry.calibration import OrderedBatchCalibrationProfile
@@ -2531,7 +2685,9 @@ def test_response_reader_does_not_reinterpret_new_batch_basis_as_v1_0(tmp_path, 
                         loss={"relative": False},
                     )
                 ],
-                trainables=[TrainableParamRef(node_id=node_id, param_id=parameter_id)],
+                trainables=[
+                    TrainableParamRef(node_id=node_id, param_id=parameter_id, tie_id=tie_id)
+                ],
                 max_steps=1,
                 learning_rate=1e-10,
                 hessian={"enabled": True, "max_params": 1},
@@ -2570,8 +2726,16 @@ def test_response_reader_does_not_reinterpret_new_batch_basis_as_v1_0(tmp_path, 
     replay_status, replay_limitations = replay_ordered_batch_report_projection(
         fresh, None, report_ref
     )
-    assert replay_status == "matched"
-    assert replay_limitations == ("ordered_hessian_is_unreplayed_curvature_diagnostic",)
+    if tie_id is not None:
+        assert replay_status == "not_established"
+        assert replay_limitations == ("ordered_scalar_hessian_objective_scope_not_established",)
+    else:
+        assert replay_status == "matched", replay_limitations
+        assert replay_limitations == (
+            ("ordered_hessian_is_unreplayed_curvature_diagnostic",)
+            if scoped_subset
+            else ("ordered_scalar_hessian_recomputed_non_authoritative",)
+        )
     run = RunContext.start(
         store=fresh,
         registry_bundle=source_basis.runtime_registry_ref,

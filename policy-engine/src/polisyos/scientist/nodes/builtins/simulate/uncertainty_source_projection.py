@@ -39,6 +39,7 @@ from polisyos.foundry.uncertainty.config import PropagationConfig
 from polisyos.ir.analytics.uncertainty import (
     PersistedUncertaintyAdmission,
     PersistedUncertaintySubjectProjection,
+    PosteriorSamplesCarrier,
     load_simulation_result_subject_uncertainty_projection,
     load_simulation_result_uncertainty_admission,
 )
@@ -57,10 +58,22 @@ class _ValidatedUncertaintySourceRead:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ReplayedStateSlotColumn:
+    """One candidate output, in the logical row order of the selected ledger."""
+
+    subject_id: str
+    unit_id: str
+    envelope_ref: UncertaintyEnvelopeRef
+    samples: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class VerifiedStateSlotDrawProjection(PersistedUncertaintySubjectProjection):
     """Expose recomputed local draw arithmetic with the original candidate scope."""
 
     draw_ledger_ref: ArtifactRefModel
+    joint_draw_indices: tuple[int, ...] = ()
+    joint_columns: tuple[ReplayedStateSlotColumn, ...] = ()
     draw_basis_verification: Literal["recomputed"] = "recomputed"
 
 
@@ -531,11 +544,83 @@ def _reconcile_source_owner_validation(
     )
 
 
+_DRAW_REPLAY_GAPS = frozenset(
+    {
+        "draw_success_ledger_missing",
+        "draw_basis_verifier_missing",
+        "execute_response_basis_revalidation_not_performed_by_ir",
+    }
+)
+_EXPECTED_DRAW_READER_LIMITATIONS = _DRAW_REPLAY_GAPS | {
+    "source_owner_validation_not_performed",
+    "external_parameter_unit_authority_not_established",
+}
+
+
+def _selected_draw_members(
+    store: FileSystemCAS,
+    projection: _ValidatedUncertaintySourceRead,
+    result: PersistedUncertaintySubjectProjection,
+) -> dict[str, PersistedUncertaintySubjectProjection]:
+    """Read every output of the selected propagation in actual evaluator order."""
+    report = projection.propagation_report
+    outputs = report.state_slot_outputs or {}
+    slots = tuple(row.metric_id for row in report.diagnostics)
+    simulation = projection.simulation_result
+    references = simulation.uncertainty_envelopes or {}
+    if (
+        not slots
+        or result.subject_id not in outputs
+        or len(slots) != len(set(slots))
+        or report.output_metric_count != len(slots)
+        or set(outputs) != set(slots)
+        or set(references) != set(slots)
+        or report.methods != ["monte_carlo"] * len(slots)
+        or any(row.method != "monte_carlo" for row in report.diagnostics)
+        or report.mapping_source != "execute_response_matrix"
+    ):
+        raise ValueError("draw outcome ledger output roster mismatch")
+    selected = ArtifactRef.model_validate(
+        projection.simulation_result_ref.model_dump(mode="python")
+    )
+    edges = store.get_manifest(selected).inputs
+    bound_slots = sorted(
+        edge.role for edge in edges if edge.role.startswith("state_slot_envelope.")
+    )
+    if bound_slots != sorted(f"state_slot_envelope.{slot}" for slot in slots):
+        raise ValueError("draw outcome ledger simulation slot roster mismatch")
+
+    members: dict[str, PersistedUncertaintySubjectProjection] = {}
+    reader = ensure_ir_artifact_store(store)
+    for slot in slots:
+        member = (
+            result
+            if slot == result.subject_id
+            else load_simulation_result_subject_uncertainty_projection(
+                reader,
+                projection.simulation_result_ref,
+                subject_kind="state_slot",
+                subject_id=slot,
+            )
+        )
+        if (
+            member.envelope is None
+            or member.envelope_ref is None
+            or member.envelope_ref.manifest_profile_sha256 is None
+            or member.envelope_ref != references[slot]
+            or outputs[slot].envelope_ref != references[slot]
+            or set(member.limitation_codes) - _EXPECTED_DRAW_READER_LIMITATIONS
+        ):
+            raise ValueError("draw outcome ledger selected member is unavailable")
+        members[slot] = member
+    return members
+
+
 def _verify_state_slot_draws(
     store: FileSystemCAS,
     projection: _ValidatedUncertaintySourceRead,
     result: PersistedUncertaintySubjectProjection,
-) -> tuple[ArtifactRef, tuple[str, ...]] | None:
+) -> VerifiedStateSlotDrawProjection | None:
     """Reopen the exact source and replay local draws without physical executions."""
     import polisyos.foundry.uncertainty as foundry_uncertainty
     from polisyos.foundry.calibration.identifiability import load_execute_response_basis_candidate
@@ -576,17 +661,13 @@ def _verify_state_slot_draws(
     )
     report = projection.propagation_report
     claim = report.response_basis_candidate
-    state_slot = result.subject_id
-    output = (report.state_slot_outputs or {}).get(state_slot)
+    outputs = report.state_slot_outputs or {}
     if (
-        result.envelope is None
-        or result.envelope_ref is None
-        or claim is None
-        or output is None
-        or report.mapping_source != "execute_response_matrix"
-        or report.methods != ["monte_carlo"]
-        or report.output_metric_count != 1
-        or set(report.state_slot_outputs or {}) != {state_slot}
+        claim is None
+        or not outputs
+        or report.input_envelope_count != 1
+        or report.output_metric_count != len(outputs)
+        or projection.simulation_result.propagation_config_ref != claim.propagation_config_ref
     ):
         raise ValueError("draw outcome ledger lacks the bounded response projection")
 
@@ -605,9 +686,12 @@ def _verify_state_slot_draws(
         config_ref,
         manifest_profile_sha256=config_ref.manifest_profile_sha256,
     )
-    if not _supports_response_draw_replay(config, inputs=report.input_envelope_count, outputs=1):
+    if not _supports_response_draw_replay(
+        config, inputs=report.input_envelope_count, outputs=report.output_metric_count
+    ):
         raise ValueError("draw outcome ledger is outside the bounded replay profile")
 
+    members = _selected_draw_members(store, projection, result)
     candidate = load_execute_response_basis_candidate(store, claim.selected_simulation_result_ref)
     source = _load_calibration_response_source(store, claim.calibration_report_ref, candidate)
     if (
@@ -618,17 +702,24 @@ def _verify_state_slot_draws(
         or candidate.source_inputs != claim.source_inputs
         or source.basis_ref != claim.calibration_execution_input_basis_ref
         or tuple(claim.limitation_codes) != source.limitation_codes
-        or {
-            name: entry.model_dump(mode="json", exclude_unset=True)
-            for name, entry in output.input_envelope_sources.items()
-        }
-        != source.input_envelope_sources
+        or set(claim.state_slot_to_moment) != set(members)
+        or any(
+            {
+                name: entry.model_dump(mode="json", exclude_unset=True)
+                for name, entry in output.input_envelope_sources.items()
+            }
+            != source.input_envelope_sources
+            for output in outputs.values()
+        )
     ):
         raise ValueError("draw outcome ledger does not bind the recomputed response source")
     ledger_manifest = store.get_manifest(ledger_ref)
     expected_inputs = [
         *_response_lineage_inputs(candidate, source, config_ref=config_ref),
-        _input_ref(result.envelope_ref, role=f"state_slot_envelope.{state_slot}"),
+        *(
+            _input_ref(ref, role=f"state_slot_envelope.{slot}")
+            for slot, ref in (projection.simulation_result.uncertainty_envelopes or {}).items()
+        ),
     ]
     if (
         ledger_manifest.producer != _DRAW_LEDGER_PRODUCER
@@ -650,52 +741,114 @@ def _verify_state_slot_draws(
     if ledger.requested_draw_count != config.mc_n_samples:
         raise ValueError("draw outcome ledger differs from the selected requested denominator")
 
-    fn, _mapped, statuses, missing = _build_execute_response_state_projection_fn(
+    slots = list(members)
+    if ledger.output_metric_ids != tuple(slots):
+        raise ValueError("draw outcome ledger differs from the selected output order")
+    fn, mapped, statuses, missing = _build_execute_response_state_projection_fn(
         candidate,
-        selected_state_slot_ids=[state_slot],
+        selected_state_slot_ids=slots,
         input_envelopes=source.input_envelopes,
         response_source=source,
     )
-    moment = output.response_moment
     if (
-        candidate.response_slots.get(moment) != state_slot
-        or output.state_path != candidate.state_paths[moment]
-        or output.unit_id != candidate.moment_unit_ids[moment]
-        or claim.state_slot_to_moment != {state_slot: moment}
-        or sorted(claim.missing_parameter_envelopes) != sorted(missing)
+        sorted(claim.missing_parameter_envelopes) != sorted(missing)
+        or report.mapped_param_count != len(mapped)
+        or report.mapped_params != sorted(mapped)
+        or report.mapping_basis_status != "candidate_only"
+        or report.mapping_status != claim.mapping_status
     ):
-        raise ValueError("draw outcome ledger subject differs from the selected state slot")
+        raise ValueError("draw outcome ledger mapping differs from the selected response")
+    for slot, output in outputs.items():
+        moment = output.response_moment
+        if (
+            candidate.response_slots.get(moment) != slot
+            or output.state_path != candidate.state_paths[moment]
+            or output.unit_id != candidate.moment_unit_ids[moment]
+            or claim.state_slot_to_moment[slot] != moment
+        ):
+            raise ValueError("draw outcome ledger subject differs from the selected state slot")
+
+    # Never join a successful subset as though all outputs shared its denominator.
+    paired = len(slots) > 1
+    if paired and (
+        missing
+        or report.incomplete_output_metric_ids
+        or report.missing_output_metric_ids
+        or report.unmapped_metric_ids
+        or report.mapping_status != "candidate_only"
+        or ledger.fully_successful_draw_count != ledger.requested_draw_count
+        or ledger.input_identity_status != "content_hashed"
+        or any(
+            ledger.output_success_draw_indices_by_metric[slot] != ledger.draw_indices
+            for slot in slots
+        )
+    ):
+        raise ValueError("joint draw outcome coverage is incomplete")
+
     replay = PropagationDispatcher(config, capture_draw_outcome_ledger=True).propagate(
         simulation_fn=fn,
         nominal_params={name: env.point_estimate for name, env in source.input_envelopes.items()},
         input_envelopes=source.input_envelopes,
-        output_metric_ids=[state_slot],
+        output_metric_ids=slots,
     )
-    if len(replay) != 1:
-        raise ValueError("selected response replay did not return one state slot")
-    emitted = replay[0]
+    if [item.metric_id for item in replay] != slots:
+        raise ValueError("selected response replay differs from the requested output roster")
     if ledger != MonteCarloDrawOutcomeLedger.model_validate_json(
-        json.dumps(emitted.diagnostics[_DRAW_LEDGER_ROLE], allow_nan=False)
+        json.dumps(replay[0].diagnostics[_DRAW_LEDGER_ROLE], allow_nan=False)
     ):
         raise ValueError("draw outcome ledger differs from local replay")
-    replay_envelope = _mark_state_slot_projection(
-        _mark_sensitivity_mapping(
-            emitted,
-            mapping_source="execute_response_matrix",
-            mapping_status=statuses[state_slot],
-        ),
-        candidate=candidate,
-        response_source=source,
-        moment_name=moment,
+    columns: list[ReplayedStateSlotColumn] = []
+    for emitted in replay:
+        slot = emitted.metric_id
+        output = outputs[slot]
+        member = members[slot]
+        replay_envelope = _mark_state_slot_projection(
+            _mark_sensitivity_mapping(
+                emitted,
+                mapping_source="execute_response_matrix",
+                mapping_status=statuses[slot],
+            ),
+            candidate=candidate,
+            response_source=source,
+            moment_name=output.response_moment,
+        )
+        if (
+            replay_envelope != member.envelope
+            or report.draw_outcome_provenance is None
+            or report.draw_outcome_provenance.model_dump(mode="json")
+            != emitted.diagnostics["draw_outcome_provenance"]
+        ):
+            raise ValueError("selected envelope or draw provenance differs from local replay")
+        if paired:
+            payload = replay_envelope.distribution_payload
+            if (
+                member.envelope_ref is None
+                or not isinstance(payload, PosteriorSamplesCarrier)
+                or payload.sample_axis != "draw"
+                or payload.weights is not None
+                or len(payload.samples) != ledger.requested_draw_count
+                or replay_envelope.sample_size != ledger.requested_draw_count
+            ):
+                raise ValueError("selected output cannot be paired by logical draw index")
+            columns.append(
+                ReplayedStateSlotColumn(
+                    subject_id=slot,
+                    unit_id=output.unit_id,
+                    envelope_ref=member.envelope_ref,
+                    samples=payload.samples,
+                )
+            )
+    retained = [code for code in result.limitation_codes if code not in _DRAW_REPLAY_GAPS]
+    return VerifiedStateSlotDrawProjection(
+        subject_kind=result.subject_kind,
+        subject_id=result.subject_id,
+        envelope=result.envelope,
+        envelope_ref=result.envelope_ref,
+        limitation_codes=tuple(dict.fromkeys([*retained, *source.limitation_codes])),
+        draw_ledger_ref=_neutral_ref(ledger_ref),
+        joint_draw_indices=ledger.draw_indices if paired else (),
+        joint_columns=tuple(columns),
     )
-    if (
-        replay_envelope != result.envelope
-        or report.draw_outcome_provenance is None
-        or report.draw_outcome_provenance.model_dump(mode="json")
-        != emitted.diagnostics["draw_outcome_provenance"]
-    ):
-        raise ValueError("selected envelope or draw provenance differs from local replay")
-    return ledger_ref, source.limitation_codes
 
 
 def load_science_simulation_result_uncertainty_admission(
@@ -765,27 +918,14 @@ def load_science_simulation_result_subject_uncertainty_projection(
         )
     if verified is None:
         return result
-    ledger_ref, source_limitations = verified
-    generic_gaps = {
-        "draw_success_ledger_missing",
-        "draw_basis_verifier_missing",
-        "execute_response_basis_revalidation_not_performed_by_ir",
-    }
-    applicable_limitations = [code for code in result.limitation_codes if code not in generic_gaps]
-    return VerifiedStateSlotDrawProjection(
-        subject_kind=result.subject_kind,
-        subject_id=result.subject_id,
-        envelope=result.envelope,
-        envelope_ref=result.envelope_ref,
-        limitation_codes=tuple(dict.fromkeys([*applicable_limitations, *source_limitations])),
-        draw_ledger_ref=_neutral_ref(ledger_ref),
-    )
+    return verified
 
 
 __all__ = [
     "PropagationReportV11",
     "PropagationReportV12",
     "PropagationReportV13",
+    "ReplayedStateSlotColumn",
     "VerifiedStateSlotDrawProjection",
     "load_science_simulation_result_subject_uncertainty_projection",
     "load_science_simulation_result_uncertainty_admission",

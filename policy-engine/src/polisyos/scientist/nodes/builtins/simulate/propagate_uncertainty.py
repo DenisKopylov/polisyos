@@ -1515,13 +1515,14 @@ def _response_lineage_inputs(
 
 
 def _supports_response_draw_replay(config: PropagationConfig, *, inputs: int, outputs: int) -> bool:
-    """Bound fresh per-draw verification to the scalar fixed random MC profile."""
+    """Bound fixed random replay by the existing budget of output values."""
     return (
-        inputs == outputs == 1
+        inputs == 1
+        and outputs > 0
         and config.preferred_method.lower() == "monte_carlo"
         and config.mc_sampling_method == "random"
         and not config.adaptive_stopping.enabled
-        and config.mc_n_samples <= _MAX_REPLAY_DRAW_COUNT
+        and config.mc_n_samples * outputs <= _MAX_REPLAY_DRAW_COUNT
     )
 
 

@@ -1789,9 +1789,17 @@ def test_normative_admission_recomputes_denominator_while_markers_stay_true(tmp_
     assert result.rights_audit[0].status is NormativeAuditStatus.UNEVALUATED
 
 
-def test_persisted_uncertainty_admission_preserves_selected_manifest_refs(monkeypatch) -> None:
+def test_persisted_uncertainty_admission_preserves_selected_manifest_refs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     simulation_id = "sha256:" + "a" * 64
-    envelope_id = "sha256:" + "b" * 64
+    selected = persist_uncertainty_envelope(
+        _ensure_ir_artifact_store(FileSystemCAS(tmp_path)),
+        _normal_env(10.0, 1.0),
+        return_selected_profile=True,
+    )
+    assert selected.manifest_profile_sha256 is not None
+    envelope_id = str(selected.artifact_id)
     report_id = "sha256:" + "c" * 64
     simulation_ref = {
         "artifact_id": simulation_id,
@@ -1799,12 +1807,7 @@ def test_persisted_uncertainty_admission_preserves_selected_manifest_refs(monkey
         "media_type": "application/json",
         "manifest_profile_sha256": "sha256:" + "1" * 64,
     }
-    envelope_ref = {
-        "artifact_id": envelope_id,
-        "kind": "ir.uncertainty_envelope",
-        "media_type": "application/json",
-        "manifest_profile_sha256": "sha256:" + "2" * 64,
-    }
+    envelope_ref = selected.model_dump(mode="json")
     report_ref = {
         "artifact_id": report_id,
         "kind": "foundry.propagation_report",
@@ -1847,10 +1850,8 @@ def test_persisted_uncertainty_admission_preserves_selected_manifest_refs(monkey
             "implementation_identity_status": "verified",
         },
     }
-    envelope_payload = _normal_env(10.0, 1.0).model_dump(mode="json")
     payload_by_id = {
         simulation_id: simulation_payload,
-        envelope_id: envelope_payload,
         report_id: report_payload,
     }
     schema_by_id = {
@@ -1917,6 +1918,14 @@ def test_persisted_uncertainty_admission_preserves_selected_manifest_refs(monkey
         read_selectors.append(selector)
         return payload_by_id[selector_id(selector)]
 
+    owner_read = uncertainty_module.load_uncertainty_envelope
+
+    def read_selected_envelope(_store, selector):
+        # Exercise the owner reader on a fresh view, including the selected profile.
+        read_selectors.append(selector.model_dump(mode="json"))
+        return owner_read(_ensure_ir_artifact_store(FileSystemCAS(tmp_path)), selector)
+
+    monkeypatch.setattr(uncertainty_module, "load_uncertainty_envelope", read_selected_envelope)
     monkeypatch.setattr(uncertainty_module, "get_json_artifact", read_json)
     admission = uncertainty_module.load_simulation_result_uncertainty_admission(
         _ensure_ir_artifact_store(store),

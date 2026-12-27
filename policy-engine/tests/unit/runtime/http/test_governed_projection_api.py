@@ -588,6 +588,18 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         assert [row["variable_id"] for row in v2_packet["payload"]["backlog"]] == [
             row["variable_id"] for row in census["growth_backlog"]
         ]
+
+        # Change a decisive metric after a successful, publisher-bound read.
+        # Reusing the previously served payload must not hide this corruption.
+        census["metric_resolutions"][0]["binding_count"] += 1
+        census_path.write_text(json.dumps(census, sort_keys=True), encoding="utf-8")
+        refused = client.get(path, params={"payload_schema_version": "v2"})
+        assert refused.status_code == 200, refused.text
+        invalid = refused.json()
+        assert invalid["availability"] == "invalid_source"
+        assert invalid["source"]["validation"]["status"] == "failed"
+        assert invalid["source"]["validation"]["issue_codes"] == ["census_artifact_invalid"]
+        assert invalid.get("payload") is None
     finally:
         if runtime_env is not None:
             close_runtime_api_env(runtime_env)

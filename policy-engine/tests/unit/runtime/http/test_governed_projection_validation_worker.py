@@ -897,20 +897,28 @@ def test_n13a_canonical_recompute_rejects_corrupt_decisive_metric(
     journal_relative = "architecture/policy_design_case/layer3_gy_n13a_live_probe_journal.json"
     census_path = tmp_path / census_relative
     census = json.loads(census_path.read_text(encoding="utf-8"))
+
+    def validate() -> dict[str, Any]:
+        return _run_worker(
+            projection_id="n13a-acquisition-census",
+            repository_root=tmp_path,
+            component_bindings={
+                census_relative: _sha256(census_path),
+                journal_relative: _sha256(tmp_path / journal_relative),
+            },
+            projection_payload={"metric_resolutions": census["metric_resolutions"]},
+            catalog_run_profile="prod_full",
+        )
+
+    # An unpublished database or a mismatched witness must not count as
+    # detecting the mutation. Establish the exact positive control first.
+    baseline = validate()
+    assert baseline["status"] == "passed", baseline["issue_codes"]
     census["metric_resolutions"][0]["binding_count"] += 1
     census_path.write_text(json.dumps(census, sort_keys=True), encoding="utf-8")
 
-    result = _run_worker(
-        projection_id="n13a-acquisition-census",
-        repository_root=tmp_path,
-        component_bindings={
-            census_relative: _sha256(census_path),
-            journal_relative: _sha256(tmp_path / journal_relative),
-        },
-        projection_payload={"metric_resolutions": census["metric_resolutions"]},
-    )
-
-    assert result["status"] == "failed"
+    result = validate()
+    assert result["status"] == "failed", result["issue_codes"]
     assert result["issue_codes"] == ["census_artifact_invalid"]
 
 

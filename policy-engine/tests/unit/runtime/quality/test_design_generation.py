@@ -360,10 +360,6 @@ def test_prompt_slice_uses_context_bound_l6_vocabulary_not_model_filter() -> Non
     )
 
 
-def _candidate_set(result: dg.GenerationUnderAResult) -> list[tuple[str, str, str, str]]:
-    return [candidate.diversity_key for candidate in result.candidates]
-
-
 def _selector() -> SelectorPredicate:
     return SelectorPredicate(
         field="id",
@@ -3381,15 +3377,131 @@ def test_novel_candidate_with_false_analog_evidence_routes_to_cg3() -> None:
     assert "target" in disposition.rejected_cause["cg1_critical_contradictions"]
 
 
+def _scenario_input(recording: dict[str, Any]) -> dict[str, Any]:
+    """Issue a new candidate-only scenario with explicit targets and draft amounts.
+
+    The two captures are independently replayed as negative controls. Use their
+    draft parameters as the inputs of a new, all-participants experiment. The
+    first capture needs a new formalizer exchange; the second preserves its
+    complete retry sequence. No historical acceptance or spend is inferred.
+    """
+    from polisyos.common.serialization import extract_llm_json_object
+    from tests._helpers.controlled_candidate_profile import _replace_controlled_formalizer_payload
+
+    contract._validate_recording_fixture(recording)
+    child = copy.deepcopy(recording)
+    rows = child["responses"]
+    (draft_row,) = (row for row in rows if row["role"] == "draft")
+    draft = extract_llm_json_object(draft_row["raw_response"])
+    successful = [row for row in rows if row["role"] == "formalizer" and row["status"] == "success"]
+    final = successful[-1]
+    bundle = extract_llm_json_object(final["raw_response"])
+    assert len(draft["interventions"]) == len(bundle["policy_spec"]["interventions"]) == 3
+    draft.update(
+        draft_id="synthetic_all_participants",
+        narrative="Test the declared candidate parameters on all participants.",
+        rationale="New population. No claim about historical eligibility.",
+        alternatives_considered=[],
+    )
+    for proposed, action in zip(
+        draft["interventions"], bundle["policy_spec"]["interventions"], strict=True
+    ):
+        assert proposed["mechanism_type"] == action["kind"]
+        proposed.pop("target_population")
+        proposed["target"] = _selector().model_dump(mode="json")
+        proposed["description"] = "Synthetic all-participants experiment."
+        proposed.pop("rationale", None)
+        action["params"] = json.loads(json.dumps(proposed["parameters"]), parse_float=str)
+        action["target"] = proposed["target"]
+    for row, payload in ((draft_row, draft), (final, bundle)):
+        row["derived_from_response_hash"] = row["raw_response_hash"]
+        _replace_controlled_formalizer_payload(row, payload)
+    if recording["design_problem_id"] != _CANDIDATE_SCENARIO_RECORDING_ID:
+        assert all(row["status"] == "success" for row in rows)
+        # Challenge each actual stage with its own payload. A formalizer reply
+        # must never impersonate an empty constraints review.
+        (review,) = (row for row in rows if row["role"] == "drafter_multipass")
+        (critic,) = (row for row in rows if row["role"] == "critic")
+        review["derived_from_response_hash"] = review["raw_response_hash"]
+        _replace_controlled_formalizer_payload(review, {"findings": [], "confidence_adjustment": 0})
+        consolidation = copy.deepcopy(draft_row)
+        consolidation["role"] = consolidation["role_hint"] = "drafter_consolidation"
+        consolidation["derived_from_response_hash"] = draft_row["raw_response_hash"]
+        _replace_controlled_formalizer_payload(
+            consolidation,
+            {
+                key: draft[key]
+                for key in ("narrative", "interventions", "rationale", "alternatives_considered")
+            },
+        )
+        rows[:] = [draft_row, review, copy.deepcopy(review), consolidation, final, critic]
+        for index, row in enumerate(rows):
+            row["call_index"] = index
+    child["response"] = copy.deepcopy(draft_row)
+    child["derived_from_recording_id"] = recording["recording_id"]
+    child["derived_from_content_hash"] = recording["recording_content_hash"]
+    child["recording_source"] = "synthetic_scenario_from_draft_parameters"
+    child["fixture_id"] = child["recording_id"] = (
+        "synthetic_" + contract.gy_content_hash(rows)[7:27]
+    )
+    child["recording_content_hash"] = contract.gy_content_hash(
+        {key: value for key, value in child.items() if key != "recording_content_hash"}
+    )
+    contract._validate_recording_fixture(child)
+    return child
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("index", "path", "calls"),
+    [
+        (0, "policy_spec.interventions[0].kind", 4),
+        (1, "policy_spec.interventions[0].params.duration_months", 9),
+    ],
+)
+async def test_source_draft_conflict_retains_history_and_stops_before_critic(
+    index: int, path: str, calls: int
+) -> None:
+    """Never substitute a new successful scenario for the original incompatible trace."""
+    recording = _recordings()[index]
+    before = copy.deepcopy(recording)
+    experiment = _scenario_input(recording)
+    assert experiment["derived_from_content_hash"] == recording["recording_content_hash"]
+    assert experiment["recording_content_hash"] != recording["recording_content_hash"]
+    assert recording == before
+    client = contract.RecordedGenerationReplayClient(recording)
+    with contract._recorded_runtime_environment(recording):
+        run = await dg.generate_design_candidate_proposal_under_a(
+            contract._design_problem(recording),
+            model_id=recording["model_id"],
+            llm_client=client,
+            repo_root=REPO_ROOT,
+        )
+    assert isinstance(run, dg.DesignGenerationOrganRun)
+    assert run.draft is not None and run.trinity_bundle is None
+    assert run.result.status == "generation_unavailable"
+    assert run.result.candidates == ()
+    assert client._cursor == len(run.result.llm_calls) == calls
+    assert [(call.role_hint, call.status) for call in run.result.llm_calls] == [
+        (row["role_hint"], row["status"]) for row in before["responses"][:calls]
+    ]
+    (failure,) = run.result.degraded_artifacts
+    assert failure.organ == "formalizer"
+    assert failure.reason == "formalizer_call_failed:FormalizerSchemaValidationError"
+    assert failure.details["failure_phase"] == "draft_interventions"
+    assert failure.details["field_errors"] == [{"path": path, "error": "draft_conflict"}]
+    assert recording == before
+
+
 @pytest.mark.asyncio
 async def test_recorded_llm_organs_emit_diverse_cg3_dispositions_without_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise recorded CG3 mechanics with an explicit unit-* reference."""
+    """Exercise the controlled CG3 path with an explicit unit-* reference."""
     monkeypatch.setattr(
         dg, "build_credal_reference", _unit_credal_reference_for_candidate_generation
     )
-    recording = _recordings()[0]
+    recording = _scenario_input(_recordings()[0])
     result = await generate_design_candidates_under_a(
         contract._design_problem(recording),
         model_id=str(recording["model_id"]),
@@ -3407,6 +3519,9 @@ async def test_recorded_llm_organs_emit_diverse_cg3_dispositions_without_authori
     assert result.candidates == ()
     assert result.surrogate_rankings == ()
     assert all(call.status == "success" for call in result.llm_calls)
+    assert [call.role_hint for call in result.llm_calls] == [
+        row["role"] for row in recording["responses"]
+    ]
     assert {call.role_hint for call in result.llm_calls} >= {
         "draft",
         "formalizer",
@@ -3460,27 +3575,39 @@ def test_cg1_index_prewarm_builds_real_index_for_unit_reference() -> None:
 async def test_problem_variation_recordings_produce_different_candidate_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Compare recorded CG3 candidate mechanics with a unit-* reference."""
+    """Compare proposals before grounding filters them out of the bound set."""
     monkeypatch.setattr(
         dg, "build_credal_reference", _unit_credal_reference_for_candidate_generation
     )
-    recordings = _recordings()
-    first = await generate_design_candidates_under_a(
+    recordings = [_scenario_input(row) for row in _recordings()]
+    first = await dg.generate_design_candidate_bundle_under_a(
         contract._design_problem(recordings[0]),
         model_id=str(recordings[0]["model_id"]),
         llm_client=contract.RecordedGenerationReplayClient(recordings[0]),
         repo_root=REPO_ROOT,
     )
-    second = await generate_design_candidates_under_a(
+    second = await dg.generate_design_candidate_bundle_under_a(
         contract._design_problem(recordings[1]),
         model_id=str(recordings[1]["model_id"]),
         llm_client=contract.RecordedGenerationReplayClient(recordings[1]),
         repo_root=REPO_ROOT,
     )
 
-    assert first.status == "generated"
-    assert second.status == "generated"
-    assert _candidate_set(first) != _candidate_set(second)
+    for run in (first, second):
+        assert run.result.status == "generated"
+        assert run.trinity_bundle is not None
+        assert len(run.result.grounding_dispositions) == 3
+        assert run.result.candidates == ()
+        assert firewall_issues_for_result(run.result) == ()
+    assert first.trinity_bundle is not None and second.trinity_bundle is not None
+    left = first.trinity_bundle.policy_spec.interventions
+    right = second.trinity_bundle.policy_spec.interventions
+    assert len(left) == len(right) == 3
+    assert {action.kind for action in left}.isdisjoint(action.kind for action in right)
+    assert str(left[1].params["total_facility_cap"]) == "500000000"
+    assert right[0].params["duration_months"] == 6
+    assert first.result.grounding_disposition_summary.novel_cg3 == 3
+    assert second.result.grounding_disposition_summary.abstain_or_blocked == 3
 
 
 @pytest.mark.asyncio
@@ -3617,7 +3744,7 @@ async def test_candidate_scenario_skips_unused_cg1_prewarm_but_grounded_lane_ref
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Candidate N4 keeps its typed L2 limit; grounded N4 still requires CG1."""
-    recording = copy.deepcopy(_recordings()[0])
+    recording = _scenario_input(_recordings()[0])
     problem = contract._design_problem(recording)
 
     def _credal_reference_unavailable(*args: object, **kwargs: object) -> object:
@@ -3665,7 +3792,7 @@ async def test_candidate_scenario_skips_unused_cg1_prewarm_but_grounded_lane_ref
 async def test_lane0_candidate_scenario_does_not_claim_registered_l2_vintage() -> None:
     """A lane0 fixture cannot be relabeled as the registered production vintage."""
 
-    recording = copy.deepcopy(_recordings()[0])
+    recording = _scenario_input(_recordings()[0])
     problem = contract._design_problem(recording)
     from tests.unit.runtime.quality.test_generation_cycle import (
         _cyc01_owner_bound_n5_case,
@@ -3743,7 +3870,7 @@ async def test_existing_candidate_scenario_grounding_refuses_missing_credal_refe
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A missing owner K_ref stops before the actual CGF emits any disposition."""
-    recording = _candidate_scenario_recording()
+    recording = _scenario_input(_candidate_scenario_recording())
     problem = contract._design_problem(recording)
     from tests.unit.runtime.quality.test_generation_cycle import (
         _cyc01_owner_bound_n5_case,
@@ -3784,7 +3911,7 @@ async def test_existing_candidate_scenario_grounding_rejects_foreign_problem_sou
     """A rehashed proposal from another problem cannot enter the CGF lane."""
     from polisyos.pdc import gy_content_hash
 
-    recording = _candidate_scenario_recording()
+    recording = _scenario_input(_candidate_scenario_recording())
     problem = contract._design_problem(recording)
     from tests.unit.runtime.quality.test_generation_cycle import (
         _cyc01_owner_bound_n5_case,
@@ -3963,7 +4090,7 @@ async def test_selected_candidate_context_avoids_unused_reference_but_grounded_l
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reuse a typed selected candidate prompt without claiming CG1 authority."""
-    recording = copy.deepcopy(_recordings()[0])
+    recording = _scenario_input(_recordings()[0])
     problem, context = _historical_education_prompt_context()
     selected_slice = dg.derive_lever_space_prompt_slice(
         problem, repo_root=REPO_ROOT, cycle_substrate_context=context
@@ -4199,7 +4326,7 @@ async def test_generation_does_not_close_caller_owned_gateway_client() -> None:
 @pytest.mark.asyncio
 async def test_gateway_catalog_only_model_reaches_candidate_proposal_lane() -> None:
     """The recorded catalog accepts this ID for a candidate-only N4 proposal."""
-    recording = _recordings()[0]
+    recording = _scenario_input(_recordings()[0])
     gateway_only = "Future/Only-Gateway"
     result = await dg.generate_design_candidate_proposal_under_a(
         contract._design_problem(recording),
@@ -4225,7 +4352,7 @@ async def test_unknown_substrate_candidate_proposal_stops_before_atom_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The real three-organ N4 path may persist a proposal without inventing N2 binding."""
-    recording = _recording_with_successful_first_response()
+    recording = _scenario_input(_recording_with_successful_first_response())
     model_id = str(recording["model_id"])
     problem = contract._design_problem(recording)
 
@@ -4271,8 +4398,14 @@ async def test_unknown_substrate_candidate_proposal_stops_before_atom_binding(
         ("critic", "critic_degraded_mock_fallback"),
     ],
 )
-async def test_degraded_organs_are_labeled_and_excluded(bad_role: str, reason: str) -> None:
-    recording = _recordings()[0]
+async def test_degraded_organs_are_labeled_and_excluded(
+    bad_role: str, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        dg, "build_credal_reference", _unit_credal_reference_for_candidate_generation
+    )
+    monkeypatch.setenv("POLISYOS_N4_TERMINAL_SALVAGE_BACKOFF_BASE_S", "0")
+    recording = _scenario_input(_recordings()[0])
     result = await generate_design_candidates_under_a(
         contract._design_problem(recording),
         model_id=str(recording["model_id"]),
@@ -4280,6 +4413,8 @@ async def test_degraded_organs_are_labeled_and_excluded(bad_role: str, reason: s
         repo_root=REPO_ROOT,
     )
 
+    assert result.preflight.status == "supported"
+    assert result.degraded_artifacts[0].organ == ("drafter" if bad_role == "draft" else bad_role)
     assert result.status == "generation_unavailable"
     assert result.candidates == ()
     assert result.degraded_artifacts[0].generator_path == "degraded_mock_fallback"
@@ -4389,7 +4524,7 @@ async def test_registered_default_credal_refusal_preempts_surrogate_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Retain the real default-source refusal separately from the unit-* route."""
-    recording = _recordings()[0]
+    recording = _scenario_input(_recordings()[0])
     monkeypatch.setattr(dg, "_SEARCH_SURROGATE_OWNERS", ("polisyos.fake.DoesNotExist",))
 
     result = await generate_design_candidates_under_a(

@@ -94,6 +94,8 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
    Do not turn grants, guarantees or tax relief into proportional subsidies.
    Preserve supplied notes verbatim. Never supply a missing rate, remove a cap,
    infer an action from a label or add undeclared behavior settings.
+   Copy the declared target selector. A population label in parameters cannot
+   establish a selector. Do not guess that everyone qualifies.
 
 # AVAILABLE MECHANISMS
 {mechanisms_json}
@@ -193,6 +195,11 @@ You receive a ProblemFrame defining the policy challenge and must produce a cohe
 4. Write a clear, structured policy narrative
 
 # DRAFT STRUCTURE
+Use "target" with the original selector object when supplied. Only use the
+all-participants selector when that scope was explicitly established. If the
+group is described only in words, preserve it as "target_population" instead,
+pending scope resolution. Do not invent a selector from the group name.
+
 Your output must be valid JSON with these fields:
 
 {
@@ -204,7 +211,7 @@ Your output must be valid JSON with these fields:
       "name": "string (intervention name)",
       "description": "string (what it does)",
       "mechanism_type": "string (tax_subsidy|income_tax|adaptive_agent|etc)",
-      "target_population": "string (who/what is affected)",
+      "target_population": "unresolved population description, only if no structured target",
       "parameters": {"key": "value"},
       "rationale": "string (why this helps achieve goals)"
     }
@@ -800,6 +807,10 @@ You are a **Policy Draft Consolidator**.
 
 # CONTEXT
 Integrate findings into a revised draft while preserving the original policy direction.
+Copy the original "target" selector object verbatim when present. If only a
+population description is available, preserve "target_population" verbatim
+pending clarification. Never invent a selector, broaden a group, or discard a
+restriction. The example below shows the unresolved case.
 
 # PROBLEM FRAME SUMMARY
 {problem_frame_summary}
@@ -821,7 +832,7 @@ Integrate findings into a revised draft while preserving the original policy dir
       "name": "intervention name",
       "description": "what it does",
       "mechanism_type": "tax_subsidy|income_tax|adaptive_agent|etc",
-      "target_population": "who is affected",
+      "target_population": "unresolved population description, only if no structured target",
       "parameters": {{"key": "value"}},
       "rationale": "why this intervention helps"
     }}

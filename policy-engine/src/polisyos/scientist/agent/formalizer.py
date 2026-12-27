@@ -1617,6 +1617,27 @@ def _draft_mechanism(
     return kind, _normalize_mechanism_params(kind, params)
 
 
+def _require_resolved_target(params: Mapping[str, Any], index: int, draft_id: str) -> None:
+    """Keep an unresolved population in the draft, outside executable selectors.
+
+    Repeating a population label in parameters does not demonstrate a mapping
+    to any selector, even when a model proposes a narrower-looking predicate.
+    A new version can supply a structured target after scope resolution.
+    """
+    if "target_population" in params:
+        raise FormalizerSchemaValidationError(
+            "Population scope requires an explicit, resolved target.",
+            phase="draft_interventions",
+            field_errors=[
+                {
+                    "path": f"interventions[{index}].params.target_population",
+                    "error": "unresolved_target_population",
+                }
+            ],
+            draft_id=draft_id,
+        )
+
+
 def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> None:
     """Reconcile explicit terms with the model response before returning a candidate."""
     actions = bundle.policy_spec.interventions
@@ -1640,6 +1661,7 @@ def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> Non
                 action.params[key]
             ) != to_canonical_bytes(value):
                 conflict(f"[{index}].params.{key}")
+        _require_resolved_target(action.params, index, draft.draft_id)
         # A declared mechanism may accept optional parameters that would change
         # behavior. An unbound proposal can still describe candidate effect paths.
         if action.kind in DEFAULT_MECHANISM_REGISTRY.mechanisms:
@@ -1702,6 +1724,7 @@ def _draft_interventions_to_policy_spec(
             discriminator=f"{idx}:{raw_intervention_id}:{item.get('description', '')}",
         )
         kind, params = _draft_mechanism(item, idx, draft.draft_id)
+        _require_resolved_target(params, idx, draft.draft_id)
         if not kind:
             raise FormalizerSchemaValidationError(
                 "Draft intervention has no declared mechanism.",
@@ -1909,7 +1932,7 @@ class LLMFormalizerAgent:
     during normalization. The declared kinds confer no execution authority.
     """
 
-    MAX_RETRIES = _resolve_formalizer_retries()
+    MAX_RETRIES = 2
 
     def __init__(
         self,
@@ -1927,6 +1950,8 @@ class LLMFormalizerAgent:
             self._llm = TracedLLMClient(llm_client, model_name=model_name)
         else:
             self._llm = llm_client
+        # The active profile may have lowered the limit since module import.
+        self.MAX_RETRIES = _resolve_formalizer_retries()
         self._fallback = MockFormalizerAgent()
         self._method_catalog_snapshot = dict(method_catalog_snapshot or {})
         self._enable_response_healing = bool(enable_response_healing)

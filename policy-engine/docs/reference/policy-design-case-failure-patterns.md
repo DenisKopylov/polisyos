@@ -930,3 +930,25 @@ derives it from coordinates and rejects it when coordinates are absent.
 derived status from both provider variants. Verify that the provider schema and native validation
 reject each absent or empty array and a supplied status without coordinates. Native validation
 continues to reject blank array members where required.
+
+### P10/P15/P38 · A well-formed reply can belong to another stage
+
+**Diagnostic question.** Would a formalizer payload pass as a clean review or a revision?
+Does a label naming a population change the participants reached by the actual selector?
+
+**Repair.** Require an explicit finding list and a stage-specific revision. Preserve omitted
+fields and distinguish an explicit removal from a parse failure. Charge every attempted call.
+Compare declared terms with the resulting action and retain the exact refusal in history.
+Keep unresolved populations pending. Test the actual included and excluded people before
+claiming a mapping. Project only known diagnostic coordinates to terminal consumers.
+
+### P35/P38 · Distinct records can describe the same action
+
+**Diagnostic question.** Can replacing a missing option with a renamed copy keep both the
+producer's diversity gate and its independent coverage check green?
+
+**Repair.** Preserve the attempt denominator separately from distinct action semantics and
+grounded candidates. Compare the normalized actions bound to the source rows, including the
+selector, parameters and active interval. Change just the IDs, then change an actual term.
+Missing source content cannot establish diversity. Historical recording identities remain
+useful for replay and cannot substitute for the action comparison.

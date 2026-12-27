@@ -154,6 +154,40 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
         )
 
 
+@pytest.mark.parametrize("retries", [0, 2])
+def test_current_profile_can_lower_formalizer_retries_below_the_import_default(
+    tmp_path, monkeypatch, retries
+):
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as contract
+
+    recording, problem, _ = _inputs(tmp_path)
+    replay = contract.RecordedGenerationReplayClient(recording)
+    with contract._recorded_runtime_environment(recording), monkeypatch.context() as settings:
+        settings.setenv("POLISYOS_FORMALIZER_LLM_RETRIES", str(retries))
+        settings.setenv("POLISYOS_N4_TERMINAL_SALVAGE_RETRIES", "0")
+        run = asyncio.run(
+            generate_design_candidate_scenario_proposal_under_a(
+                problem,
+                model_id=str(recording["model_id"]),
+                llm_client=replay,
+                repo_root=Path(__file__).resolve().parents[4],
+            )
+        )
+
+    assert not isinstance(run, N4CandidateScenarioProposalRun)
+    result = run.result
+    assert result.effective_runtime_config.formalizer_retry_count == retries
+    assert sum(call.role_hint == "formalizer" for call in result.llm_calls) == retries + 1
+    assert all(call.role_hint != "critic" for call in result.llm_calls)
+    assert result.status == "generation_unavailable" and result.candidates == ()
+    assert result.degraded_artifacts[0].details["field_errors"] == [
+        {
+            "path": "interventions[0].params.target_population",
+            "error": "unresolved_target_population",
+        }
+    ]
+
+
 def test_original_capture_pair_is_refused_and_positive_profile_declares_a_new_draft(tmp_path):
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
@@ -179,19 +213,29 @@ def test_original_capture_pair_is_refused_and_positive_profile_declares_a_new_dr
     assert negative_profile.controlled_recording_content_hash == recording["recording_content_hash"]
 
     replay = n4_contract.RecordedGenerationReplayClient(recording)
-    result = asyncio.run(
-        generate_design_candidate_scenario_proposal_under_a(
-            problem,
-            model_id=str(recording["model_id"]),
-            llm_client=replay,
-            repo_root=Path(__file__).resolve().parents[4],
+    with n4_contract._recorded_runtime_environment(recording):
+        result = asyncio.run(
+            generate_design_candidate_scenario_proposal_under_a(
+                problem,
+                model_id=str(recording["model_id"]),
+                llm_client=replay,
+                repo_root=Path(__file__).resolve().parents[4],
+            )
         )
-    )
     assert not isinstance(result, N4CandidateScenarioProposalRun)
     assert hasattr(result, "result")
+    assert len(result.result.llm_calls) == 9
     assert any(
         artifact.reason == "formalizer_call_failed:FormalizerSchemaValidationError"
         and artifact.organ == "formalizer"
+        and artifact.details["failure_phase"] == "draft_interventions"
+        and artifact.details["field_errors"]
+        == [
+            {
+                "path": "policy_spec.interventions[0].params.duration_months",
+                "error": "draft_conflict",
+            }
+        ]
         for artifact in result.result.degraded_artifacts
     )
     assert any(

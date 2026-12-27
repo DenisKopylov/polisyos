@@ -538,14 +538,16 @@ async def test_structured_draft_preserves_the_declared_tax_and_prose(label):
 
 
 @pytest.mark.asyncio
-async def test_formalizer_falls_back_when_gateway_fails(monkeypatch):
+@pytest.mark.parametrize("retries", [0, 1, 2])
+async def test_formalizer_falls_back_when_gateway_fails(monkeypatch, retries):
+    monkeypatch.setenv("POLISYOS_FORMALIZER_LLM_RETRIES", str(retries))
     monkeypatch.setenv("POLISYOS_FORMALIZER_LLM_TIMEOUT_S", "1")
     draft = create_mock_draft(draft_id="draft_gateway_down")
     client = _FailingLLMClient()
 
     bundle = await LLMFormalizerAgent(client).formalize(draft)
 
-    assert len(client.calls) == LLMFormalizerAgent.MAX_RETRIES + 1
+    assert len(client.calls) == retries + 1
     assert client.calls[0]["timeout"] == 1.0
     assert bundle.schema_version
     assert bundle.policy_spec.interventions
@@ -823,15 +825,54 @@ async def test_target_population_and_untyped_limit_cannot_fall_back_to_unrestric
             }
         ]
     )
-    bundle = await MockFormalizerAgent().formalize(draft)
-    terms = bundle.policy_spec.interventions[0].params
-    assert terms["target_population"] == "workers in district A"
-    assert terms["annual_cap"] == {"amount": "30", "currency": "EUR"}
+    with pytest.raises(FormalizerSchemaValidationError) as missing:
+        await MockFormalizerAgent().formalize(draft)
+    assert missing.value.field_errors == [
+        {
+            "path": "interventions[0].params.target_population",
+            "error": "unresolved_target_population",
+        }
+    ]
+    assert draft.interventions[0]["target_population"] == "workers in district A"
+
+    # An independently declared, scoped version is a separate input. It still
+    # has to preserve the annual cap, even before the executor supports it.
+    scoped = dict(draft.interventions[0])
+    population = scoped.pop("target_population")
+    scoped["target"] = {"kind": "predicate", "field": "id", "operator": "==", "value": 7}
+    revised = create_mock_draft(interventions=[scoped])
+    bundle = await MockFormalizerAgent().formalize(revised)
+    assert bundle.policy_spec.interventions[0].params["annual_cap"] == {
+        "amount": "30",
+        "currency": "EUR",
+    }
     response = bundle.model_dump(mode="json")
-    response["policy_spec"]["interventions"][0]["params"].pop("target_population")
-    with pytest.raises(FormalizerSchemaValidationError) as failure:
+    resolved = await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(revised)
+    assert (
+        resolved.policy_spec.interventions[0].target == bundle.policy_spec.interventions[0].target
+    )
+    action = response["policy_spec"]["interventions"][0]
+    action["target"]["value"] = "all"
+    with pytest.raises(FormalizerSchemaValidationError) as dropped:
         await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
-    assert failure.value.field_errors[0]["path"].endswith(".target_population")
+    assert dropped.value.field_errors[0]["path"].endswith(".target_population")
+    action["params"]["target_population"] = population
+    for guessed in ("all", 7):
+        action["target"]["value"] = guessed
+        with pytest.raises(FormalizerSchemaValidationError) as echoed:
+            await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+        assert echoed.value.field_errors == missing.value.field_errors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["income_tax", "new_candidate_mechanism"])
+async def test_nested_population_cannot_authorize_an_all_selector(kind):
+    draft = create_mock_draft(
+        interventions=[{"kind": kind, "params": {"rate": "0.2", "target_population": "group"}}]
+    )
+    with pytest.raises(FormalizerSchemaValidationError) as error:
+        await MockFormalizerAgent().formalize(draft)
+    assert error.value.field_errors[0]["error"] == "unresolved_target_population"
 
 
 @pytest.mark.asyncio

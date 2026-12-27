@@ -115,6 +115,7 @@ from polisyos.scientist.agent.critic import create_critic_agent
 from polisyos.scientist.agent.drafter_factory import create_drafter_agent
 from polisyos.scientist.agent.drafter_models import MultiPassConfig
 from polisyos.scientist.agent.formalizer import (
+    FormalizerSchemaValidationError,
     LLMFormalizerAgent,
     trinity_bundle_formalizer_generator_path,
 )
@@ -2769,10 +2770,6 @@ async def _generate_design_candidate_bundle_under_a(
         ),
         candidate_operator_kinds=candidate_operator_kinds,
     )
-    formalizer.MAX_RETRIES = max(
-        int(getattr(formalizer, "MAX_RETRIES", 0) or 0),
-        _int_env("POLISYOS_FORMALIZER_LLM_RETRIES", 2),
-    )
     critic = create_critic_agent(recording_client, model_name=model_id)
     effective_runtime_config = _effective_runtime_config(
         multipass_config=multipass_config,
@@ -2926,7 +2923,11 @@ async def _generate_design_candidate_bundle_under_a(
             effective_runtime_config=effective_runtime_config,
         ).as_organ_run()
 
-    def formalizer_unavailable(reason: str) -> DesignGenerationOrganRun:
+    def formalizer_unavailable(
+        reason: str,
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> DesignGenerationOrganRun:
         return _terminal_result(
             design_problem_ref=design_problem_ref,
             model_id=model_id,
@@ -2938,6 +2939,7 @@ async def _generate_design_candidate_bundle_under_a(
             llm_calls=tuple(recording_client.calls),
             lever_space_prompt_slice=lever_space_prompt_slice,
             effective_runtime_config=effective_runtime_config,
+            details=details,
         ).as_organ_run(draft=draft)
 
     # Reconcile the retry under the same contract as the initial response.
@@ -2969,6 +2971,11 @@ async def _generate_design_candidate_bundle_under_a(
         raise
     except LLMManagedProducerOutcomeError as exc:
         return formalizer_unavailable(f"formalizer_managed_outcome:{exc.reason}")
+    except FormalizerSchemaValidationError as exc:
+        return formalizer_unavailable(
+            f"formalizer_call_failed:{type(exc).__name__}",
+            details=_formalizer_schema_failure_details(exc),
+        )
     except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
         return formalizer_unavailable(f"formalizer_call_failed:{type(exc).__name__}")
     effective_runtime_config = effective_runtime_config.model_copy(
@@ -6079,6 +6086,90 @@ def _grounding_disposition_summary(
     )
 
 
+_FORMALIZER_FAILURE_PHASES = {
+    "draft_interventions",
+    "schema_validation",
+    "intervention_parameters",
+    "schema_healing",
+}
+_FORMALIZER_FAILURE_CODES = {
+    "conflict",
+    "draft_conflict",
+    "conflicting_operator",
+    "conflicting_rates",
+    "invalid_artifact_ref",
+    "invalid_params",
+    "invalid_rate",
+    "invalid_terms",
+    "missing_kind",
+    "missing_rate",
+    "unresolved_field",
+    "unresolved_target_population",
+    "unsupported_agent_utility",
+    "unsupported_version",
+}
+# Only public diagnostic coordinates belong here. This is a redaction policy,
+# never a list of allowed operators or a restriction on candidate parameters.
+_FORMALIZER_PUBLIC_FIELDS = {
+    "TrinityBundle",
+    "schema_version",
+    "policy_spec",
+    "interventions",
+    "kind",
+    "params",
+    "rate",
+    "duration_months",
+    "target_population",
+    "target",
+    "schedule",
+    "priority",
+    "enabled",
+    "notes",
+    "utility",
+    "weights_artifact",
+}
+
+
+def _public_formalizer_path(path: object) -> str | None:
+    """Return the public prefix of a field path without echoing arbitrary model keys."""
+    if not isinstance(path, str) or not path or len(path) > 512:
+        return None
+    parts: list[str] = []
+    for segment in path.split("."):
+        if parts and parts[-1] == "interventions" and re.fullmatch(r"[0-9]{1,6}", segment):
+            parts[-1] += f"[{segment}]"
+        elif segment in _FORMALIZER_PUBLIC_FIELDS or re.fullmatch(
+            r"interventions\[[0-9]{1,6}\]", segment
+        ):
+            parts.append(segment)
+        else:
+            break
+    return ".".join(parts) or None
+
+
+def _formalizer_schema_failure_details(
+    exc: FormalizerSchemaValidationError,
+) -> dict[str, Any]:
+    """Keep only the structured public diagnostic, never the model's exception text."""
+    phase = exc.failure.get("phase")
+    if not isinstance(phase, str) or phase not in _FORMALIZER_FAILURE_PHASES:
+        phase = "schema_validation"
+    safe_field_errors: list[dict[str, str]] = []
+    for item in exc.field_errors[:32]:
+        path = _public_formalizer_path(item.get("path"))
+        if path is None:
+            continue
+        error = item.get("error")
+        if not isinstance(error, str) or error not in _FORMALIZER_FAILURE_CODES:
+            error = "validation_failed"
+        safe_field_errors.append({"path": path, "error": error})
+    return {
+        "failure_code": "llm_formalizer_schema_validation_failed",
+        "failure_phase": phase,
+        "field_errors": safe_field_errors,
+    }
+
+
 def _terminal_result(
     *,
     design_problem_ref: str,
@@ -6092,21 +6183,24 @@ def _terminal_result(
     lever_space_prompt_slice: LeverSpacePromptSlice | None = None,
     effective_runtime_config: EffectiveGenerationRuntimeConfig | None = None,
     reference_vintage: ConfidenceLayerVintage | None = None,
+    details: dict[str, Any] | None = None,
 ) -> GenerationUnderAResult:
-    details: dict[str, str] = {}
+    artifact_details: dict[str, Any] = dict(details or {})
     if reference_vintage is not None:
         # Record the reason and source identity, never the withheld measurements.
-        details = {
-            "limitation_code": "historical_l2_confidence_withheld",
-            "snapshot_sha256": reference_vintage.snapshot_sha256,
-        }
+        artifact_details.update(
+            {
+                "limitation_code": "historical_l2_confidence_withheld",
+                "snapshot_sha256": reference_vintage.snapshot_sha256,
+            }
+        )
     return GenerationUnderAResult(
         status=status,
         design_problem_ref=design_problem_ref,
         model_id=model_id,
         preflight=preflight,
         degraded_artifacts=(
-            DegradedGenerationArtifact(reason=reason, organ=organ, details=details),
+            DegradedGenerationArtifact(reason=reason, organ=organ, details=artifact_details),
         ),
         diversity_report=GenerationDiversityReport(
             min_required=min_diverse_candidates,

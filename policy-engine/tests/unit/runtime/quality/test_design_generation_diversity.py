@@ -93,6 +93,17 @@ async def test_measure_actual_actions_before_claiming_a_diverse_generation(
     assert result.diversity_report.unique_diversity_key_count == distinct
     assert result.diversity_report.diverse_enough is (distinct == 3)
     assert result.candidates == ()
+    measured = contract._candidate_set(result)
+    if distinct < 3:
+        # A refused generation retains counts but no admitted source rows.
+        assert measured == [] and result.grounding_dispositions == ()
+    else:
+        assert len(measured) == distinct
+        assert {entry["operator"] for entry in measured} == {action.kind for action in actions}
+    reversed_rows = result.model_copy(
+        update={"grounding_dispositions": tuple(reversed(result.grounding_dispositions))}
+    )
+    assert contract._candidate_set(reversed_rows) == measured
     if distinct < 3:
         assert result.status == "generation_unavailable"
         assert result.degraded_artifacts[0].organ == "diversity"
@@ -111,6 +122,7 @@ async def test_live_coverage_rechecks_the_bound_actions_and_refuses_a_missing_ro
     restored = dg.GenerationUnderAResult.model_validate_json(run.result.model_dump_json())
     assert contract._recording_set_coverage([restored])["unique_diversity_key_count"] == 1
     assert restored.candidates == ()
+    assert len(contract._candidate_set(restored)) == 1
     payload["diversity_report"]["unique_diversity_key_count"] = 3
     with pytest.raises(ValidationError, match="diversity"):
         dg.GenerationUnderAResult.model_validate(payload)
@@ -217,6 +229,9 @@ def test_required_action_changes_identity_but_renaming_the_chain_does_not() -> N
 def test_frozen_count_is_only_reproducible_as_history() -> None:
     frozen = json.loads((examples.REPO_ROOT / contract.OUTPUT_PATH).read_text(encoding="utf-8"))
     assert contract._historical_diversity_receipt(frozen)
+    validation = contract.validate_payload(frozen)
+    assert validation["problem_variation_basis"] == "historical_bound_candidates_only"
+    assert validation["current_problem_variation"] == "not_established"
     archived = contract._recomputed_frozen_coverage(frozen)
     assert archived == frozen["recording_set_coverage"]
     current = contract._recording_set_coverage_from_payloads(frozen["generation_results"])
@@ -228,3 +243,38 @@ def test_frozen_count_is_only_reproducible_as_history() -> None:
     changed["generation_results"][0]["grounding_dispositions"].pop()
     assert not contract._historical_diversity_receipt(changed)
     assert contract._recomputed_frozen_coverage(changed)["coverage_status"] == "missing_class"
+
+
+def test_variation_reconciles_the_actual_recording_order_and_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recordings = examples._recordings()
+    archived = json.loads((examples.REPO_ROOT / contract.OUTPUT_PATH).read_text(encoding="utf-8"))
+
+    def unavailable(root: Path) -> dict[str, str]:
+        raise RuntimeError("unit_test_no_owner")
+
+    monkeypatch.setattr(contract, "_resolve_current_wmr_owner_projection", unavailable)
+
+    def check(results: list[dict[str, Any]]) -> set[str]:
+        payload = {**archived, "generation_results": results}
+        payload.pop("frozen_payoff_receipt")
+        return {
+            item["code"]
+            for item in contract._recording_fixture_artifact_issues(
+                payload, recordings, examples.REPO_ROOT
+            )
+        }
+
+    rows = [
+        {
+            "design_problem_ref": gy_content_hash(
+                contract._design_problem(row).model_dump(mode="json")
+            )
+        }
+        for row in recordings
+    ]
+    assert check(rows) == {"current_wmr_reissue_owner_resolution_failed"}
+    assert "generation_recording_denominator_mismatch" in check(rows[:1])
+    assert "generation_recording_problem_mismatch" in check(list(reversed(rows)))
+    assert "generation_recording_problem_mismatch" in check([rows[0], rows[0]])

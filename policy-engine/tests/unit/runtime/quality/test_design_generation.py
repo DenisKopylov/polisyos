@@ -3609,6 +3609,69 @@ async def test_problem_variation_recordings_produce_different_candidate_sets(
     assert first.result.grounding_disposition_summary.novel_cg3 == 3
     assert second.result.grounding_disposition_summary.abstain_or_blocked == 3
 
+    probe = contract._problem_variation_report(first.result, second.result, recordings=recordings)
+    # These are separate captures of the same request. Changing only its ID
+    # cannot establish that the generator adapts to a different problem.
+    assert probe["status"] == "fail"
+    assert not probe["comparable"] and not probe["problems_differ"]
+    assert probe["candidate_sets_differ"] is True
+    for case, actions in zip(probe["cases"], [left, right], strict=True):
+        assert {entry["operator"] for entry in case["candidate_set"]} == {
+            action.kind for action in actions
+        }
+    results = [first.result, second.result]
+    assert contract._variation_matches_results(probe, results)
+    # A synthetic positive control for the instrument alone. It confers no
+    # claim about model performance or the historical responses.
+    contrast = [
+        recordings[0],
+        {"design_problem_id": "unit_heat", "domain": "public_health_heat_risk"},
+    ]
+    right_problem = dg.gy_content_hash(
+        contract._design_problem(contrast[1]).model_dump(mode="json")
+    )
+    changed = second.result.model_copy(update={"design_problem_ref": right_problem})
+    positive = contract._problem_variation_report(first.result, changed, recordings=contrast)
+    assert positive["status"] == "pass" and positive["problems_differ"]
+    assert contract._variation_matches_results(positive, [first.result, changed])
+    assert not contract._variation_matches_results(positive, results)
+    identical = first.result.model_copy(
+        update={
+            "design_problem_ref": right_problem,
+            "grounding_dispositions": tuple(reversed(first.result.grounding_dispositions)),
+        }
+    )
+    same = contract._problem_variation_report(first.result, identical, recordings=contrast)
+    assert same["comparable"] and not same["candidate_sets_differ"]
+    assert same["status"] == "fail" and not same["authored_fixed_set_detected"]
+    empty = changed.model_copy(
+        update={
+            "grounding_dispositions": (),
+            "grounding_disposition_summary": dg.GroundingDispositionSummary(total_candidates=0),
+        }
+    )
+    incomplete = contract._problem_variation_report(first.result, empty, recordings=contrast)
+    assert incomplete["status"] == "fail" and not incomplete["comparable"]
+    with pytest.raises(ValueError, match="problem_variation_source_denominator_mismatch"):
+        contract._candidate_set(second.result.model_copy(update={"grounding_dispositions": ()}))
+    with pytest.raises(ValueError, match="problem_variation_input_mismatch"):
+        contract._problem_variation_report(second.result, first.result, recordings=recordings)
+    for change in ("reorder", "omit", "replace", "not_run", "empty", "false_count"):
+        altered = copy.deepcopy(probe)
+        if change == "reorder":
+            altered["cases"].reverse()
+        elif change == "omit":
+            altered["cases"].pop()
+        elif change == "replace":
+            altered["cases"][0]["candidate_set"] = altered["cases"][1]["candidate_set"]
+        elif change == "not_run":
+            altered["status"] = "not_run"
+        elif change == "empty":
+            altered["cases"][1]["candidate_set"] = []
+        else:
+            altered["cases"][0]["grounding_disposition_count"] = True
+        assert not contract._variation_matches_results(altered, results)
+
 
 @pytest.mark.asyncio
 async def test_recorded_replay_serves_output_when_prompt_hash_drifts() -> None:

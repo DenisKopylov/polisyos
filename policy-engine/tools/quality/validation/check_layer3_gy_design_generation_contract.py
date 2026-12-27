@@ -1527,9 +1527,16 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     variation = payload.get("problem_variation_probe")
     if not isinstance(variation, dict):
         issues.append({"code": "problem_variation_probe_missing"})
+    elif not historical_counts and not _variation_matches_results(variation, results):
+        issues.append({"code": "problem_variation_projection_mismatch"})
     elif variation.get("status") != "not_run":
         if variation.get("status") != "pass":
-            issues.append({"code": "problem_variation_invariant_candidates"})
+            if variation.get("problems_differ") is False:
+                issues.append({"code": "problem_variation_same_problem"})
+            elif variation.get("comparable") is False:
+                issues.append({"code": "problem_variation_not_comparable"})
+            else:
+                issues.append({"code": "problem_variation_invariant_candidates"})
         if variation.get("authored_fixed_set_detected"):
             issues.append({"code": "authored_fixed_replay_detected"})
         for case in variation.get("cases") or []:
@@ -1596,6 +1603,20 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "outputs": declared_outputs(),
         "diversity_basis": (
             "historical_counts_only" if historical_counts else "source_interventions_v1"
+        ),
+        "current_problem_variation": (
+            "not_established"
+            if historical_counts or len(results) < 2
+            else "pass"
+            if not issues
+            else "fail"
+        ),
+        "problem_variation_basis": (
+            "historical_bound_candidates_only"
+            if historical_counts
+            else "source_interventions_v1"
+            if len(results) >= 2
+            else "not_established"
         ),
     }
 
@@ -1675,6 +1696,11 @@ def validate(repo_root: Path) -> dict[str, Any]:
         "status": "pass" if not issues else "fail",
         "issues": issues,
         "outputs": declared_outputs(),
+        "current_problem_variation": (
+            committed_report["current_problem_variation"]
+            if committed is not None and not issues
+            else "not_established"
+        ),
     }
 
 
@@ -1756,6 +1782,22 @@ def _recording_fixture_artifact_issues(
     repo_root: Path,
 ) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
+    results = payload.get("generation_results")
+    if not isinstance(results, list) or len(results) != len(recordings):
+        issues.append({"code": "generation_recording_denominator_mismatch"})
+    elif not _historical_diversity_receipt(payload):
+        for index, (recording, result) in enumerate(zip(recordings, results, strict=True)):
+            if not all(
+                isinstance(recording.get(key), str) and recording[key].strip()
+                for key in ("design_problem_id", "domain")
+            ):
+                issues.append({"code": "generation_recording_problem_missing", "index": index})
+                continue
+            problem = _design_problem(recording)
+            if not isinstance(result, dict) or result.get("design_problem_ref") != gy_content_hash(
+                problem.model_dump(mode="json")
+            ):
+                issues.append({"code": "generation_recording_problem_mismatch", "index": index})
     expected_fixture_hash = _fixture_hash(repo_root)
     if payload.get("recording_fixture_hash") != expected_fixture_hash:
         issues.append(
@@ -2868,16 +2910,57 @@ def _problem_variation_report(
 ) -> dict[str, Any]:
     first_set = _candidate_set(first)
     second_set = _candidate_set(second)
-    differ = first_set != second_set
+    problems = [_design_problem(row).model_dump(mode="json") for row in recordings[:2]]
+    for result, problem in zip((first, second), problems, strict=True):
+        if result.design_problem_ref != gy_content_hash(problem):
+            raise ValueError("problem_variation_input_mismatch")
+        problem.pop("design_problem_id")
+        problem.pop("domain")
+    inputs_differ = problems[0] != problems[1]
+    generated = first.status == second.status == "generated"
+    present = bool(first_set) and bool(second_set)
+    comparable = inputs_differ and generated and present
+    differ = present and first_set != second_set
     return {
-        "status": "pass" if differ else "fail",
+        "status": "pass" if comparable and differ else "fail",
+        "problems_differ": inputs_differ,
+        "comparison_basis": "source_interventions_v1",
+        "comparable": comparable,
         "candidate_sets_differ": differ,
-        "authored_fixed_set_detected": not differ,
+        # Matching outputs alone do not establish who authored them.
+        "authored_fixed_set_detected": False,
         "cases": [
             _variation_case_payload(recordings[0], first, first_set),
             _variation_case_payload(recordings[1], second, second_set),
         ],
     }
+
+
+def _variation_matches_results(
+    probe: dict[str, Any], results: list[GenerationUnderAResult]
+) -> bool:
+    """Rebuild the ordered case projections from the observed problems and actions."""
+    cases = probe.get("cases")
+    if len(results) == 1:
+        return probe == {
+            "status": "not_run",
+            "reason": "second_recording_not_required_for_rev13_cgf_hook",
+            "cases": [],
+        }
+    if len(results) < 2 or not isinstance(cases, list) or len(cases) != 2:
+        return False
+    if not all(
+        isinstance(case, dict)
+        and isinstance(case.get("design_problem_id"), str)
+        and isinstance(case.get("domain"), str)
+        for case in cases
+    ):
+        return False
+    try:
+        expected = _problem_variation_report(results[0], results[1], recordings=cases)
+        return _stable_json_hash(expected) == _stable_json_hash(probe)
+    except (TypeError, ValueError):
+        return False
 
 
 def _variation_case_payload(
@@ -2903,14 +2986,18 @@ def _variation_case_payload(
 
 
 def _candidate_set(result: GenerationUnderAResult) -> list[dict[str, str]]:
+    rows = result.grounding_dispositions
+    if len(rows) != result.grounding_disposition_summary.total_candidates:
+        raise ValueError("problem_variation_source_denominator_mismatch")
+    keys = _source_action_keys([_verified_source_intervention(row) for row in rows])
     return [
         {
-            "operator": candidate.diversity_key[0],
-            "target_selector": candidate.diversity_key[1],
-            "mechanism": candidate.diversity_key[2],
-            "parameterization": candidate.diversity_key[3],
+            "operator": operator,
+            "target_selector": selector,
+            "mechanism": mechanism,
+            "parameterization": parameters,
         }
-        for candidate in result.candidates
+        for operator, selector, mechanism, parameters in sorted(keys)
     ]
 
 

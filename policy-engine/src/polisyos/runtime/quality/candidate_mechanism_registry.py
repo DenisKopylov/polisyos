@@ -217,16 +217,34 @@ class _CandidateMechanismReceipt(_Model):
         return self
 
 
+class ExploratoryProgramProjection(_Model):
+    """Identify ungrouped N4 actions without claiming they were authored alternatives."""
+
+    source_ref: artifacts.ArtifactRef
+    policy_id: str
+    intervention_ids: tuple[str, ...] = Field(min_length=2)
+    relation_status: Literal["not_established"] = "not_established"
+    use: Literal["exploratory_atoms_only"] = "exploratory_atoms_only"
+
+
 class CandidateMechanismRegistryRead(_CandidateMechanismReceipt):
     """The N6 input set, with a selected CAS reference for downstream work."""
 
     registry_ref: artifacts.ArtifactRef
+    # Derived from the retained provider proposal, including excluded members.
+    # Historical receipts have the same selected source edge and can be reopened.
+    model_projection: ExploratoryProgramProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class CandidateMechanismRegistryPage(_Model):
     """One read-only page bound to the exact complete candidate registry."""
 
     registry_ref: artifacts.ArtifactRef
+    model_projection: ExploratoryProgramProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     execution_key: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     candidate_set_digest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     candidate_count: int = Field(ge=0)
@@ -521,8 +539,8 @@ def _model_programs(policy: PolicySpec) -> tuple[PolicySpec, ...]:
     priorities = {action.priority for action in policy.interventions if action.priority is not None}
     if policy.schema_version == ORDERED_POLICY_SPEC_SCHEMA_VERSION and len(priorities) > 1:
         return (policy,)
-    # Ordinary N4's draft contains separate proposals. Only explicit policy
-    # composition or order constraints claim a joint intervention program.
+    # Missing grouping permits exploration of atoms only. It does not prove
+    # that the author proposed independent alternatives.
     return tuple(
         policy.model_copy(
             update={
@@ -1042,7 +1060,7 @@ def _assemble(
     model_ref: artifacts.ArtifactRef | None,
     *,
     rule_version: _RuleVersion = _RULE,
-) -> _CandidateMechanismReceipt:
+) -> tuple[_CandidateMechanismReceipt, ExploratoryProgramProjection | None]:
     observation, model_policy = _provider_observation(
         store, request, problem, gy_content_hash(context), model_ref
     )
@@ -1062,11 +1080,18 @@ def _assemble(
             (policy, ref, "grammar", "bounded_parameter")
             for policy in _grammar_parameter_variants(bundle.policy_spec)
         )
+    projection = None
     if model_policy is not None and model_ref is not None:
-        inputs.extend(
-            (policy, model_ref, "model", "model_proposal")
-            for policy in _model_programs(model_policy)
-        )
+        programs = _model_programs(model_policy)
+        if len(programs) > 1:
+            projection = ExploratoryProgramProjection(
+                source_ref=model_ref,
+                policy_id=model_policy.policy_id,
+                intervention_ids=tuple(
+                    action.intervention_id for action in model_policy.interventions
+                ),
+            )
+        inputs.extend((policy, model_ref, "model", "model_proposal") for policy in programs)
     accepted: dict[str, CandidateMechanism] = {}
     excluded: list[CandidateMechanismExclusion] = []
     for policy, ref, origin, derivation in inputs:
@@ -1259,7 +1284,7 @@ def _assemble(
         execution_key=execution_key,
         candidate_set_digest=_candidate_set_digest(candidates, excluded_rows, observation),
         candidate_count=len(candidates),
-    )
+    ), projection
 
 
 async def execute_candidate_mechanism_registry(
@@ -1302,7 +1327,7 @@ async def execute_candidate_mechanism_registry(
                 cell_id=request.cell_id,
                 return_selected_profile=True,
             )
-    receipt = _assemble(store, request, problem, world, context, model_ref)
+    receipt, _ = _assemble(store, request, problem, world, context, model_ref)
     return store.put_json(
         receipt.model_dump(mode="json"),
         artifacts.PutOptions(
@@ -1337,7 +1362,7 @@ def read_candidate_mechanism_registry(
     ):
         raise ValueError("candidate_registry_owner_or_lineage_mismatch")
     problem, world, context = _open_basis(store, receipt.request, trust)
-    replay = _assemble(
+    replay, projection = _assemble(
         store,
         receipt.request,
         problem,
@@ -1348,7 +1373,9 @@ def read_candidate_mechanism_registry(
     )
     if replay != receipt:
         raise ValueError("candidate_registry_semantic_replay_mismatch")
-    return CandidateMechanismRegistryRead(**replay.model_dump(), registry_ref=ref)
+    return CandidateMechanismRegistryRead(
+        **replay.model_dump(), registry_ref=ref, model_projection=projection
+    )
 
 
 def read_candidate_mechanism_registry_page(
@@ -1397,6 +1424,7 @@ def page_candidate_mechanism_registry(
     next_offset = offset + len(candidates)
     return CandidateMechanismRegistryPage(
         registry_ref=registry.registry_ref,
+        model_projection=registry.model_projection,
         execution_key=registry.execution_key,
         candidate_set_digest=registry.candidate_set_digest,
         candidate_count=registry.candidate_count,

@@ -222,7 +222,7 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
         assert renamed.policy == selected.policy
 
         if index == 0:
-            legacy_receipt = candidate_registry._assemble(
+            legacy_receipt, projection = candidate_registry._assemble(
                 case.store,
                 request,
                 problem,
@@ -231,6 +231,7 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
                 None,
                 rule_version=candidate_registry._LEGACY_RULE,
             )
+            assert projection is None
             legacy_ref = case.store.put_json(
                 legacy_receipt.model_dump(mode="json"),
                 candidate_registry.artifacts.PutOptions(

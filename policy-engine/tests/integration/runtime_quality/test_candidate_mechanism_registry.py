@@ -130,7 +130,7 @@ def _persist_model_fixture(
         update={"measurement_expectations": {"metric_id": "instant_happiness_index"}}
     )
     fresh = district_funding_action("causally_distinct", operator="income_tax", rate=".20")
-    policy = district_funding_policy("controlled_proposals", invalid, fresh)
+    policy = district_funding_policy("controlled_proposals", fresh, invalid)
     formalization = TrinityBundle(
         problem_frame=case.frame,
         policy_spec=policy,
@@ -145,16 +145,21 @@ def _persist_model_fixture(
                 "name": "Candidate income-tax adjustment",
                 "mechanism_type": "income_tax",
                 "description": "Change one resident's income and the public balance.",
-                "target_population": "resident",
-                "parameters": {"rate": "0.20"},
+                "target": {"kind": "predicate", "field": "id", "operator": "==", "value": 0},
+                "target_population_type": "resident",
+                "target_region_ids": ["north"],
+                "parameters": {"rate": "0.20", "target_world_slot": "agents.income"},
                 "rationale": "Test its distinct reported-income pathway in the selected world.",
             },
             {
                 "name": "Candidate subsidy adjustment",
                 "mechanism_type": "tax_subsidy",
                 "description": "Claim a change in an instant happiness index.",
-                "target_population": "resident",
-                "parameters": {"rate": "0.81", "metric_id": "instant_happiness_index"},
+                "target": {"kind": "predicate", "field": "id", "operator": "==", "value": 0},
+                "target_population_type": "resident",
+                "target_region_ids": ["north"],
+                "parameters": {"rate": "0.81", "target_world_slot": "agents.income"},
+                "measurement_expectations": {"metric_id": "instant_happiness_index"},
                 "rationale": "Candidate measurement claim for verification.",
             },
         ],
@@ -381,7 +386,7 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
     with_failure = generate(selected_model)
     fresh = _cli(case, tmp_path / "fresh-n6.json", ref=with_model)
     failed = read_candidate_mechanism_registry(case.store, with_failure, trust=case.trust)
-    assert fresh.provider.state == "produced"
+    assert fresh.provider.state == "produced", fresh.provider.reason_code
     assert fresh.provider.successful_calls >= 3
     assert fresh.provider.source_ref is not None
     gateway_trace = tuple((tmp_path / "model-wire").glob("*/request.json.gz"))
@@ -399,6 +404,44 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
         raw_request=case.problem.nl_provenance.raw_request,
     )
     assert proposal.proposal.llm_calls
+    projection = fresh.model_projection
+    assert projection is not None
+    assert projection.use == "exploratory_atoms_only"
+    assert projection.relation_status == "not_established"
+    assert projection.source_ref == fresh.provider.source_ref
+    assert projection.policy_id == "controlled_proposals"
+    assert projection.intervention_ids == ("causally_distinct", "fantasy_metric")
+    assert offline.model_projection is None and failed.model_projection is None
+    assert (
+        page_candidate_mechanism_registry(fresh, offset=0, page_size=1).model_projection
+        == projection
+    )
+
+    # A dependency must stay a single program, even when the same ungrouped
+    # draft could be projected for exploratory search.
+    source_policy = proposal.proposal.trinity_bundle.policy_spec
+    first_action, second_action = source_policy.interventions
+    ordered_policy = source_policy.model_copy(
+        update={
+            "interventions": [
+                first_action,
+                second_action.model_copy(
+                    update={"execution_prerequisites": [first_action.intervention_id]}
+                ),
+            ]
+        }
+    )
+    assert candidate_registry._model_programs(ordered_policy) == (ordered_policy,)
+    original_path = case.store._paths(projection.source_ref.artifact_id)[0]
+    held_path = tmp_path / "withheld-model-proposal.blob"
+    original_path.rename(held_path)
+    try:
+        with pytest.raises(ValueError, match="n4_candidate_proposal_cas_integrity_failed"):
+            read_candidate_mechanism_registry(case.store, with_model, trust=case.trust)
+    finally:
+        held_path.rename(original_path)
+    restored = read_candidate_mechanism_registry(case.store, with_model, trust=case.trust)
+    assert restored.model_projection == projection
     assert mechanisms(fresh) == expected | {(("income_tax", "agents.income", "0"),)}
     assert len(fresh.candidates) == len(expected) + 1
     assert [(row.origin, row.reason_code) for row in fresh.excluded if row.origin == "model"] == [
@@ -412,7 +455,7 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
     # Rewrite one semantic row while preserving the producer and exact source
     # edges. The fresh registry reader must derive the missing row again.
     manifest = case.store.get_manifest(with_model)
-    forged_raw = fresh.model_dump(mode="json", exclude={"registry_ref"})
+    forged_raw = fresh.model_dump(mode="json", exclude={"registry_ref", "model_projection"})
     forged_raw["candidates"].pop()
     forged = case.store.put_json(
         forged_raw,
@@ -432,7 +475,7 @@ def test_served_n4_registry_keeps_semantic_mechanisms_and_producer_ancestry(
         old = TemporalPolicyBaselineRead.model_validate_json(
             (Path(raw_baseline) / "historical.json").read_bytes()
         )
-        wrong_basis = fresh.model_dump(mode="json", exclude={"registry_ref"})
+        wrong_basis = fresh.model_dump(mode="json", exclude={"registry_ref", "model_projection"})
         wrong_basis["request"]["baseline_ref"] = old.comparison_ref.model_dump(mode="json")
         wrong_inputs = [
             artifacts.input_ref_from_artifact_ref(old.comparison_ref, role="temporal_baseline")

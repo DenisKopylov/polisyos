@@ -127,8 +127,10 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
             + rng.normal(scale=spec.noise_scale, size=n_regions)
         )
 
+    holdout = spec.evaluation.spatial_holdout
+    sampling_history = state if holdout is None else state[:, : holdout.validation_start]
     sampling = apply_entity_sampling(
-        entity_signal=np.mean(np.abs(state), axis=1),
+        entity_signal=np.mean(np.abs(sampling_history), axis=1),
         design_kind=spec.sampling.kind,
         inclusion_rate=spec.sampling.inclusion_rate,
         rng=rng,
@@ -357,12 +359,29 @@ def materialize_spatio_temporal_world(spec: SyntheticWorldDGP) -> MaterializedWo
             ),
         },
     }
+    splits = default_splits(repeated_regions.shape[0])
+    if holdout is not None:
+        # Keep each complete region out of the other partition. Rows outside the
+        # declared windows remain available only in the explicit "all" view.
+        if not set(holdout.test_regions).issubset(sampled_regions.tolist()):
+            raise ValueError("spatial_holdout_declared_region_missing")
+        test_region = np.isin(repeated_regions, holdout.test_regions)
+        if test_region.all():
+            raise ValueError("spatial_holdout_training_regions_missing")
+        splits["train"] = np.flatnonzero(~test_region & (repeated_time < holdout.validation_start))
+        splits["validation"] = np.flatnonzero(
+            ~test_region
+            & (repeated_time >= holdout.validation_start)
+            & (repeated_time < holdout.test_start)
+        )
+        splits["test"] = np.flatnonzero(test_region & (repeated_time >= holdout.test_start))
+
     return MaterializedWorldPayload(
         latent_table=latent_table,
         observed_table=observed_table,
         truth_registry=truth_registry,
         metadata=metadata,
-        splits=default_splits(repeated_regions.shape[0]),
+        splits=splits,
     )
 
 

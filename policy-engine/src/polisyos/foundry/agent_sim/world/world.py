@@ -27,6 +27,8 @@ from .models import (
     MeasurementErrorKind,
     MissingnessMechanism,
     SamplingDesignKind,
+    SpatialScreenRule,
+    SyntheticHoldoutScreen,
     SyntheticWorldDGP,
     SyntheticWorldSample,
     TruthManifest,
@@ -65,6 +67,8 @@ _SYNTHETIC_SPEC_KIND = "foundry.agent_sim.synthetic_world_spec"
 _SYNTHETIC_SAMPLE_KIND = "foundry.agent_sim.synthetic_world_sample"
 _SYNTHETIC_EVALUATION_KIND = "foundry.agent_sim.synthetic_world_evaluation"
 _SYNTHETIC_SCHEMA_VERSION = "1.0.0"
+_SYNTHETIC_HOLDOUT_METRIC_SET_V1 = "synthetic_holdout_diagnostic"
+_SYNTHETIC_HOLDOUT_METRIC_SET_V2 = "synthetic_holdout_diagnostic.v2"
 
 
 def _table_slice(table: Mapping[str, np.ndarray], rows: np.ndarray) -> dict[str, np.ndarray]:
@@ -286,6 +290,7 @@ def _score_holdout_target(
     target: str,
     actual: np.ndarray,
     prediction: Any,
+    include_outcome_mae: bool = False,
 ) -> dict[str, float]:
     if isinstance(prediction, Mapping) and {"lower", "upper"}.issubset(prediction):
         lower = _holdout_vector(prediction["lower"], name="interval_lower", denominator=actual.size)
@@ -312,6 +317,8 @@ def _score_holdout_target(
         truth_payload=truth_payload,
         prediction=scored_prediction,
     )
+    if include_outcome_mae and target == "outcome":
+        metrics["mae"] = float(np.mean(np.abs(values - actual)))
     if not metrics or any(not np.isfinite(value) for value in metrics.values()):
         raise ValueError("synthetic_holdout_metric_not_established")
     return metrics
@@ -320,6 +327,8 @@ def _score_holdout_target(
 def _compute_synthetic_holdout_metrics(
     binding: _SyntheticHoldoutBinding,
     sample: SyntheticWorldSample,
+    *,
+    include_outcome_mae: bool = False,
 ) -> tuple[dict[str, float], dict[str, Any]]:
     if sample.split != "test" or sample.row_count <= 0:
         raise ValueError("synthetic_holdout_scored_split_not_test")
@@ -351,6 +360,7 @@ def _compute_synthetic_holdout_metrics(
             target=target,
             actual=actual,
             prediction=prediction,
+            include_outcome_mae=include_outcome_mae,
         )
         for metric_name, value in target_metrics.items():
             metrics[f"{target}.{metric_name}"] = value
@@ -375,6 +385,7 @@ def _compute_synthetic_holdout_metrics(
                 target=target,
                 actual=actual[mask],
                 prediction=group_prediction,
+                include_outcome_mae=include_outcome_mae,
             )
             group_metrics.append(
                 {
@@ -427,7 +438,13 @@ def _verify_synthetic_holdout_evaluation(
             )
         ):
             raise ValueError("synthetic_holdout_fitted_model_binding_mismatch")
-    expected_metrics, expected_diagnostics = _compute_synthetic_holdout_metrics(binding, heldout)
+    metric_set = run.metric_set
+    include_outcome_mae = metric_set == _SYNTHETIC_HOLDOUT_METRIC_SET_V2
+    expected_metrics, expected_diagnostics = _compute_synthetic_holdout_metrics(
+        binding,
+        heldout,
+        include_outcome_mae=include_outcome_mae,
+    )
     expected_policy = {
         "authority_purpose": binding.authority_purpose,
         "heldout_split": heldout.split,
@@ -436,7 +453,7 @@ def _verify_synthetic_holdout_evaluation(
     }
     if (
         run.world_id != heldout.world_id
-        or run.metric_set != "synthetic_holdout_diagnostic"
+        or metric_set not in {_SYNTHETIC_HOLDOUT_METRIC_SET_V1, _SYNTHETIC_HOLDOUT_METRIC_SET_V2}
         or run.queried_targets != tuple(sorted(binding.predictions))
         or run.metrics != expected_metrics
         or run.diagnostics != expected_diagnostics
@@ -917,11 +934,15 @@ class SyntheticWorld:
             predictions=json_safe(dict(predictions)),
             group_by=tuple(str(name) for name in group_by),
         )
-        metrics, diagnostics = _compute_synthetic_holdout_metrics(binding, heldout)
+        metrics, diagnostics = _compute_synthetic_holdout_metrics(
+            binding,
+            heldout,
+            include_outcome_mae=True,
+        )
         return EvaluationRun(
             world_id=heldout.world_id,
             queried_targets=tuple(sorted(binding.predictions)),
-            metric_set="synthetic_holdout_diagnostic",
+            metric_set=_SYNTHETIC_HOLDOUT_METRIC_SET_V2,
             metrics=metrics,
             evaluation_policy={
                 "authority_purpose": binding.authority_purpose,
@@ -992,6 +1013,115 @@ class SyntheticWorld:
         run = EvaluationRun.model_validate(load_core_json_artifact(store, ref))
         _verify_synthetic_holdout_evaluation(store, run, manifest=manifest)
         return run
+
+    @staticmethod
+    def screen_holdout_group(
+        store: FileSystemCAS,
+        ref: ArtifactRef,
+        *,
+        group_column: str,
+        group_values: tuple[int, ...],
+        interval_target: str,
+        max_overall_mae: float,
+        max_group_mae: float,
+        min_group_coverage: float,
+    ) -> SyntheticHoldoutScreen:
+        """Recompute an empirical group screen from one verified synthetic evaluation.
+
+        A pass describes the scored sample only. It does not establish independence,
+        identify a causal effect or authorize reuse on another population.
+        """
+        limits = (max_overall_mae, max_group_mae, min_group_coverage)
+        if (
+            any(type(value) not in (int, float) or not np.isfinite(value) for value in limits)
+            or min(limits) < 0
+            or min_group_coverage > 1
+            or not group_values
+            or any(type(value) is not int for value in group_values)
+            or len(group_values) != len(set(group_values))
+        ):
+            raise ValueError("synthetic_holdout_screen_invalid_limits_or_group")
+        run = SyntheticWorld.read_evaluation(store, ref)
+        binding = run.holdout_binding
+        if (
+            binding is None
+            or binding.group_by != (group_column,)
+            or binding.actual_columns.get("outcome") != "outcome"
+            or binding.actual_columns.get(interval_target) != "outcome"
+            or "outcome.mae" not in run.metrics
+            or f"{interval_target}.coverage" not in run.metrics
+        ):
+            raise ValueError("synthetic_holdout_screen_target_or_group_unavailable")
+
+        train, train_spec = _load_persisted_synthetic_sample(store, binding.training_sample_ref)
+        test, test_spec = _load_persisted_synthetic_sample(store, binding.heldout_sample_ref)
+        design = train_spec.evaluation.spatial_holdout
+        if design != test_spec.evaluation.spatial_holdout:
+            raise ValueError("synthetic_holdout_screen_design_mismatch")
+        if design is not None and (
+            not set(train.columns["region_id"]).isdisjoint(test.columns["region_id"])
+            or max(train.columns["time"]) >= min(test.columns["time"])
+        ):
+            raise ValueError("synthetic_holdout_screen_overlapping_partition")
+        rule = None if design is None else design.screen
+        if rule is not None and (
+            group_column != "region_id"
+            or rule
+            != SpatialScreenRule(
+                regions=group_values,
+                interval_target=interval_target,
+                max_overall_mae=max_overall_mae,
+                max_group_mae=max_group_mae,
+                min_group_coverage=min_group_coverage,
+            )
+        ):
+            raise ValueError("synthetic_holdout_screen_rule_mismatch")
+
+        def summarize(target: str, metric: str) -> tuple[float, int]:
+            expected = set(group_values)
+            total, count = 0.0, 0
+            for row in run.diagnostics[target]["group_metrics"]:
+                value = row["group"][group_column]
+                if type(value) is not int:
+                    raise ValueError("synthetic_holdout_screen_requires_integer_groups")
+                if value in expected:
+                    expected.remove(value)
+                    total += row["metrics"][metric] * row["row_count"]
+                    count += row["row_count"]
+            if expected or not count:
+                raise ValueError("synthetic_holdout_screen_incomplete_group")
+            return total / count, count
+
+        mae, count = summarize("outcome", "mae")
+        coverage, coverage_count = summarize(interval_target, "coverage")
+        if count != coverage_count:
+            raise ValueError("synthetic_holdout_screen_denominator_mismatch")
+        overall = run.metrics["outcome.mae"]
+        failed = tuple(
+            name
+            for name, violation in (
+                ("overall_mae", overall > max_overall_mae),
+                ("group_mae", mae > max_group_mae),
+                ("group_coverage", coverage < min_group_coverage),
+            )
+            if violation
+        )
+        return SyntheticHoldoutScreen(
+            evaluation_ref=ref,
+            limits_source="world_design" if rule is not None else "consumer_asserted",
+            group_column=group_column,
+            group_values=group_values,
+            interval_target=interval_target,
+            max_overall_mae=max_overall_mae,
+            max_group_mae=max_group_mae,
+            min_group_coverage=min_group_coverage,
+            row_count=run.diagnostics["outcome"]["denominator"],
+            group_count=count,
+            overall_mae=overall,
+            group_mae=mae,
+            group_coverage=coverage,
+            failed_limits=failed,
+        )
 
     def register_distributional_targets_for_split(
         self,

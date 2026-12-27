@@ -1013,3 +1013,26 @@ On refusal or missing output preserve the reason and end the attempt. Any new
 attempt needs its own admission. Count calls at the executor, compare them with
 the trace, and test no admission, exhausted attempts and a mixed group. A group
 limit alone does not establish a shared remaining budget.
+
+### P07/P08/P35 · The holdout name conceals overlapping units or future rows
+
+**Diagnostic question.** Does a repeated row pattern still isolate the intended
+units and periods when a panel has a different number of periods? Can a new
+optional field change an older world's identity or change an old split silently?
+
+**Repair.** Bind the time cutoffs and reserved units in the versioned design.
+Verify membership and disjointness on the actual training, calibration and test
+rows. Check the earlier artifact without the new field. Compare the forecast
+across paired futures before comparing observed outcomes. Expose the numerator,
+denominator and failed group limit even if the overall metric passes. Retain
+negative results and fix the next independent design before inspecting its outcomes.
+
+### P02/P35 · A shared limit is applied once per child
+
+**Diagnostic question.** Can two channels spend the same operator minute or two
+repeats each consume the full budget for one arm?
+
+**Repair.** Identify the resource, its owner and its time window. Aggregate all
+claims on that resource before the decision. Check one combined overrun with
+individually feasible claims, independent resources, a missing claim and a
+permutation. An unknown cost cannot erase an established lower-bound breach.

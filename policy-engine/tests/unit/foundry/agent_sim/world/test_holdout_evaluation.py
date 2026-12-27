@@ -132,7 +132,7 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
         group_by=("treatment",),
     )
 
-    assert run.metric_set == "synthetic_holdout_diagnostic"
+    assert run.metric_set == "synthetic_holdout_diagnostic.v2"
     assert run.queried_targets == tuple(sorted(run.queried_targets))
     assert "distributional.quantile.p90.pinball_loss" in run.metrics
     assert "forecast.outcome_interval.coverage" in run.metrics
@@ -152,8 +152,34 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
     evaluation_ref = SyntheticWorld.persist_evaluation(store, run)
     manifest = store.get_manifest(evaluation_ref)
     assert {edge.role for edge in manifest.inputs} == {"training_sample", "heldout_sample"}
+    legacy_diagnostics = {
+        **run.diagnostics,
+        "outcome": {
+            **run.diagnostics["outcome"],
+            "group_metrics": [
+                {
+                    **group,
+                    "metrics": {
+                        name: value for name, value in group["metrics"].items() if name != "mae"
+                    },
+                }
+                for group in run.diagnostics["outcome"]["group_metrics"]
+            ],
+        },
+    }
+    legacy_run = run.model_copy(
+        update={
+            "metric_set": "synthetic_holdout_diagnostic",
+            "metrics": {
+                name: value for name, value in run.metrics.items() if not name.endswith(".mae")
+            },
+            "diagnostics": legacy_diagnostics,
+        }
+    )
+    legacy_ref = SyntheticWorld.persist_evaluation(store, legacy_run)
     fresh = FileSystemCAS.open_existing_read_only(store.root)
     assert SyntheticWorld.read_evaluation(fresh, evaluation_ref) == run
+    assert SyntheticWorld.read_evaluation(fresh, legacy_ref) == legacy_run
     unselected_ref = evaluation_ref.model_copy(update={"manifest_profile_sha256": None})
     with pytest.raises(ValueError, match="synthetic_holdout_evaluation_ref_unselected"):
         SyntheticWorld.read_evaluation(fresh, unselected_ref)

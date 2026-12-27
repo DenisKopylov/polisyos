@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_serializer, model_validator
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.ir.model_layer.canon import CanonSpec, content_hash, to_canonical_bytes
@@ -193,11 +193,81 @@ class TruthSpec(BaseModel):
     extra_targets: tuple[str, ...] = ()
 
 
+class SpatialScreenRule(BaseModel):
+    """Record the group and its synthetic diagnostic limits in the source design."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    regions: tuple[StrictInt, ...] = Field(min_length=1)
+    interval_target: str = Field(min_length=1)
+    max_overall_mae: float = Field(ge=0, strict=True)
+    max_group_mae: float = Field(ge=0, strict=True)
+    min_group_coverage: float = Field(ge=0, le=1, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_group(self) -> SpatialScreenRule:
+        if tuple(sorted(set(self.regions))) != self.regions:
+            raise ValueError("spatial_screen_regions_must_be_distinct_and_sorted")
+        return self
+
+
+class SpatialHoldoutDesign(BaseModel):
+    """Predeclare disjoint regions and half-open time windows for a spatial forecast."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    validation_start: int = Field(ge=1, strict=True)
+    test_start: int = Field(ge=2, strict=True)
+    test_regions: tuple[StrictInt, ...] = Field(min_length=1)
+    screen: SpatialScreenRule | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _validate_partition(self) -> SpatialHoldoutDesign:
+        if self.validation_start >= self.test_start:
+            raise ValueError("spatial_holdout_empty_validation")
+        if min(self.test_regions) < 0 or tuple(sorted(set(self.test_regions))) != self.test_regions:
+            raise ValueError("spatial_holdout_regions_must_be_distinct_and_sorted")
+        if self.screen and not set(self.screen.regions).issubset(self.test_regions):
+            raise ValueError("spatial_screen_group_outside_reserved_regions")
+        return self
+
+
+class SyntheticHoldoutScreen(BaseModel):
+    """Diagnostic threshold comparison, scoped to an explicit group and source evaluation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    evaluation_ref: ArtifactRef
+    authority_purpose: Literal["synthetic_diagnostic_only"] = "synthetic_diagnostic_only"
+    rule_version: Literal["synthetic.group_screen.v1"] = "synthetic.group_screen.v1"
+    limits_source: Literal["world_design", "consumer_asserted"]
+    group_column: str
+    group_values: tuple[int, ...]
+    interval_target: str
+    max_overall_mae: float
+    max_group_mae: float
+    min_group_coverage: float
+    row_count: int
+    group_count: int
+    overall_mae: float
+    group_mae: float
+    group_coverage: float
+    failed_limits: tuple[str, ...]
+
+    @property
+    def requires_reassessment(self) -> bool:
+        """Return whether the requested limits fail on this synthetic sample."""
+        return bool(self.failed_limits)
+
+
 class EvaluationSpec(BaseModel):
     """Default evaluation policy for truth-centric benchmarks."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    spatial_holdout: SpatialHoldoutDesign | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     default_metric_set: str = "default"
     default_hooks: tuple[str, ...] = ("coverage", "calibration", "wasserstein", "pehe")
     calibration_bins: int = Field(default=10, ge=4, le=50)
@@ -244,6 +314,18 @@ class SyntheticWorldDGP(BaseModel):
     @model_validator(mode="after")
     def _validate_treatment_cancellation(self) -> SyntheticWorldDGP:
         """Validate cancellation and participant assignment against the world dimensions."""
+        design = self.evaluation.spatial_holdout
+        if design is not None:
+            if self.family is not WorldFamily.SPATIO_TEMPORAL:
+                raise ValueError("spatial_holdout_requires_spatio_temporal_world")
+            if tuple(int(part) for part in self.world_spec_version.split(".")) < (1, 2, 0):
+                raise ValueError("spatial_holdout_requires_world_spec_version_1_2")
+            if (
+                design.test_start >= self.n_periods
+                or max(design.test_regions) >= self.n_regions
+                or len(design.test_regions) >= self.n_regions
+            ):
+                raise ValueError("spatial_holdout_invalid_population_or_periods")
         response = self.intervention.participant_response
         if response is not None:
             if self.family is not WorldFamily.SPATIO_TEMPORAL:

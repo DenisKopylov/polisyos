@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:5dec34bcae1db14acd11cfc36b08da43e9019743af197753ef6bd39cbb3833d5",
+      "canonical_sha256": "sha256:ba917d08d13ca1679fef1fca41c9d19b337c2c47d1e137d8b2fddeaf986aa7d2",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:45b13b185bac5b44369851d2050a0d44e5d42dcf16dfefd639515c1d3ac2d7ce"
+      "types_sha256": "sha256:36624b367ee9fbc3b7f0950748beb1b4b1112ab827249f99854b83edfab0db71"
     }
   },
   "denominators": {

@@ -136,6 +136,11 @@ def _normalized_critic_verdict(
 ) -> str:
     raw = str(raw_verdict or "").strip().upper()
     has_blockers = any(issue.severity == CritiqueSeverity.BLOCKER for issue in issues)
+    if any(issue.requires_review for issue in issues):
+        # An independent rejection reason survives an unresolved comparison.
+        if raw == "REJECT" and any(issue.blocks_outside_review_scope for issue in issues):
+            return "REJECT"
+        return "NEEDS_REVISION"
     warning_count = sum(1 for issue in issues if issue.severity == CritiqueSeverity.WARNING)
 
     if raw == "REJECT":

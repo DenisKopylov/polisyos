@@ -15,7 +15,12 @@ from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent.critic import MockCriticAgent
 from polisyos.scientist.agent.feasibility import BudgetImpactResult, PopulationQueryResult
 from polisyos.scientist.agent.informed_critic import InformedCriticAgent
-from polisyos.scientist.agent.protocols import CritiqueCategory, ProblemFrame
+from polisyos.scientist.agent.protocols import (
+    CritiqueCategory,
+    CritiqueIssue,
+    CritiqueSeverity,
+    ProblemFrame,
+)
 
 
 def run(coro):
@@ -401,6 +406,50 @@ def test_informed_critic_preserves_unknown_feasibility_as_warning(
     assert report.verdict == "NEEDS_REVISION"
     assert "feasibility_attr_unknown" in metrics.preemptive_catches or any(
         status in {"unknown", "budget_unknown"} for status in metrics.feasibility_statuses
+    )
+
+
+def test_informed_critic_does_not_approve_one_unresolved_decision_warning() -> None:
+    class WarningCritic(MockCriticAgent):
+        async def critique(self, ir, problem_frame, *, depth: str = "standard"):
+            report = await super().critique(ir, problem_frame, depth=depth)
+            report.issues.clear()
+            report.issues.append(
+                CritiqueIssue(
+                    issue_id="objective_comparison_not_established",
+                    category=CritiqueCategory.ALIGNMENT,
+                    severity=CritiqueSeverity.WARNING,
+                    message="The objective comparison is not established.",
+                    location="problem_frame.objectives[0].metric_id",
+                )
+            )
+            report.verdict = "APPROVE"
+            return report
+
+    critic = InformedCriticAgent(
+        inner=WarningCritic(default_verdict="APPROVE"),
+        enable_feasibility_check=False,
+        enable_budget_check=False,
+        enable_norm_check=False,
+        enable_failure_patterns=False,
+    )
+
+    report = run(critic.critique(_bundle_with_selector("100"), _agent_problem_frame()))
+
+    assert report.verdict == "NEEDS_REVISION"
+    assert len(report.issues) == 1
+    assert report.issues[0].issue_id == "objective_comparison_not_established"
+    assert report.issues[0].severity == CritiqueSeverity.WARNING
+
+    mixed = InformedCriticAgent(inner=WarningCritic(), feasibility_probe=BudgetOverflowProbe())
+    blocked = run(
+        mixed.critique(_bundle_with_selector("1000", amount="500"), _agent_problem_frame())
+    )
+    assert blocked.verdict == "REJECT"
+    assert any(issue.issue_id == "objective_comparison_not_established" for issue in blocked.issues)
+    assert any(
+        issue.severity == CritiqueSeverity.BLOCKER and "exceeds budget limit" in issue.message
+        for issue in blocked.issues
     )
 
 

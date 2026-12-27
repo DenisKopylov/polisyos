@@ -588,29 +588,101 @@ async def test_explicit_mock_critic_is_stamped_non_promotable() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unverified_objection", [False, True])
+@pytest.mark.parametrize(
+    ("issue", "raw_verdict", "expected_verdict"),
+    [
+        (None, "APPROVE", "APPROVE"),
+        (
+            {
+                "issue_id": "objective_alignment_open",
+                "severity": "warning",
+                "category": "alignment",
+                "message": "The objective comparison is not established",
+                "location": "problem_frame.objectives[0].metric_id",
+            },
+            "APPROVE",
+            "NEEDS_REVISION",
+        ),
+        (
+            {
+                "issue_id": "prohibition_open",
+                "severity": "warning",
+                "category": "compliance",
+                "message": "The claimed prohibition has no verified rule basis",
+                "location": "policy_spec.interventions[0].kind",
+            },
+            "APPROVE",
+            "NEEDS_REVISION",
+        ),
+        (
+            {
+                "issue_id": "unsupported_blocker",
+                "severity": "blocker",
+                "category": "compliance",
+                "message": "The claimed prohibition has no verified rule basis",
+                "location": "policy_spec.interventions[0].kind",
+            },
+            "REJECT",
+            "NEEDS_REVISION",
+        ),
+        (
+            {
+                "issue_id": "unsupported_rejection",
+                "severity": "warning",
+                "category": "compliance",
+                "message": "The claimed prohibition has no verified rule basis",
+                "location": "policy_spec.interventions[0].kind",
+            },
+            "REJECT",
+            "NEEDS_REVISION",
+        ),
+        (
+            {
+                "issue_id": "objective_scope_missing",
+                "severity": "warning",
+                "category": "alignment",
+                "message": "The objective comparison could not be bound to a field",
+                "location": "unrelated free text",
+            },
+            "APPROVE",
+            "NEEDS_REVISION",
+        ),
+        (
+            {
+                "issue_id": "objective_note",
+                "severity": "info",
+                "category": "alignment",
+                "message": "Objective wording note",
+                "location": "problem_frame.objectives[0].metric_id",
+            },
+            "APPROVE",
+            "APPROVE",
+        ),
+        (
+            {
+                "issue_id": "non_decision_note",
+                "severity": "warning",
+                "category": "completeness",
+                "message": "A non-decision-bearing note",
+                "location": "review.notes",
+            },
+            "APPROVE",
+            "APPROVE",
+        ),
+    ],
+)
 async def test_selected_review_preserves_both_approval_and_contradictory_objection(
-    unverified_objection,
+    issue,
+    raw_verdict,
+    expected_verdict,
 ):
     from polisyos.scientist.agent.fabric import ScientistAgentFabric, ScientistAgentFabricConfig
     from polisyos.scientist.orchestration.llm.cycle import evaluate_iteration
 
     bundle = await _bundle_with_declared_goal()
     frame = create_mock_problem_frame()
-    issues = (
-        [
-            {
-                "issue_id": "unverified",
-                "severity": "blocker",
-                "category": "schema",
-                "message": "Missing required problem_frame_ref",
-                "location": "problem_frame_ref",
-            }
-        ]
-        if unverified_objection
-        else []
-    )
-    client = JSONLLM({"verdict": "APPROVE", "issues": issues, "alignment_score": 0.92})
+    issues = [] if issue is None else [issue]
+    client = JSONLLM({"verdict": raw_verdict, "issues": issues, "alignment_score": 0.92})
     fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(critic_vote_workers=2))
     traces = {}
     report = await fabric._critique_policy(
@@ -629,13 +701,38 @@ async def test_selected_review_preserves_both_approval_and_contradictory_objecti
     vote = traces["supervisor"]["critique"]
     assert vote["winner_task_ids"]
     assert len(client.calls) == len(vote["worker_results"]) == 2
-    assert report.metadata["raw_verdict"] == "APPROVE"
-    assert report.verdict == ("NEEDS_REVISION" if unverified_objection else "APPROVE")
+    assert report.metadata["raw_verdict"] == raw_verdict
+    assert report.verdict == expected_verdict
     assert [item.issue_id for item in report.issues] == (
-        ["unverified"] if unverified_objection else []
+        [] if issue is None else [issue["issue_id"]]
     )
-    decision = evaluate_iteration(issue_count=len(report.issues), verdict=report.verdict)
-    assert decision.verdict == ("REPLAN_METHOD" if unverified_objection else "APPROVE")
+
+    from polisyos.scientist.agent.workers import _critique_to_payload, critique_from_payload
+
+    payload = _critique_to_payload(report)
+    restored = critique_from_payload(payload)
+    assert restored.verdict == expected_verdict
+    assert [item.issue_id for item in restored.issues] == (
+        [] if issue is None else [issue["issue_id"]]
+    )
+    if issue is not None:
+        assert restored.issues[0].requires_review == (expected_verdict == "NEEDS_REVISION")
+    if expected_verdict == "NEEDS_REVISION":
+        with pytest.raises(ValueError, match="inconsistent_critique_approval"):
+            critique_from_payload({**payload, "verdict": "APPROVE"})
+        if issue is not None:
+            changed_location = {
+                **payload,
+                "verdict": "APPROVE",
+                "issues": [{**payload["issues"][0], "location": "arbitrary"}],
+            }
+            with pytest.raises(ValueError, match="inconsistent_critique_approval"):
+                critique_from_payload(changed_location)
+
+    decision = evaluate_iteration(issue_count=len(restored.issues), verdict=restored.verdict)
+    assert decision.verdict == (
+        "REPLAN_METHOD" if expected_verdict == "NEEDS_REVISION" else "APPROVE"
+    )
 
 
 @pytest.mark.asyncio

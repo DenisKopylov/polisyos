@@ -187,7 +187,11 @@ class InformedCriticAgent:
                 inner_report = await self._inner.critique(bundle, problem_frame, depth=depth)
                 merged_issues = self._merge_issues(pre_issues, inner_report.issues, domain)
 
-                verdict = self._recompute_verdict(inner_report.verdict, merged_issues)
+                verdict = (
+                    "REJECT"
+                    if any(issue.severity == CritiqueSeverity.BLOCKER for issue in pre_issues)
+                    else self._recompute_verdict(inner_report.verdict, merged_issues)
+                )
                 hint = await self._inner.generate_hint(merged_issues) if merged_issues else ""
 
                 report = CritiqueReport(
@@ -615,8 +619,15 @@ class InformedCriticAgent:
             and "unknown" in issue.issue_id
             for issue in issues
         )
+        has_unresolved_decision_scope = any(issue.requires_review for issue in issues)
         warning_count = sum(1 for issue in issues if issue.severity == CritiqueSeverity.WARNING)
 
+        if has_unresolved_decision_scope:
+            if inner_verdict == "REJECT" and any(
+                issue.blocks_outside_review_scope for issue in issues
+            ):
+                return "REJECT"
+            return "NEEDS_REVISION"
         if inner_verdict == "REJECT" or has_blockers:
             return "REJECT"
         if inner_verdict == "NEEDS_REVISION" or has_unresolved_feasibility or warning_count > 2:

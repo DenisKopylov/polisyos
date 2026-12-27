@@ -146,6 +146,7 @@ UnresolvedDraftCheckReason: TypeAlias = Literal[
     "attempts_exhausted",
     "call_budget_exhausted",
     "producer_unavailable",
+    "narrative_equivalence_unverified",
 ]
 
 
@@ -217,6 +218,72 @@ class CritiqueIssue:
     location: str = ""
     suggestion: str = ""
     evidence: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def review_scope(
+        self,
+    ) -> Literal["objective_alignment", "policy_admissibility", "unresolved_scope", "other"]:
+        """Classify whether this issue reaches a decision-bearing field.
+
+        A malformed or mismatched location in an alignment or compliance issue
+        stays unresolved. The caller cannot clear review by changing an arbitrary
+        location string.
+        """
+
+        objective_roots = (
+            "problem_frame.objectives",
+            "problem_frame.goals",
+            "problem_frame.problem_statement",
+            "problem_frame.success_criteria",
+        )
+        policy_roots = (
+            "policy_spec.interventions",
+            "problem_frame.hard_constraints",
+            "problem_frame.soft_constraints",
+            "problem_frame.constraints",
+        )
+        location = self.location.strip() if isinstance(self.location, str) else ""
+
+        def in_scope(roots: tuple[str, ...]) -> bool:
+            for root in roots:
+                if location == root or location.startswith(f"{root}."):
+                    return True
+                if not location.startswith(f"{root}["):
+                    continue
+                suffix = location[len(root) :]
+                end = suffix.find("]")
+                if (
+                    end > 1
+                    and suffix[1:end].isdigit()
+                    and (end == len(suffix) - 1 or suffix[end + 1] == ".")
+                ):
+                    return True
+            return False
+
+        objective_location = in_scope(objective_roots)
+        policy_location = in_scope(policy_roots)
+        if self.category == CritiqueCategory.ALIGNMENT and (objective_location or policy_location):
+            return "objective_alignment"
+        if self.category == CritiqueCategory.COMPLIANCE and policy_location:
+            return "policy_admissibility"
+        if (
+            objective_location
+            or policy_location
+            or self.category in {CritiqueCategory.ALIGNMENT, CritiqueCategory.COMPLIANCE}
+        ):
+            return "unresolved_scope"
+        return "other"
+
+    @property
+    def requires_review(self) -> bool:
+        """Return whether this non-informational issue must be resolved first."""
+
+        return self.severity != CritiqueSeverity.INFO and self.review_scope != "other"
+
+    @property
+    def blocks_outside_review_scope(self) -> bool:
+        """Return whether a separate blocker survives a pending decision review."""
+        return self.severity == CritiqueSeverity.BLOCKER and not self.requires_review
 
 
 @dataclass(slots=True)

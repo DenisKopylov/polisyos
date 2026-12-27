@@ -51,6 +51,7 @@ from polisyos.runtime.http.services.organization_authority import (
 )
 from polisyos.runtime.http.services.source_retirement import SourceDeliveryMarker
 from polisyos.scientist import DecisionValidityService
+from polisyos.scientist.policy_design import load_policy_artifact_bundle
 from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.policy_bundle_views import (
     EXPERT_ASSUMPTION,
@@ -414,11 +415,45 @@ def test_policy_view_egress_rechecks_actual_packet_withdrawal_for_each_audience(
     client, writer, cell_id, headers, _, (_, edition) = editions
     url = _artifact_url(edition.packet, "/policy-view")
     selection = _selection(edition.packet)
-    initial = client.get(url, params=selection, headers=headers("expert"))
-    assert initial.status_code == 200, initial.text
-    assert initial.json()["validity"]["current_status"] == "active"
-    assert initial.json()["validity"]["issue_status"] == "active"
-    brief = ArtifactRef.model_validate(initial.json()["selected_brief"])
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=cell_id):
+        brief = load_policy_artifact_bundle(writer, edition.bundle).policy_brief_ref
+    assert brief.manifest_profile_sha256
+
+    def check_current_views(expected_status: str, params: dict[str, str]) -> None:
+        for audience in _ROLES:
+            current = client.get(
+                url,
+                params=params,
+                headers=headers(audience),
+            )
+            assert current.status_code == 200, current.text
+            assert current.headers["cache-control"] == "no-store"
+            view = current.json()
+            assert view["audience"] == audience
+            assert view["selected_packet"] == edition.packet.model_dump(mode="json")
+            assert view["selected_bundle"] == edition.bundle.model_dump(mode="json")
+            assert view["validity"]["issue_status"] == "active"
+            assert view["validity"]["current_status"] == expected_status
+            assert view["next_action"] == "review_basis"
+            if audience == "reader":
+                assert "constraint_notes" not in view
+                assert "assumptions" not in view
+                assert "selected_brief" not in view
+                _expect_hidden(current, REVIEWER_CONSTRAINT, EXPERT_ASSUMPTION)
+            else:
+                assert view["constraint_notes"] == [REVIEWER_CONSTRAINT]
+            if audience == "expert":
+                assert view["assumptions"] == [EXPERT_ASSUMPTION]
+            else:
+                assert "assumptions" not in view
+                _expect_hidden(current, EXPERT_ASSUMPTION)
+            if audience in {"expert", "machine"}:
+                assert view["selected_brief"] == brief.model_dump(mode="json")
+            else:
+                assert "selected_brief" not in view
+                _expect_hidden(current, str(brief.artifact_id))
+
+    check_current_views("active", selection)
 
     ready, resume = Event(), Event()
     native_admit = SourceDeliveryMarker.admit_egress
@@ -459,36 +494,7 @@ def test_policy_view_egress_rechecks_actual_packet_withdrawal_for_each_audience(
     assert "etag" not in refused.headers
     _expect_hidden(refused, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT, str(edition.bundle.artifact_id))
 
-    for audience in _ROLES:
-        current = client.get(
-            url,
-            params={**selection, "audience": "expert"},
-            headers=headers(audience),
-        )
-        assert current.status_code == 200, current.text
-        view = current.json()
-        assert view["audience"] == audience
-        assert view["selected_packet"] == edition.packet.model_dump(mode="json")
-        assert view["validity"]["issue_status"] == "active"
-        assert view["validity"]["current_status"] == "withdrawn"
-        assert view["next_action"] == "review_basis"
-        if audience == "reader":
-            assert "constraint_notes" not in view
-            assert "assumptions" not in view
-            assert "selected_brief" not in view
-            _expect_hidden(current, REVIEWER_CONSTRAINT, EXPERT_ASSUMPTION)
-        else:
-            assert view["constraint_notes"] == [REVIEWER_CONSTRAINT]
-        if audience == "expert":
-            assert view["assumptions"] == [EXPERT_ASSUMPTION]
-        else:
-            assert "assumptions" not in view
-            _expect_hidden(current, EXPERT_ASSUMPTION)
-        if audience in {"expert", "machine"}:
-            assert view["selected_brief"]["manifest_profile_sha256"]
-        else:
-            assert "selected_brief" not in view
-            _expect_hidden(current, str(brief.artifact_id))
+    check_current_views("withdrawn", {**selection, "audience": "expert"})
 
 
 def test_policy_view_egress_drops_body_if_packet_withdrawn_after_headers(

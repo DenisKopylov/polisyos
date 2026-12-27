@@ -68,7 +68,7 @@ from tests.unit.runtime.quality.test_model_input_requirements import (
 )
 
 
-def _bind_opening_stock(tmp_path, case, steps):
+def _bind_opening_stock(tmp_path, case, steps, *, first_reads=(3,), employment=None, cells=None):
     store = case.store
     interface_ref = _interface(case)
     (port,) = load_program_graph_input_interface(store, interface_ref).ports
@@ -133,7 +133,7 @@ def _bind_opening_stock(tmp_path, case, steps):
     obligation_set, members = load_model_input_obligation_set(store, obligation_set_ref)
     (stock,) = members
     assert stock.port.purpose == "initial_state"
-    assert {dep.first_required_step for dep in stock.dependencies} == {3}
+    assert {dep.first_required_step for dep in stock.dependencies} == set(first_reads)
     (obligation_ref,) = obligation_set.obligation_refs
     occurrence = validate_core_model_json_artifact(
         ScopedMeasurementOccurrence, store, occurrence_ref
@@ -147,42 +147,76 @@ def _bind_opening_stock(tmp_path, case, steps):
         correspondence_ref=correspondence_ref,
         source_path="measurement.value",
     )
-    source = store.put_json(
-        {
-            "agents": {"income": [100, 200]},
-            "measurement": {"value": Decimal(occurrence.canonical_value)},
-        },
-        PutOptions(
-            kind="tests.program_graph.semantic_input",
-            media_type="application/json",
-            inputs=[
-                input_ref_from_artifact_ref(
-                    occurrence_ref, role=measurement.payload_occurrence_role()
-                )
-            ],
-        ),
-        return_selected_profile=True,
-    )
-    evidence = persist_evidence_bundle(
-        store, build_evidence_bundle(sources=[source]), return_selected_profile=True
-    )
-    data_snapshot_ref = run_coro_sync(
-        _build_snapshot_from_evidence_async(
-            store=ensure_async_artifact_store(store),
-            evidence_ref=evidence,
-            datasets_fetched=1,
-            source="test_catalog_stock_input",
+    agents = {"income": [100, 200]}
+    retained = ("fixture-agents-income",)
+    if employment is not None:
+        agents["is_employed"] = list(employment)
+        retained += ("fixture-agents-employment",)
+    if cells is not None:
+        agents["household_cell_id"] = list(cells)
+        retained += ("fixture-agents-cells",)
+    if employment is not None or cells is not None:
+        assert set(obligation_set.supplied_initial_slots) == {f"agents.{field}" for field in agents}
+
+    def measured_snapshot(values):
+        source = store.put_json(
+            {
+                "agents": values,
+                "measurement": {"value": Decimal(occurrence.canonical_value)},
+            },
+            PutOptions(
+                kind="tests.program_graph.semantic_input",
+                media_type="application/json",
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        occurrence_ref, role=measurement.payload_occurrence_role()
+                    )
+                ],
+            ),
+            return_selected_profile=True,
         )
-    )
-    assert data_snapshot_ref is not None
+        evidence = persist_evidence_bundle(
+            store, build_evidence_bundle(sources=[source]), return_selected_profile=True
+        )
+        data_snapshot_ref = run_coro_sync(
+            _build_snapshot_from_evidence_async(
+                store=ensure_async_artifact_store(store),
+                evidence_ref=evidence,
+                datasets_fetched=1,
+                source="test_catalog_stock_input",
+            )
+        )
+        assert data_snapshot_ref is not None
+        return data_snapshot_ref
+
+    data_snapshot_ref = measured_snapshot(agents)
     selection = ResolvedInputBindingManifest(
         data_snapshot_ref=SelectedVariableBindingRef.model_validate(data_snapshot_ref.model_dump()),
         model_input_obligation_set_ref=SelectedVariableBindingRef.model_validate(
             obligation_set_ref.model_dump()
         ),
         measurements=(measurement,),
-        retained_binding_ids=("fixture-agents-income",),
+        retained_binding_ids=retained,
     )
+    if employment is not None:
+        changed = measured_snapshot(agents | {"is_employed": [not employment[0], employment[1]]})
+        altered = selection.model_copy(
+            update={
+                "data_snapshot_ref": SelectedVariableBindingRef.model_validate(changed.model_dump())
+            }
+        )
+        with pytest.raises(
+            ValueError, match="foundry_input_bindings_semantic_retained_value_mismatch"
+        ):
+            build_input_bindings(
+                store,
+                data_snapshot_ref=changed,
+                registry_bundle_ref=case.registry_bundle_ref,
+                resolved_binding_manifest_ref=persist_resolved_input_binding_manifest(
+                    store, altered
+                ),
+                return_selected_profile=True,
+            )
     selection_ref = persist_resolved_input_binding_manifest(store, selection)
     built = build_input_bindings(
         store,
@@ -547,5 +581,269 @@ def test_semantic_horizon_observer_sees_actual_selected_mechanism_calls(tmp_path
             case.store, snapshot_ref=final.simulation_result.state_snapshot_ref
         )
         assert float(state.government_balance) == 920.3125
+    finally:
+        case.close()
+
+
+@pytest.mark.parametrize(
+    ("first_rate", "employment", "cells", "reverse", "at_three", "at_four"),
+    [
+        ("0.125", None, None, False, (112.5, 200, 987.5), (140.625, 250, 909.375)),
+        ("0.125", (True, False), None, False, (112.5, 200, 987.5), (140.625, 250, 909.375)),
+        ("0.0625", None, None, False, (106.25, 200, 993.75), (106.25, 250, 943.75)),
+        ("0.125", (False, False), None, False, (112.5, 200, 987.5), (112.5, 250, 937.5)),
+        pytest.param(
+            "0.125",
+            (False, False),
+            (16777216, 16777217),
+            False,
+            (112.5, 200, 987.5),
+            (112.5, 250, 937.5),
+            id="adjacent-group",
+        ),
+        pytest.param(
+            "0.125",
+            (False, False),
+            (16777217, 16777217),
+            False,
+            (112.5, 200, 987.5),
+            (140.625, 250, 909.375),
+            id="same-group",
+        ),
+        pytest.param(
+            "0.125", None, None, True, (100, 250, 950), (112.5, 250, 937.5), id="reverse-crossing"
+        ),
+        pytest.param(
+            "0.0625",
+            None,
+            None,
+            True,
+            (100, 250, 950),
+            (106.25, 250, 943.75),
+            id="reverse-independent",
+        ),
+    ],
+)
+def test_later_selector_uses_prior_period_income_after_targeted_subsidy(
+    tmp_path: Path,
+    first_rate: str,
+    employment: tuple[bool, bool] | None,
+    cells: tuple[int, int] | None,
+    reverse: bool,
+    at_three: tuple[float, float, float],
+    at_four: tuple[float, float, float],
+) -> None:
+    """A first payment can move exactly one participant across the next period's threshold."""
+    from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, PolicySpec
+    from polisyos.ir.governance.schedule import ScheduleSpec
+    from polisyos.ir.governance.selector_expr import (
+        SelectorAll,
+        SelectorAny,
+        SelectorNot,
+        SelectorPredicate,
+    )
+    from polisyos.ir.model_layer.types import SelectorOperator
+
+    steps = (0, 1, 2, 3, 4)
+    actions = [
+        InterventionSpec(
+            intervention_id="seed_subsidy",
+            kind="tax_subsidy",
+            target=SelectorPredicate(
+                field="income", operator=SelectorOperator.LESS_THAN, value=150
+            ),
+            schedule=ScheduleSpec(start_step=4 if reverse else 3, duration_steps=1),
+            params={"rate": Decimal(first_rate)},
+        ),
+        InterventionSpec(
+            intervention_id="later_subsidy",
+            kind="tax_subsidy",
+            target=SelectorPredicate(
+                field="income", operator=SelectorOperator.GREATER_THAN, value=110
+            )
+            if employment is None
+            else SelectorAll(
+                clauses=[
+                    SelectorPredicate(
+                        field="income", operator=SelectorOperator.GREATER_THAN, value=110
+                    ),
+                    SelectorAny(
+                        clauses=[
+                            SelectorNot(
+                                clause=SelectorPredicate(
+                                    field="employment_status",
+                                    operator=SelectorOperator.EQUALS,
+                                    value=False,
+                                )
+                            ),
+                            SelectorPredicate(
+                                field="income", operator=SelectorOperator.GREATER_EQUAL, value=200
+                            )
+                            if cells is None
+                            else SelectorPredicate(
+                                field="household_cell_id",
+                                operator=SelectorOperator.EQUALS,
+                                value=16777217,
+                            ),
+                        ]
+                    ),
+                ]
+            ),
+            schedule=ScheduleSpec(start_step=3 if reverse else 4, duration_steps=1),
+            params={"rate": Decimal("0.25")},
+        ),
+    ]
+    policy = PolicySpec(
+        policy_id="two_period_subsidies",
+        interventions=actions,
+        mechanism_bindings=[
+            MechanismBinding(
+                binding_id=f"{action.intervention_id}_binding",
+                mechanism_id=action.kind,
+                intervention_ids=[action.intervention_id],
+            )
+            for action in actions
+        ],
+    )
+    case = prepare_program_graph_tax_subsidy_input_case(
+        tmp_path / "graph",
+        opening_balance_usd=None,
+        scheduled_policy=policy,
+        employment_values=employment,
+        household_cells=cells,
+        model_input_port_declaration_builder=_stock_declaration_in_source_scope,
+    )
+    try:
+        request, obligation_set_ref, invocation, _ = _bind_opening_stock(
+            tmp_path, case, steps, first_reads=(3, 4), employment=employment, cells=cells
+        )
+        refs = []
+        for index in range(len(steps)):
+            step = SemanticHorizonStepContext(
+                obligation_set_ref=obligation_set_ref,
+                steps=steps,
+                step_index=index,
+                replication_seed=11,
+                previous_result_ref=refs[-1] if refs else None,
+            )
+            executed = execute_semantic_horizon_step(
+                case.store, request, expected_invocation=invocation, step=step
+            )
+            assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+            refs.append(executed.simulation_result_ref)
+        fresh = FileSystemCAS(case.store_root)
+        try:
+            admissions = admit_semantic_horizon_step_chain(fresh, tuple(refs))
+            expected = [(100, 200, 1000)] * 3 + [at_three, at_four]
+            for admission, (a, b, treasury) in zip(admissions, expected, strict=True):
+                result = admission.simulation_result
+                assert result.state_snapshot_ref is not None
+                assert "semantic_input_use:candidate_simulation_input_only" in result.notes
+                state = load_state_snapshot(fresh, snapshot_ref=result.state_snapshot_ref)
+                assert state.agents.income.tolist() == [a, b]
+                if employment is not None:
+                    assert np.asarray(state.agents.is_employed).dtype == np.dtype("bool")
+                    assert state.agents.is_employed.tolist() == list(employment)
+                if cells is not None:
+                    assert np.asarray(state.agents.household_cell_id).dtype == np.dtype("int32")
+                    assert state.agents.household_cell_id.tolist() == list(cells)
+                assert np.asarray(state.government_balance).shape == ()
+                assert float(state.government_balance) == treasury
+        finally:
+            close = getattr(fresh, "close", None)
+            if callable(close):
+                close()
+    finally:
+        case.close()
+
+
+def test_registered_selector_requires_unique_source_even_if_payment_does_not_read_it(
+    tmp_path: Path,
+) -> None:
+    """An initialized employment array cannot authorize targeting without its own binding."""
+    from polisyos.core.registry import load_registry_bundle_content
+    from polisyos.foundry.execute.model_input_requirements import _selector_initial_slots
+    from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, PolicySpec
+    from polisyos.ir.governance.schedule import ScheduleSpec
+    from polisyos.ir.governance.selector_expr import SelectorPredicate
+    from polisyos.ir.model_layer.types import SelectorOperator
+
+    target = SelectorPredicate(
+        field="employment_status", operator=SelectorOperator.EQUALS, value=True
+    )
+    action = InterventionSpec(
+        intervention_id="conditional_subsidy",
+        kind="tax_subsidy",
+        target=target,
+        schedule=ScheduleSpec(start_step=3, duration_steps=1),
+        params={"rate": Decimal("0.125")},
+    )
+    policy = PolicySpec(
+        policy_id="conditional_payment",
+        interventions=[action],
+        mechanism_bindings=[
+            MechanismBinding(
+                binding_id="conditional_subsidy_binding",
+                mechanism_id=action.kind,
+                intervention_ids=[action.intervention_id],
+            )
+        ],
+    )
+    case = prepare_program_graph_tax_subsidy_input_case(
+        tmp_path / "graph",
+        opening_balance_usd=None,
+        scheduled_policy=policy,
+        model_input_port_declaration_builder=_stock_declaration_in_source_scope,
+    )
+    try:
+        registry = load_registry_bundle_content(case.store, case.registry_bundle_ref)
+        payload = target.model_dump(mode="json")
+        assert _selector_initial_slots(payload, registry) == {"agents.is_employed"}
+        for bound in (2**24 + 1, -(2**24) - 1, -(2**31), 2**31 - 1):
+            assert _selector_initial_slots(
+                payload | {"field": "household_cell_id", "value": bound}, registry
+            ) == {"agents.household_cell_id"}
+        for bound in (-(2**31) - 1, 2**31, False):
+            with pytest.raises(ValueError, match="model_input_selector_literal_not_established"):
+                _selector_initial_slots(
+                    payload | {"field": "household_cell_id", "value": bound}, registry
+                )
+        slots = registry.slot_registry.slots
+        cell = slots["agents.household_cell_id"]
+        narrow = replace(
+            registry,
+            slot_registry=registry.slot_registry.model_copy(
+                update={"slots": slots | {cell.slot_id: cell.model_copy(update={"dtype": "int8"})}}
+            ),
+        )
+        assert _selector_initial_slots(
+            payload | {"field": "household_cell_id", "value": 127}, narrow
+        ) == {cell.slot_id}
+        with pytest.raises(ValueError, match="model_input_selector_literal_not_established"):
+            _selector_initial_slots(payload | {"field": "household_cell_id", "value": 128}, narrow)
+        alias = slots["agents.is_employed"].model_copy(update={"slot_id": "another_field"})
+        ambiguous = replace(
+            registry,
+            slot_registry=registry.slot_registry.model_copy(
+                update={"slots": slots | {alias.slot_id: alias}}
+            ),
+        )
+        with pytest.raises(ValueError, match="model_input_selector_slot_not_unique"):
+            _selector_initial_slots(payload, ambiguous)
+        for invalid in (
+            {"value": 1},
+            {"field": "income", "value": True},
+            {"field": "income", "value": 2**24 + 1},
+            {"field": "income", "value": "all"},
+        ):
+            with pytest.raises(ValueError, match="model_input_selector_literal_not_established"):
+                _selector_initial_slots(payload | invalid, registry)
+        with pytest.raises(ValueError, match="model_input_data_dependent_selector_unsupported"):
+            _selector_initial_slots(payload | {"field": "id", "value": 0}, registry)
+
+        state = load_state_snapshot(case.store, snapshot_ref=case.bound_state_snapshot_ref)
+        assert len(state.agents.is_employed) == len(state.agents.income) == 2
+        with pytest.raises(ValueError, match="^model_input_graph_dependency_unexplained$"):
+            _preflight(case, _interface(case), _context(case), steps=(0, 1, 2, 3, 4))
     finally:
         case.close()

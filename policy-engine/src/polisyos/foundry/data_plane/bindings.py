@@ -245,6 +245,9 @@ class _ExplicitInitialBinding:
     policy: _SelectedBindingTensorPolicy
 
 
+type _BindingTensorSource = _SelectedBindingTensorPolicy | _ExplicitInitialBinding
+
+
 _METHOD_CONTRACT_ALLOW_REGISTRY: dict[str, _MethodContractSpec] = {
     model_type.contract_id: _MethodContractSpec(
         contract_fqn=f"{model_type.__module__}.{model_type.__name__}",
@@ -2273,7 +2276,7 @@ def _prepare_input_binding_values(
     slot_registry: SlotRegistry,
     binding_payload: Any,
     rules: list[FoundryInputBindingRule] | None,
-    selected_tensor_policies: Mapping[str, _SelectedBindingTensorPolicy] | None = None,
+    selected_tensor_policies: Mapping[str, _BindingTensorSource] | None = None,
     registry_bundle_ref: ArtifactRef | None = None,
 ) -> InputBindingsPreparation:
     """Run the same pure rule/state owner for persisted and prospective inputs.
@@ -2328,7 +2331,7 @@ def _prepare_materialized_binding_values(
     effective_rules: list[FoundryInputBindingRule],
     slot_registry: SlotRegistry,
     binding_payload: Any,
-    selected_tensor_policies: Mapping[str, _SelectedBindingTensorPolicy] | None = None,
+    selected_tensor_policies: Mapping[str, _BindingTensorSource] | None = None,
 ) -> InputBindingValuesPreparation:
     """Single materialization/error fold for persisted and prospective payloads."""
 
@@ -3375,7 +3378,7 @@ def _prepare_semantic_input_binding_facts(
     if {item.rule.binding_id for item in retained} != set(manifest.retained_binding_ids):
         raise ValueError("foundry_input_bindings_semantic_retained_set_mismatch")
     compiled_rules: list[FoundryInputBindingRule] = []
-    policies: dict[str, _SelectedBindingTensorPolicy] = {}
+    policies: dict[str, _BindingTensorSource] = {}
     canon_spec = CanonSpec(forbid_floats=False)
     for item in retained:
         current = _resolve_source_path(payload, item.rule.source_path, missing=_MISSING)
@@ -3384,7 +3387,7 @@ def _prepare_semantic_input_binding_facts(
         ):
             raise ValueError("foundry_input_bindings_semantic_retained_value_mismatch")
         compiled_rules.append(item.rule)
-        policies[item.rule.binding_id] = item.policy
+        policies[item.rule.binding_id] = item
 
     limitations: list[str] = []
     method_inputs: list[_PreparedSelectedMethodInput] = []
@@ -7363,7 +7366,7 @@ def _validate_rules(
     rules: list[FoundryInputBindingRule],
     slot_registry: SlotRegistry,
     *,
-    selected_tensor_policies: Mapping[str, _SelectedBindingTensorPolicy] | None = None,
+    selected_tensor_policies: Mapping[str, _BindingTensorSource] | None = None,
 ) -> None:
     seen: set[str] = set()
     selected_destinations: set[str] = set()
@@ -7520,7 +7523,7 @@ def _materialize_state(
     rules: list[FoundryInputBindingRule],
     slot_registry: SlotRegistry,
     payload: Any,
-    selected_tensor_policies: Mapping[str, _SelectedBindingTensorPolicy] | None = None,
+    selected_tensor_policies: Mapping[str, _BindingTensorSource] | None = None,
 ) -> tuple[GlobalState, tuple[str, ...], list[str], list[str]]:
     state = base_state
     applied: list[str] = []
@@ -7562,13 +7565,27 @@ def _materialize_state(
                     slot=slot,
                     target_tensor=get_state_path(state, slot.state_path),
                 )
+            elif isinstance(
+                selected := selected_tensor_policies[rule.binding_id], _ExplicitInitialBinding
+            ):
+                # Retain the replayed source's discrete encoding. A new semantic
+                # measurement still requires the independently selected float policy.
+                if selected.rule != rule:
+                    raise ValueError("explicit_initial_binding_rule_mismatch")
+                coerced = _materialize_explicit_initial_binding_tensor(
+                    value,
+                    rule=rule,
+                    slot=slot,
+                    target_tensor=get_state_path(state, slot.state_path),
+                    policy=selected.policy,
+                )
             else:
                 coerced = _materialize_selected_binding_tensor(
                     value,
                     rule=rule,
                     slot=slot,
                     target_tensor=get_state_path(state, slot.state_path),
-                    policy=selected_tensor_policies[rule.binding_id],
+                    policy=selected,
                 )
             state = set_state_path(state, slot.state_path, coerced)
             applied.append(rule.binding_id)

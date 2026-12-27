@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Literal
 
+from pydantic import TypeAdapter
+
 from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactManifest,
@@ -54,7 +56,15 @@ from polisyos.foundry.contracts.specs import get_mechanism_spec, validate_mechan
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     validate_lowered_mechanism_payload_profile,
 )
-from polisyos.ir.governance import ScheduleSpec, SelectorPredicate, schedule_range
+from polisyos.ir.governance import (
+    ScheduleSpec,
+    SelectorAll,
+    SelectorAny,
+    SelectorExpr,
+    SelectorNot,
+    SelectorPredicate,
+    schedule_range,
+)
 from polisyos.ir.kernel import (
     GenericUnit,
     MergeRuleKind,
@@ -63,6 +73,7 @@ from polisyos.ir.kernel import (
     SlotScope,
     SlotValueType,
 )
+from polisyos.ir.model_layer import SelectorOperator
 from polisyos.ir.registry import ArtifactRefModel
 from polisyos.ir.trinity import TrinityBundle, load_trinity_bundle_artifact
 
@@ -430,7 +441,7 @@ def _recompute_program_graph_inputs(
     method_input_slots = frozenset(
         slot_id for slot_id, port in execution_ports.items() if port.carrier == "method_input"
     )
-    dependencies, graph_slots = _graph_input_dependencies(
+    dependencies, graph_slots, selector_slots = _graph_input_dependencies(
         store,
         nodes=nodes,
         order=order,
@@ -443,6 +454,8 @@ def _recompute_program_graph_inputs(
         method_input_sources=method_input_sources,
     )
 
+    if selector_slots.intersection(execution_ports):
+        raise ValueError("model_input_selector_explicit_prestate_required")
     if set(execution_ports).difference(graph_slots):
         raise ValueError("model_input_declared_port_not_read_by_graph")
 
@@ -634,7 +647,7 @@ def _recompute_program_graph_inputs(
 
     legacy_paths = {
         slot_id: paths[slot_id]
-        for slot_id in dependencies
+        for slot_id in sorted(dependencies.keys() | selector_slots)
         if slot_id not in execution_ports and slot_id in paths
     }
     supplied: tuple[str, ...] = ()
@@ -864,12 +877,13 @@ def _graph_input_dependencies(
     model_state_context: ModelStatePatchContext | None = None,
     method_input_slots: frozenset[str] = frozenset(),
     method_input_sources: Mapping[str, Mapping[str, MethodInputPortSource]] | None = None,
-) -> tuple[dict[str, list[ProgramGraphInputDependency]], set[str]]:
+) -> tuple[dict[str, list[ProgramGraphInputDependency]], set[str], frozenset[str]]:
     if program_graph_schema_version not in {"0.2", "0.3"}:
         raise ValueError("unsupported_program_graph_payload_schema_version")
     mapped_method_inputs = program_graph_schema_version == "0.3"
     dependencies: dict[str, list[ProgramGraphInputDependency]] = {}
     graph_slots: set[str] = set()
+    selector_slots: set[str] = set()
     mechanism_nodes: set[str] = set()
     method_fqns: set[str] = set()
     method_writes: dict[str, set[str]] = {}
@@ -1064,7 +1078,7 @@ def _graph_input_dependencies(
         if node.node_kind != "op" or op is None:
             raise ValueError("model_input_graph_operation_unsupported")
         if op.op_kind == "make_mask":
-            _require_structural_selector(op.params.get("selector"))
+            selector_slots.update(_selector_initial_slots(op.params.get("selector"), registry))
             continue
         if (op.op_kind == "merge_state" and not op.params) or (
             op.op_kind == "check_constraints" and op.params == {"constraint_ids": []}
@@ -1086,9 +1100,7 @@ def _graph_input_dependencies(
             raise ValueError("model_input_mechanism_registry_mismatch")
         payload = _load_mechanism_payload(store, node)
         mask_id = op.params.get("mask_id")
-        if mask_id is None:
-            _require_structural_selector(payload.get("selector"))
-        elif (
+        if mask_id is not None and (
             not isinstance(mask_id, str)
             or mask_id not in order
             or order[mask_id] >= order[node_id]
@@ -1107,6 +1119,10 @@ def _graph_input_dependencies(
         )
         start, end = schedule_range(ScheduleSpec.model_validate(payload.get("schedule")))
         first_step = next((step for step in steps if start <= step <= end), None)
+        if mask_id is None and first_step is not None:
+            selector_slots.update(
+                _selector_initial_slots(payload.get("selector") or payload.get("target"), registry)
+            )
         additive_slots = []
         for slot_id in mechanism.writes_slots:
             merge_kind = _registered_write_merge_kind(
@@ -1139,7 +1155,7 @@ def _graph_input_dependencies(
             raise ValueError("model_input_method_internal_dataflow_unsupported")
     if set(overrides).difference(mechanism_nodes):
         raise ValueError("model_input_override_node_unresolved")
-    return dependencies, graph_slots
+    return dependencies, graph_slots | selector_slots, frozenset(selector_slots)
 
 
 def _require_selected_method_input_period(
@@ -1213,14 +1229,92 @@ def _load_mechanism_payload(store: CoreJSONArtifactStore, node: ProgramNode) -> 
     return payload
 
 
-def _require_structural_selector(payload: object) -> None:
-    selector = SelectorPredicate.model_validate(payload)
-    if (
-        selector.field not in {"id", "agent_id"}
-        or not isinstance(selector.value, str)
-        or selector.value.strip().casefold() not in {"all", "any"}
-    ):
+_SELECTOR = TypeAdapter(SelectorExpr)
+
+
+def _selector_initial_slots(payload: object, registry: RegistryBundleContent) -> frozenset[str]:
+    """Resolve a mask's physical inputs against the same selected registries as execution.
+
+    A mask can run before its consumer's scheduled step. Its inputs must be
+    explicit prestate even when the mechanism does not otherwise read them.
+    Positional targeting and routed observations need separate identity or
+    time evidence and are not established by an initial binding.
+    """
+    return _selected_state_inputs(_SELECTOR.validate_python(payload), registry)
+
+
+def _selected_state_inputs(
+    selector: SelectorExpr, registry: RegistryBundleContent
+) -> frozenset[str]:
+    if isinstance(selector, SelectorNot):
+        return _selected_state_inputs(selector.clause, registry)
+    if isinstance(selector, (SelectorAll, SelectorAny)):
+        # The evaluator materializes every clause, including both sides of OR.
+        return frozenset(
+            slot_id
+            for clause in selector.clauses
+            for slot_id in _selected_state_inputs(clause, registry)
+        )
+    if not isinstance(selector, SelectorPredicate):
+        raise ValueError("model_input_selector_expression_unsupported")
+    value = selector.value
+    if selector.field in {"id", "agent_id"}:
+        if (
+            selector.operator == SelectorOperator.EQUALS
+            and isinstance(value, str)
+            and value.strip().casefold() in {"all", "any"}
+        ):
+            return frozenset()
         raise ValueError("model_input_data_dependent_selector_unsupported")
+    fields = registry.selector_field_registry
+    field = fields.fields.get(selector.field) if fields is not None else None
+    if field is None or field.scope != SlotScope.PER_AGENT or not field.state_path:
+        raise ValueError("model_input_selector_field_unresolved")
+    matches = [
+        slot
+        for slot in registry.slot_registry.slots.values()
+        if slot.state_path == field.state_path
+    ]
+    if len(matches) != 1 or matches[0].scope != field.scope or matches[0].shape:
+        raise ValueError("model_input_selector_slot_not_unique")
+    (slot,) = matches
+    equality = {SelectorOperator.EQUALS, SelectorOperator.NOT_EQUALS}
+    if slot.value_type == SlotValueType.BOOL:
+        valid = isinstance(value, bool) and selector.operator in equality
+    else:
+        # Defaults follow GlobalState.empty. Explicit source replay separately
+        # checks any declared tensor dtype against the selected snapshot.
+        valid = (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and _selector_cutoff_fits(slot.value_type, slot.dtype, value)
+            and selector.operator
+            in equality
+            | {
+                SelectorOperator.GREATER_THAN,
+                SelectorOperator.GREATER_EQUAL,
+                SelectorOperator.LESS_THAN,
+                SelectorOperator.LESS_EQUAL,
+            }
+        )
+    if not valid:
+        raise ValueError("model_input_selector_literal_not_established")
+    return frozenset({slot.slot_id})
+
+
+def _selector_cutoff_fits(value_type: SlotValueType, dtype: str | None, cutoff: int) -> bool:
+    """Distinguish an exact signed counter from a float-encoded measurement."""
+    if value_type == SlotValueType.INT:
+        bits = {"int8": 8, "int16": 16, "int32": 32, "int64": 64}.get(
+            "int32" if dtype is None else dtype
+        )
+        return bits is not None and -(2 ** (bits - 1)) <= cutoff < 2 ** (bits - 1)
+    if value_type == SlotValueType.DECIMAL:
+        # The selected floating execution profile promises at most float32 accuracy.
+        if dtype == "float16":
+            return abs(cutoff) <= 2**11
+        return dtype in {None, "float32", "float64"} and abs(cutoff) <= 2**24
+    return False
 
 
 def _require_additive_prestate(

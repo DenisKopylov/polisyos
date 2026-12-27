@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         ModelInputContext,
         ProgramGraphInputInvocation,
     )
+    from polisyos.ir.governance.policy_spec import PolicySpec
     from polisyos.runtime.quality.data_state_substrate import AcquiredObservationDataSnapshotResult
     from polisyos.runtime.quality.model_input_requirements import ProgramGraphInputPreflight
 
@@ -138,7 +139,10 @@ def prepare_program_graph_tax_subsidy_input_case(
     tmp_path: Path,
     *,
     opening_balance_usd: float | None,
+    scheduled_policy: PolicySpec | None = None,
     income_values: tuple[int, ...] = INCOME_VALUES,
+    employment_values: tuple[bool, ...] | None = None,
+    household_cells: tuple[int, ...] | None = None,
     subsidy_targets: tuple[tuple[str, int | str], ...] = (("fixture_subsidy", "all"),),
     subsidy_rate: float = SUBSIDY_RATE,
     minimum_balance_usd: int | None = None,
@@ -161,6 +165,7 @@ def prepare_program_graph_tax_subsidy_input_case(
     ``intervention_notes`` and ``intervention_measurement_expectations``.
     An explicit income and action roster can exercise the registered shared
     balance floor, including the empty action set.
+    ``scheduled_policy`` replaces the default subsidy roster for distinct schedules and selectors.
     `snapshot_id` opts into the synthetic world fixture's explicit version.
     """
     from decimal import Decimal
@@ -216,6 +221,14 @@ def prepare_program_graph_tax_subsidy_input_case(
         store = FileSystemCAS(tmp_path / "cas")
     try:
         payload: dict[str, Any] = {"agents": {"income": list(income_values)}}
+        for field, values in (
+            ("is_employed", employment_values),
+            ("household_cell_id", household_cells),
+        ):
+            if values is not None:
+                if len(values) != len(income_values):
+                    raise ValueError("fixture_population_size_mismatch")
+                payload["agents"][field] = list(values)
         if opening_balance_usd is not None:
             payload["government_balance"] = opening_balance_usd
         source_ref = store.put_json(
@@ -270,6 +283,22 @@ def prepare_program_graph_tax_subsidy_input_case(
                 target_slot_id="agents.income",
             )
         ]
+        if employment_values is not None:
+            rules.append(
+                FoundryInputBindingRule(
+                    binding_id="fixture-agents-employment",
+                    source_path="agents.is_employed",
+                    target_slot_id="agents.is_employed",
+                )
+            )
+        if household_cells is not None:
+            rules.append(
+                FoundryInputBindingRule(
+                    binding_id="fixture-agents-cells",
+                    source_path="agents.household_cell_id",
+                    target_slot_id="agents.household_cell_id",
+                )
+            )
         if opening_balance_usd is not None:
             rules.append(
                 FoundryInputBindingRule(
@@ -302,7 +331,7 @@ def prepare_program_graph_tax_subsidy_input_case(
                 )
             ],
         )
-        policy_spec = PolicySpec(
+        policy_spec = scheduled_policy or PolicySpec(
             policy_id="program_graph_tax_subsidy_input",
             interventions=[
                 InterventionSpec(

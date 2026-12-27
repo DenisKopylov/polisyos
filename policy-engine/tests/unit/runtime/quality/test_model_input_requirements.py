@@ -95,7 +95,7 @@ def test_registered_override_writes_do_not_invent_additive_prestate(tmp_path: Pa
         graph = validate_core_model_json_artifact(ProgramGraph, case.store, case.program_graph_ref)
         plan = validate_core_model_json_artifact(ExecPlan, case.store, case.exec_plan_ref)
         registry = load_registry_bundle_content(case.store, case.registry_bundle_ref)
-        dependencies, graph_slots = _graph_input_dependencies(
+        dependencies, graph_slots, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes={node.node_id: node for node in graph.nodes},
             order={node_id: index for index, node_id in enumerate(plan.order)},
@@ -929,7 +929,7 @@ def test_persistent_model_state_supplies_pathless_method_target_prestate(
         assert state_context is not None
         graph = validate_core_model_json_artifact(ProgramGraph, case.store, case.program_graph_ref)
         plan = validate_core_model_json_artifact(ExecPlan, case.store, case.exec_plan_ref)
-        dependencies, graph_slots = _graph_input_dependencies(
+        dependencies, graph_slots, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes={node.node_id: node for node in graph.nodes},
             order={node_id: index for index, node_id in enumerate(plan.order)},
@@ -990,7 +990,7 @@ def test_persistent_model_state_supplies_pathless_method_target_prestate(
             },
         )
         try:
-            read_dependencies, read_slots = _graph_input_dependencies(
+            read_dependencies, read_slots, _selector_slots = _graph_input_dependencies(
                 case.store,
                 nodes={"persistent_stock_read": read_node},
                 order={"persistent_stock_read": 0},
@@ -1408,7 +1408,7 @@ def test_method_input_dependency_closure_supports_distinct_methods(
                 outputs=["government.balance"],
             ),
         }
-        dependencies, graph_slots = _graph_input_dependencies(
+        dependencies, graph_slots, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes=nodes,
             order={"first": 0, "second": 1},
@@ -1438,7 +1438,7 @@ def test_method_input_dependency_closure_supports_distinct_methods(
             inputs=["period_flow"],
             outputs=[],
         )
-        read_only_dependencies, read_only_slots = _graph_input_dependencies(
+        read_only_dependencies, read_only_slots, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes={"read_only": read_only_node},
             order={"read_only": 0},
@@ -1479,7 +1479,7 @@ def test_method_input_dependency_closure_supports_distinct_methods(
             "aliased_first": aliased_node,
             "aliased_second": aliased_node.model_copy(update={"node_id": "aliased_second"}),
         }
-        aliased_dependencies, aliased_slots = _graph_input_dependencies(
+        aliased_dependencies, aliased_slots, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes=aliased_nodes,
             order={"aliased_first": 0, "aliased_second": 1},
@@ -1623,7 +1623,7 @@ def test_method_input_dependency_closure_supports_distinct_methods(
             parameters=(replace(target_parameter, default="government.balance"),),
         )
         monkeypatch.setattr(PeriodFlowToStock, "signature", changed_signature)
-        changed_dependencies, _ = _graph_input_dependencies(
+        changed_dependencies, _, _selector_slots = _graph_input_dependencies(
             case.store,
             nodes={"first": nodes["first"]},
             order={"first": 0},

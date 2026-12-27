@@ -425,6 +425,40 @@ def _changed_consumer(*, change: str) -> type[Any]:
     )
 
 
+def _two_chain_method_output_plan(*, second_consumer: type[Any] = SelectedMethodOutputConsumer):
+    """Build two distinct producer-to-consumer chains in one selected plan."""
+    from polisyos.core.contracts.execution_plan import ExecutionPlan
+
+    base = build_selected_method_output_plan()
+    producer, consumer = base.method_dag
+    second_producer_id = "flow.producer.second"
+    second_consumer_id = "flow.consumer.second"
+    signature = second_consumer.signature
+    second_producer = producer.model_copy(update={"node_id": second_producer_id})
+    second_consumer_node = consumer.model_copy(
+        update={
+            "node_id": second_consumer_id,
+            "method_fqn": signature.fqn,
+            "method_version": signature.version,
+            "backend": signature.execution_backend.value,
+            "reads_slots": sorted(signature.input_slot_names),
+            "writes_slots": sorted(signature.output_slot_names),
+            "input_ports": {
+                CONSUMER_INPUT_ID: MethodOutputInputPortSource(
+                    source_kind="method_output",
+                    producer_node_id=second_producer_id,
+                    output_slot_id=PRODUCER_OUTPUT_ID,
+                )
+            },
+        }
+    )
+    return ExecutionPlan(
+        schema_version="1.2",
+        plan_id="selected-method-output-two-chains",
+        method_dag=[producer, second_producer, consumer, second_consumer_node],
+    )
+
+
 @pytest.mark.parametrize(
     ("producer_node_id", "output_slot_id"),
     [("missing.producer", PRODUCER_OUTPUT_ID), (PRODUCER_NODE_ID, "missing.output")],
@@ -468,6 +502,79 @@ def test_selected_compiler_refuses_method_output_abi_mismatch(tmp_path, change: 
         assert not any(item.role == "program_graph" for item in compiled.derived_refs)
     finally:
         _unregister_fixture_methods(changed_consumer)
+        case.close()
+
+
+def test_two_method_output_chains_execute_and_unit_mismatch_blocks_plan(tmp_path) -> None:
+    """Bind two chains, then refuse the same plan when one handoff changes unit."""
+    SELECTED_METHOD_OUTPUT_CALLS.clear()
+    case, metadata = prepare_selected_method_output_input_case(tmp_path)
+    registry = MethodRegistry.get_instance()
+    incompatible_consumer = _changed_consumer(change="unit")
+    registry.register(incompatible_consumer, override=True)
+    try:
+        valid = persist_and_compile_selected_method_output_plan(
+            case, _two_chain_method_output_plan()
+        )
+        assert valid.ok and valid.exec_plan_ref is not None, valid.notes
+        graph_refs = tuple(item.ref for item in valid.derived_refs if item.role == "program_graph")
+        assert len(graph_refs) == 1 and valid.compile_report_ref is not None
+        two_chain_case = replace(
+            case,
+            exec_plan_ref=valid.exec_plan_ref,
+            program_graph_ref=graph_refs[0],
+            compile_report_ref=valid.compile_report_ref,
+        )
+        materialized = materialize_registered_method_input_case(
+            two_chain_case,
+            metadata,
+            ratio_value=Decimal("-0.03"),
+            denominator_value=Decimal("200000000000"),
+        )
+
+        executed = execute_foundry(
+            two_chain_case.store, _execute_request(two_chain_case, materialized)
+        )
+        assert executed.ok and executed.method_execution_bundle_ref is not None, executed.notes
+        bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, two_chain_case.store, executed.method_execution_bundle_ref
+        )
+        consumptions = bundle.method_output_consumptions
+        assert consumptions is not None and len(consumptions) == 2
+        assert {
+            (item.producer_node_id, item.consumer_node_id, item.consumer_input_slot_id)
+            for item in consumptions
+        } == {
+            ("flow.producer", "flow.consumer", CONSUMER_INPUT_ID),
+            ("flow.producer.second", "flow.consumer.second", CONSUMER_INPUT_ID),
+        }
+        for consumer_id in ("flow.consumer", "flow.consumer.second"):
+            consumer = _method_occurrence(bundle, consumer_id)
+            assert consumer.status == "succeeded"
+            assert (
+                float(
+                    read_selected_method_output_value(
+                        two_chain_case.store,
+                        _method_output_ref(consumer, "summary"),
+                        limits=_READ_LIMITS,
+                    ).value
+                )
+                == -36_000_000_000.0
+            )
+        assert SELECTED_METHOD_OUTPUT_CALLS.count(("producer", -6_000_000_000.0)) == 2
+        assert SELECTED_METHOD_OUTPUT_CALLS.count(("consumer", -12_000_000_000.0)) == 2
+
+        SELECTED_METHOD_OUTPUT_CALLS.clear()
+        mismatched = persist_and_compile_selected_method_output_plan(
+            two_chain_case, _two_chain_method_output_plan(second_consumer=incompatible_consumer)
+        )
+        assert not mismatched.ok
+        assert mismatched.exec_plan_ref is None
+        assert not any(item.role == "program_graph" for item in mismatched.derived_refs)
+        assert SELECTED_METHOD_OUTPUT_CALLS == []
+    finally:
+        registry.unregister(incompatible_consumer.signature.fqn)
+        _unregister_fixture_methods()
         case.close()
 
 

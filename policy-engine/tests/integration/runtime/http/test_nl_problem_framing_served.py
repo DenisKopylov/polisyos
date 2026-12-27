@@ -214,6 +214,7 @@ def test_selected_framing_governs_live_n4_and_replays_history(
         )
     initial_payload = {"question": _RAW_QUESTION, "language": "uk", "frames": frames}
     observed: list[dict[str, object]] = []
+    composition_sources: list[dict[str, object]] = []
     completion = SyntheticCandidateProviderProfile.completion
     expected_subject: str | None = None
 
@@ -231,7 +232,10 @@ def test_selected_framing_governs_live_n4_and_replays_history(
             user = next(
                 message["content"] for message in request["messages"] if message["role"] == "user"
             )
-            frame_json = user.split("PROBLEM FRAME:\n", 1)[1].split("\n\nPRIOR DRAFTS:", 1)[0]
+            frame_json, source_body = user.split("PROBLEM FRAME:\n", 1)[1].split(
+                "\n\nCOMPOSITION SOURCE:\n", 1
+            )
+            composition_sources.append(json.loads(source_body.split("\n\nPRIOR DRAFTS:", 1)[0]))
             observed.append(json.loads(frame_json))
             expected_subject = owner["subject_ref"]
         return completion(
@@ -312,7 +316,10 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                 trace_name: str,
             ) -> tuple[N4CandidateProposalRecordV3, N4CandidateProposalLocator, Path]:
                 controlled = _controlled_procurement_recording(
-                    recording, outcome_variable=base.outcome_of_interest.target_variable
+                    # Each framing changes the subject reviewed by the critic.
+                    recording,
+                    outcome_variable=base.outcome_of_interest.target_variable,
+                    new_scope_review=True,
                 )
                 profile_root = tmp_path / f"provider-{trace_name}"
                 profile = synthetic_controlled_candidate_provider_profile(
@@ -322,6 +329,10 @@ def test_selected_framing_governs_live_n4_and_replays_history(
                 question = candidate.revision.submission.question
                 job, served = launch(question, selected)
                 assert job is not None and job.state == "completed", served
+                assert composition_sources[-1] == {
+                    "source_kind": "caller_supplied_untrusted_request",
+                    "text": question,
+                }
                 assert_local_nl_fixture_run(
                     tmp_path, str(job.run_id), job.job_id, preselected_frame=True
                 )

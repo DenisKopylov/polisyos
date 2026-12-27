@@ -12,6 +12,8 @@ import pytest
 from pydantic import TypeAdapter
 
 from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent, MockDrafterAgent
+from polisyos.scientist.agent.drafter_factory import create_drafter_agent
+from polisyos.scientist.agent.drafter_models import MultiPassConfig
 from polisyos.scientist.agent.protocols import (
     CritiqueReport,
     DraftCompositionProposal,
@@ -132,7 +134,10 @@ def test_real_drafter_parses_typed_candidate_relation_without_changing_actions(
     }
 
 
-def test_real_drafter_quotes_from_separate_untrusted_request_when_frame_is_paraphrased() -> None:
+@pytest.mark.parametrize("mode", ["direct", "off", "active"])
+def test_real_drafter_quotes_from_separate_untrusted_request_when_frame_is_paraphrased(
+    mode: str,
+) -> None:
     problem = _problem("Assess labor policy options for job stability.")
     request = (
         "For this pilot, choose either a wage supplement or a hiring credit, never both.\n"
@@ -157,9 +162,21 @@ def test_real_drafter_quotes_from_separate_untrusted_request_when_frame_is_parap
         }
     )
 
-    result = asyncio.run(
-        LLMDrafterAgent(provider, composition_source=request).draft_policy(problem)
-    )
+    if mode == "direct":
+        drafter = LLMDrafterAgent(provider, composition_source=request)
+    else:
+        drafter = create_drafter_agent(
+            provider,
+            composition_source=request,
+            multipass_mode="active" if mode == "active" else "off",
+            config=MultiPassConfig(
+                max_passes=1,
+                rag_enabled=False,
+                code_verification_enabled=False,
+                constitution_enabled=False,
+            ),
+        )
+    result = asyncio.run(drafter.draft_policy(problem))
 
     assert result.composition_proposal is not None
     assert result.composition_proposal.source_quote == quote

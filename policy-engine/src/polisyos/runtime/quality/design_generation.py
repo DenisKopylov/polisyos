@@ -2795,6 +2795,7 @@ async def _generate_design_candidate_bundle_under_a(
     drafter = create_drafter_agent(
         recording_client,
         model_name=model_id,
+        composition_source=design_problem.nl_provenance.raw_request,
         config=multipass_config,
         multipass_mode="active",
     )

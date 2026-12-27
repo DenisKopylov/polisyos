@@ -54,6 +54,7 @@ def create_drafter_agent(
     llm_client: Any,
     *,
     model_name: str | None = None,
+    composition_source: str | None = None,
     memory: ShortTermMemory | None = None,
     config: MultiPassConfig | None = None,
     constitution_generator: ConstitutionGenerator | None = None,
@@ -79,7 +80,9 @@ def create_drafter_agent(
     )
     if mode not in {"off", "active", "shadow"}:
         raise ValueError(f"unsupported_drafter_multipass_mode:{mode}")
-    inner = LLMDrafterAgent(llm_client, model_name=model_name)
+    inner = LLMDrafterAgent(
+        llm_client, model_name=model_name, composition_source=composition_source
+    )
     if mode not in {"active", "shadow"}:
         return inner
 

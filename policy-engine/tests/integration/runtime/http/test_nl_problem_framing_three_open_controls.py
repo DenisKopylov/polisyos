@@ -101,6 +101,7 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
     actor = build_fixture_identity_claims()
     monkeypatch.setattr(dev_identity_middleware, "build_fixture_identity_claims", lambda: actor)
     observed: list[dict[str, object]] = []
+    composition_sources: list[dict[str, object]] = []
     external_dispatches = 0
     simulated_costs: list[float] = []
     simulated_generate = SimulatedGatewayLLMClient.generate
@@ -128,7 +129,10 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
         )
         marker = "PROBLEM FRAME:\n"
         if marker in prompt:
-            frame_json = prompt.split(marker, 1)[1].split("\n\nPRIOR DRAFTS:", 1)[0]
+            frame_json, source_body = prompt.split(marker, 1)[1].split(
+                "\n\nCOMPOSITION SOURCE:\n", 1
+            )
+            composition_sources.append(json.loads(source_body.split("\n\nPRIOR DRAFTS:", 1)[0]))
             observed.append(json.loads(frame_json))
         response = await simulated_generate(self, *args, **kwargs)
         simulated_costs.append(response.usage.cost_usd)
@@ -249,6 +253,10 @@ def test_three_open_framing_controls_reach_cas_and_actual_n4(
             assert progress["execution_band"] == "candidate"
             assert progress["n9_status"] == "not_run"
             assert len(observed) > observed_before, progress
+            assert composition_sources[-1] == {
+                "source_kind": "caller_supplied_untrusted_request",
+                "text": readback.revision.submission.question,
+            }
             wire = observed[-1]
             scope = wire["success_criteria"]["conditional_planning_scope"]
             assert scope["current_question"] == readback.revision.submission.question

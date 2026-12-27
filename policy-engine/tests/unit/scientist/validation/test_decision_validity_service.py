@@ -16,6 +16,7 @@ from polisyos.core.artifacts.manifest import (
     ArtifactTenantContextInfo,
     CanonInfo,
     InputRef,
+    ProducerInfo,
     SchemaInfo,
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -133,6 +134,202 @@ def test_policy_dependency_requires_exact_profiled_policy_ref(tmp_path: Path) ->
             policy_ref=policy_ref,
             normative_basis=DecisionBasisSection(dependencies=[mismatched_dependency]),
         )
+
+
+def test_world_model_correction_invalidates_only_packets_bound_to_previous_snapshot(
+    tmp_path: Path,
+) -> None:
+    """A corrected source reaches every dependent packet and preserves unrelated bases."""
+
+    root = FileSystemCAS(tmp_path)
+    tenant_id, cell_id = "tenant-world-correction", "cell-world-correction"
+    store = root.for_tenant(tenant_id, cell_id)
+    service = DecisionValidityService(store)
+    snapshot_options = PutOptions(
+        kind="fixture.data_snapshot",
+        media_type="application/json",
+        schema=SchemaInfo(name="fixture.data_snapshot", version="1.0"),
+    )
+    previous_snapshot_ref = store.put_json(
+        {"revision": "previous"}, snapshot_options, return_selected_profile=True
+    )
+    alternate_profile_snapshot_ref = store.put_bytes(
+        store.get_bytes(previous_snapshot_ref),
+        PutOptions(
+            kind="fixture.data_snapshot",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.data_snapshot", version="1.0"),
+            producer=ProducerInfo(component="tests.correction.alternate_profile", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    assert alternate_profile_snapshot_ref.artifact_id == previous_snapshot_ref.artifact_id
+    assert (
+        alternate_profile_snapshot_ref.manifest_profile_sha256
+        != previous_snapshot_ref.manifest_profile_sha256
+    )
+    corrected_snapshot_ref = store.put_json(
+        {"revision": "corrected"}, snapshot_options, return_selected_profile=True
+    )
+    independent_snapshot_ref = store.put_json(
+        {"revision": "independent"}, snapshot_options, return_selected_profile=True
+    )
+
+    def register_packet(*, run_id: str, lineage_key: str, snapshot_ref: ArtifactRef) -> ArtifactRef:
+        dependency_key = f"data_snapshot:{snapshot_ref.artifact_id}"
+        dependency = DecisionDependencyRef(
+            kind=DecisionDependencyKind.DATA_SNAPSHOT,
+            key=dependency_key,
+            artifact_id=str(snapshot_ref.artifact_id),
+        )
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key=lineage_key,
+            policy_fingerprint=f"policy:{lineage_key}",
+            data_basis=DecisionBasisSection(dependencies=[dependency]),
+        )
+        baseline = DecisionValidityEvaluation(
+            decision_lineage_key=lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+            dependency_keys=[dependency_key],
+        )
+        packet_ref = store.put_json(
+            {
+                "schema_version": "3.4",
+                "run_id": run_id,
+                "decision_validity_envelope": envelope.model_dump(mode="json"),
+                "decision_validity_baseline": baseline.model_dump(mode="json"),
+            },
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.DecisionPacket",
+                    version="3.4",
+                ),
+                inputs=[
+                    InputRef(
+                        artifact_id=snapshot_ref.artifact_id,
+                        role="input.data_snapshot_ref",
+                        manifest_profile_sha256=snapshot_ref.manifest_profile_sha256,
+                    )
+                ],
+            ),
+            return_selected_profile=True,
+        )
+        service.register_decision_packet(
+            packet_ref=str(packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=baseline,
+            selected_packet_ref=packet_ref,
+        )
+        return packet_ref
+
+    dependent_packet_refs = (
+        register_packet(
+            run_id="dependent-one",
+            lineage_key="lineage.dependent.one",
+            snapshot_ref=previous_snapshot_ref,
+        ),
+        register_packet(
+            run_id="dependent-two",
+            lineage_key="lineage.dependent.two",
+            snapshot_ref=previous_snapshot_ref,
+        ),
+    )
+    alternate_profile_packet_ref = register_packet(
+        run_id="alternate-profile",
+        lineage_key="lineage.alternate.profile",
+        snapshot_ref=alternate_profile_snapshot_ref,
+    )
+    independent_packet_ref = register_packet(
+        run_id="independent",
+        lineage_key="lineage.independent",
+        snapshot_ref=independent_snapshot_ref,
+    )
+    event = DecisionDependencyEvent(
+        event_id="world-correction.dependent-consumers",
+        dedupe_key="world-correction.dependent-consumers",
+        trigger_type=DecisionTriggerType.DATA_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="verified_world_model_correction_requires_revalidation",
+        dependency_keys=[f"data_snapshot:{previous_snapshot_ref.artifact_id}"],
+        source_ref=str(corrected_snapshot_ref.artifact_id),
+        payload={
+            "previous_snapshot_ref": previous_snapshot_ref.model_dump(mode="json"),
+            "corrected_snapshot_ref": corrected_snapshot_ref.model_dump(mode="json"),
+        },
+    )
+
+    dependency_key = f"data_snapshot:{previous_snapshot_ref.artifact_id}"
+    owner_scope = service._state.artifact_owner_scope()
+    dependency_index = service._state.load_dependency_index(
+        dependency_key,
+        owner_scope=owner_scope,
+    )
+    assert dependency_index is not None
+    stale_packet_ref = "sha256:" + "f" * 64
+    service._state.save_dependency(
+        dependency_index.model_copy(
+            update={"packet_refs": sorted([*dependency_index.packet_refs, stale_packet_ref])}
+        ),
+        owner_scope=owner_scope,
+    )
+    with pytest.raises(
+        ValueError,
+        match="world_model_correction_dependent_consumer_unestablished",
+    ):
+        service.record_world_model_correction_event(
+            event=event,
+            predecessor_packet_ref=dependent_packet_refs[0],
+            previous_snapshot_ref=previous_snapshot_ref,
+        )
+    assert all(
+        service.read_current_projection(str(ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+        for ref in (*dependent_packet_refs, alternate_profile_packet_ref, independent_packet_ref)
+    )
+    service._state.save_dependency(dependency_index, owner_scope=owner_scope)
+
+    evaluations = service.record_world_model_correction_event(
+        event=event,
+        predecessor_packet_ref=dependent_packet_refs[0],
+        previous_snapshot_ref=previous_snapshot_ref,
+    )
+    assert {row.decision_packet_ref for row in evaluations} == {
+        str(ref.artifact_id) for ref in dependent_packet_refs
+    }
+    assert all(row.status is DecisionValidityStatus.STALE for row in evaluations)
+
+    fresh = DecisionValidityService(root.for_tenant(tenant_id, cell_id))
+    assert all(
+        fresh.read_current_projection(str(ref.artifact_id)).status is DecisionValidityStatus.STALE
+        for ref in dependent_packet_refs
+    )
+    assert (
+        fresh.read_current_projection(str(alternate_profile_packet_ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+    )
+    assert (
+        fresh.read_current_projection(str(independent_packet_ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+    )
+    for ref in dependent_packet_refs:
+        state = fresh._state.load_packet(str(ref.artifact_id))
+        assert state is not None
+        assert [row for row in state.lifecycle_events if row.event_id == event.event_id] == [event]
+
+    replayed = fresh.record_world_model_correction_event(
+        event=event,
+        predecessor_packet_ref=dependent_packet_refs[0],
+        previous_snapshot_ref=previous_snapshot_ref,
+    )
+    assert {row.decision_packet_ref for row in replayed} == {
+        str(ref.artifact_id) for ref in dependent_packet_refs
+    }
+    for ref in dependent_packet_refs:
+        state = fresh._state.load_packet(str(ref.artifact_id))
+        assert state is not None
+        assert [row for row in state.lifecycle_events if row.event_id == event.event_id] == [event]
 
 
 def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Path) -> None:

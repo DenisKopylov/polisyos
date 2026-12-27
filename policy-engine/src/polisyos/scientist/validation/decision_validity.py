@@ -31,6 +31,7 @@ from polisyos.core.artifacts.manifest import (
     InputRef,
     SchemaInfo,
     artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import (
@@ -3728,7 +3729,66 @@ class DecisionValidityService:
             or not any(row.event_id == retained_event_id for row in state.lifecycle_events)
         ):
             raise ValueError("world_model_correction_event_identity_conflict")
-        return self._record_dependency_event_for_packets(event=event, packet_refs=[packet_ref])
+        exact_snapshot_edge = input_ref_from_artifact_ref(
+            previous_snapshot_ref,
+            role="input.data_snapshot_ref",
+        )
+        dependent_packet_refs: list[str] = []
+        # The index key stores the snapshot content id but not its manifest view.
+        # Reconcile every indexed member before writing any lifecycle event so a
+        # stale or unreadable index cannot cause a partial invalidation.
+        for candidate_ref in dict.fromkeys(dependency.packet_refs):
+            try:
+                candidate = self._state.load_packet(candidate_ref)
+                if (
+                    candidate is None
+                    or candidate.owner is None
+                    or candidate.owner.scope != state.owner.scope
+                    or dependency_key not in candidate.dependency_keys
+                ):
+                    raise ValueError("world_model_correction_dependent_consumer_unestablished")
+                selected_ref = candidate.owner.selected_packet_ref
+                if (
+                    selected_ref.kind != "scientist.decision_packet"
+                    or selected_ref.media_type != "application/json"
+                    or selected_ref.manifest_profile_sha256 is None
+                    or not self._store.verify(selected_ref).ok
+                ):
+                    raise ValueError("world_model_correction_dependent_consumer_unestablished")
+                manifest = self._store.get_manifest(selected_ref)
+                snapshot_edges = [
+                    edge for edge in manifest.inputs if edge.role == "input.data_snapshot_ref"
+                ]
+                envelope = _load_envelope(self._load_packet_payload(candidate_ref))
+                if (
+                    manifest.artifact_id != selected_ref.artifact_id
+                    or manifest.kind != "scientist.decision_packet"
+                    or manifest.media_type != "application/json"
+                    or len(snapshot_edges) != 1
+                    or envelope is None
+                    or dependency_key not in envelope.dependency_keys()
+                    or snapshot_edges[0].artifact_id != previous_snapshot_ref.artifact_id
+                ):
+                    raise ValueError("world_model_correction_dependent_consumer_unestablished")
+                # Same bytes under another manifest profile are a separate selected
+                # basis; this correction only invalidates its exact previous view.
+                if snapshot_edges[0] == exact_snapshot_edge:
+                    dependent_packet_refs.append(candidate_ref)
+            except (
+                ArtifactOwnershipError,
+                KeyError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                if str(exc) == "world_model_correction_dependent_consumer_unestablished":
+                    raise
+                raise ValueError("world_model_correction_dependent_consumer_unestablished") from exc
+        return self._record_dependency_event_for_packets(
+            event=event,
+            packet_refs=dependent_packet_refs,
+        )
 
     @_owner_transactional
     def record_dependency_event(

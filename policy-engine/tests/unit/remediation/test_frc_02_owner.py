@@ -317,19 +317,21 @@ def _retrospective_request(
     rule_ref: ArtifactRef,
     *,
     report_id: str,
+    train_end: int = 16,
+    horizon: int = 2,
 ) -> _RetrospectiveForecastOwnerRequest:
     return _RetrospectiveForecastOwnerRequest(
         observed_source_ref=source_ref,
         split=TrainHoldoutSplit(
             train_start=0,
-            train_end=16,
-            holdout_start=16,
-            holdout_end=18,
-            horizon=2,
+            train_end=train_end,
+            holdout_start=train_end,
+            holdout_end=train_end + horizon,
+            horizon=horizon,
         ),
         target_metric="metric",
         method_fqn=METHOD_FQN,
-        method_params={"horizon": 2, "alpha": 0.3, "beta": 0.1},
+        method_params={"horizon": horizon, "alpha": 0.3, "beta": 0.1},
         report_id=report_id,
         estimand=ESTIMAND,
         calibration_rule=CalibrationRuleBinding(
@@ -344,9 +346,7 @@ def _retrospective_request(
         retrospective_context=_RetrospectiveForecastContext(
             source_vintage_receipt_ref=receipt_ref,
             policy_effective_time_status="not_applicable",
-            policy_effective_time_reason=(
-                "no_policy_action_in_retrospective_predictive_screening"
-            ),
+            policy_effective_time_reason=("no_policy_action_in_retrospective_predictive_screening"),
         ),
         source_unit_id="fixture-index",
     )
@@ -457,7 +457,7 @@ def test_real_ets_owner_persists_content_bound_predictive_evidence(tmp_path: Pat
     generated_refs = (
         (result.training_slice_ref, "polisyos.ir.ForecastTrainingSlice", "1.0"),
         (result.method_artifact_ref, "polisyos.foundry.method_artifact", "1.0.0"),
-        (result.uncertainty_bundle_ref, "ir.forecasting_uncertainty_bundle", "1.0"),
+        (result.uncertainty_bundle_ref, "ir.forecasting_uncertainty_bundle", "1.1"),
         (
             result.calibration_diagnostics_ref,
             "ir.calibration_diagnostics_report.v1",
@@ -533,8 +533,8 @@ def test_retrospective_owner_persists_typed_source_receipt_and_known_process(
     tmp_path: Path,
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    values = _constant_known_process(level=100.0, steps=18)
-    periods = list(range(2000, 2018))
+    values = _constant_known_process(level=100.0, steps=32)
+    periods = list(range(2000, 2032))
     source_ref, physical_data_ref = _retrospective_source(
         store,
         values=values,
@@ -553,6 +553,7 @@ def test_retrospective_owner_persists_typed_source_receipt_and_known_process(
         receipt_ref,
         rule_ref,
         report_id="frc-owner-retrospective-known-process",
+        train_end=30,
     )
 
     result = ForecastOwner(store)._run_retrospective(request)
@@ -578,19 +579,17 @@ def test_retrospective_owner_persists_typed_source_receipt_and_known_process(
     )
     assert receipt.physical_data_ref == physical_data_ref
     assert receipt.logical_steps == tuple(periods)
-    assert receipt.selected_series_shape == (18,)
+    assert receipt.selected_series_shape == (32,)
     assert receipt.selected_rows_sha256 == _sha256_json(
         [[period, value] for period, value in zip(periods, values, strict=True)]
     )
 
     persisted_training = get_json_artifact(ir_store, result.training_slice_ref)
     persisted_context = persisted_training["retrospective_context"]
-    assert persisted_context["source_vintage_receipt_ref"] == receipt_ref.model_dump(
-        mode="json"
-    )
+    assert persisted_context["source_vintage_receipt_ref"] == receipt_ref.model_dump(mode="json")
     assert persisted_context["observation_periods"] == periods
-    assert persisted_context["logical_origin_period"] == periods[15]
-    assert persisted_context["target_periods"] == periods[16:18]
+    assert persisted_context["logical_origin_period"] == periods[29]
+    assert persisted_context["target_periods"] == periods[30:32]
     assert persisted_context["policy_effective_time_status"] == "not_applicable"
     assert "temporal_roles" not in persisted_training
     training_manifest = fresh_store.get_manifest_by_profile(
@@ -600,10 +599,9 @@ def test_retrospective_owner_persists_typed_source_receipt_and_known_process(
     receipt_edges = [
         item for item in training_manifest.inputs if item.role == "source_vintage_receipt"
     ]
-    assert [
-        (str(item.artifact_id), item.manifest_profile_sha256)
-        for item in receipt_edges
-    ] == [(str(receipt_ref.artifact_id), receipt_ref.manifest_profile_sha256)]
+    assert [(str(item.artifact_id), item.manifest_profile_sha256) for item in receipt_edges] == [
+        (str(receipt_ref.artifact_id), receipt_ref.manifest_profile_sha256)
+    ]
 
     bundle = load_forecasting_uncertainty_bundle(ir_store, result.uncertainty_bundle_ref)
     assert bundle.metadata["retrospective_context"] == persisted_context
@@ -627,12 +625,9 @@ def test_retrospective_owner_persists_typed_source_receipt_and_known_process(
             ref.artifact_id,
             ref.manifest_profile_sha256,
         )
-        matching_edges = [
-            item for item in manifest.inputs if item.role == "source_vintage_receipt"
-        ]
+        matching_edges = [item for item in manifest.inputs if item.role == "source_vintage_receipt"]
         assert [
-            (str(item.artifact_id), item.manifest_profile_sha256)
-            for item in matching_edges
+            (str(item.artifact_id), item.manifest_profile_sha256) for item in matching_edges
         ] == [(str(receipt_ref.artifact_id), receipt_ref.manifest_profile_sha256)]
 
 
@@ -721,9 +716,7 @@ def test_retrospective_owner_rejects_same_bytes_with_wrong_snapshot_input_profil
                 InputRef(
                     artifact_id=same_bytes_wrong_profile.artifact_id,
                     role="physical_data",
-                    manifest_profile_sha256=(
-                        same_bytes_wrong_profile.manifest_profile_sha256
-                    ),
+                    manifest_profile_sha256=(same_bytes_wrong_profile.manifest_profile_sha256),
                 ),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
@@ -1192,26 +1185,47 @@ def test_real_ets_owner_rejects_wrong_model_manifest_profile_before_derived_writ
     assert {str(artifact_id) for artifact_id in store.iter_artifact_ids()} == before_ids
 
 
+def test_real_ets_owner_rejects_insufficient_rolling_origin_rank(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    rule_ref = _rule(store)
+    training = [float(index) for index in range(1, 12)]
+    source_ref = _source(store, training=training, holdout=[12.0, 13.0, 14.0, 15.0])
+
+    with pytest.raises(
+        ValueError,
+        match=r"ETS owner requires rolling-origin predictive intervals",
+    ):
+        ForecastOwner(store).run(
+            _request(
+                source_ref,
+                rule_ref,
+                report_id="frc-owner-ets-insufficient-rolling-rank",
+                train_end=len(training),
+                horizon=4,
+            )
+        )
+
+
 def test_same_ets_shape_uses_held_out_observations_for_suitability(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     rule_ref = _rule(store)
-    training = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]
+    training = [float(index) for index in range(1, 31)]
     in_profile = ForecastOwner(store).run(
         _request(
-            _source(store, training=training, holdout=[20.0, 21.0, 22.0]),
+            _source(store, training=training, holdout=[31.0, 32.0, 33.0, 34.0]),
             rule_ref,
             report_id="frc-owner-ets-in-profile",
             train_end=len(training),
-            horizon=3,
+            horizon=4,
         )
     )
     out_of_profile = ForecastOwner(store).run(
         _request(
-            _source(store, training=training, holdout=[1000.0, 1001.0, 1002.0]),
+            _source(store, training=training, holdout=[1000.0, 1001.0, 1002.0, 1003.0]),
             rule_ref,
             report_id="frc-owner-ets-out-of-profile",
             train_end=len(training),
-            horizon=3,
+            horizon=4,
         )
     )
 
@@ -1221,16 +1235,18 @@ def test_same_ets_shape_uses_held_out_observations_for_suitability(tmp_path: Pat
     out_bundle = load_forecasting_uncertainty_bundle(
         _ensure_ir_artifact_store(store), out_of_profile.uncertainty_bundle_ref
     )
-    assert in_bundle.horizon_policy.gate_eligible is True
-    assert out_bundle.horizon_policy.gate_eligible is True
+    assert in_bundle.horizon_policy.gate_eligible is False
+    assert out_bundle.horizon_policy.gate_eligible is False
     assert in_profile.method_fqn == out_of_profile.method_fqn
     assert in_profile.point_forecast == out_of_profile.point_forecast
     assert in_profile.predictive_intervals == out_of_profile.predictive_intervals
+    assert in_profile.coverage_numerator == 4
+    assert out_of_profile.coverage_numerator == 0
     assert in_profile.empirical_coverage != out_of_profile.empirical_coverage
     assert in_profile.coverage_numerator != out_of_profile.coverage_numerator
     assert in_profile.coverage_denominator == out_of_profile.coverage_denominator
-    assert in_profile.empirical_suitability == "supported"
-    assert out_of_profile.empirical_suitability == "limited"
+    assert in_profile.empirical_suitability == "blocked"
+    assert out_of_profile.empirical_suitability == "blocked"
 
 
 def test_real_forecast_report_is_limited_in_fresh_diagnostic_http_view(
@@ -1244,12 +1260,12 @@ def test_real_forecast_report_is_limited_in_fresh_diagnostic_http_view(
         runtime_context = env["app"].state.runtime_api_ctx
         store = runtime_context.store
         rule_ref = _rule(store)
-        training = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]
+        training = [float(index) for index in range(1, 31)]
         owner_results = []
         report_refs = []
         for holdout, report_id in (
-            ([20.0, 21.0, 22.0], "frc-owner-inspector-in-profile"),
-            ([1000.0, 1001.0, 1002.0], "frc-owner-inspector-out-of-profile"),
+            ([31.0, 32.0, 33.0, 34.0], "frc-owner-inspector-in-profile"),
+            ([1000.0, 1001.0, 1002.0, 1003.0], "frc-owner-inspector-out-of-profile"),
         ):
             result = ForecastOwner(store).run(
                 _request(
@@ -1257,7 +1273,7 @@ def test_real_forecast_report_is_limited_in_fresh_diagnostic_http_view(
                     rule_ref,
                     report_id=report_id,
                     train_end=len(training),
-                    horizon=3,
+                    horizon=4,
                 )
             )
             selected_ref = ArtifactRef.model_validate(
@@ -1276,6 +1292,8 @@ def test_real_forecast_report_is_limited_in_fresh_diagnostic_http_view(
         assert owner_results[0].point_forecast == owner_results[1].point_forecast
         assert owner_results[0].predictive_intervals == owner_results[1].predictive_intervals
         assert owner_results[0].empirical_coverage != owner_results[1].empirical_coverage
+        assert owner_results[0].empirical_suitability == "blocked"
+        assert owner_results[1].empirical_suitability == "blocked"
         _record_fixture_owner(
             store,
             *report_refs,
@@ -1390,8 +1408,10 @@ def test_real_forecast_report_is_limited_in_fresh_diagnostic_http_view(
                 assert projection["measurement_status"] == "not_measured"
                 assert projection["reason_code"] == "unsupported_report_scope"
                 assert projection["scenarios"] == []
-            assert owner_results[0].empirical_suitability == "supported"
-            assert owner_results[1].empirical_suitability == "limited"
+            assert owner_results[0].coverage_numerator == 4
+            assert owner_results[1].coverage_numerator == 0
+            assert owner_results[0].empirical_suitability == "blocked"
+            assert owner_results[1].empirical_suitability == "blocked"
 
             report_bytes = store.get_bytes(report_refs[0])
             profileless_canon_ref = store.put_bytes(

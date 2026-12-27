@@ -429,6 +429,158 @@ def _unverified_v5_association_payload() -> dict[str, Any]:
     return payload
 
 
+def _unverified_interval_association_payload(schema_version: str) -> dict[str, Any]:
+    """Retain the v6/v7 interval contract while withholding observed values."""
+    from copy import deepcopy
+
+    payload = deepcopy(_unverified_v5_association_payload())
+    payload.update(schema_version=schema_version, nominal_confidence_level=0.80)
+    payload["uncertainty_bundle_ref"]["kind"] = "ir.forecasting_uncertainty_bundle"
+    payload["s10"]["interval_support"] = {
+        "bundle_ref": deepcopy(payload["uncertainty_bundle_ref"]),
+        "observed_source_ref": deepcopy(payload["observed_source_ref"]),
+        "method_fqn": predictive_calibration._METHOD_FQN,
+        "target_metric": "metric",
+        "nominal_coverage": 0.80,
+    }
+    from polisyos.runtime.quality.generation_cycle import _S10_SUPPORT_LIMITATION_PREFIX
+
+    payload["s10"]["limitation_refs"] = list(
+        dict.fromkeys(
+            [
+                *payload["s10"]["limitation_refs"],
+                f"{_S10_SUPPORT_LIMITATION_PREFIX}prediction_measurement_unit_not_established",
+            ]
+        )
+    )
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("schema_version", "event_version"),
+    [
+        ("polisyos.runtime.predictive_calibration_association.v8", "8.0"),
+        ("polisyos.runtime.predictive_calibration_association.v9", "9.0"),
+    ],
+)
+def test_v8_v9_preserve_blocked_owner_without_observed_values(
+    schema_version: str, event_version: str
+) -> None:
+    """Persist the owner's forecast block without making it a measured S10 grade."""
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.contracts.runtime import ApiMeta
+    from polisyos.runtime.http.services.predictive_calibration import (
+        PredictiveCalibrationAssociation,
+        PredictiveCalibrationResponse,
+        _association_event_version,
+    )
+
+    payload = _unverified_interval_association_payload(schema_version)
+    payload["owner_suitability"] = "blocked"
+    association = PredictiveCalibrationAssociation.model_validate(payload)
+    reopened = PredictiveCalibrationAssociation.model_validate_json(association.model_dump_json())
+    assert reopened == association
+    assert _association_event_version(reopened.schema_version) == event_version
+    assert reopened.owner_suitability == "blocked"
+    assert reopened.evidence_reason_codes == ("backtest_source_not_established",)
+    assert reopened.observed_numerator is None
+    assert reopened.observed_denominator is None
+    assert reopened.observed_hit_rate is None
+    assert reopened.s10.calibration_status == reopened.s10.forecast_tier == "blocked"
+    assert reopened.s10.numerator is None
+    assert reopened.s10.denominator is None
+    assert reopened.s10.observed_pass_rate is None
+    assert reopened.s10.calibration_record_ref is None
+
+    selected_ref = ArtifactRef(
+        artifact_id="sha256:" + "a" * 64,
+        kind=predictive_calibration._ASSOCIATION_KIND,
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "b" * 64,
+    )
+    response_fields: dict[str, Any] = {
+        "meta": ApiMeta(request_id="blocked-owner-v" + event_version),
+        "association_ref": selected_ref,
+        "association": reopened,
+    }
+    if schema_version.endswith("v9"):
+        response_fields["observed_outcome_level"] = {"status": "not_established"}
+    response = PredictiveCalibrationResponse.model_validate(response_fields)
+    assert response.association == reopened
+    if schema_version.endswith("v9"):
+        assert response.observed_outcome_level is not None
+        assert response.observed_outcome_level.status == "not_established"
+    else:
+        wrong_shape = {
+            **response_fields,
+            "observed_outcome_level": {"status": "not_established"},
+        }
+        with pytest.raises(
+            ValidationError,
+            match="predictive_calibration_observed_outcome_projection_mismatch",
+        ):
+            PredictiveCalibrationResponse.model_validate(wrong_shape)
+
+    for unsupported_suitability in ("limited", "supported"):
+        invalid = deepcopy(payload)
+        invalid["owner_suitability"] = unsupported_suitability
+        with pytest.raises(
+            ValidationError,
+            match="predictive_calibration_unavailable_observations_claimed",
+        ):
+            PredictiveCalibrationAssociation.model_validate(invalid)
+
+    forged_observations = deepcopy(payload)
+    forged_observations.update(
+        observed_numerator=4,
+        observed_denominator=4,
+        observed_hit_rate=1.0,
+    )
+    with pytest.raises(
+        ValidationError,
+        match="predictive_calibration_unavailable_observations_claimed",
+    ):
+        PredictiveCalibrationAssociation.model_validate(forged_observations)
+
+
+@pytest.mark.parametrize(
+    "schema_version",
+    [
+        "polisyos.runtime.predictive_calibration_association.v5",
+        "polisyos.runtime.predictive_calibration_association.v6",
+        "polisyos.runtime.predictive_calibration_association.v7",
+    ],
+)
+def test_v5_v6_v7_keep_their_limited_status_for_unavailable_observations(
+    schema_version: str,
+) -> None:
+    """New blocked-owner versions preserve all previous version semantics."""
+    from copy import deepcopy
+
+    from pydantic import ValidationError
+
+    from polisyos.runtime.http.services.predictive_calibration import (
+        PredictiveCalibrationAssociation,
+    )
+
+    if schema_version.endswith("v5"):
+        payload = _unverified_v5_association_payload()
+    else:
+        payload = _unverified_interval_association_payload(schema_version)
+    assert PredictiveCalibrationAssociation.model_validate(payload).owner_suitability == "limited"
+
+    invalid = deepcopy(payload)
+    invalid["owner_suitability"] = "blocked"
+    with pytest.raises(
+        ValidationError, match="predictive_calibration_unavailable_observations_claimed"
+    ):
+        PredictiveCalibrationAssociation.model_validate(invalid)
+
+
 def test_reopen_report_target_requires_exact_bundle_and_measured_rows(tmp_path: Path) -> None:
     from polisyos.core.artifacts import ArtifactRef, ensure_ir_artifact_store
     from polisyos.ir import InputRef, load_backtest_report, persist_backtest_report
@@ -450,7 +602,7 @@ def test_reopen_report_target_requires_exact_bundle_and_measured_rows(tmp_path: 
     report = load_backtest_report(ir_store, report_ref)
     assert "target_metric" not in report.metadata
 
-    def resolve(selected_report, selected_bundle=bundle_ref):
+    def resolve(selected_report, selected_bundle=bundle_ref, *, require_owner_block=False):
         reader = FileSystemCAS(root)
         reopened = load_backtest_report(ensure_ir_artifact_store(reader), selected_report)
         return predictive_calibration._reopen_report_target_metric(
@@ -458,9 +610,10 @@ def test_reopen_report_target_requires_exact_bundle_and_measured_rows(tmp_path: 
             reopened,
             report_ref=ArtifactRef.model_validate(selected_report),
             bundle_ref=selected_bundle,
+            require_owner_block=require_owner_block,
         )
 
-    assert resolve(report_ref) == "metric"
+    assert resolve(report_ref, require_owner_block=True) == "metric"
 
     foreign_bundle = store.put_bytes(
         store.get_bytes(bundle_ref),
@@ -498,6 +651,51 @@ def test_reopen_report_target_requires_exact_bundle_and_measured_rows(tmp_path: 
         match="predictive_calibration_report_target_metric_mismatch",
     ):
         resolve(altered)
+
+    # Reissue the report against a different horizon policy. The measured
+    # rows and target still agree, but the old refusal cannot be replayed.
+    from polisyos.ir import (
+        load_forecasting_uncertainty_bundle,
+        persist_forecasting_uncertainty_bundle,
+    )
+
+    original = load_forecasting_uncertainty_bundle(ir_store, result.uncertainty_bundle_ref)
+    assert not original.horizon_policy.gate_eligible
+    changed = original.model_copy(
+        update={
+            "horizon_policy": original.horizon_policy.model_copy(update={"gate_eligible": True})
+        }
+    )
+    replacement = ArtifactRef.model_validate(
+        persist_forecasting_uncertainty_bundle(ir_store, changed, return_selected_profile=True)
+    )
+    alternate = persist_backtest_report(
+        ir_store,
+        report.model_copy(
+            update={
+                "metadata": {
+                    **report.metadata,
+                    "uncertainty_bundle_ref": replacement.model_dump(mode="json"),
+                }
+            }
+        ),
+        inputs=[
+            InputRef(
+                artifact_id=str(replacement.artifact_id),
+                role=edge.role,
+                manifest_profile_sha256=replacement.manifest_profile_sha256,
+            )
+            if edge.role == "uncertainty_bundle"
+            else edge
+            for edge in report_inputs
+        ],
+    )
+    assert resolve(alternate, replacement) == "metric"
+    with pytest.raises(
+        predictive_calibration.PredictiveCalibrationError,
+        match="predictive_calibration_owner_block_unverified",
+    ):
+        resolve(alternate, replacement, require_owner_block=True)
 
 
 def test_v5_candidate_projection_does_not_advertise_diagnostic_rows_as_observed() -> None:

@@ -20,15 +20,13 @@ from polisyos.runtime.quality.generation_source import (
     N4CandidateProposalLocator,
     N4CandidateProposalRecordV3,
 )
-from polisyos.scientist.orchestration.llm import factory as llm_factory
 from tests._helpers.controlled_candidate_profile import (
     _build_configured_procurement_profile,
-    _configured_procurement_profile,
+    _compact_configured_procurement_fixture,
     _controlled_procurement_recording,
     _current_compiler_problem,
     _seed_controlled_selected_skg_source,
     _validate_controlled_skg_source,
-    synthetic_controlled_candidate_provider_profile,
 )
 from tools.quality.validation import (
     check_layer3_gy_design_generation_contract as n4_contract,
@@ -203,23 +201,74 @@ def test_profile_selection_ref_ignores_only_server_execution_ids() -> None:
     ) != cycle_job_profile_selection_ref(problem)
 
 
+def _install_proposal_replay(
+    monkeypatch: pytest.MonkeyPatch, recorded_problem: Any
+) -> tuple[list[Any], list[Any]]:
+    """Feed only compiler arguments to the dev simulator, retaining the normal worker.
+
+    A simulation-specific loopback grant requires a usable profile. These two
+    cases deliberately have none. The ordinary dev simulator exercises the
+    N4-only disposition without granting simulation or dispatching a live call.
+    """
+    from polisyos.runtime.http.services.control import generation_cycle, nl_pipeline, run_lifecycle
+    from polisyos.scientist.orchestration.llm import simulated_gateway
+    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
+        _DeterministicSpanSupportClient,
+    )
+
+    monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
+    compiled_problems: list[Any] = []
+    actual_factory_clients: list[Any] = []
+    original_compiler = generation_cycle.build_design_problem_from_nl_request
+    original_factory = nl_pipeline.create_traced_gateway_client
+
+    def observe_gateway_factory(**kwargs):
+        client = original_factory(**kwargs)
+        actual_factory_clients.append(client)
+        return client
+
+    async def reject_live_preflight(**kwargs):
+        raise AssertionError("An offline proposal must never preflight a live provider")
+
+    def compiler_arguments(prompt: str, *, schema_version: str | None = None) -> dict[str, object]:
+        question, _ = simulated_gateway._extract_design_problem_request(prompt)
+        assert question == recorded_problem.nl_provenance.raw_request
+        return recorded_problem.model_dump(mode="json")
+
+    async def run_real_compiler(**kwargs):
+        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
+        problem = await original_compiler(**kwargs)
+        for key in ("tenant_id", "cell_id", "job_id", "run_id"):
+            assert problem.nl_provenance.source_context.get(key) == kwargs[
+                "trusted_source_context"
+            ].get(key)
+        compiled_problems.append(problem)
+        return problem
+
+    monkeypatch.setattr(run_lifecycle, "run_provider_preflight", reject_live_preflight)
+    monkeypatch.setattr(simulated_gateway, "_design_problem_payload", compiler_arguments)
+    monkeypatch.setattr(generation_cycle, "build_design_problem_from_nl_request", run_real_compiler)
+    monkeypatch.setattr(nl_pipeline, "create_traced_gateway_client", observe_gateway_factory)
+    return compiled_problems, actual_factory_clients
+
+
 def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    controlled_candidate_gateway: Any,
 ) -> None:
-    """An unconfigured scenario leaves the real N4 candidate front door available."""
+    """An unconfigured scenario retains the served N4 proposal with a simulated dev provider."""
 
     from polisyos.core.llm.traced_client import TracedLLMClient
-    from polisyos.runtime.http.services.control import nl_pipeline as nl_pipeline_service
-    from polisyos.scientist.orchestration.llm import factory as llm_factory
     from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
-    )
-    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
-        _DeterministicSpanSupportClient,
     )
 
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -233,58 +282,15 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
         for item in n4_contract._load_recordings(REPO_ROOT)
         if item.get("design_problem_id") == _RECORDING_ID
     )
-    original_problem = _current_compiler_problem(recording)
+    original_problem = _current_compiler_problem(recording, literal_constraint=True)
     controlled_recording = _controlled_procurement_recording(
         recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
     )
-    recorded_problem = _current_compiler_problem(controlled_recording)
-    controlled_candidate_gateway.set_fixture(controlled_recording, problem=recorded_problem)
+    recorded_problem = _current_compiler_problem(controlled_recording, literal_constraint=True)
     raw_request = recorded_problem.nl_provenance.raw_request
-    model_id = str(recording["model_id"])
-
-    from polisyos.runtime.http.services.control import (
-        generation_cycle as generation_cycle_service,
-    )
-
-    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
-    compiled_problems = []
-    actual_factory_clients: list[object] = []
-    original_gateway_factory = llm_factory.create_traced_gateway_client
-
-    def observe_gateway_factory(**kwargs):
-        client = original_gateway_factory(**kwargs)
-        actual_factory_clients.append(client)
-        return client
-
-    async def run_real_compiler(**kwargs):
-        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
-        problem = await original_compiler(**kwargs)
-        provider_profile = synthetic_controlled_candidate_provider_profile(
-            recording,
-            controlled_recording,
-            problem=problem,
-            evidence_root=tmp_path / "synthetic-provider-exchanges",
-        )
-        controlled_candidate_gateway.set_fixture(
-            controlled_recording,
-            problem=problem,
-            provider_profile=provider_profile,
-        )
-        controlled_candidate_gateway.admit_compiled_problem(problem)
-        compiled_problems.append(problem)
-        return problem
-
-    monkeypatch.setattr(
-        generation_cycle_service,
-        "build_design_problem_from_nl_request",
-        run_real_compiler,
-    )
-    monkeypatch.setattr(llm_factory, "create_traced_gateway_client", observe_gateway_factory)
-    monkeypatch.setattr(
-        nl_pipeline_service,
-        "create_traced_gateway_client",
-        observe_gateway_factory,
+    compiled_problems, actual_factory_clients = _install_proposal_replay(
+        monkeypatch, recorded_problem
     )
 
     env = build_runtime_api_env(
@@ -301,12 +307,15 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
             pytest.skip("fastapi is not installed")
         app = env["app"]
         with client:
+            service = app.state._control_service
+            stop_embedded_control_worker(service)
             response = client.post(
                 "/api/v1/control/runs/nl",
                 headers={"Idempotency-Key": "test-r216-387d7233b4d3452484f7a7d90baad73c"},
                 json={
                     "request": raw_request,
-                    "llm_model": model_id,
+                    "execution_profile": "dev",
+                    "llm_model": "simulated-qwen",
                     "context": {
                         "evaluation_safety_attempt": _valid_intake_for_mode(
                             "simulate_only"
@@ -318,7 +327,6 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
             accepted = response.json()
             assert accepted["status"] == "accepted"
             job_id = accepted["job_id"]
-            service = app.state._control_service
             assert service._cycle_substrate_context_admission_owner is None
             assert (
                 dispatch_one_control_job(
@@ -330,7 +338,7 @@ def test_served_unknown_candidate_profile_keeps_persisted_n4_candidate(
             )
 
             job = service._control_store.get_job(job_id)
-            assert job is not None and job.state == "completed"
+            assert job is not None and job.state == "completed", job.error_message if job else None
             assert len(compiled_problems) == 1
             compiled_problem = compiled_problems[0]
             progress = job.progress
@@ -478,6 +486,7 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
 ) -> None:
     """A selected profile with stale context evidence remains N4-only with a typed reason."""
 
+    from polisyos.core.llm.traced_client import TracedLLMClient
     from polisyos.pdc import gy_content_hash, world_model_record_content_hash_from_fields
     from polisyos.runtime.quality.candidate_simulation import (
         CandidateSimulationScenarioProfile,
@@ -490,13 +499,9 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
         cycle_substrate_context_binding_hash,
     )
     from polisyos.runtime.quality.generation_cycle import JointSimulationPort
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
-    )
-    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
-        _DeterministicSpanSupportClient,
-        _FakeDesignProblemGateway,
     )
 
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -510,38 +515,10 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
         for item in n4_contract._load_recordings(REPO_ROOT)
         if item.get("design_problem_id") == _RECORDING_ID
     )
-    recorded_problem = _current_compiler_problem(recording)
+    recorded_problem = _current_compiler_problem(recording, literal_constraint=True)
     raw_request = recorded_problem.nl_provenance.raw_request
-    model_id = str(recording["model_id"])
-    compiler_gateway = _FakeDesignProblemGateway(
-        models=[model_id],
-        arguments=recorded_problem.model_dump(mode="json"),
-    )
-    recorded_n4_client = n4_contract.RecordedGenerationReplayClient(recording)
-
-    from polisyos.runtime.http.services.control import (
-        generation_cycle as generation_cycle_service,
-    )
-
-    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
-    compiled_problems = []
-
-    async def run_real_compiler(**kwargs):
-        kwargs["gateway_client"] = compiler_gateway
-        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
-        problem = await original_compiler(**kwargs)
-        compiled_problems.append(problem)
-        return problem
-
-    monkeypatch.setattr(
-        generation_cycle_service,
-        "build_design_problem_from_nl_request",
-        run_real_compiler,
-    )
-    monkeypatch.setattr(
-        llm_factory,
-        "create_traced_gateway_client",
-        lambda **_kwargs: recorded_n4_client,
+    compiled_problems, actual_factory_clients = _install_proposal_replay(
+        monkeypatch, recorded_problem
     )
 
     cas_root = tmp_path / ".polisyos"
@@ -752,12 +729,15 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
             pytest.skip("fastapi is not installed")
         app = env["app"]
         with client:
+            service = app.state._control_service
+            stop_embedded_control_worker(service)
             response = client.post(
                 "/api/v1/control/runs/nl",
                 headers={"Idempotency-Key": "test-r216-3522d584f8ed410fa29d0f9bf70ae0e6"},
                 json={
                     "request": raw_request,
-                    "llm_model": model_id,
+                    "execution_profile": "dev",
+                    "llm_model": "simulated-qwen",
                     "context": {
                         "evaluation_safety_attempt": _valid_intake_for_mode(
                             "simulate_only"
@@ -768,7 +748,6 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
             assert response.status_code == 200, response.text
             accepted = response.json()
             assert accepted["status"] == "accepted"
-            service = app.state._control_service
             assert service._cycle_substrate_context_admission_owner is not None
             assert (
                 service._cycle_substrate_context_admission_owner.store is runtime_api_context.store
@@ -784,7 +763,9 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
             )
 
             job = service._control_store.get_job(job_id)
-            assert job is not None and job.state == "completed"
+            assert job is not None and job.state == "completed", job.error_message if job else None
+            assert actual_factory_clients
+            assert all(type(client) is TracedLLMClient for client in actual_factory_clients)
             assert len(compiled_problems) == 1
             progress = job.progress
             assert progress["execution_intent_band"] == "simulate_only_attempt"
@@ -828,80 +809,6 @@ def test_served_unrefreshable_profile_evidence_keeps_n4_and_blocks_n5(
             assert n5_calls == []
     finally:
         close_runtime_api_env(env)
-
-
-def _compact_configured_procurement_fixture(
-    *,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    recorded_problem: Any,
-    artifact_store: Any,
-    tenant_id: str,
-    cell_id: str,
-) -> SimpleNamespace:
-    """Bind the ordinary numeric scenario to real, fixture-owned source owners.
-
-    The source root changes this software fixture's inputs, not the declared
-    model or its numerical oracle. Its empty legal graph supplies no law, and
-    the selected synthetic academic rows confer no empirical authority.
-    """
-    from polisyos.runtime.quality import credal_reference, design_generation
-    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
-    from tests._helpers.candidate_cycle_source_profile import (
-        bind_candidate_cycle_kref_builder_root,
-        build_candidate_cycle_catalog_serving_source,
-        build_candidate_cycle_substrate_route_inputs,
-        install_candidate_cycle_l6_source_root_reader,
-    )
-    from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
-
-    source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "configured-procurement-source",
-        include_owner_slot_manifest=True,
-        owner_knob_dictionary=_declared_generic_component_knobs("controlled_overlay"),
-    )
-    source_root = source_inputs.root
-    assert source_root.is_relative_to(tmp_path.resolve())
-    assert source_root != REPO_ROOT.resolve()
-    catalog_selection, catalog_source = build_candidate_cycle_catalog_serving_source(source_root)
-    l6_reads, bind_l6_source, assert_l6_reader = install_candidate_cycle_l6_source_root_reader(
-        monkeypatch,
-        code_root=REPO_ROOT,
-        source_owner_root=source_root,
-    )
-    with catalog_serving_source_scope(catalog_source):
-        profile, declaration = _configured_procurement_profile(
-            recorded_problem=recorded_problem,
-            tmp_path=tmp_path,
-            artifact_store=artifact_store,
-            tenant_id=tenant_id,
-            cell_id=cell_id,
-            source_root=source_root,
-            repo_root=source_root,
-            basis_repo_root=source_root,
-        )
-    l6_witness = bind_l6_source(profile.context_inputs.intervention_substrate)
-    actual_kref_roots: list[str] = []
-    source_bound_builder = bind_candidate_cycle_kref_builder_root(
-        credal_reference.build_credal_reference,
-        expected_repo_root=source_root,
-        observed_repo_roots=actual_kref_roots,
-        mismatch_code="configured_procurement_kref_source_root_mismatch",
-    )
-    monkeypatch.setattr(credal_reference, "build_credal_reference", source_bound_builder)
-    monkeypatch.setattr(design_generation, "build_credal_reference", source_bound_builder)
-    assert_l6_reader()
-    return SimpleNamespace(
-        source_root=source_root,
-        catalog_selection=catalog_selection,
-        catalog_source=catalog_source,
-        profile=profile,
-        declaration=declaration,
-        actual_kref_roots=actual_kref_roots,
-        l6_reads=l6_reads,
-        l6_witness=l6_witness,
-        assert_l6_reader=assert_l6_reader,
-    )
 
 
 def test_configured_procurement_profile_uses_owned_compact_source(
@@ -1152,6 +1059,8 @@ def _assert_legacy_configured_consumer_chain(
         assert served.status == "joint_simulated"
         assert served.lineage_status == "resolved"
         assert served.currentness_status == "not_established"
+        assert served.result_body_status == "not_established"
+        assert served.result_body is None
         assert artifact_ref_identity_key(served.n5_input_ref) == artifact_ref_identity_key(
             input_ref
         )
@@ -1190,7 +1099,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         generation_cycle as generation_cycle_service,
     )
     from polisyos.runtime.http.services.control import (
-        nl_pipeline as nl_pipeline_service,
+        nl_fixture_bridge,
     )
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
@@ -1220,8 +1129,6 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
     from polisyos.runtime.quality.generation_source import (
         _SOURCE_CANON,
         GenerationSourceRepository,
-        N4CandidateProposalLocator,
-        N4CandidateProposalRecordV3,
         N4CandidateScenarioSourceLocator,
         N4CandidateScenarioSourceRecordV1,
         N4CandidateScenarioSourceRecordV2,
@@ -1235,10 +1142,13 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
     )
     from polisyos.runtime.quality.promotion_sequence import CanonicalN9PromotionPort
     from polisyos.scientist.methods.search.voi_scheduler import SchedulingDecision
-    from polisyos.scientist.orchestration.llm import factory as llm_factory
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.controlled_candidate_profile import (
         synthetic_controlled_candidate_provider_profile,
+    )
+    from tests._helpers.local_nl_fixture import (
+        assert_local_nl_fixture_run,
+        install_local_nl_fixture,
     )
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
@@ -1263,12 +1173,13 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         for item in n4_contract._load_recordings(REPO_ROOT)
         if item.get("design_problem_id") == _RECORDING_ID
     )
-    original_problem = _current_compiler_problem(recording)
+    original_problem = _current_compiler_problem(recording, literal_constraint=True)
     controlled_recording = _controlled_procurement_recording(
         recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
-    recorded_problem = _current_compiler_problem(controlled_recording)
+    recorded_problem = _current_compiler_problem(controlled_recording, literal_constraint=True)
 
     root_compiler_arguments = recorded_problem.model_dump(mode="json")
     root_source_context = root_compiler_arguments["nl_provenance"]["source_context"]
@@ -1335,7 +1246,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
     alter_next_compilation = [False]
     actual_factory_clients: list[object] = []
 
-    original_gateway_factory = llm_factory.create_traced_gateway_client
+    original_gateway_factory = nl_fixture_bridge.create_traced_gateway_client
 
     def observe_gateway_factory(**kwargs):
         client = original_gateway_factory(**kwargs)
@@ -1345,9 +1256,18 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
     async def run_real_compiler(**kwargs):
         kwargs["span_support_client"] = _DeterministicSpanSupportClient()
         problem = await original_compiler(**kwargs)
-        if alter_next_compilation[0]:
+        altered = alter_next_compilation[0]
+        if altered:
             altered_time = problem.jurisdiction_time.model_copy(update={"as_of": "2026-06-30"})
             problem = problem.model_copy(update={"jurisdiction_time": altered_time})
+        # Preserve the configured semantic profile for the ordinary compile.
+        # The explicit drift probe below changes only the retained time input.
+        if not altered:
+            assert cycle_job_profile_selection_ref(problem) == profile.profile_selection_ref
+        for key in ("tenant_id", "cell_id", "job_id", "run_id"):
+            assert problem.nl_provenance.source_context.get(key) == kwargs[
+                "trusted_source_context"
+            ].get(key)
         bind_synthetic_stage_provider(problem)
         compiled_problems.append(problem)
         return problem
@@ -1358,12 +1278,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         run_real_compiler,
     )
     monkeypatch.setattr(
-        llm_factory,
-        "create_traced_gateway_client",
-        observe_gateway_factory,
-    )
-    monkeypatch.setattr(
-        nl_pipeline_service,
+        nl_fixture_bridge,
         "create_traced_gateway_client",
         observe_gateway_factory,
     )
@@ -1461,12 +1376,24 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         catalog_run_profile=compact_source.catalog_selection.catalog_run_profile,
     )
     with TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        local_profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=model_id,
+            questions=(raw_request,),
+            include_consolidation=True,
+            candidate_simulation_profile=profile,
+        )
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "test-r216-7c23e38b50bb4fc5b6e2ec4f2dfbef9e"},
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                         mode="json"
@@ -1477,7 +1404,6 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         assert response.status_code == 200, response.text
         accepted = response.json()
         assert accepted["status"] == "accepted"
-        service = app.state._control_service
         assert service._cycle_substrate_context_admission_owner is not None
         assert service._cycle_substrate_context_admission_owner.store is runtime_api_context.store
         assert (
@@ -1492,8 +1418,9 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         completed = service._control_store.get_job(accepted["job_id"])
         assert completed is not None
         assert completed.state == "completed", completed.error_message
-        assert compact_source.actual_kref_roots
-        assert set(compact_source.actual_kref_roots) == {str(compact_source.source_root)}
+        # Candidate-only generation records the selected context and L6
+        # reads without constructing a full confidence reference.
+        assert compact_source.actual_kref_roots == []
         compact_source.assert_l6_reader()
         assert len(compiled_problems) == 1
         compiled_problem = compiled_problems[0]
@@ -1551,6 +1478,9 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             run_id=str(completed.run_id),
         )
         compiled_record = CompiledRecursiveGenerationCycleRun.model_validate(compiled_payload)
+        assert_local_nl_fixture_run(
+            tmp_path, str(completed.run_id), completed.job_id, include_consolidation=True
+        )
         assert actual_factory_clients
         assert all(type(client) is TracedLLMClient for client in actual_factory_clients)
         assert compiled_record.nl_preflight_cost_events
@@ -1698,8 +1628,10 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             str(candidate_projection.source_ref.artifact_id)
             == progress["compiled_recursive_generation_cycle_ref"]
         )
-        assert candidate_projection.n4_recursive_source_status == "resolved"
-        assert candidate_projection.n4_recursive_source_currentness_status == ("not_established")
+        assert compiled_record.n4_recursive_source_ref is None
+        assert candidate_projection.n4_recursive_source_ref is None
+        assert candidate_projection.n4_recursive_source_status is None
+        assert candidate_projection.n4_recursive_source_currentness_status == "not_established"
         served_observation = next(
             row
             for row in candidate_projection.n5_observations
@@ -2334,6 +2266,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                         mode="json"
@@ -2620,7 +2553,9 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         assert execution.k_world_ref_before == execution.k_world_ref_after
 
         # Removal probe: keep the configured profile and N4 markers fixed while
-        # changing retained time semantics. N5 must not run; ordinary N4 stays usable.
+        # changing retained time semantics. The bound local fixture must reject
+        # the stale candidate root handoff before N5; the independent no-profile
+        # N4 positive is covered by test_served_unknown_candidate_profile_keeps_persisted_n4_candidate.
         calls_before_drift = len(n5_calls)
         alter_next_compilation[0] = True
         second_response = client.post(
@@ -2629,6 +2564,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                         mode="json"
@@ -2647,45 +2583,16 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             == second_job_id
         )
         second_job = service._control_store.get_job(second_job_id)
-        assert second_job is not None and second_job.state == "completed"
+        assert second_job is not None and second_job.state == "failed"
+        assert second_job.error_message == (
+            "nl_fixture_candidate_root_handoff_not_established: "
+            "nl_fixture_candidate_root_handoff_not_established"
+        )
         assert len(compiled_problems) == 3
         assert cycle_job_profile_selection_ref(compiled_problems[2]) != (
             profile.profile_selection_ref
         )
-        assert second_job.progress["stage"] == "n4_proposal_only"
-        assert second_job.progress["candidate_proposal_ref"]
-        assert "cycle_substrate_context_job_ref" not in second_job.progress
         assert len(n5_calls) == calls_before_drift
-
-        locator = N4CandidateProposalLocator.model_validate(
-            second_job.progress["candidate_proposal_ref"]
-        )
-        second_event = service._control_store.get_job_created_event_payload(second_job.job_id)
-        second_scope = _control_job_execution_scope_from_event(second_event)
-        second_outbox = service._control_store.get_job_created_outbox_event(second_job.job_id)
-        assert second_outbox is not None
-        assert _control_job_execution_scope_from_event(second_outbox.payload) == second_scope
-        assert second_scope.status == "established"
-        assert second_scope.tenant_id and second_scope.cell_id
-        proposal = read_private_artifact_in_job_scope(
-            lambda: GenerationSourceRepository(
-                service._artifact_store
-            ).load_candidate_proposal_for_served_job(
-                locator,
-                job_id=second_job.job_id,
-                run_id=str(second_job.run_id),
-                tenant_id=second_scope.tenant_id,
-                cell_id=second_scope.cell_id,
-                raw_request=raw_request,
-            ),
-            job_id=second_job.job_id,
-            run_id=str(second_job.run_id),
-        )
-        assert type(proposal) is N4CandidateProposalRecordV3
-        assert proposal.problem == compiled_problems[2]
-        assert proposal.proposal.status == "candidate_limited"
-        assert proposal.n5_status == proposal.n8_status == "not_run"
-        assert proposal.n9_status == proposal.s8_status == "not_run"
 
         # A selected profile whose exact set_to rule does not match the real N4
         # proposal must expose that original limited proposal and stop before
@@ -2695,10 +2602,11 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             recording,
             outcome_variable=model_declaration.outcome_variable,
             intensity=2,
+            new_scope_review=True,
         )
         controlled_candidate_gateway.set_fixture(
             controlled_recording,
-            problem=_current_compiler_problem(controlled_recording),
+            problem=_current_compiler_problem(controlled_recording, literal_constraint=True),
         )
         controlled_candidate_gateway.configure_compiler_reply(stable_root_compiler_reply)
         calls_before_nonmatch = len(n5_calls)
@@ -2708,6 +2616,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                         mode="json"
@@ -2727,6 +2636,9 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         )
         third_job = service._control_store.get_job(third_job_id)
         assert third_job is not None and third_job.state == "completed"
+        assert_local_nl_fixture_run(
+            tmp_path, str(third_job.run_id), third_job.job_id, include_consolidation=True
+        )
         assert len(compiled_problems) == 4
         assert cycle_job_profile_selection_ref(compiled_problems[3]) == (
             profile.profile_selection_ref
@@ -2853,10 +2765,11 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         controlled_recording = _controlled_procurement_recording(
             recording,
             outcome_variable=model_declaration.outcome_variable,
+            new_scope_review=True,
         )
         controlled_candidate_gateway.set_fixture(
             controlled_recording,
-            problem=_current_compiler_problem(controlled_recording),
+            problem=_current_compiler_problem(controlled_recording, literal_constraint=True),
         )
         controlled_candidate_gateway.configure_compiler_reply(stable_root_compiler_reply)
         calls_before_persistence_refusal = len(n5_calls)
@@ -2866,6 +2779,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
                         mode="json"
@@ -2885,6 +2799,9 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         )
         fourth_job = service._control_store.get_job(fourth_job_id)
         assert fourth_job is not None and fourth_job.state == "completed"
+        assert_local_nl_fixture_run(
+            tmp_path, str(fourth_job.run_id), fourth_job.job_id, include_consolidation=True
+        )
         assert len(compiled_problems) == 5
         assert fourth_job.progress["stage"] == "n4_proposal_only"
         assert fourth_job.progress["status"] == "not_established"
@@ -2918,6 +2835,7 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
             json={
                 "request": raw_request,
                 "llm_model": model_id,
+                "llm_profile_ids": [local_profile_id],
                 "run_budget_usd": 0.0,
                 "context": {
                     "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
@@ -2939,6 +2857,12 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
 
         zero_budget_job = service._control_store.get_job(zero_budget_job_id)
         assert zero_budget_job is not None and zero_budget_job.state == "completed"
+        assert_local_nl_fixture_run(
+            tmp_path,
+            str(zero_budget_job.run_id),
+            zero_budget_job.job_id,
+            include_consolidation=True,
+        )
         assert zero_budget_job.progress["status"] == "simulation_only"
         assert zero_budget_job.progress["s8_status"] == "not_run"
         assert zero_budget_job.progress["publication_status"] == "not_run"
@@ -3119,12 +3043,10 @@ def test_served_configured_profile_runs_real_n4_through_candidate_n5_and_rejects
         # This native consumer witness preserves the selected-context
         # candidate boundary. It is deliberately not the separate full-V2
         # two-child/history closeout criterion recorded in N4-V2-decision.json.
-        assert candidate_projection.n4_recursive_source_status == "resolved"
-        assert candidate_projection.n4_recursive_source_result_status == "generated"
-        assert candidate_projection.n4_child_profile_status == "not_established"
-        assert candidate_projection.n4_child_profile_limitation_code == (
-            "n4_recursive_child_configured_profile_not_established"
-        )
+        assert candidate_projection.n4_recursive_source_ref is None
+        assert candidate_projection.n4_recursive_source_status is None
+        assert candidate_projection.n4_recursive_source_result_status is None
+        assert candidate_projection.n4_child_profile_status is None
         assert candidate_projection.n4_child_profile_bindings == ()
         assert n4_source.k_ref_limitation_code == "full_credal_reference_not_consumed"
         assert n4_source.l2_confidence_vintage is None

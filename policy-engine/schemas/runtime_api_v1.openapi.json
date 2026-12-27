@@ -47096,7 +47096,9 @@
               "polisyos.runtime.predictive_calibration_association.v4",
               "polisyos.runtime.predictive_calibration_association.v5",
               "polisyos.runtime.predictive_calibration_association.v6",
-              "polisyos.runtime.predictive_calibration_association.v7"
+              "polisyos.runtime.predictive_calibration_association.v7",
+              "polisyos.runtime.predictive_calibration_association.v8",
+              "polisyos.runtime.predictive_calibration_association.v9"
             ],
             "title": "Schema Version",
             "type": "string"
@@ -128412,7 +128414,7 @@
                           "manifest_profile_sha256": "sha256:ac5109435fc024443261e7606b73882a150b5d3b07d006ea8b8bae92477095d0",
                           "media_type": "application/json"
                         },
-                        "owner_suitability": "limited",
+                        "owner_suitability": "blocked",
                         "policy_spec_ref": {
                           "artifact_id": "sha256:bc0a68b877e18144b302870188e195b7c55813ed0a82eea61fc8d61e9a822ddf",
                           "kind": "ir.policy_spec",
@@ -128495,7 +128497,7 @@
                           "observed_pass_rate": null,
                           "outcome_binding_status": "not_established"
                         },
-                        "schema_version": "polisyos.runtime.predictive_calibration_association.v6",
+                        "schema_version": "polisyos.runtime.predictive_calibration_association.v8",
                         "source_time_status": "not_established",
                         "tenant_id": "tenant-openapi-fixture",
                         "uncertainty_bundle_ref": {
@@ -128507,7 +128509,7 @@
                         "value_data_profile_ref": null
                       },
                       "association_ref": {
-                        "artifact_id": "sha256:d729cfa620ca0818796f7c44bcf6578c98d942cf18825a2f282ec085004d5be8",
+                        "artifact_id": "sha256:4f600d57fb7be2aef7ff910a616aea4dd0cdafb351e0465e4752494070118040",
                         "kind": "runtime.predictive_calibration_association",
                         "manifest_profile_sha256": "sha256:b1d0cb814032df92761738032cbb79dba46927f9b56ea2753eba814c1336ef91",
                         "media_type": "application/json"
@@ -128832,7 +128834,7 @@
                           "manifest_profile_sha256": "sha256:ac5109435fc024443261e7606b73882a150b5d3b07d006ea8b8bae92477095d0",
                           "media_type": "application/json"
                         },
-                        "owner_suitability": "limited",
+                        "owner_suitability": "blocked",
                         "policy_spec_ref": {
                           "artifact_id": "sha256:bc0a68b877e18144b302870188e195b7c55813ed0a82eea61fc8d61e9a822ddf",
                           "kind": "ir.policy_spec",
@@ -128915,7 +128917,7 @@
                           "observed_pass_rate": null,
                           "outcome_binding_status": "not_established"
                         },
-                        "schema_version": "polisyos.runtime.predictive_calibration_association.v6",
+                        "schema_version": "polisyos.runtime.predictive_calibration_association.v8",
                         "source_time_status": "not_established",
                         "tenant_id": "tenant-openapi-fixture",
                         "uncertainty_bundle_ref": {
@@ -128927,7 +128929,7 @@
                         "value_data_profile_ref": null
                       },
                       "association_ref": {
-                        "artifact_id": "sha256:d729cfa620ca0818796f7c44bcf6578c98d942cf18825a2f282ec085004d5be8",
+                        "artifact_id": "sha256:4f600d57fb7be2aef7ff910a616aea4dd0cdafb351e0465e4752494070118040",
                         "kind": "runtime.predictive_calibration_association",
                         "manifest_profile_sha256": "sha256:b1d0cb814032df92761738032cbb79dba46927f9b56ea2753eba814c1336ef91",
                         "media_type": "application/json"

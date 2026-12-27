@@ -2063,9 +2063,7 @@ def test_advisory_memory_retention_profile_is_explicit_and_exactly_scoped(
         ValueError,
         match="advisory_memory_profile_registry_root_scope_ambiguous",
     ):
-        resolve_control_registry_providers(
-            advisory_memory_profiles=(profile, same_root_other_cell)
-        )
+        resolve_control_registry_providers(advisory_memory_profiles=(profile, same_root_other_cell))
 
     ambient_registry = LessonRegistry(store=FileSystemCAS(tmp_path / "ambient-cas"))
     with pytest.raises(ValueError, match="advisory_memory_profile_registry_root_mismatch"):
@@ -2425,6 +2423,9 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
     )
     from polisyos.runtime.http.services.control import nl_pipeline
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+    from polisyos.scientist.orchestration.engine.budget import BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
     from polisyos.scientist.orchestration.llm import factory as llm_factory
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _design_problem_tool_args,
@@ -2435,9 +2436,12 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
     from tests.unit.runtime.quality.test_design_generation import (
         RecordedClientWithCatalog,
         _recording_with_successful_first_response,
+        _scenario_input,
     )
 
-    recording = _recording_with_successful_first_response()
+    # The original recording changes its draft. Exercise persistence with the
+    # separately issued synthetic scenario, preserving that historical refusal.
+    recording = _scenario_input(_recording_with_successful_first_response())
     model_id = str(recording["model_id"])
     raw_request = (
         "Design a wartime MSME credit guarantee for Ukraine within the stated UAH 10b budget cap."
@@ -2474,7 +2478,14 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         lambda **_kwargs: generation_gateway,
     )
 
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     service = _build_control_service(tmp_path)
+    service.bind_llm_producer_settlement_store(
+        BudgetMiddleware(
+            BudgetState(),
+            ledger=FileBudgetLedger(tmp_path / "producer-settlement-ledger.json"),
+        )
+    )
     try:
         request = NaturalLanguageRunRequest(
             request=raw_request,
@@ -2625,6 +2636,11 @@ async def test_served_nl_job_persists_real_candidate_proposal_without_n6_or_s8(
         )
         assert proposal.problem.nl_provenance.raw_request == raw_request
         assert proposal.proposal.trinity_bundle.policy_spec.interventions
+        assert proposal.proposal.critique.verdict == "NEEDS_REVISION"
+        assert any(
+            issue.issue_id == "unverified_eligibility"
+            for issue in proposal.proposal.critique.issues
+        )
         assert proposal.proposal.limitation_code == "cycle_substrate_context_unavailable"
         assert proposal.authority_purpose == "candidate_proposal"
         assert proposal.status == "candidate_limited"
@@ -2814,7 +2830,7 @@ async def _run_controlled_simulate_only_job_fixture(
     )
     assert len(recording_matches) == 1
     recording = recording_matches[0]
-    original_problem = _current_compiler_problem(recording)
+    original_problem = _current_compiler_problem(recording, literal_constraint=True)
     problem_payload = original_problem.model_dump(mode="python")
     problem_payload["outcome_of_interest"] = {
         **original_problem.outcome_of_interest.model_dump(mode="python"),
@@ -2851,7 +2867,9 @@ async def _run_controlled_simulate_only_job_fixture(
             f"level in {forecast_outcome_port.unit_id}."
         )
         problem_payload["problem_statement"] = statement
-        problem_payload["nl_provenance"]["raw_request"] = statement
+        problem_payload["nl_provenance"]["raw_request"] = (
+            statement + " Scope: all proposals remain candidate-only."
+        )
         problem_payload["outcome_of_interest"].update(
             target_variable=outcome,
             metric_id=metric,
@@ -2892,11 +2910,13 @@ async def _run_controlled_simulate_only_job_fixture(
             recording,
             outcome_variable=outcome_variable,
             rate=0,
+            new_scope_review=True,
         )
     else:
         controlled_recording = _controlled_procurement_recording(
             recording,
             outcome_variable=outcome_variable,
+            new_scope_review=True,
         )
     # Scope the CAS before profile, source, and context writes so the fresh
     # tenant-scoped reader resolves the same owner-bound artifacts.
@@ -3010,7 +3030,7 @@ async def _run_controlled_simulate_only_job_fixture(
     source_owner = service._cycle_substrate_context_admission_owner
     assert type(source_owner) is ConfiguredCandidateSimulationContextAdmissionOwner
     assert source_owner.store is service._artifact_store
-    problem_ref = cycle_job_design_problem_ref(problem)
+    configured_problem_ref = cycle_job_design_problem_ref(problem)
     admission_observations: list[tuple[dict[str, object], object]] = []
     admission_attempts: list[tuple[object, dict[str, object]]] = []
     original_admit = ConfiguredCandidateSimulationContextAdmissionOwner.admit_context
@@ -3139,6 +3159,8 @@ async def _run_controlled_simulate_only_job_fixture(
             problem_for_cycle,
             cycle_index=cycle_index,
         )
+        if any(port is selected for selected in n4_proposal_ports):
+            n4_organ_runs.append(proposal_run)
         record_stage_diagnostic(
             "n4_port_return",
             problem=problem_ref_for_cycle,
@@ -3200,13 +3222,30 @@ async def _run_controlled_simulate_only_job_fixture(
     monkeypatch.setattr(JointSimulationPort, "__call__", record_n5_port)
     monkeypatch.setattr(JointSimulationHorizonController, "run", record_n5_engine)
 
+    original_compiler = generation_cycle_service.build_design_problem_from_nl_request
+
     async def compile_fixture_problem(**kwargs):
+        nonlocal problem
+        from tests.unit.runtime.http.test_nl_pipeline_materialization import (
+            _DeterministicSpanSupportClient,
+        )
+
         record_stage_diagnostic(
             "compiler_callback_enter",
             request=kwargs.get("nl_request"),
         )
         compiler_calls.append(kwargs)
-        candidate_gateway.admit_compiled_problem(problem)
+        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
+        compiled = await original_compiler(**kwargs)
+        # Compare against the preconfigured semantic selection before adopting
+        # the compiler's run-specific provenance as the exact N4/N5 input.
+        assert cycle_job_profile_selection_ref(compiled) == profile.profile_selection_ref
+        for key in ("tenant_id", "cell_id", "job_id", "run_id"):
+            assert compiled.nl_provenance.source_context.get(key) == kwargs[
+                "trusted_source_context"
+            ].get(key)
+        candidate_gateway.admit_compiled_problem(compiled)
+        problem = compiled
         record_stage_diagnostic(
             "compiler_callback_return",
             problem=cycle_job_design_problem_ref(problem),
@@ -3614,23 +3653,14 @@ async def _run_controlled_simulate_only_job_fixture(
             assert handoff.profile == profile
             assert handoff.model_declaration == model_declaration
 
-            class _ControlledN4GenerationPort(N4GenerationPort):
-                async def __call__(self, problem_for_cycle, *, cycle_index):
-                    proposal_run = await super().__call__(
-                        problem_for_cycle,
-                        cycle_index=cycle_index,
-                    )
-                    n4_organ_runs.append(proposal_run)
-                    return proposal_run
-
-            generator = _ControlledN4GenerationPort(
-                model_id=str(recording["model_id"]),
-                repo_root=kwargs["repo_root"],
-                cycle_substrate_context=resolved_context,
-                candidate_simulation_handoff=handoff,
-                producer_run_id=handoff.run_id,
-                producer_settlement_store=service._llm_producer_settlement_store,
-            )
+            # Observe the controller's own port, including the admitted client,
+            # producer ledger and call observer. Replacing it loses the lease.
+            generators = run_kwargs["n4_generation_ports_by_node"]
+            assert set(generators) == {node_ref}
+            generator = generators[node_ref]
+            assert type(generator) is N4GenerationPort
+            assert generator._candidate_simulation_handoff == handoff
+            assert generator._llm_client is not None
             n4_proposal_ports.append(generator)
             run_args = list(args)
             if local_sibling_mechanism_witness:
@@ -3691,8 +3721,6 @@ async def _run_controlled_simulate_only_job_fixture(
                     first_ref: generator,
                     second_ref: failed_generator,
                 }
-            else:
-                run_kwargs["n4_generation_ports_by_node"] = {node_ref: generator}
             try:
                 compiled = await original_run(*run_args, **run_kwargs)
             except Exception as error:
@@ -3744,35 +3772,6 @@ async def _run_controlled_simulate_only_job_fixture(
                 mode="json"
             )
         }
-        request = NaturalLanguageRunRequest(
-            request=problem.nl_provenance.raw_request,
-            llm_model=str(recording["model_id"]),
-            context=context_payload,
-            max_iterations=1,
-            **(
-                {
-                    "run_budget_usd": 5.0,
-                    "run_budget_scope": budget_scope_value,
-                }
-                if hard_total_budget
-                else {}
-            ),
-        )
-        claims = _fixture_claims(tenant_id=tenant_id, cell_id=cell_id)
-        launch = await service.launch_nl_run(
-            request,
-            principal=RuntimePrincipal.from_user_claims(claims),
-            authorization_proof=bound_nl_authorization_proof(claims, request),
-        )
-        job = service._control_store.get_job(launch.job_id)
-        assert job is not None and job.run_id is not None
-        leased_jobs: list[ControlJobRecord] = []
-
-        def record_worker_dispatch(selected_job: ControlJobRecord) -> None:
-            # Observe the real worker's row; it remains the admission/fence owner.
-            leased_jobs.append(selected_job)
-            service._process_control_job(selected_job)
-
         with (
             n4_contract._recorded_runtime_environment(recording),
             ControlledCandidateGateway() as candidate_gateway,
@@ -3786,12 +3785,62 @@ async def _run_controlled_simulate_only_job_fixture(
             # software test's current estimate, never historical/provider spend.
             for name, value in candidate_gateway.environment().items():
                 provider_environment.setenv(name, value)
+            # The synthetic run is governed by the local fixture's finite
+            # permissions, including its timeout, not the historic 300 s route.
+            for key in (
+                "POLISYOS_DRAFTER_PASS_TIMEOUT_S",
+                "POLISYOS_FORMALIZER_LLM_TIMEOUT_S",
+                "POLISYOS_CRITIC_LLM_TIMEOUT_S",
+                "POLISYOS_LLM_GATEWAY_TIMEOUT_S",
+            ):
+                provider_environment.setenv(key, "120")
             from polisyos.scientist.orchestration.llm.factory import GatewayLLMConfig
 
             provider_config = GatewayLLMConfig.from_env()
             assert provider_config is not None
             assert provider_config.base_url == candidate_gateway.base_url
             assert not provider_config.fallback_urls
+            from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+            local_profile_id = install_local_nl_fixture(
+                service,
+                candidate_gateway,
+                tmp_path,
+                model_id=str(recording["model_id"]),
+                questions=(problem.nl_provenance.raw_request,),
+                include_consolidation=True,
+                candidate_simulation_profile=profile,
+            )
+            request = NaturalLanguageRunRequest(
+                request=problem.nl_provenance.raw_request,
+                llm_model=str(recording["model_id"]),
+                llm_profile_ids=[local_profile_id],
+                context=context_payload,
+                max_iterations=1,
+                **(
+                    {
+                        "run_budget_usd": 5.0,
+                        "run_budget_scope": budget_scope_value,
+                    }
+                    if hard_total_budget
+                    else {}
+                ),
+            )
+            claims = _fixture_claims(tenant_id=tenant_id, cell_id=cell_id)
+            launch = await service.launch_nl_run(
+                request,
+                principal=RuntimePrincipal.from_user_claims(claims),
+                authorization_proof=bound_nl_authorization_proof(claims, request),
+            )
+            job = service._control_store.get_job(launch.job_id)
+            assert job is not None and job.run_id is not None
+            leased_jobs: list[ControlJobRecord] = []
+
+            def record_worker_dispatch(selected_job: ControlJobRecord) -> None:
+                # Observe the real worker's row; it remains the admission/fence owner.
+                leased_jobs.append(selected_job)
+                service._process_control_job(selected_job)
+
             dispatched_job_id = dispatch_one_control_job(
                 store=service._control_store,
                 handler=record_worker_dispatch,
@@ -3886,7 +3935,7 @@ async def _run_controlled_simulate_only_job_fixture(
             assert packet.completion.verified_scope._was_issued_by_verified_nl_execution_owner
             assert len(started_core_contexts) == 1
             if source_root is not None:
-                assert actual_kref_repo_roots, fixture_diagnostic
+                assert actual_kref_repo_roots == kref_observations == [], fixture_diagnostic
             service_transferred = True
             return SimpleNamespace(
                 service=service,
@@ -3910,7 +3959,7 @@ async def _run_controlled_simulate_only_job_fixture(
             )
         assert completed is not None and completed.state == "completed", fixture_diagnostic
         if source_root is not None:
-            assert actual_kref_repo_roots, fixture_diagnostic
+            assert actual_kref_repo_roots == kref_observations == [], fixture_diagnostic
         progress = completed.progress
         if proposal_source_persistence_failure:
             assert source_persistence_failures
@@ -3935,10 +3984,9 @@ async def _run_controlled_simulate_only_job_fixture(
             assert labels.index("RUN_STARTED") < labels.index("N4_ENTER")
             assert "N5_ENTER" not in labels
             assert n5_port_observations == n5_engine_requests == []
-            assert len(n4_port_attempts) == 2
+            assert len(n4_port_attempts) == 1
             assert len(n4_proposal_ports) == 1
-            assert n4_port_attempts[0][0] is not n4_proposal_ports[0]
-            assert n4_port_attempts[1][0] is n4_proposal_ports[0]
+            assert n4_port_attempts[0][0] is n4_proposal_ports[0]
             for index, attempt in enumerate(n4_port_attempts):
                 assert_problem_value(attempt[1], problem, location=f"source_refusal_n4[{index}]")
 
@@ -4082,6 +4130,10 @@ async def _run_controlled_simulate_only_job_fixture(
             assert (verified_scope.tenant_id, verified_scope.cell_id) == (tenant_id, cell_id), (
                 location + ":tenant_cell_scope"
             )
+        # The selected semantic profile is stable, while the admitted problem
+        # must include this job's actual authenticated provenance.
+        problem_ref = cycle_job_design_problem_ref(problem)
+        assert problem_ref != configured_problem_ref
         assert admission_observations
         admitted_offer = admission_observations[0][1]
         assert type(source_owner) is ConfiguredCandidateSimulationContextAdmissionOwner
@@ -4160,12 +4212,10 @@ async def _run_controlled_simulate_only_job_fixture(
         assert context_artifact.context.world_model_record.simulation_model_ref.calibrated is False
         assert n5_port_observations
         assert len(n4_organ_runs) == 1
-        # The served simulate-only route runs a persisted root N4 source before
-        # the ordinary N4 proposal leaf. Keep both real N4 calls in the count.
-        assert len(n4_port_attempts) == 2
+        # This configured one-node route must dispatch only through the ledger-bound port.
+        assert len(n4_port_attempts) == 1
         assert len(n4_proposal_ports) == 1
-        assert n4_port_attempts[0][0] is not n4_proposal_ports[0]
-        assert n4_port_attempts[1][0] is n4_proposal_ports[0]
+        assert n4_port_attempts[0][0] is n4_proposal_ports[0]
         for index, attempt in enumerate(n4_port_attempts):
             assert_problem_value(attempt[1], problem, location=f"n4_problem[{index}]")
         proposal_run = n4_organ_runs[0]
@@ -4262,28 +4312,13 @@ async def _run_controlled_simulate_only_job_fixture(
             "full_credal_reference_not_consumed",
         }
         if selected_v1_source.k_ref_limitation_code == "full_credal_reference_not_consumed":
-            # Candidate-only N4 may run on a legacy context without the newer
-            # source_profile facet. Bind the claim to the fixture's explicit
-            # bounded root and the actual outcome of the full K_ref build.
+            # The selected candidate context supplies its own prompt. Fetching
+            # an unused full reference would read extra, possibly absent, L2 data.
             assert source_root is not None
             selected_source_root = source_root.resolve(strict=True)
             assert runtime_data_root == selected_source_root
-            assert actual_kref_repo_roots
-            assert set(actual_kref_repo_roots) == {str(selected_source_root)}
-            if withhold_selected_l2:
-                assert kref_observations
-                for root, reference, error in kref_observations:
-                    assert root.resolve(strict=True) == selected_source_root
-                    assert reference is None
-                    assert isinstance(error, FileNotFoundError)
-                    assert str(error) == "credal_reference_wmr_selected_skg_source_missing"
-            else:
-                assert any(
-                    root.resolve(strict=True) == selected_source_root
-                    and reference is not None
-                    and error is None
-                    for root, reference, error in kref_observations
-                )
+            assert actual_kref_repo_roots == kref_observations == []
+            assert actual_l6_reads
             if context_artifact.context.source_profile is not None:
                 assert context_artifact.context.source_profile.source_repo_root == str(
                     selected_source_root
@@ -5312,74 +5347,41 @@ async def test_fresh_run_details_get_projects_the_persisted_candidate_simulation
             assert projection["n5_observations"]
             n5_observation = projection["n5_observations"][0]
 
-            # The world model's selected L2 source is withheld. The public
-            # reader must retain that source limitation and expose no derived
-            # child profile bindings. The root candidate-scenario N5 below is a
-            # separate candidate-only path and is not a recursive child result.
+            # This single-node candidate route selects its N4 source on the
+            # actual N5 input. It does not produce a second recursive proposal.
             compiled_json = json.loads(fixture.compiled_payload)
             from polisyos.core.artifacts.manifest import ArtifactRef
             from polisyos.core.artifacts.store import ArtifactOwnershipError
             from polisyos.runtime.quality.generation_source import GenerationSourceRepository
 
-            recursive_source_ref = ArtifactRef.model_validate(
-                compiled_json["n4_recursive_source_ref"]
-            )
-            recursive_source_scope = {
-                "run_id": str(fixture.job.run_id),
+            for view in (compiled_json, projection):
+                assert view.get("n4_recursive_source_ref") is None
+                assert view.get("n4_child_profile_bindings", []) == []
+
+            n5_input = fixture.n5_port_observations[0].input_record
+            selected_scope = {
+                "expected_run_id": str(fixture.job.run_id),
                 "expected_job_id": fixture.job.job_id,
                 "expected_tenant_id": "tenant-fixture",
                 "expected_cell_id": "cell-fixture",
             }
-            recursive_repository = GenerationSourceRepository(fixture.service._artifact_store)
-            recursive_source = recursive_repository.load(
-                recursive_source_ref, **recursive_source_scope
-            )
-            assert recursive_source.generation_result.status == "generation_unavailable"
+            n4_source = GenerationSourceRepository(
+                fixture.service._artifact_store
+            ).load_candidate_scenario_source_for_n5(n5_input.n4_source_ref, **selected_scope)
             foreign_scope_store = fixture.service._artifact_store.for_tenant(
                 "tenant-foreign", "cell-foreign"
             )
             with pytest.raises(ArtifactOwnershipError):
-                GenerationSourceRepository(foreign_scope_store).load(
-                    recursive_source_ref, **recursive_source_scope
-                )
-            assert compiled_json["n4_recursive_source_result_status"] == "generation_unavailable"
-            assert compiled_json["n4_child_profile_status"] == "not_established"
-            assert compiled_json["n4_child_profile_limitation_code"] == (
-                "n4_recursive_source_generation_not_complete"
-            )
-            assert compiled_json.get("n4_child_profile_bindings", []) == []
-            assert projection["n4_recursive_source_ref"] == recursive_source_ref.model_dump(
-                mode="json"
-            )
-            assert projection["n4_recursive_source_status"] == "resolved"
-            assert projection["n4_recursive_source_result_status"] == "generation_unavailable"
-            assert projection["n4_child_profile_status"] == "not_established"
-            assert projection["n4_child_profile_limitation_code"] == (
-                "n4_recursive_source_generation_not_complete"
-            )
-            assert projection.get("n4_child_profile_bindings", []) == []
-
-            n5_input = fixture.n5_port_observations[0].input_record
-            n4_source = GenerationSourceRepository(
-                fixture.service._artifact_store
-            ).load_candidate_scenario_source_for_n5(
-                n5_input.n4_source_ref,
-                expected_run_id=str(fixture.job.run_id),
-                expected_job_id=fixture.job.job_id,
-                expected_tenant_id="tenant-fixture",
-                expected_cell_id="cell-fixture",
-            )
+                GenerationSourceRepository(
+                    foreign_scope_store
+                ).load_candidate_scenario_source_for_n5(n5_input.n4_source_ref, **selected_scope)
             source_v1 = n4_source.source_record.source_record
             assert source_v1.authority_purpose == "candidate_scenario_n5_only"
             assert source_v1.k_ref_limitation_code == "full_credal_reference_not_consumed"
             assert fixture.selected_source_root == str(source_root.resolve())
-            assert set(fixture.actual_kref_repo_roots) == {fixture.selected_source_root}
-            assert fixture.kref_observations
-            for root, reference, error in fixture.kref_observations:
-                assert root.resolve(strict=True) == source_root.resolve()
-                assert reference is None
-                assert isinstance(error, FileNotFoundError)
-                assert str(error) == "credal_reference_wmr_selected_skg_source_missing"
+            assert fixture.actual_kref_repo_roots == fixture.kref_observations == ()
+            assert fixture.actual_l6_reads
+            assert not (source_root / "academic-skg.duckdb").exists()
             if fixture.context_artifact.context.source_profile is not None:
                 assert (
                     fixture.context_artifact.context.source_profile.source_repo_root
@@ -5479,6 +5481,50 @@ async def test_fresh_run_details_get_projects_the_persisted_candidate_simulation
             )
 
             from polisyos.runtime.http.routes import runs as runs_routes
+
+            assert n5_observation["lineage_status"] == "resolved", n5_observation.get(
+                "lineage_limitation_code"
+            )
+            assert n5_observation["currentness_status"] == "not_established"
+            assert n5_observation["result_body_status"] == "resolved"
+            assert n5_observation["n4_source_ref"] == n5_input.n4_source_ref.model_dump(mode="json")
+            execution_ref = ArtifactRef.model_validate(n5_observation["n5_execution_ref"])
+            assert execution_ref.model_dump(mode="json") in run["root_artifacts"]
+            # A valid numerical result and N4 input alone cannot establish this
+            # join after losing the separately selected execution record.
+            selected_bytes, _manifest = store._paths(execution_ref.artifact_id)
+            held_bytes = selected_bytes.with_name(selected_bytes.name + ".held")
+            selected_bytes.rename(held_bytes)
+            try:
+                removed = client.get(f"/api/v1/runs/{core_run_id}")
+                assert removed.status_code == 200, removed.text
+                lost_run = removed.json()["run"]
+                [limited] = lost_run["candidate_simulation"]["n5_observations"]
+                assert limited["status"] == "joint_simulated"
+                assert limited["lineage_status"] == "not_established"
+                assert limited["result_body_status"] == "not_established"
+                assert limited.get("n5_execution_ref") is None
+                assert limited.get("result_body") is None
+                assert limited.get("lineage_limitation_code")
+                from polisyos.core.contracts.runtime import RunDetails
+                from polisyos.runtime.http.services import predictive_calibration
+
+                assert (
+                    predictive_calibration._candidate_source_refs(
+                        RunDetails.model_validate_json(json.dumps(lost_run))
+                    )
+                    == ()
+                )
+            finally:
+                held_bytes.rename(selected_bytes)
+            regained = client.get(f"/api/v1/runs/{core_run_id}")
+            assert regained.status_code == 200, regained.text
+            [restored] = regained.json()["run"]["candidate_simulation"]["n5_observations"]
+            assert restored["lineage_status"] == "resolved"
+            assert restored["n5_execution_ref"] == n5_observation["n5_execution_ref"]
+            assert predictive_calibration._candidate_source_refs(
+                RunDetails.model_validate_json(json.dumps(regained.json()["run"]))
+            ) == (n5_input.n4_source_ref,)
 
             original_evidence_projection = runs_routes._n5_interaction_evidence_projection
 
@@ -6573,7 +6619,7 @@ async def test_candidate_predictive_calibration_post_event_fresh_get_and_exact_r
     tmp_path,
     request: pytest.FixtureRequest,
 ) -> None:
-    """A controlled run reopens the exact conditional interval on the v6 surface."""
+    """A controlled run reopens the exact conditional interval and blocked V8 owner."""
     await _exercise_predictive_calibration_run_surface(
         monkeypatch, tmp_path, request, include_owner_profile=False
     )
@@ -7053,11 +7099,13 @@ async def _exercise_predictive_calibration_run_surface(
 
     def attach_selected_inputs(context: Any) -> None:
         if not captured_inputs:
-            training = [float(value) for value in range(10, 21)]
+            # Four 90% rolling-origin intervals require an attainable residual
+            # rank on every horizon. Eleven training rows yield only a range.
+            training = [float(value) for value in range(1, 31)]
             observed = _source(
                 context.store,
                 training=training,
-                holdout=[21.0, 22.0, 23.0, 24.0],
+                holdout=[31.0, 32.0, 33.0, 34.0],
             )
             comparison_observed = _source(
                 context.store,
@@ -7142,15 +7190,9 @@ async def _exercise_predictive_calibration_run_surface(
         job_source = fixture.service.catalog_serving_source
         assert job_source.repo_root == bounded_source_root
         assert job_source.database_path == selected_source.database_path
-        assert set(fixture.actual_kref_repo_roots) == {str(bounded_source_root)}
-        credal_catalog_paths = {
-            Path(reference.data_forge_catalog_source_profile.source_database_path)
-            for _, reference, error in fixture.kref_observations
-            if error is None
-            and reference is not None
-            and reference.data_forge_catalog_source_profile is not None
-        }
-        assert credal_catalog_paths == {selected_source.database_path}
+        assert fixture.actual_kref_repo_roots == fixture.kref_observations == ()
+        assert fixture.actual_l6_reads
+        assert fixture.selected_source_root == str(bounded_source_root)
     core_run_id = str(fixture.job.progress["core_run_id"])
     job_id = fixture.job.job_id
     assert fixture.profile.rule.operator_kind == "tax_relief_rate"
@@ -7357,9 +7399,9 @@ async def _exercise_predictive_calibration_run_surface(
             "calibration_threshold": 0.9,
             "split": {
                 "train_start": 0,
-                "train_end": 11,
-                "holdout_start": 11,
-                "holdout_end": 15,
+                "train_end": 30,
+                "holdout_start": 30,
+                "holdout_end": 34,
                 "horizon": 4,
             },
             "target_metric": "metric",
@@ -7773,8 +7815,9 @@ async def _exercise_predictive_calibration_run_surface(
         assert association.get("forecast_profile_member_ref") is None
         assert "backtest_source_not_established" in association["evidence_reason_codes"]
         assert association["schema_version"] == (
-            "polisyos.runtime.predictive_calibration_association.v6"
+            "polisyos.runtime.predictive_calibration_association.v8"
         )
+        assert association["owner_suitability"] == "blocked"
         assert association["candidate_source_ref"] == body["candidate_source_ref"]
         assert association["assessment"] == "limited"
         assert association["authority_scope"] == "predictive_only"
@@ -7939,6 +7982,41 @@ async def _exercise_predictive_calibration_run_surface(
         assert replay.json()["association_ref"] == association_ref
         assert replay.json()["association"] == association
 
+        # Losing the execution invalidates the N5-derived path. The N4
+        # artifact is also a direct root here, so the independently grounded
+        # forecast diagnostic stays visible with exactly its original limits.
+        [executed] = [
+            row
+            for row in run["candidate_simulation"]["n5_observations"]
+            if row.get("n4_source_ref") == body["candidate_source_ref"]
+        ]
+        selected_execution = ArtifactRef.model_validate(executed["n5_execution_ref"])
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            selected_path, _ = shared_cas.for_tenant(tenant_id, cell_id=cell_id)._paths(
+                selected_execution.artifact_id
+            )
+        temporary = selected_path.with_name(selected_path.name + ".held")
+        selected_path.rename(temporary)
+        try:
+            root_only = client.get(url)
+            assert root_only.status_code == 200, root_only.text
+            assert root_only.json()["association"] == association
+            assert root_only.json()["association"]["owner_suitability"] == "blocked"
+            with monkeypatch.context() as no_root:
+                no_root.setattr(run_index, "get_run", without_selected_candidate_root)
+                neither = client.get(url)
+                assert neither.status_code == 409, neither.text
+                assert (
+                    neither.json()["code"] == "predictive_calibration_candidate_source_not_run_root"
+                )
+        finally:
+            temporary.rename(selected_path)
+        restored = client.get(url)
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["association_ref"] == association_ref
+        assert restored.json()["association"] == association
+        assert len(owner_requests) == 1
+
         conflicting_body = {**body, "target_metric": "different-metric"}
         conflict_response = client.post(
             f"/api/v1/runs/{core_run_id}/predictive-calibration",
@@ -8084,11 +8162,11 @@ async def _exercise_predictive_calibration_run_surface(
     assert first_owner.point_forecast == comparison_owner.point_forecast
     assert first_owner.predictive_intervals == comparison_owner.predictive_intervals
     assert first_owner.coverage_denominator == comparison_owner.coverage_denominator == 4
-    assert first_owner.coverage_numerator != comparison_owner.coverage_numerator
-    assert first_owner.empirical_coverage != comparison_owner.empirical_coverage
-    assert first_owner.empirical_suitability != comparison_owner.empirical_suitability
-    assert first_owner.empirical_suitability == "supported"
-    assert comparison_owner.empirical_suitability == "limited"
+    assert (first_owner.coverage_numerator, comparison_owner.coverage_numerator) == (4, 0)
+    assert (first_owner.empirical_coverage, comparison_owner.empirical_coverage) == (1.0, 0.0)
+    # Both diagnostics come from one series. Even perfect held-out hits do
+    # not establish future interval coverage under the owner horizon policy.
+    assert first_owner.empirical_suitability == comparison_owner.empirical_suitability == "blocked"
     first_request, comparison_request = owner_requests
     assert first_request.value_data_profile_ref is None
     assert first_request.value_data_unit_id is None
@@ -8150,7 +8228,7 @@ async def _exercise_predictive_calibration_run_surface(
         assert stored["observed_numerator"] is None
         assert stored["observed_denominator"] is None
         assert stored["observed_hit_rate"] is None
-        assert stored["owner_suitability"] == "limited"
+        assert stored["owner_suitability"] == owner_result.empirical_suitability == "blocked"
         assert "backtest_source_not_established" in stored["evidence_reason_codes"]
         assert stored["s10"]["numerator"] is None
         assert stored["s10"]["denominator"] is None

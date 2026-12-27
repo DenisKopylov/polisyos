@@ -2014,6 +2014,7 @@ def _predictive_calibration_success_examples() -> dict[str, Any]:
     from polisyos.core.contracts.runtime import ApiMeta
     from polisyos.runtime.http.services.predictive_calibration import (
         _ASSOCIATION_KIND,
+        _BLOCKED_OWNER_SCHEMA,
         _N4_OUTCOME_BINDING_LIMITATION_REF,
         PredictiveCalibrationAssociation,
         PredictiveCalibrationResponse,
@@ -2087,6 +2088,7 @@ def _predictive_calibration_success_examples() -> dict[str, Any]:
         may_not_use_for=tuple(support.may_not_use_for),
     )
     association = PredictiveCalibrationAssociation(
+        schema_version=_BLOCKED_OWNER_SCHEMA,
         event_id="evt_predictive_calibration_openapi_fixture",
         intent_id="openapi-calibration-fixture",
         request_sha256=hashlib.sha256(b"openapi calibration fixture request").hexdigest(),
@@ -2111,7 +2113,7 @@ def _predictive_calibration_success_examples() -> dict[str, Any]:
         observed_numerator=None,
         observed_denominator=None,
         observed_hit_rate=None,
-        owner_suitability="limited",
+        owner_suitability="blocked",
         s10=s10_summary,
         may_not_use_for=s10_summary.may_not_use_for or (),
         evidence_reason_codes=("backtest_source_not_established",),
@@ -2145,7 +2147,7 @@ def _predictive_calibration_success_examples() -> dict[str, Any]:
     candidate = TypeAdapter(PredictiveCalibrationResponse).validate_json(response_wire, strict=True)
     if (
         candidate.association.assessment != "limited"
-        or candidate.association.owner_suitability != "limited"
+        or candidate.association.owner_suitability != "blocked"
         or candidate.association.s10.calibration_status != "blocked"
         or candidate.association.s10.forecast_tier != "blocked"
         or any(

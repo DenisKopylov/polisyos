@@ -128,7 +128,16 @@ _ASSOCIATION_SCHEMA = "polisyos.runtime.predictive_calibration_association.v6"
 _ASSOCIATION_VERSION = "6.0"
 _OUTCOME_LEVEL_ASSOCIATION_SCHEMA = "polisyos.runtime.predictive_calibration_association.v7"
 _OUTCOME_LEVEL_ASSOCIATION_VERSION = "7.0"
-_INTERVAL_ASSOCIATION_SCHEMAS = {_ASSOCIATION_SCHEMA, _OUTCOME_LEVEL_ASSOCIATION_SCHEMA}
+# V5–V7 projected missing observations as limited regardless of producer
+# suitability. New blocked-owner records keep both independent refusals.
+_BLOCKED_OWNER_SCHEMA = "polisyos.runtime.predictive_calibration_association.v8"
+_BLOCKED_OUTCOME_LEVEL_SCHEMA = "polisyos.runtime.predictive_calibration_association.v9"
+_BLOCKED_OWNER_SCHEMAS = {_BLOCKED_OWNER_SCHEMA, _BLOCKED_OUTCOME_LEVEL_SCHEMA}
+_OUTCOME_LEVEL_SCHEMAS = {_OUTCOME_LEVEL_ASSOCIATION_SCHEMA, _BLOCKED_OUTCOME_LEVEL_SCHEMA}
+_INTERVAL_ASSOCIATION_SCHEMAS = _BLOCKED_OWNER_SCHEMAS | {
+    _ASSOCIATION_SCHEMA,
+    _OUTCOME_LEVEL_ASSOCIATION_SCHEMA,
+}
 _SOURCE_LIMITATION_ASSOCIATION_SCHEMAS = _INTERVAL_ASSOCIATION_SCHEMAS | {_V5_ASSOCIATION_SCHEMA}
 _N4_BINDING_ASSOCIATION_SCHEMAS = _SOURCE_LIMITATION_ASSOCIATION_SCHEMAS | {
     _PREVIOUS_ASSOCIATION_SCHEMA,
@@ -143,6 +152,8 @@ _ASSOCIATION_SCHEMA_BY_VERSION = {
     _V5_ASSOCIATION_VERSION: _V5_ASSOCIATION_SCHEMA,
     _ASSOCIATION_VERSION: _ASSOCIATION_SCHEMA,
     _OUTCOME_LEVEL_ASSOCIATION_VERSION: _OUTCOME_LEVEL_ASSOCIATION_SCHEMA,
+    "8.0": _BLOCKED_OWNER_SCHEMA,
+    "9.0": _BLOCKED_OUTCOME_LEVEL_SCHEMA,
 }
 _ASSOCIATION_VERSION_BY_SCHEMA = {
     schema: version for version, schema in _ASSOCIATION_SCHEMA_BY_VERSION.items()
@@ -330,6 +341,8 @@ class PredictiveCalibrationAssociation(BaseModel):
         "polisyos.runtime.predictive_calibration_association.v5",
         "polisyos.runtime.predictive_calibration_association.v6",
         "polisyos.runtime.predictive_calibration_association.v7",
+        "polisyos.runtime.predictive_calibration_association.v8",
+        "polisyos.runtime.predictive_calibration_association.v9",
     ] = _ASSOCIATION_SCHEMA
     event_id: str = Field(min_length=1)
     intent_id: str = Field(min_length=1, max_length=120)
@@ -378,6 +391,9 @@ class PredictiveCalibrationAssociation(BaseModel):
     def _validate_n4_s10_scope(self) -> PredictiveCalibrationAssociation:
         observed = (self.observed_numerator, self.observed_denominator, self.observed_hit_rate)
         source_unestablished = "backtest_source_not_established" in self.evidence_reason_codes
+        blocked_owner = self.schema_version in _BLOCKED_OWNER_SCHEMAS
+        if blocked_owner and not source_unestablished:
+            raise ValueError("predictive_calibration_observations_limitation_missing")
         if (
             self.schema_version in _SOURCE_LIMITATION_ASSOCIATION_SCHEMAS
             and source_unestablished
@@ -395,7 +411,7 @@ class PredictiveCalibrationAssociation(BaseModel):
             ):
                 raise ValueError("predictive_calibration_observations_limitation_missing")
             if (
-                self.owner_suitability != "limited"
+                self.owner_suitability != ("blocked" if blocked_owner else "limited")
                 or self.s10.calibration_status != "blocked"
                 or self.s10.forecast_tier != "blocked"
                 or self.s10.calibration_record_ref is not None
@@ -421,7 +437,7 @@ class PredictiveCalibrationAssociation(BaseModel):
             raise ValueError("predictive_calibration_profile_member_binding_invalid")
         relation_ref = self.observed_outcome_relation_ref
         if relation_ref is not None and (
-            self.schema_version != _OUTCOME_LEVEL_ASSOCIATION_SCHEMA
+            self.schema_version not in _OUTCOME_LEVEL_SCHEMAS
             or self.forecast_profile_member_ref is None
             or relation_ref.kind != FORECAST_OUTCOME_LEVEL_RELATION_KIND
             or relation_ref.media_type != "application/json"
@@ -430,7 +446,7 @@ class PredictiveCalibrationAssociation(BaseModel):
             raise ValueError("predictive_calibration_observed_outcome_relation_invalid")
         interval = self.s10.interval_support
         if self.s10.observed_series_coverage is not None and (
-            self.schema_version != _OUTCOME_LEVEL_ASSOCIATION_SCHEMA
+            self.schema_version not in _OUTCOME_LEVEL_SCHEMAS
             or interval is None
             or self.evidence_reason_codes != ("backtest_source_not_established",)
         ):
@@ -497,9 +513,7 @@ class PredictiveCalibrationResponse(BaseModel):
     @model_validator(mode="after")
     def _validate_observed_outcome_level(self) -> PredictiveCalibrationResponse:
         projected = self.observed_outcome_level
-        if (self.association.schema_version == _OUTCOME_LEVEL_ASSOCIATION_SCHEMA) != (
-            projected is not None
-        ):
+        if (self.association.schema_version in _OUTCOME_LEVEL_SCHEMAS) != (projected is not None):
             raise ValueError("predictive_calibration_observed_outcome_projection_mismatch")
         if projected is not None and projected.support is not None:
             relation_ref = self.association.observed_outcome_relation_ref
@@ -965,12 +979,28 @@ def produce_run_predictive_calibration(
         observed_numerator, observed_denominator, observed_hit_rate = _admitted_observations(
             evidence
         )
+        schema = (
+            _OUTCOME_LEVEL_ASSOCIATION_SCHEMA if has_observed_level_target else _ASSOCIATION_SCHEMA
+        )
+        suitability = owner_result.empirical_suitability
+        if not evidence.empirical_observations_available:
+            if suitability == "blocked":
+                schema = (
+                    _BLOCKED_OUTCOME_LEVEL_SCHEMA
+                    if has_observed_level_target
+                    else _BLOCKED_OWNER_SCHEMA
+                )
+                _reopen_report_target_metric(
+                    store,
+                    report_with_run_binding,
+                    report_ref=ArtifactRef.model_validate(final_report_ref),
+                    bundle_ref=ArtifactRef.model_validate(owner_result.uncertainty_bundle_ref),
+                    require_owner_block=True,
+                )
+            else:
+                suitability = "limited"
         association = PredictiveCalibrationAssociation(
-            schema_version=(
-                _OUTCOME_LEVEL_ASSOCIATION_SCHEMA
-                if has_observed_level_target
-                else _ASSOCIATION_SCHEMA
-            ),
+            schema_version=schema,
             event_id=event_id,
             intent_id=request.intent_id,
             request_sha256=request_sha256,
@@ -1008,11 +1038,7 @@ def produce_run_predictive_calibration(
             observed_denominator=observed_denominator,
             observed_hit_rate=observed_hit_rate,
             nominal_confidence_level=nominal,
-            owner_suitability=(
-                owner_result.empirical_suitability
-                if evidence.empirical_observations_available
-                else "limited"
-            ),
+            owner_suitability=suitability,
             s10=s10_summary,
             may_not_use_for=s10_summary.may_not_use_for or (),
             evidence_reason_codes=evidence.failure_codes,
@@ -2109,6 +2135,7 @@ def _reopen_report_target_metric(
     *,
     report_ref: ArtifactRef,
     bundle_ref: ArtifactRef,
+    require_owner_block: bool = False,
 ) -> str:
     """Resolve the forecast target through the selected report and bundle views."""
 
@@ -2158,6 +2185,43 @@ def _reopen_report_target_metric(
         or bundle.metadata.get("target_metric", target) != target
     ):
         raise PredictiveCalibrationError("predictive_calibration_report_target_metric_mismatch")
+    if require_owner_block and bundle.horizon_policy.gate_eligible:
+        # Eligible horizons require a separate, verified diagnostics error.
+        from polisyos.ir.analytics.calibration_diagnostics import CalibrationDiagnosticsReport
+
+        try:
+            diagnostic_ref = ArtifactRef.model_validate(
+                report.metadata["calibration_diagnostics_ref"]
+            )
+            _require_selected_ref(
+                store, diagnostic_ref, expected_kind="ir.calibration_diagnostics_report"
+            )
+            links = tuple(
+                (str(edge.artifact_id), edge.manifest_profile_sha256)
+                for edge in store.get_manifest(report_ref).inputs
+                if edge.role == "calibration_diagnostics"
+            )
+            diagnostic_bundles = tuple(
+                (str(edge.artifact_id), edge.manifest_profile_sha256)
+                for edge in store.get_manifest(diagnostic_ref).inputs
+                if edge.role == "uncertainty_bundle"
+            )
+            diagnostics = CalibrationDiagnosticsReport.model_validate(
+                get_json_artifact(ensure_ir_artifact_store(store), diagnostic_ref)
+            )
+            if (
+                links
+                != ((str(diagnostic_ref.artifact_id), diagnostic_ref.manifest_profile_sha256),)
+                or diagnostic_bundles != bundle_links
+                or diagnostics.metadata.get("report_id") != report.report_id
+                or diagnostics.metadata.get("target_metric") != target
+                or not diagnostics.has_errors()
+            ):
+                raise ValueError("blocked forecast owner evidence not established")
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            raise PredictiveCalibrationError(
+                "predictive_calibration_owner_block_unverified"
+            ) from exc
     return target
 
 
@@ -2234,6 +2298,7 @@ def _validate_current_run_binding(
             report,
             report_ref=association.backtest_report_ref,
             bundle_ref=association.uncertainty_bundle_ref,
+            require_owner_block=association.schema_version in _BLOCKED_OWNER_SCHEMAS,
         )
     )
     profile_binding = _revalidate_profile_member_binding(
@@ -2351,9 +2416,11 @@ def _recompute_s10(
     if type(candidate_source) is not N4CandidateScenarioSourceRecordV3:
         raise PredictiveCalibrationError("predictive_calibration_candidate_source_profile_mismatch")
     candidate = candidate_source.candidate
-    observed_level = association.schema_version == _OUTCOME_LEVEL_ASSOCIATION_SCHEMA
-    if observed_level and candidate_source.problem.outcome_of_interest.estimand != (
-        OBSERVED_OUTCOME_LEVEL_ESTIMAND
+    observed_level = association.schema_version in _OUTCOME_LEVEL_SCHEMAS
+    if (
+        observed_level or association.schema_version in _BLOCKED_OWNER_SCHEMAS
+    ) and observed_level != (
+        candidate_source.problem.outcome_of_interest.estimand == OBSERVED_OUTCOME_LEVEL_ESTIMAND
     ):
         raise PredictiveCalibrationError("predictive_calibration_observed_outcome_target_mismatch")
     world_record = _forecast_candidate_world(store, candidate_source, observed_level=observed_level)

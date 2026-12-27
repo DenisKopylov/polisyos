@@ -233,7 +233,7 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
     time_support,
     aggregation,
 ):
-    """Exercise the complete V7 attachment on two genuinely selected annual series."""
+    """Exercise the complete V9 attachment on two selected annual series."""
     import json
     import os
     import subprocess
@@ -289,7 +289,9 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
     cell_id = "5f7ca7a3-2d66-4bbc-a7a2-f35c60ba3a7f"
     cas_root = tmp_path / ".polisyos"
     store = FileSystemCAS(cas_root).for_tenant(tenant_id, cell_id)
-    years = tuple(range(2010, 2025))
+    # Software-generated observations provide the longer history needed for
+    # rolling-origin intervals, with four annual holdout points before 2026.
+    years = tuple(range(1991, 2025))
     population = "national_economy"
     scope = ModelInputScope(
         population_ref=population,
@@ -300,11 +302,11 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
         period_basis="calendar_year",
         time_role="observation_time",
     )
-    # Explicit software fixture data. At least one held-out discontinuity is
-    # large compared with training variability, so an all-hit oracle cannot pass.
+    # Explicit software fixture data. A held-out discontinuity is large
+    # compared with training variability, so an all-hit oracle cannot pass.
     level = 1_000 if quantity_kind == "flow" else 225
     values = tuple(
-        float(level + 4 * index + ((index % 3) - 1) + (600 if index == 13 else 0))
+        float(level + 4 * index + ((index % 3) - 1) + (600 if index == 33 else 0))
         for index in range(len(years))
     )
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
@@ -544,9 +546,9 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
                 "calibration_threshold": 0.9,
                 "split": {
                     "train_start": 0,
-                    "train_end": 11,
-                    "holdout_start": 11,
-                    "holdout_end": 15,
+                    "train_end": 30,
+                    "holdout_start": 30,
+                    "holdout_end": 34,
                     "horizon": 4,
                 },
                 "target_metric": variable,
@@ -555,7 +557,7 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
                 "seed": 11,
             }
             case_owner = client.app.state.runtime_container.control_service
-            assert case_owner is not None and case_owner._worker is None
+            _assert_observed_level_reader(case_owner)
             assert case_owner.catalog_serving_source == catalog
             prepost_case = tmp_path / "observed-level-prepost-case.json"
             prepost_case.write_text(
@@ -565,7 +567,8 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
             assert response.status_code == 201, response.text
             warm = response.json()
             association = warm["association"]
-            assert association["schema_version"].endswith(".v7")
+            assert association["schema_version"].endswith(".v9")
+            assert association["owner_suitability"] == "blocked"
             assert association["authority_scope"] == "predictive_only"
             assert association["s10"]["forecast_tier"] == "blocked"
             for key in (
@@ -581,8 +584,8 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
             assert matched["support"]["target_variable"] == slot_id
             assert matched["support"]["n4_metric_id"] == metric_id
             assert matched["support"]["measurement_unit"] == "usd"
-            assert matched["support"]["holdout_years"] == list(years[11:])
-            assert matched["support"]["observed_series_scope"]["period_start"] == "2010-01-01"
+            assert matched["support"]["holdout_years"] == list(years[30:])
+            assert matched["support"]["observed_series_scope"]["period_start"] == "1991-01-01"
             assert matched["support"]["observed_series_scope"]["period_end"] == "2024-12-31"
             assert matched["support"]["authority_scope"] == "predictive_only"
             relation_raw = association["observed_outcome_relation_ref"]
@@ -618,6 +621,7 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
             ensure_ir_artifact_store(store),
             ForecastingUncertaintyBundleRef.model_validate(association["uncertainty_bundle_ref"]),
         )
+    assert bundle.horizon_policy.gate_eligible is False
     intervals = tuple(sorted(bundle.prediction_interval, key=lambda interval: interval.horizon))
     assert tuple(row.horizon for row in intervals) == (1, 2, 3, 4)
     assert all(isfinite(float(row.point)) for row in intervals)
@@ -625,8 +629,9 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
     assert bundle.target_id == variable
     hit_count = sum(
         float(row.lower) <= value <= float(row.upper)
-        for row, value in zip(intervals, values[11:], strict=True)
+        for row, value in zip(intervals, values[30:], strict=True)
     )
+    assert len(intervals) == len(values[30:]) == 4
     assert hit_count < len(intervals)
     assert association["s10"]["observed_series_coverage"] == {
         "holdout_numerator": hit_count,
@@ -661,7 +666,16 @@ async def test_served_observed_outcome_level_reopens_without_new_work(
         result.stdout + result.stderr, encoding="utf-8"
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "v7_cold_match_remove_restore_no_effect" in result.stdout
+    assert "v9_cold_match_remove_restore_no_effect" in result.stdout
+
+
+def _assert_observed_level_reader(owner) -> None:
+    """An external reader may run maintenance, never the job dispatcher."""
+    assert owner is not None
+    assert owner._policy_resolver.worker_backend == "external"
+    if owner._worker is not None:
+        assert owner._worker._handler is None
+        assert owner._worker._maintenance_callback == owner._run_external_control_worker_maintenance
 
 
 def _observed_level_reader_app(case, monkeypatch):
@@ -740,7 +754,7 @@ def _cold_observed_level_replay(case_file):
     assert sidecar.read_bytes() == original
 
     def refuse_work(*_args, **_kwargs):
-        raise AssertionError("fresh V7 read attempted producer, worker or simulation")
+        raise AssertionError("fresh V9 read attempted producer, worker or simulation")
 
     endpoint = f"/api/v1/runs/{case['core_run_id']}/predictive-calibration"
 
@@ -752,7 +766,7 @@ def _cold_observed_level_replay(case_file):
         def read():
             with TestClient(_observed_level_reader_app(case, cold_patch)) as client:
                 owner = client.app.state.runtime_container.control_service
-                assert owner is not None and owner._worker is None
+                _assert_observed_level_reader(owner)
                 assert owner._control_store._sqlite_path.resolve() == Path(case["control_db"])
                 assert owner.catalog_serving_source.database_path == Path(case["catalog_database"])
                 response = client.get(endpoint)
@@ -813,7 +827,7 @@ def _cold_observed_level_replay(case_file):
         ),
         flush=True,
     )
-    print("v7_cold_match_remove_restore_no_effect", flush=True)
+    print("v9_cold_match_remove_restore_no_effect", flush=True)
 
 
 if __name__ == "__main__":

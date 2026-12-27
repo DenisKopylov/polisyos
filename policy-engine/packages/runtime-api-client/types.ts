@@ -21768,7 +21768,7 @@ export interface components {
              * @default polisyos.runtime.predictive_calibration_association.v6
              * @enum {string}
              */
-            schema_version: "polisyos.runtime.predictive_calibration_association.v2" | "polisyos.runtime.predictive_calibration_association.v3" | "polisyos.runtime.predictive_calibration_association.v4" | "polisyos.runtime.predictive_calibration_association.v5" | "polisyos.runtime.predictive_calibration_association.v6" | "polisyos.runtime.predictive_calibration_association.v7";
+            schema_version: "polisyos.runtime.predictive_calibration_association.v2" | "polisyos.runtime.predictive_calibration_association.v3" | "polisyos.runtime.predictive_calibration_association.v4" | "polisyos.runtime.predictive_calibration_association.v5" | "polisyos.runtime.predictive_calibration_association.v6" | "polisyos.runtime.predictive_calibration_association.v7" | "polisyos.runtime.predictive_calibration_association.v8" | "polisyos.runtime.predictive_calibration_association.v9";
             /**
              * Source Time Status
              * @default not_established

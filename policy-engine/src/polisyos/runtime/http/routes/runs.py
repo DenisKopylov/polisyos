@@ -279,6 +279,8 @@ if TYPE_CHECKING:
         CandidateExperimentTerminalHistory,
     )
     from polisyos.runtime.quality.candidate_simulation import (
+        CandidateSimulationExecutionV4,
+        CandidateSimulationN5InputV4,
         CandidateSimulationN5InputV5,
     )
     from polisyos.runtime.quality.generation_cycle import (
@@ -286,7 +288,11 @@ if TYPE_CHECKING:
         GenerationCycleContextHistoryProjection,
         GenerationCycleRun,
     )
-    from polisyos.runtime.quality.generation_source import GenerationSourceHandoff
+    from polisyos.runtime.quality.generation_source import (
+        GenerationSourceHandoff,
+        N4CandidateScenarioSourceRecordV1,
+        _CandidateSimulationV5NumericalRead,
+    )
     from polisyos.runtime.quality.model_input_requirements import SelectedProgramGraphInputBasis
     from polisyos.runtime.quality.recursive_generation_cycle import (
         RecursiveGenerationCyclePartialRunV2,
@@ -3420,7 +3426,16 @@ def _n5_interaction_projection_blockers(
     return blockers
 
 
-def _configured_n5_public_numerical_read(
+@dataclass(frozen=True)
+class _ConfiguredV4Lineage:
+    """Historical proposal binding only. V4 has no declared-model numerical view."""
+
+    execution: CandidateSimulationExecutionV4
+    input_record: CandidateSimulationN5InputV4
+    source: N4CandidateScenarioSourceRecordV1
+
+
+def _configured_n5_selected_read(
     *,
     execution_ref: ArtifactRef,
     core_run_id: str,
@@ -3431,7 +3446,11 @@ def _configured_n5_public_numerical_read(
     root_artifacts: tuple[Any, ...],
     store: Any,
     control_service: Any | None,
-) -> tuple[Any, RunCandidateSimulationN5ResultBody]:
+    compiled_root: ArtifactRef | None = None,
+) -> tuple[
+    _CandidateSimulationV5NumericalRead | _ConfiguredV4Lineage,
+    RunCandidateSimulationN5ResultBody | None,
+]:
     """Reopen exact selected outputs and the immutable job creation scope."""
     from polisyos.runtime.http.services.control_plane_store import (
         _control_job_execution_scope_from_event,
@@ -3461,13 +3480,38 @@ def _configured_n5_public_numerical_read(
         core_run_id=core_run_id,
         expected_state=terminal_state,
     )
-    resolved = GenerationSourceRepository(store)._read_candidate_simulation_v5_numerical_output(
-        ref=execution_ref,
-        expected_run_id=control_run_id,
-        expected_job_id=control_job_id,
-        expected_tenant_id=tenant_id,
-        expected_cell_id=cell_id,
-    )
+    expected = {
+        "expected_run_id": control_run_id,
+        "expected_job_id": control_job_id,
+        "expected_tenant_id": tenant_id,
+        "expected_cell_id": cell_id,
+    }
+    repository = GenerationSourceRepository(store)
+    schema = read_core_manifest_profile(store, execution_ref)[0].artifact_schema
+    resolved: _CandidateSimulationV5NumericalRead | _ConfiguredV4Lineage
+    if (
+        core_status == "ok"
+        and schema is not None
+        and schema.name == "policyos.runtime.candidate_simulation.execution.v4"
+    ):
+        from polisyos.runtime.quality.candidate_simulation import (
+            CandidateSimulationExecutionV4,
+            CandidateSimulationN5InputV4,
+        )
+
+        # Dispatch by the selected manifest, never by falling back from V5.
+        legacy = repository.resolve_candidate_simulation_v4(ref=execution_ref, **expected)
+        if type(legacy) is not CandidateSimulationExecutionV4:
+            raise ValueError("candidate_n5_public_execution_required")
+        original = repository.resolve_candidate_simulation_v4(ref=legacy.n5_input_ref, **expected)
+        if type(original) is not CandidateSimulationN5InputV4:
+            raise ValueError("candidate_n5_public_input_required")
+        source = repository.load_candidate_scenario_source_v1(legacy.n4_source_ref, **expected)
+        resolved = _ConfiguredV4Lineage(legacy, original, source)
+    else:
+        resolved = repository._read_candidate_simulation_v5_numerical_output(
+            ref=execution_ref, **expected
+        )
     execution = resolved.execution
     required_roots = (
         execution_ref,
@@ -3475,6 +3519,21 @@ def _configured_n5_public_numerical_read(
         execution.n4_source_ref,
         execution.n5_result_ref,
     )
+    if any(ref.manifest_profile_sha256 is None for ref in required_roots):
+        raise ValueError("candidate_n5_public_selected_view_missing")
+    if isinstance(resolved, _ConfiguredV4Lineage):
+        # The V4 writer only promoted the compiled run. Its selected cycle
+        # names the execution, whose input/source/result were verified above.
+        # This establishes history only, never independent Core membership
+        # for those four artifacts or a public numerical body.
+        if (
+            compiled_root is None
+            or compiled_root.kind != "runtime.compiled_recursive_generation_cycle"
+            or compiled_root.manifest_profile_sha256 is None
+            or compiled_root not in root_artifacts
+        ):
+            raise ValueError("candidate_n5_public_compiled_output_not_established")
+        return resolved, None
     if not all(ref in root_artifacts for ref in required_roots):
         raise ValueError("candidate_n5_public_selected_outputs_not_established")
     body = build_candidate_n5_result_body(
@@ -3692,7 +3751,7 @@ def _failed_candidate_n5_projection(
         )
     execution_ref = execution_refs[0]
     try:
-        resolved, body = _configured_n5_public_numerical_read(
+        resolved, body = _configured_n5_selected_read(
             execution_ref=execution_ref,
             core_run_id=run_id,
             core_status="error",
@@ -3703,6 +3762,8 @@ def _failed_candidate_n5_projection(
             store=store,
             control_service=control_service,
         )
+        if isinstance(resolved, _ConfiguredV4Lineage) or body is None:
+            raise ValueError("candidate_n5_failed_output_requires_v5")
         execution, input_record, result = resolved.execution, resolved.input_record, resolved.result
         failed_stage = _failed_candidate_stage_from_terminal(
             run_id=run_id,
@@ -4129,7 +4190,7 @@ def _candidate_simulation_projection(
         row.node_ref: row.handoff for row in compiled.n4_child_profile_bindings
     }
     child_projection_by_node = {row.node_ref: row for row in child_profile_bindings}
-    context_history_by_node: dict[str, Any] = {}
+    context_history_by_node: dict[str, GenerationCycleContextHistoryProjection] = {}
     if (
         compiled.n4_recursive_source_job_id is not None
         and compiled.n4_recursive_source_run_id is not None
@@ -4160,18 +4221,6 @@ def _candidate_simulation_projection(
                 expected_tenant_id=tenant_id,
                 expected_cell_id=cell_id,
             )
-    attempt_rows: list[RunCandidateEvaluationAttemptProjection] = []
-    attempt_limitation: str | None = None
-    for node in recursive_run.nodes:
-        if not isinstance(node, RecursiveCycleNode) or node.cycle_run is None:
-            continue
-        rows, limitation = _candidate_evaluation_attempt_projection(
-            node_ref=node.node_ref,
-            cycle_run=node.cycle_run,
-            context_history=context_history_by_node.get(node.node_ref),
-        )
-        attempt_rows.extend(rows)
-        attempt_limitation = attempt_limitation or limitation
     n4_projection_fields = {
         "n4_recursive_source_ref": compiled.n4_recursive_source_ref,
         "n4_recursive_source_content_hash": n4_source_content_hash,
@@ -4201,14 +4250,6 @@ def _candidate_simulation_projection(
             cell_id=cell_id,
         )
     )
-    acquisition_history_fields = {
-        "candidate_source_current_projection": candidate_current_projection,
-        "candidate_evaluation_attempts": tuple(attempt_rows),
-        "candidate_evaluation_attempts_limitation_code": attempt_limitation,
-        "acquisition_history": acquisition_history,
-        "acquisition_history_limitation_code": acquisition_history_limitation_code,
-    }
-
     resolved_lineage_by_input_ref: dict[str, Any] = {}
 
     def _lineage_projection(
@@ -4217,6 +4258,7 @@ def _candidate_simulation_projection(
         node_ref: str,
         problem_ref: str,
         cycle_index: int,
+        direct_read: _CandidateSimulationV5NumericalRead | _ConfiguredV4Lineage | None,
     ) -> dict[str, Any]:
         selected_refs = (
             simulation.candidate_simulation_n4_source_ref,
@@ -4242,6 +4284,28 @@ def _candidate_simulation_projection(
         ):
             return common
         context_history = context_history_by_node.get(node_ref)
+        if direct_read is not None:
+            # A configured single root executes its own selected N4 proposal.
+            # Only the separately reopened Core outputs and terminal attempt
+            # may supply an initial binding when no recursive source exists.
+            from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextArtifactOwner
+
+            execution = direct_read.execution
+            if execution.job_id != control_job_id or (execution.tenant_id, execution.cell_id) != (
+                tenant_id,
+                cell_id,
+            ):
+                return common
+            if context_history is None:
+                context_history = resolve_generation_cycle_run_context_history(
+                    recursive_run.nodes[0].cycle_run,
+                    context_owner=CycleSubstrateContextArtifactOwner(store=store),
+                    initial_problem=compiled.design_problem,
+                    expected_job_id=execution.job_id,
+                    expected_run_id=execution.run_id,
+                    expected_tenant_id=execution.tenant_id,
+                    expected_cell_id=execution.cell_id,
+                )
         if context_history is None or context_history.status != "resolved":
             return {
                 **common,
@@ -4264,7 +4328,9 @@ def _candidate_simulation_projection(
         if cycle_index == 0:
             initial_handoff = compiled_child_handoffs.get(node_ref)
             initial_context_ref = (
-                compiled.n4_recursive_source_context_job_ref
+                direct_read.execution.context_job_ref
+                if direct_read is not None
+                else compiled.n4_recursive_source_context_job_ref
                 if node_ref == root_node_ref
                 else initial_handoff.context_job_ref
                 if initial_handoff is not None
@@ -4349,7 +4415,17 @@ def _candidate_simulation_projection(
                 or candidate_simulation_profile_ref(lineage.profile) != lineage.profile_config_ref
             ):
                 raise ValueError("candidate_simulation_input_compiled_binding_mismatch")
-            if node_ref == root_node_ref:
+            if direct_read is not None:
+                if (
+                    lineage != direct_read.input_record
+                    or (input_run_id, input_job_id) != (execution.run_id, execution.job_id)
+                    or lineage.profile.profile_selection_ref
+                    != cycle_job_profile_selection_ref(context_binding.problem)
+                    or direct_read.source.problem != context_binding.problem
+                ):
+                    raise ValueError("candidate_simulation_direct_profile_binding_mismatch")
+                context_history_by_node[node_ref] = context_history
+            elif node_ref == root_node_ref:
                 if (
                     n4_source_status != "resolved"
                     or n4_source_content_hash is None
@@ -4452,12 +4528,6 @@ def _candidate_simulation_projection(
                             raise ValueError("n5_result_blockers_binding_mismatch")
                     elif simulation.status == "joint_simulated":
                         raise ValueError("n5_result_reference_not_established")
-                    lineage_fields = _lineage_projection(
-                        simulation,
-                        node_ref=node.node_ref,
-                        problem_ref=(cycle.design_problem_basis_ref or cycle.design_problem_ref),
-                        cycle_index=cycle.cycle_index,
-                    )
                     n8_fields = _n8_interaction_qualification_fields(
                         getattr(cycle, "value_port", None), n5_result=result
                     )
@@ -4475,6 +4545,7 @@ def _candidate_simulation_projection(
                             if n8_fields["n8_status"] == "value_ready":
                                 n8_fields["n8_status"] = "value_pending_n8"
                     body_fields: dict[str, Any] = {}
+                    direct_read = None
                     if (
                         simulation.candidate_simulation_n5_input_ref is not None
                         and result is not None
@@ -4491,8 +4562,9 @@ def _candidate_simulation_projection(
                                     "candidate_simulation_execution_selected_ref"
                                 )
                             )
-                            resolved, body = _configured_n5_public_numerical_read(
+                            resolved, body = _configured_n5_selected_read(
                                 execution_ref=execution_ref,
+                                compiled_root=ref,
                                 core_run_id=run_id,
                                 core_status=run_status,
                                 control_job_id=control_job_id,
@@ -4526,11 +4598,21 @@ def _candidate_simulation_projection(
                                 != simulation.candidate_simulation_profile_selection_ref
                             ):
                                 raise ValueError("candidate_n5_public_compiled_cycle_mismatch")
-                            body_fields = {
-                                "n5_execution_ref": execution_ref,
-                                "result_body_status": "resolved",
-                                "result_body": body,
-                            }
+                            if (
+                                compiled.n4_recursive_source_ref is None
+                                and not compiled_child_handoffs
+                                and node.node_ref == root_node_ref
+                                and len(recursive_run.nodes) == 1
+                                and compiled_view_limitation is None
+                                and run_status == "ok"
+                            ):
+                                direct_read = resolved
+                            if body is not None:
+                                body_fields = {
+                                    "n5_execution_ref": execution_ref,
+                                    "result_body_status": "resolved",
+                                    "result_body": body,
+                                }
                         except CanonicalProfileRefusalError:
                             raise
                         except Exception:
@@ -4542,6 +4624,13 @@ def _candidate_simulation_projection(
                                     "candidate_n5_result_body_content_refused"
                                 ),
                             }
+                    lineage_fields = _lineage_projection(
+                        simulation,
+                        node_ref=node.node_ref,
+                        problem_ref=(cycle.design_problem_basis_ref or cycle.design_problem_ref),
+                        cycle_index=cycle.cycle_index,
+                        direct_read=direct_read,
+                    )
                     observations.append(
                         RunCandidateSimulationN5Observation(
                             node_ref=node.node_ref,
@@ -4894,6 +4983,28 @@ def _candidate_simulation_projection(
                     }
                 )
             observations[parent_index] = parent_observation.model_copy(update=n8_fields)
+
+    # Direct contexts are known only after selected execution replay. Keep
+    # local refusal rows on the same cycle/problem history as observations.
+    attempt_rows: list[RunCandidateEvaluationAttemptProjection] = []
+    attempt_limitation: str | None = None
+    for node in recursive_run.nodes:
+        if not isinstance(node, RecursiveCycleNode) or node.cycle_run is None:
+            continue
+        rows, limitation = _candidate_evaluation_attempt_projection(
+            node_ref=node.node_ref,
+            cycle_run=node.cycle_run,
+            context_history=context_history_by_node.get(node.node_ref),
+        )
+        attempt_rows.extend(rows)
+        attempt_limitation = attempt_limitation or limitation
+    acquisition_history_fields = {
+        "candidate_source_current_projection": candidate_current_projection,
+        "candidate_evaluation_attempts": tuple(attempt_rows),
+        "candidate_evaluation_attempts_limitation_code": attempt_limitation,
+        "acquisition_history": acquisition_history,
+        "acquisition_history_limitation_code": acquisition_history_limitation_code,
+    }
 
     if n5_ref_unresolved:
         return RunCandidateSimulationProjection(

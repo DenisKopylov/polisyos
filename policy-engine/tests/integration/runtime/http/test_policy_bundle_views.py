@@ -171,22 +171,29 @@ def editions(tmp_path, monkeypatch):
     repo = Path(__file__).resolve().parents[4]
     catalog_selection = build_isolated_candidate_catalog(tmp_path)
 
-    def build_fresh_app():
-        """Create a new Runtime instance over the same persisted test owners."""
-        return create_runtime_api_app(
-            cas_root=writer.root,
-            core_runs_root=writer.root / "runs",
-            enable_security_middlewares=True,
-            identity_provider=provider,
-            cell_registry=registry,
-            opa_client=_LocalPolicy(),
-            organization_authority=directory,
-            repo_root=repo,
-            catalog_source_selection=catalog_selection,
-        )
-
-    app = build_fresh_app()
-    app.state.test_build_fresh_app = build_fresh_app
+    app = create_runtime_api_app(
+        cas_root=writer.root,
+        core_runs_root=writer.root / "runs",
+        enable_security_middlewares=True,
+        identity_provider=provider,
+        cell_registry=registry,
+        opa_client=_LocalPolicy(),
+        organization_authority=directory,
+        repo_root=repo,
+        catalog_source_selection=catalog_selection,
+    )
+    app.state.test_runtime_process_configuration = {
+        "identity_public_key": identity_key.public_key().public_bytes_raw().hex(),
+        "directory_path": str(directory._path),
+        "membership_sources": [
+            source.model_dump(mode="json") for source in directory._sources.values()
+        ],
+        "cell": cell.model_dump(mode="json"),
+        "tenants": [_TENANT, _FOREIGN],
+        "cas_root": str(writer.root),
+        "repo_root": str(repo),
+        "catalog_source_selection": catalog_selection.model_dump(mode="json"),
+    }
     with TestClient(app) as client:
         yield client, writer, cell.cell_id, headers, change, all_cases
 

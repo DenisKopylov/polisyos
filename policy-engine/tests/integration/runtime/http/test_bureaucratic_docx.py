@@ -6,11 +6,16 @@ import base64
 import csv
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from io import BytesIO, StringIO
+from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -67,6 +72,7 @@ from tests._helpers.runtime_http import _with_fixture_authority_surface_packet
 from tests.integration.runtime.http.test_policy_bundle_views import (
     _AUDIENCE,
     _ISSUER,
+    _KEY_ID,
     _TENANT,
 )  # noqa: F401
 from tests.integration.runtime.http.test_policy_bundle_views import (
@@ -1038,6 +1044,7 @@ def test_saved_draft_exports_exact_authorized_packet_and_denies_after_role_chang
 
 
 def test_saved_decision_draft_reopens_after_runtime_restart_and_staleness(
+    tmp_path,
     editions,  # noqa: F811 - Imported pytest fixture.
 ) -> None:
     """A fresh Runtime instance reopens the same draft over shared fixture owners."""
@@ -1115,62 +1122,246 @@ def test_saved_decision_draft_reopens_after_runtime_restart_and_staleness(
         appointments.extend((action,))
         appointments.issue("reviewer", action)
 
-    fresh_app = client.app.state.test_build_fresh_app()
-    assert fresh_app is not client.app
-    assert fresh_app.state.runtime_container is not client.app.state.runtime_container
     draft_path = f"/api/v1/artifacts/{packet_ref.artifact_id}/drafts/{draft_ref['artifact_id']}"
     export_path = f"{draft_path}/export"
-    with TestClient(fresh_app) as restarted:
-        reopened = restarted.get(draft_path, params=read_params, headers=credentials("reviewer"))
-        assert reopened.status_code == 200, reopened.text
-        assert reopened.json()["draft_ref"] == draft_ref
-        assert reopened.json()["source_ref"] == packet_ref.model_dump(mode="json")
-        assert reopened.json()["document"] == saved.json()["document"]
-        assert reopened.json()["currentness"] == "current"
+    credentials_for_reopen = credentials("reviewer")
 
-        html = restarted.get(export_path, params=html_params, headers=credentials("reviewer"))
-        assert html.status_code == 200, html.text
-        assert html.json()["draft_ref"] == draft_ref
-        assert html.json()["draft_version"] == 1
-        assert html.json()["source_ref"] == packet_ref.model_dump(mode="json")
-        assert authored_text in html.json()["content"]
-        html_bytes = html.json()["content"].encode("utf-8")
-        assert html.json()["content_sha256"] == "sha256:" + hashlib.sha256(html_bytes).hexdigest()
+    runtime_config = client.app.state.test_runtime_process_configuration
 
-        docx = restarted.get(export_path, params=docx_params, headers=credentials("reviewer"))
-        assert docx.status_code == 200, docx.text
-        docx_bytes = base64.b64decode(docx.json()["content_base64"], validate=True)
-        assert docx.json()["draft_ref"] == draft_ref
-        assert docx.json()["draft_version"] == 1
-        assert docx.json()["source_ref"] == packet_ref.model_dump(mode="json")
-        with ZipFile(BytesIO(docx_bytes)) as archive:
-            document = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
-        assert authored_text in [node.text or "" for node in document.findall(".//w:t", _WORD)]
-
-        validity_revisions = validity_owner.record_dependency_event(
-            event=DecisionDependencyEvent(
-                event_id="saved-draft-source-superseded-after-restart",
-                dedupe_key="saved-draft-source-superseded-after-restart:1",
-                trigger_type=DecisionTriggerType.DATASET_SUPERSEDED,
-                status=DecisionValidityStatus.STALE,
-                reason="The saved decision's local data snapshot was superseded.",
-                dependency_keys=[dependency_key],
-            )
+    def run_reader_process(*, stale: bool) -> dict[str, object]:
+        """Recreate an authenticated Runtime from JSON in an independent Python process."""
+        # Exact mandates bind the original query bytes. Pass encoded strings,
+        # not mappings that a serializer could reorder between processes.
+        child_input = json.dumps(
+            {
+                "runtime": runtime_config,
+                "mandate_trust": appointments.trust.model_dump(mode="json"),
+                "draft_path": draft_path,
+                "export_path": export_path,
+                "read_params": urlencode(read_params),
+                "html_params": urlencode(html_params),
+                "docx_params": urlencode(docx_params),
+                "headers": credentials_for_reopen,
+                "authored_text": authored_text,
+                "stale": stale,
+            }
         )
-        assert len(validity_revisions) == 1, validity_revisions
+        repo_root = Path(__file__).resolve().parents[4]
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(Path(__file__).resolve()),
+                "--read-saved-draft",
+            ],
+            input=child_input,
+            cwd=repo_root,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join(
+                    str(path) for path in (repo_root / "src", repo_root, repo_root / "tests")
+                ),
+            },
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=45,
+        )
+        assert completed.returncode == 0, completed.stderr[-4000:]
+        # The app also writes ordinary runtime diagnostics on stdout.
+        prefix = "SAVED_DRAFT_RESULT "
+        (reply,) = (
+            line.removeprefix(prefix)
+            for line in completed.stdout.splitlines()
+            if line.startswith(prefix)
+        )
+        return json.loads(reply)
 
-        # Fresh exact mandates make an authorization replay an invalid explanation
-        # for refusal. The changed decision validity remains the deciding gate.
-        for action in (read_action, html_action, docx_action):
-            appointments.issue("reviewer", action, revision=2)
+    reopened = run_reader_process(stale=False)
+    assert reopened["currentness"] == "current"
+    assert reopened["draft_ref"] == draft_ref
+    assert reopened["source_ref"] == packet_ref.model_dump(mode="json")
+    assert reopened["document"] == saved.json()["document"]
+    assert reopened["html_sha256"] is not None
+    assert reopened["docx_sha256"] is not None
+    assert reopened["html_contains_authored_text"] is True
+    assert reopened["docx_contains_authored_text"] is True
 
-        historical = restarted.get(draft_path, params=read_params, headers=credentials("reviewer"))
-        assert historical.status_code == 200, historical.text
-        assert historical.json()["document"] == saved.json()["document"]
-        assert historical.json()["currentness"] == "stale"
-        assert historical.json()["currentness_reason"] == "decision_validity_not_current"
-        for params in (html_params, docx_params):
-            refused = restarted.get(export_path, params=params, headers=credentials("reviewer"))
-            assert refused.status_code == 409, refused.text
-            assert refused.json()["code"] == "bureaucratic_draft_decision_not_current"
-            assert {"content", "content_base64", "filename"}.isdisjoint(refused.json())
+    validity_revisions = validity_owner.record_dependency_event(
+        event=DecisionDependencyEvent(
+            event_id="saved-draft-source-superseded-after-restart",
+            dedupe_key="saved-draft-source-superseded-after-restart:1",
+            trigger_type=DecisionTriggerType.DATASET_SUPERSEDED,
+            status=DecisionValidityStatus.STALE,
+            reason="The saved decision's local data snapshot was superseded.",
+            dependency_keys=[dependency_key],
+        )
+    )
+    assert len(validity_revisions) == 1, validity_revisions
+
+    # Fresh exact mandates make an authorization replay an invalid explanation
+    # for refusal. The changed decision validity remains the deciding gate.
+    for action in (read_action, html_action, docx_action):
+        appointments.issue("reviewer", action, revision=2)
+
+    stale = run_reader_process(stale=True)
+    assert stale["currentness"] == "stale"
+    assert stale["currentness_reason"] == "decision_validity_not_current"
+    assert stale["historical_document"] == saved.json()["document"]
+    assert stale["html_status"] == 409 and stale["docx_status"] == 409
+    assert stale["html_code"] == stale["docx_code"] == "bureaucratic_draft_decision_not_current"
+    assert stale["refused_exports_have_no_content"] is True
+
+
+def _read_saved_draft_in_child(config: dict[str, object]) -> dict[str, object]:
+    """Recreate Runtime from JSON-only configuration and read the saved decision."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    from polisyos.core.security import CellRegistry, CellSpec, SPIFFEIdentityProvider, TenantSpec
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.services.organization_appointments import OrganizationMandateTrust
+    from polisyos.runtime.http.services.organization_authority import (
+        OrganizationAuthorityLedger,
+        OrganizationMembershipSource,
+    )
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
+    from tests.unit.runtime.http.test_temporary_artifact_grants import _LocalPolicy
+
+    runtime = config["runtime"]
+    assert isinstance(runtime, dict)
+    public_key = Ed25519PublicKey.from_public_bytes(
+        bytes.fromhex(str(runtime["identity_public_key"]))
+    )
+    provider = SPIFFEIdentityProvider(
+        keycloak_issuer_url=_ISSUER,
+        keycloak_jwks_uri=f"{_ISSUER}/jwks",
+        expected_audience=_AUDIENCE,
+        allowed_jwt_kids=frozenset({_KEY_ID}),
+    )
+    keys = SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=public_key))
+    provider._get_jwks_client = lambda _: keys
+
+    registry = CellRegistry()
+    cell = CellSpec.model_validate_json(json.dumps(runtime["cell"]))
+    registry.register_cell(cell)
+    for tenant_id in runtime["tenants"]:
+        registry.register_tenant(
+            TenantSpec(tenant_id=tenant_id, name=tenant_id, region=cell.region), cell.cell_id
+        )
+
+    trust = OrganizationMandateTrust.model_validate_json(json.dumps(config["mandate_trust"]))
+    directory = OrganizationAuthorityLedger(
+        Path(str(runtime["directory_path"])),
+        membership_sources=tuple(
+            OrganizationMembershipSource.model_validate_json(json.dumps(source))
+            for source in runtime["membership_sources"]
+        ),
+        mandate_trust=(trust,),
+    )
+    cas_root = Path(str(runtime["cas_root"]))
+    app = create_runtime_api_app(
+        cas_root=cas_root,
+        core_runs_root=cas_root / "runs",
+        enable_security_middlewares=True,
+        identity_provider=provider,
+        cell_registry=registry,
+        opa_client=_LocalPolicy(),
+        organization_authority=directory,
+        repo_root=Path(str(runtime["repo_root"])),
+        catalog_source_selection=CatalogServingSourceSelection.model_validate_json(
+            json.dumps(runtime["catalog_source_selection"])
+        ),
+    )
+    headers = config["headers"]
+    read_params = config["read_params"]
+    html_params = config["html_params"]
+    docx_params = config["docx_params"]
+    assert isinstance(headers, dict)
+    assert (
+        isinstance(read_params, str)
+        and isinstance(html_params, str)
+        and isinstance(docx_params, str)
+    )
+    draft_path = str(config["draft_path"])
+    export_path = str(config["export_path"])
+    authored_text = str(config["authored_text"])
+
+    with TestClient(app) as reader:
+        reopened = reader.get(draft_path, params=read_params, headers=headers)
+        assert reopened.status_code == 200, reopened.text
+        body = reopened.json()
+        if config["stale"] is True:
+            assert body["currentness"] == "stale"
+            assert body["currentness_reason"] == "decision_validity_not_current"
+            refusals = [
+                reader.get(export_path, params=params, headers=headers)
+                for params in (html_params, docx_params)
+            ]
+            assert all(response.status_code == 409 for response in refusals)
+            assert all(
+                response.json()["code"] == "bureaucratic_draft_decision_not_current"
+                for response in refusals
+            )
+            assert all(
+                {"content", "content_base64", "filename"}.isdisjoint(response.json())
+                for response in refusals
+            )
+            return {
+                "currentness": body["currentness"],
+                "currentness_reason": body["currentness_reason"],
+                "historical_document": body["document"],
+                "html_status": refusals[0].status_code,
+                "docx_status": refusals[1].status_code,
+                "html_code": refusals[0].json()["code"],
+                "docx_code": refusals[1].json()["code"],
+                "refused_exports_have_no_content": True,
+            }
+
+        assert body["currentness"] == "current"
+        # Same values in a different order are a different authorized request.
+        reordered = "&".join(reversed(html_params.split("&")))
+        assert reordered != html_params
+        denied = reader.get(export_path, params=reordered, headers=headers)
+        assert denied.status_code == 403, denied.text
+        assert "organization_appointment_not_current" in denied.text
+        html = reader.get(export_path, params=html_params, headers=headers)
+        assert html.status_code == 200, html.text
+        html_body = html.json()
+        html_bytes = html_body["content"].encode("utf-8")
+        assert html_body["draft_ref"] == body["draft_ref"]
+        assert html_body["draft_version"] == 1
+        assert html_body["source_ref"] == body["source_ref"]
+        assert authored_text in html_body["content"]
+        assert html_body["content_sha256"] == "sha256:" + hashlib.sha256(html_bytes).hexdigest()
+
+        docx = reader.get(export_path, params=docx_params, headers=headers)
+        assert docx.status_code == 200, docx.text
+        docx_body = docx.json()
+        docx_bytes = base64.b64decode(docx_body["content_base64"], validate=True)
+        assert docx_body["draft_ref"] == body["draft_ref"]
+        assert docx_body["draft_version"] == 1
+        assert docx_body["source_ref"] == body["source_ref"]
+        assert docx_body["content_sha256"] == "sha256:" + hashlib.sha256(docx_bytes).hexdigest()
+        with ZipFile(BytesIO(docx_bytes)) as archive:
+            word_document = ElementTree.fromstring(archive.read("word/document.xml"))  # noqa: S314
+        contains_text = authored_text in [
+            node.text or "" for node in word_document.findall(".//w:t", _WORD)
+        ]
+        assert contains_text
+        return {
+            "currentness": body["currentness"],
+            "draft_ref": body["draft_ref"],
+            "source_ref": body["source_ref"],
+            "document": body["document"],
+            "html_sha256": html_body["content_sha256"],
+            "docx_sha256": docx_body["content_sha256"],
+            "html_contains_authored_text": authored_text in html_body["content"],
+            "docx_contains_authored_text": contains_text,
+        }
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--read-saved-draft"]:
+    child_config = json.load(sys.stdin)
+    print(
+        "SAVED_DRAFT_RESULT", json.dumps(_read_saved_draft_in_child(child_config), sort_keys=True)
+    )

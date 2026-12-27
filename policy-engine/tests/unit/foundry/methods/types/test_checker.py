@@ -10,12 +10,15 @@ from polisyos.foundry.methods.base import (
     ComplexityClass,
     ComputeBackend,
     FidelityLevel,
+    MethodPatchTargetContract,
     MethodSignature,
+    ParameterSpec,
     SlotSpec,
     SlotType,
     Unit,
 )
 from polisyos.foundry.methods.types import validate_registered_method_input
+from polisyos.foundry.methods.types.units import Units
 from polisyos.ir.kernel import ConstraintRegistry, MechanismTypeRegistry
 from polisyos.ir.kernel.merge_rules import DEFAULT_MERGE_RULE_REGISTRY
 from polisyos.ir.kernel.slots import (
@@ -27,7 +30,7 @@ from polisyos.ir.kernel.slots import (
 from polisyos.ir.kernel.slots import (
     SlotSpec as RegistrySlotSpec,
 )
-from polisyos.ir.kernel.units import GenericUnit, MoneyUnit, UnitRef, UnitsRegistry
+from polisyos.ir.kernel.units import GenericUnit, MoneyUnit, RateUnit, UnitRef, UnitsRegistry
 
 
 def _read_only_signature(*, unit: Unit | None = None, vector: bool = False) -> MethodSignature:
@@ -58,10 +61,13 @@ def _read_only_signature(*, unit: Unit | None = None, vector: bool = False) -> M
 
 def _selected_registry(tmp_path, *, variant: str = "valid"):
     unit = MoneyUnit(currency="EUR" if variant == "other_currency" else "USD")
+    if variant in {"ratio", "percent", "unbound_ratio"}:
+        unit = RateUnit(base="percent" if variant == "percent" else "ratio")
     if variant == "label_only":
         unit = GenericUnit(label="USD")
     slot = RegistrySlotSpec(
         slot_id="selected.amount",
+        state_path="tax_rate" if variant in {"ratio", "percent"} else None,
         scope=SlotScope.PER_AGENT if variant == "vector_scope" else SlotScope.GLOBAL,
         kind=SlotKind.FLOW if variant == "flow" else SlotKind.STOCK,
         value_type=SlotValueType.INT if variant == "integer" else SlotValueType.DECIMAL,
@@ -82,6 +88,52 @@ def _selected_registry(tmp_path, *, variant: str = "valid"):
         return_selected_profile=True,
     )
     return load_registry_bundle_content(store, bundle.bundle_ref)
+
+
+def test_registered_ratio_requires_exact_fraction_and_state_source(tmp_path) -> None:
+    """A different spelling, scale or rate base cannot silently convert a selected value."""
+    signature = _read_only_signature(unit=Units.FRACTION)
+    registry = _selected_registry(tmp_path, variant="ratio")
+    source = validate_registered_method_input(
+        signature,
+        input_slot_id="local_amount",
+        registered_slot_id="selected.amount",
+        registry=registry,
+    )
+    assert source is registry.slot_registry.slots["selected.amount"]
+    writing = replace(
+        signature,
+        parameters=(ParameterSpec("target_slot", None, is_static=True),),
+        patch_targets=(MethodPatchTargetContract("target_slot", "local_amount"),),
+    )
+    with pytest.raises(ValueError, match="^method_input_abi_unit_mismatch$"):
+        validate_registered_method_input(
+            writing,
+            input_slot_id="local_amount",
+            registered_slot_id="selected.amount",
+            registry=registry,
+        )
+    for incompatible in (
+        Units.PERCENT,
+        Units.USD,
+        Unit("rate", "ratio"),
+        Unit("ratio", "1", scale=0.01),
+    ):
+        with pytest.raises(ValueError, match="^method_input_abi_unit_mismatch$"):
+            validate_registered_method_input(
+                _read_only_signature(unit=incompatible),
+                input_slot_id="local_amount",
+                registered_slot_id="selected.amount",
+                registry=registry,
+            )
+    for variant in ("percent", "unbound_ratio", "valid"):
+        with pytest.raises(ValueError, match="^method_input_abi_unit_mismatch$"):
+            validate_registered_method_input(
+                signature,
+                input_slot_id="local_amount",
+                registered_slot_id="selected.amount",
+                registry=_selected_registry(tmp_path / variant, variant=variant),
+            )
 
 
 @pytest.mark.parametrize("variant", ["valid", "flow"])

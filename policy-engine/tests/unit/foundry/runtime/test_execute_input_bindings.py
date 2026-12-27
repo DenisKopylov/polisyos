@@ -93,9 +93,9 @@ from polisyos.foundry.methods.base import (
     MethodSignature,
     SlotSpec,
     SlotType,
-    Unit,
 )
 from polisyos.foundry.methods.registry import MethodRegistry
+from polisyos.foundry.methods.types.units import Units
 from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
 from polisyos.ir.governance.schedule import ScheduleSpec
@@ -609,10 +609,8 @@ class _NetOfTaxShare:
         name="net_of_tax_share",
         namespace="tests.foundry.selected_rate",
         version="1.0.0",
-        input_slots=frozenset(
-            {SlotSpec("global.tax_rate", SlotType.SCALAR, Unit("rate", "ratio"))}
-        ),
-        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, Unit("rate", "ratio"))}),
+        input_slots=frozenset({SlotSpec("global.tax_rate", SlotType.SCALAR, Units.FRACTION)}),
+        output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, Units.FRACTION)}),
         parameters=(),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_1,

@@ -13,8 +13,10 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from polisyos.foundry.methods.base import DimVar, MethodSignature, SlotSpec, SlotType, Unit
+from polisyos.foundry.methods.types.units import Units
 from polisyos.ir.kernel import GenericUnit, MoneyUnit, SlotScope, SlotValueType
 from polisyos.ir.kernel import SlotSpec as RegistrySlotSpec
+from polisyos.ir.kernel.units import RateUnit
 
 if TYPE_CHECKING:
     from polisyos.core.registry import RegistryBundleContent
@@ -34,6 +36,7 @@ def validate_registered_method_input(
     finite profile permits GLOBAL DECIMAL scalar inputs with an exact resolved
     MoneyUnit currency and unit scale. It does not require a patch contract or
     impose a FLOW/STOCK kind: read-only methods use the same input boundary.
+    A read-only state input may also use an exact fractional RateUnit.
     A separate vector profile permits a pathless GLOBAL DECIMAL input with an
     explicit one-dimensional registry shape and exact generic ``amount`` unit.
     Temporal, axis, cardinality and semantic port obligations remain with their
@@ -78,6 +81,14 @@ def validate_registered_method_input(
         if source.unit is not None and registry.units_registry is not None
         else None
     )
+    if (
+        isinstance(unit, RateUnit)
+        and unit.base == "ratio"
+        and input_slot.unit == Units.FRACTION
+        and source.state_path
+        and not signature.patch_targets
+    ):
+        return source
     if (
         not isinstance(unit, MoneyUnit)
         or input_slot.unit.dimension != "currency"

@@ -144,6 +144,13 @@ describe("CaseWorkspacePage MACHINE/rendered-DOM parity", () => {
       basis_binding: runPaperBasisBindingFixture("limited"),
       case_record: availableRunPaperCaseFixture(),
     });
+    const caseRecord = packet.case_record as ReturnType<
+      typeof availableRunPaperCaseFixture
+    >;
+    caseRecord.blockers[0]!.statement =
+      "A +9 point estimate applies to the sampled group.";
+    caseRecord.limitations[0]!.statement =
+      "The estimate excludes residents under age 21.";
     const projection = buildRunPaperStatusProjection(packet);
     const { container } = renderPacket(packet);
     const region = required(
@@ -168,6 +175,14 @@ describe("CaseWorkspacePage MACHINE/rendered-DOM parity", () => {
     expect(renderedFacts).toContainEqual({
       path: "/basis_binding/claim_head_ref",
       value: null,
+    });
+    expect(renderedFacts).toContainEqual({
+      path: "/case_record/blockers/0/statement",
+      value: caseRecord.blockers[0]!.statement,
+    });
+    expect(renderedFacts).toContainEqual({
+      path: "/case_record/limitations/0/statement",
+      value: caseRecord.limitations[0]!.statement,
     });
     expect(
       required(region, '[data-run-paper-status-identity="intended_audiences"]'),

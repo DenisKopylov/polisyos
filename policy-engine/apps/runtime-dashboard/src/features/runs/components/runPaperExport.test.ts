@@ -4,6 +4,7 @@ import {
   type RunPaperStatusProjection,
 } from "@/features/runs/domain/runPaperStatusProjection";
 import {
+  availableRunPaperCaseFixture,
   runPaperBasisBindingFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
@@ -85,6 +86,51 @@ describe("run paper MACHINE export", () => {
     expect(markdown).toBe(renderRunPaperStatusMarkdown(projection));
     expect(markdown).toContain("/basis_binding/claim_currentness");
     expect(markdown).toContain("not_established");
+  });
+
+  it("exports a changed material claim and limitation for the packet audience", async () => {
+    const packet = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+      intended_audiences: ["reviewer", "expert"],
+    });
+    const record = packet.case_record as ReturnType<
+      typeof availableRunPaperCaseFixture
+    >;
+    record.blockers[0]!.statement =
+      "The estimated effect is +9 points in the sampled group.";
+    record.limitations[0]!.statement =
+      "This estimate does not cover residents under age 21.";
+    const projection = buildRunPaperStatusProjection(packet);
+
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    click.mockClear();
+    let capturedBlob: Blob | null = null;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      capturedBlob = blob as Blob;
+      return "blob:run-paper-material-update";
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+
+    downloadRunPaperStatusMarkdown(packet.run.run_id, projection);
+
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(capturedBlob).not.toBeNull();
+    const markdown = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(
+          reader.error ?? new Error("Failed to read status Markdown Blob"),
+        );
+      reader.onload = () => resolve(reader.result as string);
+      reader.readAsText(capturedBlob!);
+    });
+    expect(markdown).toContain("Intended audiences: reviewer, expert");
+    expect(markdown).toContain(record.blockers[0]!.statement);
+    expect(markdown).toContain(record.limitations[0]!.statement);
+    expect(markdown).not.toContain("blocker fixture statement");
+    expect(markdown).not.toContain("limitation fixture statement");
   });
 
   it("keeps contested and blocked projection values in the Markdown sidecar", async () => {

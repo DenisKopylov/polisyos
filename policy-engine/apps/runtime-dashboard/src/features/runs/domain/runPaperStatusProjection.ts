@@ -36,6 +36,7 @@ const presentationToPacketMember: Readonly<Record<string, string>> = {
 };
 
 const statusMembers = new Set([
+  "abstentions",
   "availability",
   "authority_projection",
   "authority_purpose",
@@ -46,13 +47,16 @@ const statusMembers = new Set([
   "claim_predicate_class",
   "closure_signal",
   "completed_batch_denominator_established",
+  "blockers",
   "currentness",
   "decision_validity_review_required",
   "decision_validity_status",
   "denied_uses",
   "may_authorize",
   "may_not_use_for",
+  "limitations",
   "not_certified_for",
+  "objections",
   "posture",
   "reason_code",
   "source_authority",
@@ -154,18 +158,23 @@ export function buildRunPaperStatusProjection(
 ): RunPaperStatusProjection {
   const paper = presentRunPaper(packet);
   const roster = buildRunPaperSemanticRoster(paper);
-  const roots = roster
-    .filter((node) => {
-      const path = packetPath(node.path);
-      return isStatusFactPath(path) || isEvidenceFactPath(path);
-    })
-    .map((node) => packetPath(node.path));
+  const roots = new Set(
+    roster
+      .map((node) => packetPath(node.path))
+      .filter((path) => isStatusFactPath(path) || isEvidenceFactPath(path)),
+  );
   const facts = roster
     .filter((node) => {
-      const path = packetPath(node.path);
-      return roots.some(
-        (root) => path === root || (root !== "" && path.startsWith(root + "/")),
-      );
+      // Inspect only this fact's ancestors. A packet can contain many
+      // independent issues and references at the same depth.
+      let path = packetPath(node.path);
+      while (path) {
+        if (roots.has(path)) return true;
+        const separator = path.lastIndexOf("/");
+        if (separator <= 0) break;
+        path = path.slice(0, separator);
+      }
+      return false;
     })
     .map(factFromNode);
   return Object.freeze({

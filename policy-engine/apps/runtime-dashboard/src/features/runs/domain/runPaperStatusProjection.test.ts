@@ -116,6 +116,47 @@ describe("run-paper status projection", () => {
     expect(markdown).toContain("does not grant authority");
   });
 
+  it("preserves changed issue statements and caveats in the emitted sidecar", () => {
+    const first = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+    });
+    const firstRecord = first.case_record as ReturnType<
+      typeof availableRunPaperCaseFixture
+    >;
+    firstRecord.blockers[0]!.statement =
+      "The reported effect is +12 points for the sampled population.";
+    firstRecord.limitations[0]!.statement =
+      "The estimate excludes residents under age 18.";
+
+    const firstProjection = buildRunPaperStatusProjection(first);
+    const firstMarkdown = renderRunPaperStatusMarkdown(firstProjection);
+    expect(firstProjection.facts).toContainEqual({
+      path: "/case_record/blockers/0/statement",
+      value: firstRecord.blockers[0]!.statement,
+    });
+    expect(firstMarkdown).toContain(firstRecord.blockers[0]!.statement);
+    expect(firstMarkdown).toContain(firstRecord.limitations[0]!.statement);
+
+    const revised = structuredClone(first);
+    const revisedRecord = revised.case_record as typeof firstRecord;
+    revisedRecord.blockers[0]!.statement =
+      "The reported effect is +9 points for the sampled population.";
+    revisedRecord.limitations[0]!.statement =
+      "The estimate excludes residents under age 21.";
+
+    const revisedMarkdown = renderRunPaperStatusMarkdown(
+      buildRunPaperStatusProjection(revised),
+    );
+    expect(revisedMarkdown).toContain(revisedRecord.blockers[0]!.statement);
+    expect(revisedMarkdown).toContain(revisedRecord.limitations[0]!.statement);
+    expect(revisedMarkdown).not.toContain(firstRecord.blockers[0]!.statement);
+    expect(revisedMarkdown).not.toContain(
+      firstRecord.limitations[0]!.statement,
+    );
+
+    expect(revisedMarkdown).toContain("Intended audiences: reviewer, expert");
+  });
+
   it("keeps contested and blocked facts distinct across projection revisions", () => {
     const firstRevision: RunPaperStatusProjection = {
       packetSchemaVersion: "policyos.runtime.run_paper_packet.v1",

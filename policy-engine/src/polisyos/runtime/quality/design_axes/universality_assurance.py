@@ -7,17 +7,18 @@ import json
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
+from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import Field, model_validator
 
 # Pydantic resolves this model type at runtime, so it stays out of TYPE_CHECKING.
-from polisyos.core.artifacts import ArtifactRef  # noqa: TC001
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore, InputRef
 
 LAYER2_S14_UNIVERSALITY_ASSURANCE_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer2_s14_universality_assurance.v1"
@@ -429,12 +430,17 @@ class BenchmarkAttemptAccountingProjection(Layer2ReadinessModel):
     """Candidate-only cost and outcome view for one retained benchmark attempt."""
 
     attempt_index: int = Field(ge=1)
+    task_ref: str | None = Field(default=None, min_length=1, max_length=256)
     outcome: AttemptOutcome
     model_invocations: int | None = Field(default=None, ge=0)
     tool_invocations: int | None = Field(default=None, ge=0)
     cas_reads: int | None = Field(default=None, ge=0)
     cas_writes: int | None = Field(default=None, ge=0)
     usage_source_ref: ArtifactRef | None = None
+    tool_invocation_profile_refs: tuple[ArtifactRef, ...] = ()
+    tool_usage_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+        "not_established"
+    )
     cost_event_ids: list[str] = Field(default_factory=list)
     cost_event_origins: tuple[Literal["reported", "estimated", "reuse", "unknown"], ...] = ()
     cost_event_settlement_statuses: tuple[
@@ -509,6 +515,411 @@ class BenchmarkEvaluationAccountingProjection(Layer2ReadinessModel):
         ):
             raise ValueError("hidden_holdout_requires_candidate_only_custody")
         return self
+
+
+class BenchmarkSearchTaskScope(Layer2ReadinessModel):
+    """One open benchmark task and its declared subject family."""
+
+    task_ref: str = Field(..., min_length=1, max_length=256)
+    task_family: str = Field(..., min_length=1, max_length=120)
+
+
+class BenchmarkSearchResourceBudget(Layer2ReadinessModel):
+    """Per-arm ceilings frozen before a benchmark comparison starts."""
+
+    max_attempts: int = Field(strict=True, ge=1, le=1000)
+    max_model_invocations: int = Field(strict=True, ge=0)
+    max_tool_invocations: int = Field(strict=True, ge=0)
+    max_cas_reads: int = Field(strict=True, ge=0)
+    max_cas_writes: int = Field(strict=True, ge=0)
+    max_provider_cost_usd: Decimal = Field(allow_inf_nan=False, ge=Decimal("0"))
+
+
+class BenchmarkSearchComparisonProtocol(Layer2ReadinessModel):
+    """Frozen design for separating routed-tool and free-search effects."""
+
+    schema_version: Literal["policyos.benchmark_search_comparison_protocol.v1"] = (
+        "policyos.benchmark_search_comparison_protocol.v1"
+    )
+    protocol_id: str = Field(..., min_length=1, max_length=180)
+    suite_ref: ArtifactRef
+    split_manifest_ref: ArtifactRef
+    rule_ref: ArtifactRef
+    suite_id: str = Field(..., min_length=1, max_length=128)
+    suite_version: str = Field(..., pattern=r"^\d+\.\d+$")
+    code_revision: str = Field(..., min_length=1, max_length=128)
+    model_revision: str = Field(..., min_length=1, max_length=256)
+    metric_key: str = Field(..., min_length=1, max_length=128)
+    metric_direction: Literal["maximize", "minimize"]
+    tasks: list[BenchmarkSearchTaskScope] = Field(..., min_length=3, max_length=3)
+    repeat_indices: list[int] = Field(..., min_length=2, max_length=12)
+    tool_profile_ref: ArtifactRef
+    required_guardrail_keys: list[str] = Field(..., min_length=1, max_length=32)
+    resource_budget: BenchmarkSearchResourceBudget
+    authority_boundary: AuthorityBoundary = Field(
+        default_factory=lambda: build_s14_universality_authority_boundary(
+            authoritative_for=["candidate_benchmark_search_comparison"]
+        )
+    )
+    replay_digest: str | None = Field(default=None, min_length=8, max_length=96)
+
+    @model_validator(mode="after")
+    def _validate_frozen_protocol(self) -> BenchmarkSearchComparisonProtocol:
+        refs = (self.suite_ref, self.split_manifest_ref, self.rule_ref, self.tool_profile_ref)
+        if any(ref.manifest_profile_sha256 is None for ref in refs):
+            raise ValueError("benchmark_search_protocol_selected_profiles_required")
+        task_refs = [row.task_ref for row in self.tasks]
+        families = [row.task_family for row in self.tasks]
+        if len(set(task_refs)) != len(task_refs) or len(set(families)) != len(families):
+            raise ValueError("benchmark_search_protocol_requires_distinct_tasks_and_families")
+        if self.repeat_indices != list(range(len(self.repeat_indices))):
+            raise ValueError("benchmark_search_protocol_repeat_indices_must_be_contiguous")
+        if not self.required_guardrail_keys or len(set(self.required_guardrail_keys)) != len(
+            self.required_guardrail_keys
+        ):
+            raise ValueError("benchmark_search_protocol_guardrail_keys_invalid")
+        if self.authority_boundary.posture != "shadow":
+            raise ValueError("benchmark_search_protocol_must_remain_shadow")
+        expected = _digest_payload(self.model_dump(mode="json", exclude={"replay_digest"}))
+        if self.replay_digest is not None and self.replay_digest != expected:
+            raise ValueError("benchmark_search_protocol_replay_digest_mismatch")
+        object.__setattr__(self, "replay_digest", expected)
+        return self
+
+
+class BenchmarkSearchArmObservation(Layer2ReadinessModel):
+    """One selected evaluation arm with its outcomes, measurements and cost limits."""
+
+    evaluation_ref: ArtifactRef
+    arm: Literal["baseline_no_tool", "routed_with_tool", "free_search_with_tool"]
+    repeat_index: int = Field(ge=0)
+    metric_value: Decimal | None = Field(default=None, ge=Decimal("0"))
+    guardrail_status: Literal["pass", "blocked", "unknown"]
+    resource_status: Literal["within_declared_caps", "not_established"]
+    tool_identity_status: Literal[
+        "candidate_no_tool",
+        "candidate_tool_profile",
+        "unexpected_tool",
+        "tool_missing",
+        "identity_mismatch",
+        "not_established",
+    ] = "not_established"
+    task_attempt_count: int = Field(ge=0)
+    model_invocations: int | None = Field(default=None, ge=0)
+    tool_invocations: int | None = Field(default=None, ge=0)
+    cas_reads: int | None = Field(default=None, ge=0)
+    cas_writes: int | None = Field(default=None, ge=0)
+    outcome_counts: dict[AttemptOutcome, int]
+    attempts: list[BenchmarkAttemptAccountingProjection]
+    provider_cost_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
+    provider_cost_status: ProviderCostStatus
+    unpriced_tool_or_cas_use: bool
+
+
+class BenchmarkSearchTaskComparison(Layer2ReadinessModel):
+    """Per-task contrasts keep routed-tool and added-search effects distinct."""
+
+    task_ref: str = Field(..., min_length=1, max_length=256)
+    task_family: str = Field(..., min_length=1, max_length=120)
+    metric_direction: Literal["maximize", "minimize"]
+    baseline: list[BenchmarkSearchArmObservation] = Field(..., min_length=2, max_length=12)
+    routed_tool: list[BenchmarkSearchArmObservation] = Field(..., min_length=2, max_length=12)
+    free_search: list[BenchmarkSearchArmObservation] = Field(..., min_length=2, max_length=12)
+    routed_tool_repeat_deltas: list[Decimal | None]
+    incremental_search_repeat_deltas: list[Decimal | None]
+    routed_tool_observed_delta_min: Decimal | None = None
+    routed_tool_observed_delta_max: Decimal | None = None
+    incremental_search_observed_delta_min: Decimal | None = None
+    incremental_search_observed_delta_max: Decimal | None = None
+    routed_tool_signal: Literal[
+        "candidate_improvement",
+        "no_candidate_improvement",
+        "mixed_candidate_signal",
+        "guardrail_blocked",
+        "incomplete",
+    ]
+    incremental_search_signal: Literal[
+        "candidate_improvement",
+        "no_candidate_improvement",
+        "mixed_candidate_signal",
+        "guardrail_blocked",
+        "incomplete",
+    ]
+
+    @model_validator(mode="after")
+    def _validate_task_contrast(self) -> BenchmarkSearchTaskComparison:
+        if (
+            any(row.arm != "baseline_no_tool" for row in self.baseline)
+            or any(row.arm != "routed_with_tool" for row in self.routed_tool)
+            or any(row.arm != "free_search_with_tool" for row in self.free_search)
+        ):
+            raise ValueError("benchmark_search_task_arms_mismatched")
+        for observation in (*self.baseline, *self.routed_tool, *self.free_search):
+            if (
+                observation.task_attempt_count != len(observation.attempts)
+                or any(row.task_ref != self.task_ref for row in observation.attempts)
+                or observation.outcome_counts
+                != _benchmark_task_outcome_counts(observation.attempts)
+                or observation.model_invocations
+                != _benchmark_task_counter(observation.attempts, "model_invocations")
+                or observation.tool_invocations
+                != _benchmark_task_counter(observation.attempts, "tool_invocations")
+                or observation.cas_reads
+                != _benchmark_task_counter(observation.attempts, "cas_reads")
+                or observation.cas_writes
+                != _benchmark_task_counter(observation.attempts, "cas_writes")
+                or (observation.provider_cost_usd, observation.provider_cost_status)
+                != _benchmark_task_provider_cost(observation.attempts)
+                or observation.unpriced_tool_or_cas_use
+                != any(
+                    count is None or count > 0
+                    for row in observation.attempts
+                    for count in (row.tool_invocations, row.cas_reads, row.cas_writes)
+                )
+            ):
+                raise ValueError("benchmark_search_task_observation_binding_mismatch")
+            task_counters = (
+                observation.model_invocations,
+                observation.tool_invocations,
+                observation.cas_reads,
+                observation.cas_writes,
+            )
+            if (
+                not observation.attempts or any(count is None for count in task_counters)
+            ) and observation.resource_status == "within_declared_caps":
+                raise ValueError("benchmark_search_task_resource_completeness_mismatch")
+        repeat_sets = [
+            tuple(row.repeat_index for row in values)
+            for values in (self.baseline, self.routed_tool, self.free_search)
+        ]
+        if repeat_sets[0] != repeat_sets[1] or repeat_sets[0] != repeat_sets[2]:
+            raise ValueError("benchmark_search_task_repeats_unpaired")
+        expected_tool = [
+            _oriented_benchmark_delta(base.metric_value, routed.metric_value, self.metric_direction)
+            for base, routed in zip(self.baseline, self.routed_tool, strict=True)
+        ]
+        expected_search = [
+            _oriented_benchmark_delta(routed.metric_value, free.metric_value, self.metric_direction)
+            for routed, free in zip(self.routed_tool, self.free_search, strict=True)
+        ]
+        if (
+            self.routed_tool_repeat_deltas != expected_tool
+            or self.incremental_search_repeat_deltas != expected_search
+            or self.routed_tool_observed_delta_min != _defined_min(expected_tool)
+            or self.routed_tool_observed_delta_max != _defined_max(expected_tool)
+            or self.incremental_search_observed_delta_min != _defined_min(expected_search)
+            or self.incremental_search_observed_delta_max != _defined_max(expected_search)
+        ):
+            raise ValueError("benchmark_search_task_delta_mismatch")
+        if self.routed_tool_signal != _benchmark_effect_signal(
+            expected_tool, (*self.baseline, *self.routed_tool)
+        ):
+            raise ValueError("benchmark_search_routed_tool_signal_mismatch")
+        if self.incremental_search_signal != _benchmark_effect_signal(
+            expected_search, (*self.routed_tool, *self.free_search)
+        ):
+            raise ValueError("benchmark_search_incremental_search_signal_mismatch")
+        return self
+
+
+class BenchmarkSearchUnassignedAttemptGroup(Layer2ReadinessModel):
+    """Candidate attempts without a task binding, retained once at arm scope."""
+
+    evaluation_ref: ArtifactRef
+    arm: Literal["baseline_no_tool", "routed_with_tool", "free_search_with_tool"]
+    repeat_index: int = Field(ge=0)
+    attempts: list[BenchmarkAttemptAccountingProjection] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_unassigned_attempts(self) -> BenchmarkSearchUnassignedAttemptGroup:
+        if any(attempt.task_ref is not None for attempt in self.attempts):
+            raise ValueError("benchmark_search_unassigned_attempt_has_task_ref")
+        return self
+
+
+class BenchmarkSearchComparisonRecord(Layer2ReadinessModel):
+    """Candidate-only report with one row per independently named task family."""
+
+    schema_version: Literal["policyos.benchmark_search_comparison.v2"] = (
+        "policyos.benchmark_search_comparison.v2"
+    )
+    protocol_ref: ArtifactRef
+    task_comparisons: list[BenchmarkSearchTaskComparison] = Field(..., min_length=3, max_length=3)
+    unassigned_attempt_groups: list[BenchmarkSearchUnassignedAttemptGroup] = Field(
+        default_factory=list
+    )
+    comparison_status: Literal["candidate_only", "limited"]
+    coverage_status: CoverageStatus
+    limitation_codes: list[str] = Field(default_factory=list, max_length=32)
+    authority_boundary: AuthorityBoundary = Field(
+        default_factory=lambda: build_s14_universality_authority_boundary(
+            authoritative_for=["candidate_benchmark_search_comparison"]
+        )
+    )
+    replay_digest: str | None = Field(default=None, min_length=8, max_length=96)
+
+    @model_validator(mode="after")
+    def _validate_comparison_record(self) -> BenchmarkSearchComparisonRecord:
+        if self.protocol_ref.manifest_profile_sha256 is None:
+            raise ValueError("benchmark_search_comparison_protocol_profile_required")
+        identities = [row.task_ref for row in self.task_comparisons]
+        families = [row.task_family for row in self.task_comparisons]
+        if len(set(identities)) != len(identities) or len(set(families)) != len(families):
+            raise ValueError("benchmark_search_comparison_task_family_duplicate")
+        group_keys = [(group.arm, group.repeat_index) for group in self.unassigned_attempt_groups]
+        if len(group_keys) != len(set(group_keys)):
+            raise ValueError("benchmark_search_unassigned_attempt_group_duplicate")
+        for group in self.unassigned_attempt_groups:
+            for task_row in self.task_comparisons:
+                observations = {
+                    "baseline_no_tool": task_row.baseline,
+                    "routed_with_tool": task_row.routed_tool,
+                    "free_search_with_tool": task_row.free_search,
+                }[group.arm]
+                matching = [row for row in observations if row.repeat_index == group.repeat_index]
+                if (
+                    len(matching) != 1
+                    or matching[0].evaluation_ref != group.evaluation_ref
+                    or matching[0].resource_status != "not_established"
+                ):
+                    raise ValueError("benchmark_search_unassigned_attempt_task_not_limited")
+        if self.authority_boundary.posture != "shadow":
+            raise ValueError("benchmark_search_comparison_must_remain_shadow")
+        expected = _digest_payload(self.model_dump(mode="json", exclude={"replay_digest"}))
+        if self.replay_digest is not None and self.replay_digest != expected:
+            raise ValueError("benchmark_search_comparison_replay_digest_mismatch")
+        object.__setattr__(self, "replay_digest", expected)
+        return self
+
+
+def _oriented_benchmark_delta(
+    before: Decimal | None,
+    after: Decimal | None,
+    direction: Literal["maximize", "minimize"],
+) -> Decimal | None:
+    if before is None or after is None:
+        return None
+    return after - before if direction == "maximize" else before - after
+
+
+def _defined_min(values: Sequence[Decimal | None]) -> Decimal | None:
+    present = [value for value in values if value is not None]
+    return min(present) if present and len(present) == len(values) else None
+
+
+def _defined_max(values: Sequence[Decimal | None]) -> Decimal | None:
+    present = [value for value in values if value is not None]
+    return max(present) if present and len(present) == len(values) else None
+
+
+def _benchmark_effect_signal(
+    deltas: Sequence[Decimal | None],
+    observations: Sequence[BenchmarkSearchArmObservation],
+) -> Literal[
+    "candidate_improvement",
+    "no_candidate_improvement",
+    "mixed_candidate_signal",
+    "guardrail_blocked",
+    "incomplete",
+]:
+    if any(row.guardrail_status == "blocked" for row in observations):
+        return "guardrail_blocked"
+    expected_tool_identity = {
+        "baseline_no_tool": "candidate_no_tool",
+        "routed_with_tool": "candidate_tool_profile",
+        "free_search_with_tool": "candidate_tool_profile",
+    }
+    if (
+        any(row.guardrail_status != "pass" for row in observations)
+        or any(row.resource_status != "within_declared_caps" for row in observations)
+        or any(row.tool_identity_status != expected_tool_identity[row.arm] for row in observations)
+        or not deltas
+        or any(delta is None for delta in deltas)
+    ):
+        return "incomplete"
+    defined = [delta for delta in deltas if delta is not None]
+    if all(delta > 0 for delta in defined):
+        return "candidate_improvement"
+    if all(delta <= 0 for delta in defined):
+        return "no_candidate_improvement"
+    return "mixed_candidate_signal"
+
+
+def _benchmark_tool_identity_status(
+    *,
+    arm: Literal["baseline_no_tool", "routed_with_tool", "free_search_with_tool"],
+    attempts: Sequence[BenchmarkAttemptAccountingProjection],
+    expected_tool_profile_ref: ArtifactRef,
+) -> Literal[
+    "candidate_no_tool",
+    "candidate_tool_profile",
+    "unexpected_tool",
+    "tool_missing",
+    "identity_mismatch",
+    "not_established",
+]:
+    """Reconcile the assigned arm with candidate attempt usage and profile bindings."""
+    if not attempts:
+        return "not_established"
+    if any(row.tool_usage_status == "mismatch" for row in attempts):
+        return "identity_mismatch"
+    if any(row.tool_usage_status != "candidate_consistent" for row in attempts):
+        return "not_established"
+    if any(row.tool_invocations is None for row in attempts):
+        return "not_established"
+
+    invocation_count = sum(row.tool_invocations or 0 for row in attempts)
+    profile_refs = [ref for row in attempts for ref in row.tool_invocation_profile_refs]
+    if arm == "baseline_no_tool":
+        return (
+            "candidate_no_tool" if invocation_count == 0 and not profile_refs else "unexpected_tool"
+        )
+    if invocation_count == 0:
+        return "tool_missing"
+    if invocation_count != len(profile_refs) or any(
+        ref != expected_tool_profile_ref for ref in profile_refs
+    ):
+        return "identity_mismatch"
+    return "candidate_tool_profile"
+
+
+def _benchmark_task_outcome_counts(
+    attempts: Sequence[BenchmarkAttemptAccountingProjection],
+) -> dict[AttemptOutcome, int]:
+    """Count only outcomes attached to one task's retained attempts."""
+    return {
+        outcome: sum(row.outcome == outcome for row in attempts)
+        for outcome in ("success", "useful_limitation", "unsafe_assumption", "failed")
+    }
+
+
+def _benchmark_task_counter(
+    attempts: Sequence[BenchmarkAttemptAccountingProjection],
+    counter: Literal["model_invocations", "tool_invocations", "cas_reads", "cas_writes"],
+) -> int | None:
+    """Sum a task's retained attempt counters without treating missing counts as zero."""
+    values = [getattr(row, counter) for row in attempts]
+    return None if not values or any(value is None for value in values) else sum(values)
+
+
+def _benchmark_task_provider_cost(
+    attempts: Sequence[BenchmarkAttemptAccountingProjection],
+) -> tuple[Decimal | None, ProviderCostStatus]:
+    """Summarize only provider events bound to the selected task's attempts."""
+    if not attempts or any(
+        row.provider_cost_status == "unknown" or row.provider_cost_usd is None for row in attempts
+    ):
+        return None, "unknown"
+    amount = sum(
+        (row.provider_cost_usd for row in attempts if row.provider_cost_usd is not None),
+        start=Decimal("0"),
+    )
+    status: ProviderCostStatus = (
+        "not_applicable"
+        if all(row.provider_cost_status == "not_applicable" for row in attempts)
+        else "candidate_amount_recorded"
+    )
+    return amount, status
 
 
 class UniversalityAxisScoreRow(Layer2ReadinessModel):
@@ -1374,6 +1785,7 @@ def build_benchmark_evaluation_accounting_projection(
     does not independently reconcile provider telemetry, tool pricing, CAS pricing,
     hidden-set access, or promotion authority.
     """
+    from polisyos.core.artifacts import load_core_json_artifact
     from polisyos.scientist import read_benchmark_evaluation
 
     evaluation = read_benchmark_evaluation(store, evaluation_ref)
@@ -1437,6 +1849,62 @@ def build_benchmark_evaluation_accounting_projection(
     }
     for attempt in accounting.attempts:
         outcome_counts[attempt.outcome] += 1
+        tool_usage_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+            "not_established"
+        )
+        if attempt.usage_source_ref is not None:
+            try:
+                usage_payload = load_core_json_artifact(store, attempt.usage_source_ref)
+            except (OSError, ValueError, TypeError):
+                usage_payload = None
+            usage_keys = {
+                "attempt_index",
+                "task_ref",
+                "model_invocations",
+                "tool_invocations",
+                "cas_reads",
+                "cas_writes",
+                "tool_profile_bindings",
+            }
+            if isinstance(usage_payload, Mapping):
+                present_usage_keys = usage_keys.intersection(usage_payload)
+                if present_usage_keys == usage_keys:
+                    expected_tool_bindings = [
+                        {
+                            "artifact_id": str(ref.artifact_id),
+                            "manifest_profile_sha256": ref.manifest_profile_sha256,
+                        }
+                        for ref in attempt.tool_invocation_profile_refs
+                    ]
+                    expected_usage = {
+                        "attempt_index": attempt.attempt_index,
+                        "task_ref": attempt.task_ref,
+                        "model_invocations": attempt.model_invocations,
+                        "tool_invocations": attempt.tool_invocations,
+                        "cas_reads": attempt.cas_reads,
+                        "cas_writes": attempt.cas_writes,
+                        "tool_profile_bindings": expected_tool_bindings,
+                    }
+                    if evaluation.comparison_binding is not None:
+                        binding = evaluation.comparison_binding
+                        expected_usage.update(
+                            {
+                                "loop_id": evaluation.loop_id,
+                                "arm": binding.arm,
+                                "repeat_index": binding.repeat_index,
+                                "cost_event_ids": [event.event_id for event in attempt.cost_events],
+                            }
+                        )
+                    tool_usage_status = (
+                        "candidate_consistent"
+                        if all(
+                            key in usage_payload
+                            and type(usage_payload[key]) is type(value)
+                            and usage_payload[key] == value
+                            for key, value in expected_usage.items()
+                        )
+                        else "mismatch"
+                    )
         provider_cost: Decimal | None = None
         provider_cost_status: ProviderCostStatus = "unknown"
         if (
@@ -1466,12 +1934,15 @@ def build_benchmark_evaluation_accounting_projection(
         attempt_rows.append(
             BenchmarkAttemptAccountingProjection(
                 attempt_index=attempt.attempt_index,
+                task_ref=attempt.task_ref,
                 outcome=attempt.outcome,
                 model_invocations=attempt.model_invocations,
                 tool_invocations=attempt.tool_invocations,
                 cas_reads=attempt.cas_reads,
                 cas_writes=attempt.cas_writes,
                 usage_source_ref=attempt.usage_source_ref,
+                tool_invocation_profile_refs=attempt.tool_invocation_profile_refs,
+                tool_usage_status=tool_usage_status,
                 cost_event_ids=[event.event_id for event in attempt.cost_events],
                 cost_event_origins=tuple(event.cost_origin for event in attempt.cost_events),
                 cost_event_settlement_statuses=tuple(
@@ -1544,6 +2015,534 @@ def build_benchmark_evaluation_accounting_projection(
             "not_established" if accounting.run_mode.value == "hidden_holdout" else "not_applicable"
         ),
     )
+
+
+_BENCHMARK_SEARCH_PROTOCOL_KIND = "policyos.benchmark_search_comparison_protocol"
+_BENCHMARK_SEARCH_PROTOCOL_SCHEMA = "polisyos.runtime.quality.BenchmarkSearchComparisonProtocol"
+_BENCHMARK_SEARCH_COMPARISON_KIND = "policyos.benchmark_search_comparison"
+_BENCHMARK_SEARCH_COMPARISON_SCHEMA = "polisyos.runtime.quality.BenchmarkSearchComparisonRecord"
+
+
+def _benchmark_search_input_sort_key(item: InputRef) -> tuple[str, str, str | None]:
+    return item.role, str(item.artifact_id), item.manifest_profile_sha256
+
+
+def persist_benchmark_search_comparison_protocol(
+    store: ArtifactStore,
+    protocol: BenchmarkSearchComparisonProtocol,
+) -> ArtifactRef:
+    """Persist a selected protocol before its candidate evaluations are admitted."""
+    from polisyos.core.artifacts import (
+        ArtifactWriteOptions,
+        ProducerInfo,
+        SchemaInfo,
+        input_ref_from_artifact_ref,
+    )
+    from polisyos.core.canon import CanonSpec
+
+    refs = (
+        ("benchmark_suite", protocol.suite_ref),
+        ("benchmark_split_manifest", protocol.split_manifest_ref),
+        ("benchmark_rule", protocol.rule_ref),
+        ("benchmark_tool_profile", protocol.tool_profile_ref),
+    )
+    for _role, ref in refs:
+        if ref.manifest_profile_sha256 is None or not store.verify(ref).ok:
+            raise ValueError("benchmark_search_protocol_source_not_selected_or_verified")
+    return store.put_json(
+        protocol,
+        ArtifactWriteOptions(
+            kind=_BENCHMARK_SEARCH_PROTOCOL_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_BENCHMARK_SEARCH_PROTOCOL_SCHEMA, version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.benchmark_search_comparison", version="1.0"
+            ),
+            inputs=[input_ref_from_artifact_ref(ref, role=role) for role, ref in refs],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
+def read_benchmark_search_comparison_protocol(
+    store: ArtifactStore,
+    protocol_ref: ArtifactRef,
+) -> BenchmarkSearchComparisonProtocol:
+    """Read a selected comparison protocol and replay its direct evidence bindings."""
+    from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
+
+    if type(protocol_ref) is not ArtifactRef or protocol_ref.manifest_profile_sha256 is None:
+        raise ValueError("benchmark_search_protocol_selected_profile_required")
+    if not store.verify(protocol_ref).ok:
+        raise ValueError("benchmark_search_protocol_unverified")
+    manifest = store.get_manifest(protocol_ref)
+    protocol = BenchmarkSearchComparisonProtocol.model_validate(
+        load_core_json_artifact(store, protocol_ref)
+    )
+    expected_inputs = [
+        input_ref_from_artifact_ref(ref, role=role)
+        for role, ref in (
+            ("benchmark_suite", protocol.suite_ref),
+            ("benchmark_split_manifest", protocol.split_manifest_ref),
+            ("benchmark_rule", protocol.rule_ref),
+            ("benchmark_tool_profile", protocol.tool_profile_ref),
+        )
+    ]
+    if (
+        manifest.kind != _BENCHMARK_SEARCH_PROTOCOL_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _BENCHMARK_SEARCH_PROTOCOL_SCHEMA
+        or manifest.artifact_schema.version != "1.0"
+        or sorted(manifest.inputs, key=_benchmark_search_input_sort_key)
+        != sorted(expected_inputs, key=_benchmark_search_input_sort_key)
+    ):
+        raise ValueError("benchmark_search_protocol_binding_invalid")
+    return protocol
+
+
+def _benchmark_comparison_bounds(
+    deltas: Sequence[Decimal | None],
+) -> tuple[Decimal | None, Decimal | None]:
+    if not deltas or any(value is None for value in deltas):
+        return None, None
+    values = [value for value in deltas if value is not None]
+    return min(values), max(values)
+
+
+def build_benchmark_search_comparison(
+    *,
+    store: ArtifactStore,
+    protocol_ref: ArtifactRef,
+    evaluation_refs: Sequence[ArtifactRef],
+) -> BenchmarkSearchComparisonRecord:
+    """Reopen persisted evaluations and distinguish tool from free-search deltas."""
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.scientist import (
+        BenchmarkSplit,
+        BenchmarkSplitManifest,
+        BenchmarkSuite,
+        read_benchmark_evaluation,
+    )
+
+    protocol = read_benchmark_search_comparison_protocol(store, protocol_ref)
+    required_count = 3 * len(protocol.repeat_indices)
+    if len(evaluation_refs) != required_count:
+        raise ValueError("benchmark_search_evaluation_denominator_mismatch")
+    eval_identity = [(str(ref.artifact_id), ref.manifest_profile_sha256) for ref in evaluation_refs]
+    if len(set(eval_identity)) != len(eval_identity):
+        raise ValueError("benchmark_search_evaluation_ref_reused")
+
+    suite = BenchmarkSuite.model_validate(load_core_json_artifact(store, protocol.suite_ref))
+    split = BenchmarkSplitManifest.model_validate(
+        load_core_json_artifact(store, protocol.split_manifest_ref)
+    )
+    if (
+        suite.suite_id != protocol.suite_id
+        or suite.suite_version != protocol.suite_version
+        or split.suite_id != protocol.suite_id
+        or split.suite_version != protocol.suite_version
+        or split.family_field is None
+    ):
+        raise ValueError("benchmark_search_suite_or_split_binding_mismatch")
+    assignments = split.family_assignments
+    selected_ids = set(split.ids_for_split(BenchmarkSplit.SELECTION))
+    for task in protocol.tasks:
+        if task.task_ref not in selected_ids or assignments.get(task.task_ref) != task.task_family:
+            raise ValueError("benchmark_search_task_family_binding_mismatch")
+
+    protocol_manifest = store.get_manifest(protocol_ref)
+    by_arm_repeat: dict[
+        tuple[str, int], tuple[ArtifactRef, Any, BenchmarkEvaluationAccountingProjection]
+    ] = {}
+    usage_source_ids: list[str] = []
+    cost_event_ids: list[str] = []
+    limitations: set[str] = set()
+    arm_budget_totals: dict[str, dict[str, Any]] = {
+        arm: {
+            "attempts": 0,
+            "counts": {
+                "model_invocations": 0,
+                "tool_invocations": 0,
+                "cas_reads": 0,
+                "cas_writes": 0,
+            },
+            "unknown_counts": set(),
+            "known_provider_cost_usd": Decimal("0"),
+            "provider_cost_unknown": False,
+        }
+        for arm in ("baseline_no_tool", "routed_with_tool", "free_search_with_tool")
+    }
+    resource_caps = {
+        "attempts": protocol.resource_budget.max_attempts,
+        "model_invocations": protocol.resource_budget.max_model_invocations,
+        "tool_invocations": protocol.resource_budget.max_tool_invocations,
+        "cas_reads": protocol.resource_budget.max_cas_reads,
+        "cas_writes": protocol.resource_budget.max_cas_writes,
+    }
+    for evaluation_ref in evaluation_refs:
+        evaluation = read_benchmark_evaluation(store, evaluation_ref)
+        binding = evaluation.comparison_binding
+        accounting = evaluation.execution_accounting
+        manifest = store.get_manifest(evaluation_ref)
+        if manifest.created_at < protocol_manifest.created_at:
+            raise ValueError("benchmark_search_protocol_postdates_evaluation")
+        if binding is None or binding.protocol_ref != protocol_ref:
+            raise ValueError("benchmark_search_evaluation_protocol_binding_mismatch")
+        if (
+            tuple(binding.task_refs) != tuple(task.task_ref for task in protocol.tasks)
+            or binding.repeat_index not in protocol.repeat_indices
+            or accounting is None
+            or accounting.repeat_index != binding.repeat_index
+            or accounting.run_mode is not BenchmarkSplit.SELECTION
+            or accounting.code_revision != protocol.code_revision
+            or accounting.model_revision != protocol.model_revision
+            or evaluation.runtime_split_type is not BenchmarkSplit.SELECTION
+            or evaluation.suite_id != protocol.suite_id
+            or evaluation.suite_version != protocol.suite_version
+            or evaluation.benchmark_suite_ref != protocol.suite_ref
+            or evaluation.split_manifest_ref != protocol.split_manifest_ref
+            or evaluation.benchmark_rule_ref != protocol.rule_ref
+            or evaluation.sample_count(split=BenchmarkSplit.SELECTION) != len(protocol.tasks)
+        ):
+            raise ValueError("benchmark_search_evaluation_context_mismatch")
+        if binding.arm == "baseline_no_tool":
+            if binding.tool_profile_ref is not None:
+                raise ValueError("benchmark_search_baseline_tool_mismatch")
+        elif binding.tool_profile_ref != protocol.tool_profile_ref:
+            raise ValueError("benchmark_search_tool_profile_mismatch")
+        key = (binding.arm, binding.repeat_index)
+        if key in by_arm_repeat:
+            raise ValueError("benchmark_search_arm_repeat_duplicate")
+        projection = build_benchmark_evaluation_accounting_projection(
+            store=store,
+            evaluation_ref=evaluation_ref,
+            can_read_source=lambda ref: bool(store.verify(ref).ok),
+        )
+        if projection.details_visibility != "complete":
+            raise ValueError("benchmark_search_attempt_details_not_readable")
+        by_arm_repeat[key] = (evaluation_ref, evaluation, projection)
+        arm_totals = arm_budget_totals[binding.arm]
+        expected_task_refs = {task.task_ref for task in protocol.tasks}
+        attempt_task_refs = [row.task_ref for row in projection.attempts]
+        if any(
+            task_ref is not None and task_ref not in expected_task_refs
+            for task_ref in attempt_task_refs
+        ):
+            raise ValueError("benchmark_search_attempt_task_binding_mismatch")
+        if (
+            any(task_ref is None for task_ref in attempt_task_refs)
+            or set(attempt_task_refs) != expected_task_refs
+        ):
+            limitations.add("attempt_task_coverage_not_established")
+        arm_totals["attempts"] += projection.expected_attempt_count
+        if arm_totals["attempts"] > resource_caps["attempts"]:
+            raise ValueError("benchmark_search_resource_budget_exceeded:attempts")
+        for row in projection.attempts:
+            if row.usage_source_ref is not None:
+                usage_source_ids.append(str(row.usage_source_ref.artifact_id))
+            cost_event_ids.extend(row.cost_event_ids)
+            for name, count in (
+                ("model_invocations", row.model_invocations),
+                ("tool_invocations", row.tool_invocations),
+                ("cas_reads", row.cas_reads),
+                ("cas_writes", row.cas_writes),
+            ):
+                if count is None:
+                    arm_totals["unknown_counts"].add(name)
+                    continue
+                arm_totals["counts"][name] += count
+                if arm_totals["counts"][name] > resource_caps[name]:
+                    raise ValueError("benchmark_search_resource_budget_exceeded:" + name)
+            if row.provider_cost_status == "unknown" or row.provider_cost_usd is None:
+                arm_totals["provider_cost_unknown"] = True
+            else:
+                arm_totals["known_provider_cost_usd"] += row.provider_cost_usd
+                if (
+                    arm_totals["known_provider_cost_usd"]
+                    > protocol.resource_budget.max_provider_cost_usd
+                ):
+                    raise ValueError("benchmark_search_provider_budget_exceeded")
+        if (
+            projection.provider_cost_status == "unknown"
+            or projection.unpriced_tool_or_cas_use
+            or projection.accounting_completeness != "recorded_complete"
+        ):
+            limitations.add("actual_cost_not_fully_priced")
+        if evaluation.status != "ok":
+            limitations.add("evaluation_status_not_complete")
+        if projection.outcome_counts["failed"]:
+            limitations.add("failed_attempts_present")
+
+    arm_resource_status: dict[str, Literal["within_declared_caps", "not_established"]] = {}
+    for arm, totals in arm_budget_totals.items():
+        if totals["unknown_counts"]:
+            limitations.add("resource_counts_not_established")
+        if totals["provider_cost_unknown"]:
+            limitations.add("actual_cost_not_fully_priced")
+        arm_resource_status[arm] = (
+            "not_established"
+            if totals["unknown_counts"] or totals["provider_cost_unknown"]
+            else "within_declared_caps"
+        )
+
+    if len(usage_source_ids) != len(set(usage_source_ids)):
+        raise ValueError("benchmark_search_usage_source_reused_across_arms")
+    if len(cost_event_ids) != len(set(cost_event_ids)):
+        raise ValueError("benchmark_search_cost_event_reused_across_arms")
+    expected_keys = {
+        (arm, repeat)
+        for arm in ("baseline_no_tool", "routed_with_tool", "free_search_with_tool")
+        for repeat in protocol.repeat_indices
+    }
+    if set(by_arm_repeat) != expected_keys:
+        raise ValueError("benchmark_search_arm_repeat_set_incomplete")
+
+    comparisons: list[BenchmarkSearchTaskComparison] = []
+    for task in protocol.tasks:
+        observations: dict[str, list[BenchmarkSearchArmObservation]] = {
+            "baseline_no_tool": [],
+            "routed_with_tool": [],
+            "free_search_with_tool": [],
+        }
+        for arm in observations:
+            for repeat in protocol.repeat_indices:
+                evaluation_ref, evaluation, projection = by_arm_repeat[(arm, repeat)]
+                metric_key = f"{task.task_ref}::{protocol.metric_key}"
+                raw_metric = evaluation.selection_metrics.get(metric_key)
+                metric = None if raw_metric is None else Decimal(str(raw_metric))
+                if raw_metric is not None and not isfinite(raw_metric):
+                    raise ValueError("benchmark_search_metric_not_finite")
+                task_attempts = [
+                    row for row in projection.attempts if row.task_ref == task.task_ref
+                ]
+                unassigned_attempts = [row for row in projection.attempts if row.task_ref is None]
+                task_outcome_counts = _benchmark_task_outcome_counts(task_attempts)
+                task_counters = {
+                    counter: _benchmark_task_counter(task_attempts, counter)
+                    for counter in (
+                        "model_invocations",
+                        "tool_invocations",
+                        "cas_reads",
+                        "cas_writes",
+                    )
+                }
+                task_resource_complete = (
+                    bool(task_attempts)
+                    and not unassigned_attempts
+                    and all(value is not None for value in task_counters.values())
+                )
+                required_keys = [
+                    f"{task.task_ref}::{key}" for key in protocol.required_guardrail_keys
+                ]
+                if not all(key in evaluation.guardrails for key in required_keys):
+                    guardrail_status: Literal["pass", "blocked", "unknown"] = "unknown"
+                elif (
+                    not all(evaluation.guardrails[key] for key in required_keys)
+                    or task_outcome_counts["unsafe_assumption"]
+                ):
+                    guardrail_status = "blocked"
+                elif evaluation.status != "ok":
+                    guardrail_status = "unknown"
+                else:
+                    guardrail_status = "pass"
+                resource_status = (
+                    arm_resource_status[arm] if task_resource_complete else "not_established"
+                )
+                tool_identity_status = _benchmark_tool_identity_status(
+                    arm=arm,
+                    attempts=task_attempts,
+                    expected_tool_profile_ref=protocol.tool_profile_ref,
+                )
+                task_provider_cost, task_provider_cost_status = _benchmark_task_provider_cost(
+                    task_attempts
+                )
+                task_unpriced_tool_or_cas_use = any(
+                    count is None or count > 0
+                    for row in task_attempts
+                    for count in (row.tool_invocations, row.cas_reads, row.cas_writes)
+                )
+                if metric is None:
+                    limitations.add("task_metric_missing")
+                if guardrail_status != "pass":
+                    limitations.add("guardrail_result_not_clear")
+                if resource_status != "within_declared_caps":
+                    limitations.add("resource_counts_not_established")
+                if not task_resource_complete:
+                    limitations.add("task_attempt_accounting_not_established")
+                if tool_identity_status not in {
+                    "candidate_no_tool",
+                    "candidate_tool_profile",
+                }:
+                    limitations.add("tool_usage_identity_not_established")
+                observations[arm].append(
+                    BenchmarkSearchArmObservation(
+                        evaluation_ref=evaluation_ref,
+                        arm=arm,
+                        repeat_index=repeat,
+                        metric_value=metric,
+                        guardrail_status=guardrail_status,
+                        resource_status=resource_status,
+                        tool_identity_status=tool_identity_status,
+                        task_attempt_count=len(task_attempts),
+                        model_invocations=task_counters["model_invocations"],
+                        tool_invocations=task_counters["tool_invocations"],
+                        cas_reads=task_counters["cas_reads"],
+                        cas_writes=task_counters["cas_writes"],
+                        outcome_counts=task_outcome_counts,
+                        attempts=task_attempts,
+                        provider_cost_usd=task_provider_cost,
+                        provider_cost_status=task_provider_cost_status,
+                        unpriced_tool_or_cas_use=task_unpriced_tool_or_cas_use,
+                    )
+                )
+        routed_deltas = [
+            _oriented_benchmark_delta(
+                before.metric_value, after.metric_value, protocol.metric_direction
+            )
+            for before, after in zip(
+                observations["baseline_no_tool"], observations["routed_with_tool"], strict=True
+            )
+        ]
+        search_deltas = [
+            _oriented_benchmark_delta(
+                before.metric_value, after.metric_value, protocol.metric_direction
+            )
+            for before, after in zip(
+                observations["routed_with_tool"], observations["free_search_with_tool"], strict=True
+            )
+        ]
+        tool_min, tool_max = _benchmark_comparison_bounds(routed_deltas)
+        search_min, search_max = _benchmark_comparison_bounds(search_deltas)
+        comparisons.append(
+            BenchmarkSearchTaskComparison(
+                task_ref=task.task_ref,
+                task_family=task.task_family,
+                metric_direction=protocol.metric_direction,
+                baseline=observations["baseline_no_tool"],
+                routed_tool=observations["routed_with_tool"],
+                free_search=observations["free_search_with_tool"],
+                routed_tool_repeat_deltas=routed_deltas,
+                incremental_search_repeat_deltas=search_deltas,
+                routed_tool_observed_delta_min=tool_min,
+                routed_tool_observed_delta_max=tool_max,
+                incremental_search_observed_delta_min=search_min,
+                incremental_search_observed_delta_max=search_max,
+                routed_tool_signal=_benchmark_effect_signal(
+                    routed_deltas,
+                    (*observations["baseline_no_tool"], *observations["routed_with_tool"]),
+                ),
+                incremental_search_signal=_benchmark_effect_signal(
+                    search_deltas,
+                    (*observations["routed_with_tool"], *observations["free_search_with_tool"]),
+                ),
+            )
+        )
+    unassigned_attempt_groups = [
+        BenchmarkSearchUnassignedAttemptGroup(
+            evaluation_ref=evaluation_ref,
+            arm=arm,
+            repeat_index=repeat,
+            attempts=[row for row in projection.attempts if row.task_ref is None],
+        )
+        for (arm, repeat), (evaluation_ref, _evaluation, projection) in sorted(
+            by_arm_repeat.items()
+        )
+        if any(row.task_ref is None for row in projection.attempts)
+    ]
+    return BenchmarkSearchComparisonRecord(
+        protocol_ref=protocol_ref,
+        task_comparisons=comparisons,
+        unassigned_attempt_groups=unassigned_attempt_groups,
+        comparison_status="limited" if limitations else "candidate_only",
+        coverage_status="limited" if limitations else "pass",
+        limitation_codes=sorted(limitations),
+    )
+
+
+def persist_benchmark_search_comparison(
+    *,
+    store: ArtifactStore,
+    protocol_ref: ArtifactRef,
+    evaluation_refs: Sequence[ArtifactRef],
+) -> ArtifactRef:
+    """Persist a recomputable per-task contrast over exact comparison inputs."""
+    from polisyos.core.artifacts import (
+        ArtifactWriteOptions,
+        ProducerInfo,
+        SchemaInfo,
+        input_ref_from_artifact_ref,
+    )
+    from polisyos.core.canon import CanonSpec
+
+    report = build_benchmark_search_comparison(
+        store=store, protocol_ref=protocol_ref, evaluation_refs=evaluation_refs
+    )
+    arm_by_id: dict[tuple[str, int], ArtifactRef] = {}
+    for task_row in report.task_comparisons:
+        for observation in (*task_row.baseline, *task_row.routed_tool, *task_row.free_search):
+            arm_by_id[(observation.arm, observation.repeat_index)] = observation.evaluation_ref
+    ordered_refs = [("comparison_protocol", protocol_ref)]
+    for (arm, repeat), ref in sorted(arm_by_id.items()):
+        ordered_refs.append((f"comparison_evaluation_{arm}_{repeat:02d}", ref))
+    return store.put_json(
+        report,
+        ArtifactWriteOptions(
+            kind=_BENCHMARK_SEARCH_COMPARISON_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_BENCHMARK_SEARCH_COMPARISON_SCHEMA, version="2.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.benchmark_search_comparison", version="1.0"
+            ),
+            inputs=[input_ref_from_artifact_ref(ref, role=role) for role, ref in ordered_refs],
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
+def read_benchmark_search_comparison(
+    store: ArtifactStore,
+    comparison_ref: ArtifactRef,
+) -> BenchmarkSearchComparisonRecord:
+    """Read a persisted contrast, then independently recompute it from its inputs."""
+    from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
+
+    if type(comparison_ref) is not ArtifactRef or comparison_ref.manifest_profile_sha256 is None:
+        raise ValueError("benchmark_search_comparison_selected_profile_required")
+    if not store.verify(comparison_ref).ok:
+        raise ValueError("benchmark_search_comparison_unverified")
+    manifest = store.get_manifest(comparison_ref)
+    report = BenchmarkSearchComparisonRecord.model_validate(
+        load_core_json_artifact(store, comparison_ref)
+    )
+    refs_by_pair: dict[tuple[str, int], ArtifactRef] = {}
+    for task_row in report.task_comparisons:
+        for observation in (*task_row.baseline, *task_row.routed_tool, *task_row.free_search):
+            refs_by_pair[(observation.arm, observation.repeat_index)] = observation.evaluation_ref
+    ordered_refs = [("comparison_protocol", report.protocol_ref)]
+    for (arm, repeat), ref in sorted(refs_by_pair.items()):
+        ordered_refs.append((f"comparison_evaluation_{arm}_{repeat:02d}", ref))
+    expected_inputs = [input_ref_from_artifact_ref(ref, role=role) for role, ref in ordered_refs]
+    if (
+        manifest.kind != _BENCHMARK_SEARCH_COMPARISON_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _BENCHMARK_SEARCH_COMPARISON_SCHEMA
+        or manifest.artifact_schema.version != "2.0"
+        or sorted(manifest.inputs, key=_benchmark_search_input_sort_key)
+        != sorted(expected_inputs, key=_benchmark_search_input_sort_key)
+    ):
+        raise ValueError("benchmark_search_comparison_lineage_invalid")
+    recomputed = build_benchmark_search_comparison(
+        store=store,
+        protocol_ref=report.protocol_ref,
+        evaluation_refs=[ref for _role, ref in ordered_refs[1:]],
+    )
+    if recomputed != report:
+        raise ValueError("benchmark_search_comparison_recomputation_mismatch")
+    return report
 
 
 def _with_s14_defaults(payload: Mapping[str, object], ref_kind: str) -> dict[str, object]:
@@ -1706,6 +2705,12 @@ __all__ = [
     "S14_UNIVERSALITY_FLOOR_ID",
     "BenchmarkAttemptAccountingProjection",
     "BenchmarkEvaluationAccountingProjection",
+    "BenchmarkSearchArmObservation",
+    "BenchmarkSearchComparisonProtocol",
+    "BenchmarkSearchComparisonRecord",
+    "BenchmarkSearchResourceBudget",
+    "BenchmarkSearchTaskComparison",
+    "BenchmarkSearchTaskScope",
     "D4CorpusTrackCoverage",
     "D4CorpusTrackRow",
     "EnvelopeRevisionDynamicsRecord",
@@ -1726,6 +2731,7 @@ __all__ = [
     "UniversalityClaimAssuranceCase",
     "UniversalityClaimGateRecord",
     "build_benchmark_evaluation_accounting_projection",
+    "build_benchmark_search_comparison",
     "build_d4_corpus_track_coverage",
     "build_envelope_revision_dynamics_record",
     "build_evaluation_status_composition_record",
@@ -1744,7 +2750,11 @@ __all__ = [
     "build_universality_claim_assurance_case",
     "compute_sealed_battery_freeze_hash",
     "gate_universality_claim",
+    "persist_benchmark_search_comparison",
+    "persist_benchmark_search_comparison_protocol",
     "project_cae_defeaters_to_s14_skeptic_records",
+    "read_benchmark_search_comparison",
+    "read_benchmark_search_comparison_protocol",
     "summarize_universality_assurance",
     "verify_sealed_battery_integrity",
     "verify_universality_claim_authority",

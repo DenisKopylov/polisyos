@@ -243,9 +243,11 @@ class BenchmarkEvaluationAttempt(_PydanticBaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     attempt_index: int = Field(ge=1, strict=True)
+    task_ref: str | None = Field(default=None, min_length=1, max_length=256)
     outcome: Literal["success", "useful_limitation", "unsafe_assumption", "failed"]
     model_invocations: int | None = Field(default=None, ge=0, strict=True)
     tool_invocations: int | None = Field(default=None, ge=0, strict=True)
+    tool_invocation_profile_refs: tuple[ArtifactRef, ...] = ()
     cas_reads: int | None = Field(default=None, ge=0, strict=True)
     cas_writes: int | None = Field(default=None, ge=0, strict=True)
     usage_source_ref: ArtifactRef | None = None
@@ -288,6 +290,14 @@ class BenchmarkEvaluationAttempt(_PydanticBaseModel):
             for event in self.cost_events
         ):
             raise ValueError("benchmark_attempt_cost_event_attempt_mismatch")
+        if any(ref.manifest_profile_sha256 is None for ref in self.tool_invocation_profile_refs):
+            raise ValueError("benchmark_attempt_tool_profile_selected_view_required")
+        if (
+            self.tool_invocation_profile_refs
+            and self.tool_invocations is not None
+            and self.tool_invocations != len(self.tool_invocation_profile_refs)
+        ):
+            raise ValueError("benchmark_attempt_tool_profile_count_mismatch")
         return self
 
 
@@ -804,6 +814,33 @@ class SearchSentinelRole(_PydanticBaseModel):
     expected_min_level: int = Field(ge=0, strict=True)
 
 
+class BenchmarkEvaluationComparisonBinding(_PydanticBaseModel):
+    """Pre-registered role and task identity for a candidate benchmark contrast."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    protocol_ref: ArtifactRef
+    task_refs: tuple[str, ...] = Field(min_length=3, max_length=3)
+    arm: Literal["baseline_no_tool", "routed_with_tool", "free_search_with_tool"]
+    repeat_index: int = Field(ge=0, strict=True)
+    tool_profile_ref: ArtifactRef | None = None
+
+    @model_validator(mode="after")
+    def _validate_tool_assignment(self) -> BenchmarkEvaluationComparisonBinding:
+        if self.protocol_ref.manifest_profile_sha256 is None:
+            raise ValueError("benchmark_comparison_protocol_selected_profile_required")
+        if len(set(self.task_refs)) != len(self.task_refs) or any(
+            not value.strip() for value in self.task_refs
+        ):
+            raise ValueError("benchmark_comparison_task_set_invalid")
+        if self.arm == "baseline_no_tool":
+            if self.tool_profile_ref is not None:
+                raise ValueError("benchmark_comparison_baseline_cannot_bind_new_tool")
+        elif self.tool_profile_ref is None or self.tool_profile_ref.manifest_profile_sha256 is None:
+            raise ValueError("benchmark_comparison_tool_selected_profile_required")
+        return self
+
+
 class BenchmarkEvaluation(_PydanticBaseModel):
     """Benchmark evaluation public type."""
 
@@ -843,6 +880,7 @@ class BenchmarkEvaluation(_PydanticBaseModel):
     execution_accounting: BenchmarkExecutionAccounting | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    comparison_binding: BenchmarkEvaluationComparisonBinding | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     sentinel_role: SearchSentinelRole | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -858,6 +896,23 @@ class BenchmarkEvaluation(_PydanticBaseModel):
             self.execution_work_packet_ref is not None
         ):
             raise ValueError("unavailable MethodJob work cannot carry a packet ref")
+        if self.comparison_binding is not None and (
+            self.runtime_split_type != BenchmarkSplit.SELECTION
+            or self.benchmark_suite_ref is None
+            or self.split_manifest_ref is None
+            or self.benchmark_rule_ref is None
+            or self.execution_accounting is None
+        ):
+            raise ValueError("benchmark_comparison_requires_bound_open_accounting")
+        if self.comparison_binding is not None and (
+            self.execution_accounting is None
+            or self.execution_accounting.repeat_index != self.comparison_binding.repeat_index
+        ):
+            raise ValueError("benchmark_comparison_repeat_binding_mismatch")
+        if self.comparison_binding is not None and self.sample_count(
+            split=BenchmarkSplit.SELECTION
+        ) != len(self.comparison_binding.task_refs):
+            raise ValueError("benchmark_comparison_task_denominator_mismatch")
         if self.benchmark_suite_ref is not None and (
             self.benchmark_suite_ref.manifest_profile_sha256 is None
         ):
@@ -1291,11 +1346,18 @@ def _benchmark_evaluation_input_refs(
         "execution_work_packet": evaluation.execution_work_packet_ref,
         "search_gp_fit_basis": None,
     }
+    if evaluation.comparison_binding is not None:
+        bindings["benchmark_comparison_protocol"] = evaluation.comparison_binding.protocol_ref
+        bindings["benchmark_comparison_tool_profile"] = (
+            evaluation.comparison_binding.tool_profile_ref
+        )
     if evaluation.execution_accounting is not None:
         for attempt in evaluation.execution_accounting.attempts:
             bindings[f"benchmark_attempt_usage_{attempt.attempt_index:04d}"] = (
                 attempt.usage_source_ref
             )
+            for index, ref in enumerate(attempt.tool_invocation_profile_refs):
+                bindings[f"benchmark_attempt_tool_{attempt.attempt_index:04d}_{index:04d}"] = ref
     for index, ref in enumerate(evaluation.linked_evidence_refs):
         bindings[f"benchmark_linked_evidence_{index:04d}"] = ref
     raw_fit_basis = evaluation.metadata.get("search_gp_fit_basis_ref")
@@ -1440,12 +1502,21 @@ def _benchmark_evaluation_source_refs(evaluation: BenchmarkEvaluation) -> list[A
         )
         if ref is not None
     )
+    if evaluation.comparison_binding is not None:
+        refs.append(evaluation.comparison_binding.protocol_ref)
+        if evaluation.comparison_binding.tool_profile_ref is not None:
+            refs.append(evaluation.comparison_binding.tool_profile_ref)
     refs.extend(evaluation.linked_evidence_refs)
     if evaluation.execution_accounting is not None:
         refs.extend(
             attempt.usage_source_ref
             for attempt in evaluation.execution_accounting.attempts
             if attempt.usage_source_ref is not None
+        )
+        refs.extend(
+            ref
+            for attempt in evaluation.execution_accounting.attempts
+            for ref in attempt.tool_invocation_profile_refs
         )
     return refs
 

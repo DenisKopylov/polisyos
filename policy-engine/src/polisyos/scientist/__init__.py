@@ -25,7 +25,12 @@ if TYPE_CHECKING:
         load_governance_report_artifact,
     )
     from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
-    from polisyos.scientist.methods.autotune.models import read_benchmark_evaluation
+    from polisyos.scientist.methods.autotune.models import (
+        BenchmarkSplit,
+        BenchmarkSplitManifest,
+        BenchmarkSuite,
+        read_benchmark_evaluation,
+    )
     from polisyos.scientist.methods.autotune.paid_methodjob import (
         PaidMethodJobExecutor,
         PaidMethodJobOutcome,
@@ -86,6 +91,9 @@ if TYPE_CHECKING:
 __all__ = [
     "ModelProfile",
     "ModelProfileRegistry",
+    "BenchmarkSplit",
+    "BenchmarkSplitManifest",
+    "BenchmarkSuite",
     "read_benchmark_evaluation",
     "create_n4_producer_binding",
     "n4_producer_request_scope",
@@ -172,6 +180,12 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scientist.orchestration.llm.profiles",
         "ModelProfileRegistry",
     ),
+    "BenchmarkSplit": ("polisyos.scientist.methods.autotune.models", "BenchmarkSplit"),
+    "BenchmarkSplitManifest": (
+        "polisyos.scientist.methods.autotune.models",
+        "BenchmarkSplitManifest",
+    ),
+    "BenchmarkSuite": ("polisyos.scientist.methods.autotune.models", "BenchmarkSuite"),
     "read_benchmark_evaluation": (
         "polisyos.scientist.methods.autotune.models",
         "read_benchmark_evaluation",

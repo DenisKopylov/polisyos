@@ -46,8 +46,10 @@ from polisyos.core.contracts.foundry import (
     ExecuteResult,
     MethodExecutionBundleRef,
     MethodMetricBindingSetRef,
+    MethodMetricInputCapturePayload,
     SimulationResultRef,
 )
+from polisyos.core.contracts.model_input_requirements import ModelInputPortDeclaration
 from polisyos.core.contracts.runtime import (
     ContentAdmittedObservationalRunIntent,
     DirectMethodExecutionSelection,
@@ -4127,6 +4129,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
     )
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, TargetPopulationSpec
 
     service = runtime_api_env["app"].state._control_service
     stop_embedded_control_worker(service)
@@ -4417,13 +4420,60 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         assert observation.objective_id == "objective_ex_ante_mean_change"
         assert observation.metric_id == "metric_ex_ante_mean_change"
         assert observation.metric_unit_id == "value"
+        assert observation.source_unit.dimension == "value"
+        assert observation.source_unit.symbol == "amount"
+        assert observation.target_unit.kind == "generic"
+        assert observation.target_unit.label == "value"
         assert observation.quantity_role == "scenario_delta"
         assert observation.time_role == "pre_dispatch_state"
         assert observation.population_id == "captured_model_input_rows"
         assert observation.axes == ("n_agents",)
         assert observation.denominator_id == "n_agents"
         assert "external_causal_validity_not_established" in observation.limitations
+        assert "external_empirical_calibration_not_established" in observation.limitations
         assert "external_legal_permission_not_established" in observation.limitations
+
+        # Reopen the producer's actual pre-dispatch capture and candidate-owned
+        # input declaration. The published denominator and units must describe
+        # the same three selected rows that the registered method consumed.
+        assert observation.input_capture_ref is not None
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            input_capture = validate_core_model_json_artifact(
+                MethodMetricInputCapturePayload,
+                store,
+                observation.input_capture_ref,
+            )
+            captured_slots = {slot.slot_id: slot for slot in input_capture.slots}
+            assert set(captured_slots) == {"baseline", "scenario"}
+            assert all(slot.shape == (3,) for slot in captured_slots.values())
+            # Capture and decision use different typed models for the same unit.
+            assert observation.source_unit.scale == 1.0
+            for slot in captured_slots.values():
+                assert slot.unit.model_dump(mode="json") == observation.source_unit.model_dump(
+                    mode="json"
+                )
+            selected_candidate = validate_core_model_json_artifact(
+                PolicyCandidateSchema,
+                store,
+                candidate_ref,
+            )
+            declaration_ref = (
+                selected_candidate.trinity_bundle.model_spec.model_input_port_declaration_ref
+            )
+            assert declaration_ref is not None
+            declaration = validate_core_model_json_artifact(
+                ModelInputPortDeclaration,
+                store,
+                declaration_ref,
+            )
+            ports = {port.port_id: port for port in declaration.ports}
+            assert set(ports) == {"baseline", "scenario"}
+            assert all(
+                port.scope.population_ref == "population:captured_model_input_rows"
+                for port in ports.values()
+            )
+            assert all(port.unit_id == observation.source_unit.symbol for port in ports.values())
+            assert all(port.physical_encoding.shape == (3,) for port in ports.values())
 
     runtime_context = getattr(runtime_api_env["app"].state, "runtime_api_ctx", None)
     if runtime_context is None:
@@ -4502,6 +4552,20 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         assert surfaced_observation["law_id"] == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
         assert surfaced_observation["objective_id"] == "objective_ex_ante_mean_change"
         assert surfaced_observation["metric_unit_id"] == "value"
+        expected_semantics = observation.model_dump(mode="json")
+        for field in (
+            "value",
+            "source_unit",
+            "target_unit",
+            "population_id",
+            "axes",
+            "denominator_id",
+            "time_role",
+            "quantity_role",
+            "input_capture_ref",
+            "limitations",
+        ):
+            assert surfaced_observation[field] == expected_semantics[field], field
         # This is the existing test-built Core-owner scaffold. It witnesses the
         # authorized current GET and score replay, not a full engine execution.
         candidate_score = payload["candidate_score"]
@@ -4527,6 +4591,47 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         assert consumer_projection.status == "selected"
         assert consumer_projection.basis is not None
         assert consumer_projection.basis.observations == (observation,)
+
+        # The same numeric source cannot be reused for a candidate that names a
+        # different target population. Keep the source refs unchanged so the
+        # owner must reject the changed scope at its current-selection boundary.
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            selected_candidate = validate_core_model_json_artifact(
+                PolicyCandidateSchema,
+                store,
+                candidate_ref,
+            )
+            different_population_candidate = selected_candidate.model_copy(
+                update={
+                    "target_population": TargetPopulationSpec(
+                        population_id="different_model_input_rows",
+                        description="Deliberately incompatible target population for the refusal control.",
+                    )
+                }
+            )
+            candidate_manifest = store.get_manifest(candidate_ref)
+            different_population_ref = _put_selected_json(
+                store,
+                different_population_candidate,
+                kind=candidate_manifest.kind,
+                schema=candidate_manifest.artifact_schema,
+                inputs=tuple(candidate_manifest.inputs),
+                governance=candidate_manifest.governance,
+                tenant_context=candidate_manifest.tenant_context,
+            )
+            incompatible_population = read_completed_admitted_method_metric_projection(
+                store,
+                owner=service,
+                source_run_id=run_id,
+                candidate_ref=different_population_ref,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+        assert incompatible_population.status == "verification_missing"
+        assert incompatible_population.basis is None
+        assert incompatible_population.limitations == (
+            "completed_method_metric_source_not_established",
+        )
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         resolved = service.resolve_completed_method_metric_selection(

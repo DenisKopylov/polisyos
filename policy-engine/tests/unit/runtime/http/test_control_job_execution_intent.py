@@ -2454,6 +2454,125 @@ async def test_authenticated_launch_binds_all_five_intent_bands_and_actor_scope(
         service.close()
 
 
+@pytest.mark.asyncio
+async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(tmp_path) -> None:
+    """A real blocked attempt retains the exact selected registry graph in its run owner."""
+    from datetime import UTC, datetime
+
+    from polisyos.core import components as core_components
+    from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+    from polisyos.core.registry import load_registry_bundle, load_registry_bundle_content
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.pdc import ArtifactRef as EvalSafetyArtifactRef
+    from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+    from polisyos.runtime.quality.evaluation_modes import resolve_evaluation_mode
+    from polisyos.runtime.quality.evaluation_safety import (
+        EvaluationAttemptIntake,
+        EvaluationInputProvenance,
+    )
+
+    service = _build_control_service(tmp_path)
+    principal = RuntimePrincipal.from_user_claims(_fixture_claims())
+    try:
+        with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+            source = service._artifact_store.put_json(
+                {"observed": "real-world"},
+                ArtifactWriteOptions(kind="test.eval-input", media_type="application/json"),
+            )
+
+            def ref(value: str, kind: str) -> EvalSafetyArtifactRef:
+                return EvalSafetyArtifactRef(
+                    artifact_id=value,
+                    artifact_type=kind,
+                    content_hash=value,
+                    schema_ref=f"{kind}.v1",
+                    uri=f"cas://sha256/{value.removeprefix('sha256:')}",
+                    version="1.0",
+                )
+
+            source_ref = ref(str(source.artifact_id), source.kind)
+            now = datetime.now(UTC)
+            requested_mode = "field_pilot"
+            intake = EvaluationAttemptIntake(
+                attempt_id="attempt-blocked-run-registry-profile-readback",
+                evaluator_owner_id=core_components.ComponentId(
+                    "polisyos.runtime.quality.foundry_value_port@1.0.0"
+                ),
+                design_problem_ref="sha256:" + "0" * 64,
+                candidate_ref=ref("sha256:" + "1" * 64, "test.candidate"),
+                world_model_record_ref=ref("sha256:" + "2" * 64, "test.world-model"),
+                requested_mode_token=requested_mode,
+                mode_resolution=resolve_evaluation_mode(requested_mode),
+                domain_hint="unseen-domain",
+                domain_pack_ref=ref("sha256:" + "9" * 64, "test.eval-safety-pack"),
+                target_population_scope_ref=ref("sha256:" + "3" * 64, "test.population"),
+                evaluation_input_refs=(source_ref,),
+                evaluation_input_provenance=(
+                    EvaluationInputProvenance(
+                        input_ref=source_ref,
+                        input_class="real_world",
+                        predicate_provenance="independently_reconciled",
+                    ),
+                ),
+                evidence_refs=(),
+                requested_at=now,
+                intended_start_at=now,
+                requested_rule_version="policyos.runtime.eval-safety.v1",
+                external_executor_identity_ref=None,
+            )
+            launch = service.launch_workflow_run(
+                WorkflowRunRequest(
+                    data_source={"data_snapshot_ref": str(source.artifact_id)},
+                    params={"evaluation_safety_attempt": intake.model_dump(mode="json")},
+                ),
+                principal=principal,
+            )
+
+        dispatch_one_control_job(
+            store=service._control_store,  # noqa: SLF001
+            handler=service._process_control_job,  # noqa: SLF001
+            expected_job_id=launch.job_id,
+        )
+        blocked = service._control_store.get_job(launch.job_id)  # noqa: SLF001
+        assert blocked is not None and blocked.state == "failed"
+        assert blocked.run_id is not None
+        assert blocked.progress["authority_path"] == "evaluation_safety"
+        assert blocked.progress["authority_result"] == "blocked"
+        assert blocked.progress["eval_safety_disposition"] == "blocked"
+
+        terminal = load_terminal_core_run_source(
+            store=service._artifact_store,
+            core_runs_root=service._core_runs_root,  # noqa: SLF001
+            run_id=str(blocked.run_id),
+        )
+        assert terminal.run_id == str(blocked.run_id)
+        assert terminal.tenant_id == principal.tenant_id
+        assert terminal.cell_id == principal.cell_id
+        assert blocked.progress["manifest_ref"] == str(terminal.manifest_ref.artifact_id)
+        assert terminal.manifest.status == "error"
+        assert terminal.manifest.errors[0]["code"] == "evaluation_safety_attempt_blocked"
+        assert terminal.manifest.registry_bundle.manifest_profile_sha256 is not None
+
+        bundle = load_registry_bundle(service._artifact_store, terminal.manifest.registry_bundle)
+        assert bundle.bundle_ref == terminal.manifest.registry_bundle
+        reopened = load_registry_bundle_content(service._artifact_store, bundle.bundle_ref)
+        assert reopened.bundle_ref == bundle.bundle_ref
+        registry_refs = (
+            bundle.bundle_ref,
+            bundle.slot_registry,
+            bundle.merge_registry,
+            bundle.mechanism_registry,
+            bundle.constraint_registry,
+            bundle.selector_field_registry,
+            bundle.metric_registry,
+            bundle.units_registry,
+            bundle.trust_registry,
+        )
+        assert all(ref is None or ref.manifest_profile_sha256 is not None for ref in registry_refs)
+    finally:
+        service.close()
+
+
 def test_control_job_creation_rolls_back_and_replays_through_guarded_store(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

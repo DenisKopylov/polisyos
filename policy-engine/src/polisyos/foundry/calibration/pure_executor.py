@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
-from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from typing import Any
 
@@ -24,6 +23,7 @@ from pydantic import TypeAdapter
 from polisyos.core.contracts.foundry import ExecPlan, ProgramGraph
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.numeric import is_jax_tracer
+from polisyos.foundry.execute._internal.ops import evaluate_selector as _evaluate_selector
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     create_mechanism_from_spec,
     read_mechanism_executable_binding,
@@ -348,83 +348,29 @@ def _set_state_path(obj: Any, path: str, value: Any) -> Any:
     return obj.replace(**{head: updated})
 
 
-def _coerce_selector_scalar(value: Any) -> Any:
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, bool):
-        return bool(value)
-    if isinstance(value, int):
-        return int(value)
-    if isinstance(value, str):
-        text = value.strip()
-        if text.lower() in {"true", "false"}:
-            return text.lower() == "true"
-        try:
-            return float(Decimal(text))
-        except InvalidOperation:
-            return value
-    return value
-
-
-def _selector_field_values(
-    state: Any,
-    field_id: str,
-    *,
-    selector_field_registry: SelectorFieldRegistry | None,
-) -> tuple[jnp.ndarray, SlotScope]:
-    if field_id in {"id", "agent_id"}:
-        n_agents = getattr(state.agents, "size", None)
-        if n_agents is None:
-            n_agents = int(state.agents.income.shape[0])
-        return jnp.arange(n_agents), SlotScope.PER_AGENT
-    if selector_field_registry is None:
-        raise ValueError(f"Selector field '{field_id}' requires registry mapping")
-    spec = selector_field_registry.fields.get(field_id)
-    if spec is None:
-        raise ValueError(f"Unknown selector field '{field_id}'")
-    if spec.state_path is None:
-        raise ValueError(f"Selector field '{field_id}' missing state_path")
-    return _get_state_path(state, spec.state_path), spec.scope
-
-
-# The admission and numerical paths use one supported operator/value law.
-_SELECTOR_OPERATORS: dict[SelectorOperator, tuple[str, Callable[[Any, Any], Any]]] = {
-    SelectorOperator.EQUALS: ("scalar", lambda values, value: values == value),
-    SelectorOperator.NOT_EQUALS: ("scalar", lambda values, value: values != value),
-    SelectorOperator.GREATER_THAN: ("scalar", lambda values, value: values > value),
-    SelectorOperator.LESS_THAN: ("scalar", lambda values, value: values < value),
-    SelectorOperator.GREATER_EQUAL: ("scalar", lambda values, value: values >= value),
-    SelectorOperator.LESS_EQUAL: ("scalar", lambda values, value: values <= value),
-    SelectorOperator.IN: ("list", lambda values, value: jnp.isin(values, value)),
-    SelectorOperator.NOT_IN: ("list", lambda values, value: ~jnp.isin(values, value)),
-    SelectorOperator.CONTAINS: ("list", lambda values, value: jnp.isin(values, value)),
-    SelectorOperator.BETWEEN: (
-        "pair",
-        lambda values, value: (values >= value[0]) & (values <= value[1]),
-    ),
-}
-
-
-def _validate_selector_operand(operator: SelectorOperator, value: Any) -> None:
-    entry = _SELECTOR_OPERATORS.get(operator)
-    if entry is None:
+def _validate_selector_operand(selector: SelectorPredicate) -> None:
+    """Check the compiled selector profile without reading any state values."""
+    value = selector.value
+    operator = selector.operator
+    if isinstance(value, str) and value.strip().casefold() in {"all", "any"}:
+        if selector.field not in {"id", "agent_id"} or operator != SelectorOperator.EQUALS:
+            raise ValueError("Universal selector requires identifier equality")
+        return
+    if operator in {SelectorOperator.IN, SelectorOperator.NOT_IN, SelectorOperator.CONTAINS}:
+        valid = isinstance(value, list) and bool(value)
+    elif operator == SelectorOperator.BETWEEN:
+        valid = isinstance(value, list) and len(value) == 2
+    else:
+        valid = operator in {
+            SelectorOperator.EQUALS,
+            SelectorOperator.NOT_EQUALS,
+            SelectorOperator.GREATER_THAN,
+            SelectorOperator.LESS_THAN,
+            SelectorOperator.GREATER_EQUAL,
+            SelectorOperator.LESS_EQUAL,
+        } and not isinstance(value, list)
+    if not valid:
         raise ValueError(f"Unsupported selector operator/value: {operator}")
-    kind, _ = entry
-    sequence = isinstance(value, list)
-    if (kind == "scalar" and sequence) or (kind != "scalar" and not sequence):
-        raise ValueError(f"Unsupported selector operator/value: {operator} requires {kind}")
-    if kind == "pair" and len(value) != 2:
-        raise ValueError("Unsupported selector operator/value: between requires two values")
-
-
-def _apply_operator(values: jnp.ndarray, operator: SelectorOperator, value: Any) -> jnp.ndarray:
-    _validate_selector_operand(operator, value)
-    coerced = (
-        jnp.asarray([_coerce_selector_scalar(item) for item in value])
-        if isinstance(value, list)
-        else _coerce_selector_scalar(value)
-    )
-    return _SELECTOR_OPERATORS[operator][1](values, coerced)
 
 
 def _validate_selector_structure(
@@ -462,7 +408,7 @@ def _validate_selector_structure(
                 raise ValueError(
                     f"Selector field '{selector.field}' requires one value per {scope}"
                 )
-        _validate_selector_operand(selector.operator, selector.value)
+        _validate_selector_operand(selector)
         return scope
     if isinstance(selector, SelectorNot):
         return _validate_selector_structure(
@@ -485,51 +431,6 @@ def _validate_selector_structure(
     raise ValueError(
         f"Unsupported selector expression kind: {getattr(selector, 'kind', type(selector).__name__)}"
     )
-
-
-def _evaluate_selector(
-    node: SelectorExpr,
-    state: Any,
-    *,
-    selector_field_registry: SelectorFieldRegistry | None,
-) -> tuple[jnp.ndarray, SlotScope]:
-    if isinstance(node, SelectorPredicate):
-        values, scope = _selector_field_values(
-            state, node.field, selector_field_registry=selector_field_registry
-        )
-        if isinstance(node.value, str) and node.value.strip().lower() in {"all", "any"}:
-            return jnp.ones_like(values, dtype=bool), scope
-        return _apply_operator(values, node.operator, node.value), scope
-    if isinstance(node, SelectorNot):
-        mask, scope = _evaluate_selector(
-            node.clause, state, selector_field_registry=selector_field_registry
-        )
-        return ~mask, scope
-    if isinstance(node, (SelectorAll, SelectorAny)):
-        masks = []
-        scopes: set[SlotScope] = set()
-        clauses = node.clauses if isinstance(node, (SelectorAll, SelectorAny)) else []
-        for clause in clauses:
-            mask, scope = _evaluate_selector(
-                clause, state, selector_field_registry=selector_field_registry
-            )
-            masks.append(mask)
-            scopes.add(scope)
-        if len(scopes) != 1:
-            raise ValueError("Selector mixes scopes; cannot evaluate")
-        scope = scopes.pop() if scopes else SlotScope.PER_AGENT
-        if not masks:
-            return jnp.ones(1, dtype=bool), scope
-        if isinstance(node, SelectorAll):
-            combined = masks[0]
-            for mask in masks[1:]:
-                combined = combined & mask
-            return combined, scope
-        combined = masks[0]
-        for mask in masks[1:]:
-            combined = combined | mask
-        return combined, scope
-    raise ValueError("Invalid selector expression")
 
 
 def apply_trainable_values(bundle: StaticBundle, values: Sequence[Any]) -> StaticBundle:

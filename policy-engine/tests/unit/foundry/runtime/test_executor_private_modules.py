@@ -438,6 +438,63 @@ def test_ordered_integer_selector_preserves_adjacent_large_values(sign: int) -> 
         assert apply_operator(values, operator, bound).tolist() == expected
 
 
+def test_integer_selectors_preserve_exact_literal_and_membership_boundaries() -> None:
+    """No literal in a mixed list or range can round a neighbor into a match."""
+    values = jnp.asarray([-(2**31), 16777216, 16777217, 2**31 - 1], dtype=jnp.int32)
+    middle = [False, False, True, False]
+    nonmembers = [True, True, False, True]
+    mixed = [Decimal("16777216.1"), "16777217", 2**31, -(2**31) - 1]
+    for operator, bound, expected in (
+        (SelectorOperator.EQUALS, Decimal("16777217"), middle),
+        (SelectorOperator.NOT_EQUALS, "16777217.0", nonmembers),
+        (SelectorOperator.EQUALS, Decimal("16777217.00000000000000000001"), [False] * 4),
+        (SelectorOperator.IN, mixed, middle),
+        (SelectorOperator.NOT_IN, mixed, nonmembers),
+        (SelectorOperator.CONTAINS, mixed, middle),
+        (SelectorOperator.GREATER_THAN, "16777216.25", [False, False, True, True]),
+        (SelectorOperator.LESS_THAN, Decimal("16777216.01"), [True, True, False, False]),
+        (SelectorOperator.BETWEEN, ["16777216.01", Decimal("16777217.1")], middle),
+        (SelectorOperator.LESS_EQUAL, -(2**31) - 1, [False] * 4),
+        (SelectorOperator.GREATER_EQUAL, 2**31, [False] * 4),
+        (SelectorOperator.BETWEEN, [-(2**31) - 1, 2**31], [True] * 4),
+    ):
+        assert apply_operator(values, operator, bound).tolist() == expected
+    narrow = jnp.asarray([-128, -2, -1, 127], dtype=jnp.int8)
+    assert apply_operator(narrow, SelectorOperator.LESS_THAN, "-1.75").tolist() == [
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert apply_operator(narrow, SelectorOperator.IN, [128, -129, "0.9"]).tolist() == [False] * 4
+    for invalid in (True, "NaN", Decimal("Infinity"), "not-number"):
+        with pytest.raises(SelectorCoercionError):
+            apply_operator(values, SelectorOperator.GREATER_THAN, invalid)
+
+
+def test_universal_selector_requires_identifier_equality() -> None:
+    """A misspelled comparison cannot silently apply a policy to the whole population."""
+    state = GlobalState.empty(n_agents=3, n_firms=2)
+    for field, operator in (
+        ("income", SelectorOperator.EQUALS),
+        ("agent_id", SelectorOperator.NOT_EQUALS),
+    ):
+        with pytest.raises(SelectorEvaluationError, match="universal selector requires"):
+            evaluate_selector(
+                SelectorPredicate(field=field, operator=operator, value="all"),
+                state,
+                selector_field_registry=DEFAULT_SELECTOR_FIELD_REGISTRY,
+            )
+    for field, value in (("id", " ANY "), ("agent_id", "all")):
+        mask, scope = evaluate_selector(
+            SelectorPredicate(field=field, operator=SelectorOperator.EQUALS, value=value),
+            state,
+            selector_field_registry=DEFAULT_SELECTOR_FIELD_REGISTRY,
+        )
+        assert scope.value == "per_agent"
+        assert mask.tolist() == [True] * 3
+
+
 def test_evaluate_selector_composes_all_any_not_and_scope_errors() -> None:
     state = GlobalState.empty(n_agents=3, n_firms=2).replace(
         agents=GlobalState.empty(n_agents=3, n_firms=2).agents.replace(

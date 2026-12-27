@@ -964,6 +964,8 @@ def test_typed_partial_selector_real_tax_preserves_inactive_and_dependency_visib
         "mixed_scope",
         "unsupported_expression",
         "unsupported_operator_shape",
+        "wildcard_field",
+        "wildcard_operator",
         "malformed_leaf_shape",
         "unsupported_scope",
         "missing_base",
@@ -1012,6 +1014,10 @@ def test_static_selector_admission_covers_complete_supported_boundary(case):
             "collection_field": "agents",
             "clause": target,
         }
+    elif case == "wildcard_field":
+        target.update(operator="==", value="all")
+    elif case == "wildcard_operator":
+        target.update(field="id", operator="!=", value="any")
     elif case == "unsupported_operator_shape":
         target["operator"] = "contains"
     elif case == "malformed_leaf_shape":
@@ -1037,6 +1043,71 @@ def test_static_selector_admission_covers_complete_supported_boundary(case):
                 "target": target,
             },
         )
+
+
+@pytest.mark.parametrize(
+    ("operator", "literal"),
+    [
+        ("==", "16777217"),
+        ("in", ["16777217", "16777216.000000000000001"]),
+        (">", "16777216.25"),
+        (">=", "16777216.000000000000001"),
+    ],
+)
+def test_calibration_selector_applies_tax_to_exact_group_under_jit(operator, literal):
+    """Compiled calibration must use the same cohort as normal execution."""
+    from polisyos.ir.kernel.selector_fields import DEFAULT_SELECTOR_FIELD_REGISTRY
+
+    graph, plan = _build_graph_and_plan(
+        [
+            ProgramNode(
+                node_id="tax",
+                node_kind="mechanism",
+                mechanism_type="income_tax",
+                outputs=["agents.income", "government.balance"],
+            )
+        ],
+        max_steps=1,
+    )
+    base = GlobalState.empty(n_agents=2, n_firms=1)
+    income = jnp.asarray([100.0, 200.0], dtype=jnp.float32)
+    base = base.replace(
+        agents=base.agents.replace(
+            income=income,
+            reported_income=income,
+            household_cell_id=jnp.asarray([16777216, 16777217], dtype=jnp.int32),
+        )
+    )
+    bundle = compile_program(
+        graph,
+        plan,
+        mechanism_registry=DEFAULT_MECHANISM_REGISTRY,
+        slot_registry=DEFAULT_SLOT_REGISTRY,
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        selector_field_registry=DEFAULT_SELECTOR_FIELD_REGISTRY,
+        base_state=base,
+        parameter_loader=lambda _: {
+            "params": {"rate": 0.1},
+            "target": {
+                "kind": "predicate",
+                "field": "household_cell_id",
+                "operator": operator,
+                "value": literal,
+            },
+        },
+    )
+    key = jax.random.PRNGKey(13)
+    step = jax.jit(lambda state: apply_nodes(state, key, bundle=bundle, t=jnp.asarray(0))[0])
+    out = step(base)
+    assert out.agents.income.tolist() == [100.0, 180.0]
+    assert float(out.government_balance) == pytest.approx(20.0)
+    swapped = step(
+        base.replace(
+            agents=base.agents.replace(household_cell_id=base.agents.household_cell_id[::-1])
+        )
+    )
+    assert swapped.agents.income.tolist() == [90.0, 200.0]
+    assert float(swapped.government_balance) == pytest.approx(10.0)
 
 
 @pytest.mark.parametrize("field", [None, "id", "agent_id"])

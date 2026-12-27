@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
@@ -118,6 +118,65 @@ def selector_field_values(
     return get_state_path(state, spec.state_path), spec.scope
 
 
+def _integer_selector(
+    values: jnp.ndarray, operator: SelectorOperator, value: Any, field_id: str | None
+) -> jnp.ndarray:
+    """Compare discrete states without converting the column or literals to floats."""
+    limits = jnp.iinfo(values.dtype)
+
+    def number(item: Any) -> Decimal:
+        result = coerce_number(item)
+        if result is None or not result.is_finite():
+            raise SelectorCoercionError(
+                field_id,
+                "expected a finite numeric literal, not a boolean or label",
+                operator=operator.value,
+                value=item,
+            )
+        return result
+
+    def member(item: Decimal) -> bool:
+        return limits.min <= item <= limits.max and item == item.to_integral_value()
+
+    def bound(item: Any, *, lower: bool, strict: bool = False) -> jnp.ndarray:
+        cutoff = number(item)
+        # Reduce a fractional cutoff to an inclusive bound on this integer lattice.
+        # Keep huge out-of-range decimals away from int() and array construction.
+        if cutoff < limits.min or cutoff > limits.max:
+            return jnp.full_like(values, (cutoff < limits.min) == lower, dtype=bool)
+        rounding = ROUND_CEILING if lower != strict else ROUND_FLOOR
+        target = int(cutoff.to_integral_value(rounding=rounding))
+        if strict:
+            target += 1 if lower else -1
+        if not limits.min <= target <= limits.max:
+            return jnp.zeros_like(values, dtype=bool)
+        limit = jnp.asarray(target, dtype=values.dtype)
+        return values >= limit if lower else values <= limit
+
+    if isinstance(value, list):
+        if operator in {SelectorOperator.IN, SelectorOperator.NOT_IN, SelectorOperator.CONTAINS}:
+            members = [int(x) for x in map(number, value) if member(x)]
+            mask = jnp.isin(values, jnp.asarray(members, dtype=values.dtype))
+            return ~mask if operator == SelectorOperator.NOT_IN else mask
+        if operator == SelectorOperator.BETWEEN and len(value) == 2:
+            return bound(value[0], lower=True) & bound(value[1], lower=False)
+    elif operator in {SelectorOperator.EQUALS, SelectorOperator.NOT_EQUALS}:
+        exact = number(value)
+        mask = (
+            values == jnp.asarray(int(exact), dtype=values.dtype)
+            if member(exact)
+            else jnp.zeros_like(values, dtype=bool)
+        )
+        return ~mask if operator == SelectorOperator.NOT_EQUALS else mask
+    elif operator in {SelectorOperator.GREATER_EQUAL, SelectorOperator.GREATER_THAN}:
+        return bound(value, lower=True, strict=operator == SelectorOperator.GREATER_THAN)
+    elif operator in {SelectorOperator.LESS_EQUAL, SelectorOperator.LESS_THAN}:
+        return bound(value, lower=False, strict=operator == SelectorOperator.LESS_THAN)
+    raise SelectorCoercionError(
+        field_id, "invalid integer selector operand", operator=operator.value, value=value
+    )
+
+
 def apply_operator(
     values: jnp.ndarray,
     operator: SelectorOperator,
@@ -126,6 +185,8 @@ def apply_operator(
     field_id: str | None = None,
 ) -> jnp.ndarray:
     """Evaluate one selector operator against an array of resolved values."""
+    if jnp.issubdtype(values.dtype, jnp.integer):
+        return _integer_selector(values, operator, value, field_id)
     if isinstance(value, list):
         coerced = [coerce_selector_scalar(item) for item in value]
     else:
@@ -200,6 +261,10 @@ def evaluate_selector(
             state, node.field, selector_field_registry=selector_field_registry
         )
         if isinstance(node.value, str) and node.value.strip().lower() in {"all", "any"}:
+            if node.field not in {"id", "agent_id"} or node.operator != SelectorOperator.EQUALS:
+                raise SelectorEvaluationError(
+                    node.field, "universal selector requires identifier equality"
+                )
             return jnp.ones_like(values, dtype=bool), scope
         return apply_operator(values, node.operator, node.value, field_id=node.field), scope
     if isinstance(node, SelectorNot):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import UTC
+from decimal import Decimal
 from graphlib import TopologicalSorter
 from math import isfinite
 from time import monotonic_ns, process_time_ns
@@ -20,8 +22,15 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     load_core_json_artifact,
     resolve_manifest_by_profile,
+    validate_core_model_json_artifact,
 )
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
+from polisyos.core.contracts import (
+    ModelInputScope,
+    ScopedMeasurementOccurrenceRef,
+    VariableRepresentationRef,
+    VariableSemanticDefinitionRef,
+)
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
 from polisyos.scientist.policy_design import (
@@ -42,8 +51,8 @@ if TYPE_CHECKING:
 _CANON = CanonSpec(forbid_floats=False)
 _VERSION = "1.0"
 _PRODUCER = ProducerInfo(component=__name__, version=_VERSION)
-_RECEIVED_VERSION = "2.0"
-_RECEIVED_PRODUCER = ProducerInfo(component=__name__, version=_RECEIVED_VERSION)
+_V2 = "2.0"
+_PRODUCER_V2 = ProducerInfo(component=__name__, version=_V2)
 _MODEL_ID = "selected_model"
 _STRATEGY = "coverage_reserved"
 _Text = Annotated[str, Field(min_length=1, max_length=200)]
@@ -64,6 +73,28 @@ class ScaleOutcomePoint(_ScaleModel):
     protected: _Text
 
 
+class ScaleObservation(_ScaleModel):
+    """Map one raw measurement to a candidate input under a declared meaning.
+
+    Replaying the cell proves its value, not the assignment to the model, the
+    structural equations, or permission to use the result as evidence.
+    """
+
+    variable: _Text
+    occurrence_ref: ScopedMeasurementOccurrenceRef
+    semantic_definition_ref: VariableSemanticDefinitionRef
+    representation_ref: VariableRepresentationRef
+    scope: ModelInputScope
+    unit_id: _Text
+    transform: Literal["identity"] = "identity"
+    target_meaning: Literal["consumer_asserted"] = "consumer_asserted"
+    source_currentness: Literal["not_established"] = "not_established"
+    equation_derivation: Literal["not_established"] = "not_established"
+    authority_purpose: Literal["candidate_simulation_input_only"] = (
+        "candidate_simulation_input_only"
+    )
+
+
 class ScaleProfile(_ScaleModel):
     """Freeze the model, factual conditioning, budget and reported outcome window."""
 
@@ -71,6 +102,9 @@ class ScaleProfile(_ScaleModel):
     model_ref: ArtifactRef
     known_at: AwareDatetime
     evidence: dict[_Text, FiniteFloat]
+    observations: tuple[ScaleObservation, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     outcome_path: tuple[ScaleOutcomePoint, ...] = Field(min_length=1, max_length=12)
     protected_minimum: FiniteFloat
     seed: Annotated[int, Field(strict=True, ge=0, le=2**32 - 1)]
@@ -80,6 +114,13 @@ class ScaleProfile(_ScaleModel):
 
     @model_validator(mode="after")
     def _check_periods(self) -> Self:
+        variables = tuple(row.variable for row in self.observations)
+        if variables != tuple(sorted(set(variables))) or not self.evidence.keys() >= set(variables):
+            raise ValueError("scale_observation_variables_invalid")
+        if len({str(row.occurrence_ref.artifact_id) for row in self.observations}) != len(
+            variables
+        ):
+            raise ValueError("scale_observation_duplicate_occurrence")
         periods = tuple(point.period for point in self.outcome_path)
         if periods != tuple(sorted(set(periods))):
             raise ValueError("scale_outcome_periods_unordered")
@@ -251,8 +292,13 @@ def _put(
     refs: dict[str, ArtifactRef],
 ) -> ArtifactRef:
     kind = _kind(role)
-    version = _RECEIVED_VERSION if role == "received" else _VERSION
-    producer = _RECEIVED_PRODUCER if role == "received" else _PRODUCER
+    use_v2 = role == "received" or (
+        role == "request"
+        and isinstance(value, SearchScaleRequest)
+        and bool(value.profile.observations)
+    )
+    version = _V2 if use_v2 else _VERSION
+    producer = _PRODUCER_V2 if use_v2 else _PRODUCER
     return store.put_json(
         value,
         PutOptions(
@@ -284,10 +330,10 @@ def _read[ValueT: BaseModel](
     manifest = store.get_manifest(ref)
     admitted_versions = (
         ((SchemaInfo(name=kind, version=_VERSION), _PRODUCER),)
-        if role != "received"
+        if role not in {"received", "request"}
         else (
             (SchemaInfo(name=kind, version=_VERSION), _PRODUCER),
-            (SchemaInfo(name=kind, version=_RECEIVED_VERSION), _RECEIVED_PRODUCER),
+            (SchemaInfo(name=kind, version=_V2), _PRODUCER_V2),
         )
     )
     _refuse(
@@ -295,6 +341,14 @@ def _read[ValueT: BaseModel](
         and (refs is None or (manifest.inputs or []) == _edges(refs)),
         f"scale_{role}_source_mismatch",
     )
+    if role == "request":
+        request = validate_core_model_json_artifact(model, store, ref)
+        _refuse(
+            isinstance(request, SearchScaleRequest)
+            and bool(request.profile.observations) == (manifest.producer == _PRODUCER_V2),
+            "scale_request_observation_version_mismatch",
+        )
+        return request
     return model.model_validate(load_core_json_artifact(store, ref))
 
 
@@ -393,12 +447,12 @@ class _Generated(_ScaleModel):
     rows: tuple[ScaleGeneratorRow, ...]
 
 
-def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> None:
+def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> tuple[ArtifactRef, ...]:
     """Reopen declared model inputs and their Fabric data-owner bindings."""
-    from polisyos.core.artifacts import validate_core_model_json_artifact
     from polisyos.core.contracts import DataSnapshot
     from polisyos.runtime.quality.data_snapshot_lineage import validate_data_snapshot_owner_lineage
 
+    snapshots: list[ArtifactRef] = []
     for edge in store.get_manifest(model_ref).inputs:
         profile = edge.manifest_profile_sha256
         manifest = (
@@ -416,6 +470,130 @@ def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> None:
         )
         snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
         validate_data_snapshot_owner_lineage(store, snapshot_ref, snapshot)
+        snapshots.append(snapshot_ref)
+    return tuple(snapshots)
+
+
+def _observed_evidence(
+    store: ArtifactStore,
+    profile: ScaleProfile,
+    observations: tuple[ScaleObservation, ...],
+    snapshots: tuple[ArtifactRef, ...],
+) -> dict[str, float]:
+    """Reopen historical cells without fetching or asserting currentness."""
+    from polisyos.core.artifacts import artifact_ref_identity_key
+    from polisyos.core.contracts import (
+        FabricMeasurementOccurrence,
+        VariableSemanticDefinition,
+        load_variable_representation,
+    )
+    from polisyos.data_forge.read_api import catalog
+
+    _refuse(
+        len(snapshots) == 1 and snapshots[0].manifest_profile_sha256 is not None,
+        "scale_observation_selected_snapshot_required",
+    )
+    snapshot = snapshots[0]
+    resolved: dict[str, float] = {}
+    cells: set[tuple[str, int, str]] = set()
+    for observation in observations:
+        stored, replayed, source = catalog.replay_selected_scoped_measurement_facts(
+            store, observation.occurrence_ref, allow_fabric_capture=True
+        )
+        if (
+            not isinstance(stored, FabricMeasurementOccurrence)
+            or stored != replayed
+            or stored.source_selection != source
+        ):
+            raise _ScaleRefusalError("scale_observation_capture_mismatch")
+        capture = stored.source_selection
+        cell = (str(capture.payload_ref.artifact_id), capture.row.index, capture.row.value_field)
+        _refuse(cell not in cells, "scale_observation_duplicate_cell")
+        cells.add(cell)
+        _refuse(
+            artifact_ref_identity_key(capture.snapshot_ref) == artifact_ref_identity_key(snapshot)
+            and capture.declared_source_definition_ref == observation.semantic_definition_ref
+            and capture.declared_source_representation_ref == observation.representation_ref
+            and capture.source_scope == observation.scope
+            and capture.canonical_unit == observation.unit_id,
+            "scale_observation_scope_mismatch",
+        )
+        definition = validate_core_model_json_artifact(
+            VariableSemanticDefinition, store, observation.semantic_definition_ref
+        )
+        representation = load_variable_representation(store, observation.representation_ref)
+        _refuse(
+            capture.canonical_variable == f"{definition.namespace}.{definition.stable_id}"
+            and representation.semantic_definition_ref == observation.semantic_definition_ref
+            and representation.unit_id == observation.unit_id
+            and representation.scale_to_unit == 1
+            and representation.population_ref == observation.scope.population_ref
+            and representation.aggregation == "identity"
+            and all(store.verify(ref).ok for ref in definition.definition_evidence_refs),
+            "scale_observation_definition_mismatch",
+        )
+        _refuse(
+            observation.scope.period_end < profile.known_at.astimezone(UTC).date()
+            and all(
+                store.get_manifest(ref).created_at <= profile.known_at
+                for ref in (
+                    snapshot,
+                    capture.measurement_root_ref,
+                    capture.fetch_receipt_ref,
+                    capture.payload_ref,
+                )
+            ),
+            "scale_observation_not_yet_available",
+        )
+        exact = Decimal(stored.canonical_value)
+        value = float(exact)
+        _refuse(
+            isfinite(value) and Decimal.from_float(value) == exact,
+            "scale_observation_not_exactly_representable",
+        )
+        resolved[observation.variable] = value
+    return resolved
+
+
+def bind_scale_observations(
+    store: ArtifactStore, profile: ScaleProfile, *, observations: tuple[ScaleObservation, ...]
+) -> ScaleProfile:
+    """Derive selected terms and keep all other inputs as declared assumptions.
+
+    Args:
+        store: Selected model and historical Fabric capture owner.
+        profile: Candidate profile with only unobserved assumptions filled in.
+        observations: Explicit inputs for the remaining variables.
+
+    Returns:
+        Profile with replayable selected cells and a complete factual vector.
+
+    Raises:
+        ValueError: A declaration is ambiguous, unavailable, or not reproducible.
+    """
+    profile = ScaleProfile.model_validate(profile.model_dump())
+    _refuse(not profile.observations and bool(observations), "scale_observation_binding_conflict")
+    ordered = tuple(sorted(observations, key=lambda row: row.variable))
+    _refuse(
+        not profile.evidence.keys() & {obs.variable for obs in ordered},
+        "scale_observation_assumption_collision",
+    )
+    _refuse(
+        profile.model_ref.kind == "ir.ncm_spec"
+        and profile.model_ref.manifest_profile_sha256 is not None,
+        "scale_model_not_selected",
+    )
+    snapshots = _verify_model_inputs(store, profile.model_ref)
+    observed = _observed_evidence(store, profile, ordered, snapshots)
+    selected = ScaleProfile.model_validate(
+        {
+            **profile.model_dump(),
+            "evidence": profile.evidence | observed,
+            "observations": [row.model_dump() for row in ordered],
+        }
+    )
+    _graph(store, selected)
+    return selected
 
 
 def _graph(
@@ -429,7 +607,15 @@ def _graph(
     selected = NCMSpecRef.model_validate(ref.model_dump(mode="python"))
     model = load_ncm_spec_default_view(ensure_ir_artifact_store(store), selected)
     try:
-        _verify_model_inputs(store, ref)
+        snapshots = _verify_model_inputs(store, ref)
+        if profile.observations:
+            observed = _observed_evidence(store, profile, profile.observations, snapshots)
+            _refuse(
+                all(profile.evidence[k] == value for k, value in observed.items()),
+                "scale_observation_value_changed",
+            )
+    except _ScaleRefusalError:
+        raise
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         raise _ScaleRefusalError("scale_model_input_unreadable") from exc
     equations = {row.variable: row for row in model.structural_equations}
@@ -655,6 +841,10 @@ def _bundle(store: ArtifactStore, ref: ArtifactRef) -> _ScaleSelection:
 
 def _opening(request: SearchScaleRequest) -> dict[str, ArtifactRef]:
     base = {"model": request.profile.model_ref}
+    for index, binding in enumerate(request.profile.observations):
+        base[f"observation:{index}"] = binding.occurrence_ref
+        base[f"definition:{index}"] = binding.semantic_definition_ref
+        base[f"representation:{index}"] = binding.representation_ref
     if request.reuse_from is not None:
         base["cache_predecessor"] = request.reuse_from
     return base
@@ -671,7 +861,10 @@ def _read_request(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRequest:
 
 def read_search_scale_request(store: ArtifactStore, ref: ArtifactRef) -> SearchScaleRequest:
     """Verify a search's exact request and dependency selectors before reading its results."""
-    return _read_request(store, _bundle(store, ref).request)
+    request = _read_request(store, _bundle(store, ref).request)
+    if request.profile.observations:
+        _graph(store, request.profile)
+    return request
 
 
 def _select_plan(basis: _Basis, profile: ScaleProfile) -> _ScalePlan:

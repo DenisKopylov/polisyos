@@ -9518,7 +9518,24 @@ async def test_production_candidate_without_n7_receipt_is_not_refused() -> None:
     forged_run = run.model_copy(update={"promotion_port": forged_port})
     with pytest.raises(GenerationCycleError) as refused:
         generation_cycle_module.eligible_n9_source_for_run(forged_run)
-    assert refused.value.code == "generation_cycle_run_invalid_before_n9"
+    assert refused.value.code == "generation_cycle_n9_promotion_receipt_invalid"
+
+    # The semantic validator also refuses a receipt, independently of parsing.
+    issue_code = "source_limited_generation_cycle_claims_n9_authority"
+    assert issue_code in {
+        issue["code"]
+        for issue in generation_cycle_module.validate_generation_cycle_candidate_run(forged_run)
+    }
+
+    # A fully typed claim about this exact candidate reaches semantic validation.
+    claimed_port = PromotionPortObservation(
+        status="certified_current_valid",
+        certified_candidate_ids=(run.cycles[0].candidate_ids[0],),
+    )
+    claimed_run = run.model_copy(update={"promotion_port": claimed_port})
+    with pytest.raises(GenerationCycleError, match=issue_code) as mismatch:
+        generation_cycle_module.eligible_n9_source_for_run(claimed_run)
+    assert mismatch.value.code == "generation_cycle_run_invalid_before_n9"
 
 
 def _assert_n7_reentered_in_candidate_band(
@@ -10226,6 +10243,18 @@ def test_acquisition_required_invokes_n7_and_records_same_cycle_reentry(
     )
 
 
+def test_acquisition_without_usable_owner_artifact_preserves_downstream_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing owner result cannot rebind or advance the candidate consumer."""
+    _exercise_acq01_same_cycle_reentry(
+        tmp_path,
+        monkeypatch,
+        no_usable_resource=True,
+    )
+
+
 def _exercise_acq01_same_cycle_reentry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -10233,6 +10262,7 @@ def _exercise_acq01_same_cycle_reentry(
     historical_unranked: bool = False,
     block_after_reentry: bool = False,
     scope_in_request: bool = False,
+    no_usable_resource: bool = False,
 ) -> None:
     """Exercise the real compiler, publisher, measurement and world-context chain."""
     import asyncio
@@ -10332,6 +10362,10 @@ def _exercise_acq01_same_cycle_reentry(
                 proxy_score=0.93 if scope_in_request else 0.2,
             )
             simulation.controller = controller
+            if no_usable_resource:
+                gateway = controller._acquisition_owner_gateway
+                assert isinstance(gateway, RecordedAcquisitionOwnerGateway)
+                gateway._artifacts.clear()
 
             context_job_ref = controller._persist_resolve_and_bind_cycle_substrate_context(
                 case.before_context,
@@ -10459,6 +10493,32 @@ def _exercise_acq01_same_cycle_reentry(
                 monkeypatch.setattr(controller, "_joint_value_node", record_reentry_schedule)
 
             run = asyncio.run(controller.run(case.problem, budget_state=_budget(), max_cycles=1))
+            if no_usable_resource:
+                receipt = run.cycles[0].acquisition_receipt
+                assert receipt is not None
+                receipt_model = AcquisitionReceipt.model_validate(receipt)
+                assert receipt_model.status == "blocked"
+                assert receipt_model.owner_artifacts == ()
+                assert receipt_model.world_write_outcomes == ()
+                assert receipt_model.grown_world_before_ref == receipt_model.grown_world_after_ref
+                assert receipt_model.grown_world_added_slots == ()
+                assert any(
+                    reason == f"owner_artifact_missing:{case.data_spec.requirement_id}"
+                    for reason in receipt_model.fail_closed_reasons
+                )
+                assert run.acquisition_receipts == (receipt,)
+                assert len(simulation.calls) == len(simulation.contexts) == 1
+                (consumer_call,) = simulation.calls
+                assert consumer_call["candidate_id"] == case.candidate.candidate_id
+                assert consumer_call["candidate_content_hash"] == case.candidate.atom.content_hash
+                assert consumer_call["world_model_record_ref"] == (
+                    case.candidate.atom.world_model_record_ref
+                )
+                assert run.cycles[0].selected_candidate_content_hash == (
+                    case.candidate.atom.content_hash
+                )
+                assert run.cycles[0].simulation.status == "simulation_pending_n5"
+                return
             if historical_unranked:
                 (schedule,) = reentry_schedules
                 assert schedule.candidate_id == case.candidate.candidate_id
@@ -10509,6 +10569,20 @@ def _exercise_acq01_same_cycle_reentry(
             receipt = run.cycles[0].acquisition_receipt
             assert receipt is not None
             receipt_model = AcquisitionReceipt.model_validate(receipt)
+            assert len(receipt_model.owner_artifacts) == 1
+            owner_artifact = receipt_model.owner_artifacts[0]
+            assert owner_artifact.requirement_ref == case.data_spec.requirement_id
+            assert owner_artifact.artifact_ref == route.owner_artifact.artifact_ref
+            assert owner_artifact.content_hash == route.owner_artifact.content_hash
+            written = tuple(
+                row for row in receipt_model.world_write_outcomes if row.status == "written"
+            )
+            assert len(written) == 1
+            assert written[0].requirement_ref == owner_artifact.requirement_ref
+            assert written[0].artifact_ref == owner_artifact.artifact_ref
+            assert written[0].family_id in case.data_spec.required_data_families
+            assert written[0].world_ref_after is not None
+            assert receipt_model.grown_world_before_ref != receipt_model.grown_world_after_ref
             assert receipt_model.planner_report_ref is not None
             assert artifact_ref_identity_key(receipt_model.planner_report_ref) == (
                 artifact_ref_identity_key(planned.report_ref)
@@ -10678,6 +10752,10 @@ def _exercise_acq01_same_cycle_reentry(
             assert reentry_call["candidate_content_hash"] != initial_call["candidate_content_hash"]
             assert reentry_call["target_world_slots"] == tuple(
                 case.candidate.atom.target_world_slots
+            )
+            assert reentry_call["candidate_id"] == case.candidate.candidate_id
+            assert reentry_call["candidate_content_hash"] == (
+                run.cycles[0].selected_candidate_content_hash
             )
             before_context, after_context = simulation.contexts
             assert before_context is not None and after_context is not None

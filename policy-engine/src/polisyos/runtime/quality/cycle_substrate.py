@@ -1037,6 +1037,10 @@ class CycleSubstrateContext(_StrictModel):
                 != self.intervention_substrate.content_hash
             ):
                 raise ValueError("cycle_substrate_context_v2_profile_l6_mismatch")
+            if tuple(item.entry_content_hash for item in self.candidate_levers) != (
+                self.source_profile.selected_candidate_lever_edge_hashes
+            ):
+                raise ValueError("cycle_substrate_context_v2_profile_candidate_rows_mismatch")
         if self.substrate_registry_content_hash != self.substrate_registry.content_hash:
             raise ValueError("cycle_substrate_registry_hash_mismatch")
         if self.world_model_record_content_hash != self.world_model_record.content_hash:

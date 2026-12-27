@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -46,6 +47,8 @@ from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomB
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 
 if TYPE_CHECKING:
+    import pytest
+
     from polisyos.core.artifacts import ArtifactRef
     from polisyos.ir.kernel import SlotSpec
 
@@ -1310,11 +1313,36 @@ def _controlled_formalizer_action_indices(
     return tuple(indices)
 
 
+def _declare_synthetic_scope_objection(scenario_critic: dict[str, Any]) -> None:
+    """Issue a new, explicitly synthetic critique of a changed experimental target."""
+    if scenario_critic.get("role") != "critic" or scenario_critic.get("status") != "success":
+        raise ValueError("controlled_candidate_critic_source_invalid")
+    scenario_critic["derived_from_response_hash"] = scenario_critic["raw_response_hash"]
+    _replace_controlled_formalizer_payload(
+        scenario_critic,
+        {
+            "report_id": "synthetic_population_scope_review",
+            "verdict": "NEEDS_REVISION",
+            "issues": [
+                {
+                    "issue_id": "unverified_eligibility",
+                    "category": "alignment",
+                    "severity": "warning",
+                    "message": "The experiment has no independently established eligibility finding.",
+                    "suggestion": "Establish the authorized population before use.",
+                }
+            ],
+            "reflexion_hint": "Review the experimental target population.",
+        },
+    )
+
+
 def _declare_controlled_draft(
     recording: dict[str, Any],
     controlled: dict[str, Any],
     *,
     overrides: dict[str, dict[str, Any]],
+    new_scope_review: bool = False,
 ) -> None:
     """Declare the synthetic experiment before formalization, from the parent draft only.
 
@@ -1357,10 +1385,24 @@ def _declare_controlled_draft(
         interventions=actions,
     )
     _replace_controlled_formalizer_payload(selected, draft)
+    # Sibling overlays still need the original issues to verify their own
+    # source transformations. Only the final synthetic experiment opts in.
+    if not new_scope_review:
+        return
+    _, source_review, selected_review = _source_role_shape_pair(
+        recording, controlled, role="critic", payload_key="issues", payload_type=list
+    )
+    if source_review is selected_review:
+        raise ValueError("controlled_candidate_critic_requires_fresh_overlay")
+    _declare_synthetic_scope_objection(selected_review)
 
 
 def _controlled_registered_tax_recording(
-    recording: dict[str, object], *, outcome_variable: str, rate: int = 0
+    recording: dict[str, object],
+    *,
+    outcome_variable: str,
+    rate: int = 0,
+    new_scope_review: bool = False,
 ) -> dict[str, object]:
     """Build a test-only tax action in the registered global slot and legal range.
 
@@ -1375,7 +1417,12 @@ def _controlled_registered_tax_recording(
     base_recording_id = str(controlled.get("recording_id") or "recording")
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
-    _declare_controlled_draft(recording, controlled, overrides={"tax_relief_rate": {"rate": rate}})
+    _declare_controlled_draft(
+        recording,
+        controlled,
+        overrides={"tax_relief_rate": {"rate": rate}},
+        new_scope_review=new_scope_review,
+    )
     for index in _controlled_formalizer_action_indices(responses, expected_kind="tax_relief_rate"):
         response, trinity, tax_action = _controlled_formalizer_action(
             responses, index, expected_kind="tax_relief_rate"
@@ -1413,7 +1460,11 @@ def _controlled_registered_tax_recording(
 
 
 def _controlled_procurement_recording(
-    recording: dict[str, object], *, outcome_variable: str, intensity: int = 1
+    recording: dict[str, object],
+    *,
+    outcome_variable: str,
+    intensity: int = 1,
+    new_scope_review: bool = False,
 ) -> dict[str, object]:
     """Return a new synthetic fixture identity for a controlled N4 replay overlay."""
 
@@ -1424,7 +1475,10 @@ def _controlled_procurement_recording(
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
     _declare_controlled_draft(
-        recording, controlled, overrides={"procurement_shock_intensity": {"intensity": intensity}}
+        recording,
+        controlled,
+        overrides={"procurement_shock_intensity": {"intensity": intensity}},
+        new_scope_review=new_scope_review,
     )
     for index in _controlled_formalizer_action_indices(
         responses, expected_kind="procurement_shock_intensity"
@@ -3242,3 +3296,114 @@ def _controlled_profile_cycle_basis(
         substrate_input_content_hash=substrate_input_hash,
     )
     return problem, context
+
+
+def _compact_configured_procurement_fixture(
+    *,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded_problem: Any,
+    artifact_store: Any,
+    tenant_id: str,
+    cell_id: str,
+    include_synthetic_legal_reference: bool = False,
+) -> SimpleNamespace:
+    """Bind the ordinary numeric scenario to real, fixture-owned source owners.
+
+    The source root changes this software fixture's inputs, not the declared
+    model or its numerical oracle. Its synthetic citation, if requested, supplies
+    no real law. Synthetic academic rows confer no empirical authority.
+    """
+    from polisyos.runtime.quality import credal_reference, design_generation
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+    from tests._helpers.candidate_cycle_source_profile import (
+        bind_candidate_cycle_kref_builder_root,
+        build_candidate_cycle_catalog_serving_source,
+        build_candidate_cycle_substrate_route_inputs,
+        install_candidate_cycle_l6_source_root_reader,
+    )
+    from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
+
+    source_inputs = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "configured-procurement-source",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=_declared_generic_component_knobs("controlled_overlay"),
+    )
+    source_root = source_inputs.root
+    assert source_root.is_relative_to(tmp_path.resolve())
+    assert source_root != REPO_ROOT.resolve()
+    if include_synthetic_legal_reference:
+        import duckdb
+
+        from polisyos.runtime.quality.substrate_registry import DEFAULT_L3_LEX_KG_PATH
+
+        # One explicitly synthetic citation exercises L3 selection and hashing.
+        # The separate empty-graph test keeps its full zero-row denominator.
+        legal_path = (source_root / DEFAULT_L3_LEX_KG_PATH).resolve(strict=True)
+        assert legal_path.is_relative_to(source_root)
+        with duckdb.connect(str(legal_path)) as connection:
+            assert connection.execute("SELECT count(*) FROM lex_reference_edges").fetchone() == (0,)
+            connection.execute(
+                """
+                INSERT INTO lex_reference_edges (
+                    reference_edge_id, source_doc_id, source_doc_family_id,
+                    source_anchor, target_doc_id, target_doc_family_id,
+                    target_doc_reestr_code, target_doc_number, target_doc_type,
+                    target_doc_date_acc, target_doc_status, target_anchor,
+                    relation_type, matched_by, resolution_confidence,
+                    resolution_status, version_id, metadata
+                ) VALUES (
+                    'synthetic-ref', 'synthetic-a', 'fixture-a', 'section-a',
+                    'synthetic-b', 'fixture-b', 'fixture', 'b', 'law',
+                    '2020-01-01', 'active', 'section-b', 'cites', 'exact',
+                    0.9, 'resolved', 7, '{"fixture_only":true}'
+                )
+                """
+            )
+            assert connection.execute(
+                "SELECT reference_edge_id FROM lex_reference_edges"
+            ).fetchall() == [("synthetic-ref",)]
+    catalog_selection, catalog_source = build_candidate_cycle_catalog_serving_source(source_root)
+    l6_reads, bind_l6_source, assert_l6_reader = install_candidate_cycle_l6_source_root_reader(
+        monkeypatch,
+        code_root=REPO_ROOT,
+        source_owner_root=source_root,
+    )
+    selected_skg = _seed_controlled_selected_skg_source(
+        tmp_path, source_root=source_root, recorded_problem=recorded_problem
+    )
+    with catalog_serving_source_scope(catalog_source):
+        profile, declaration = _configured_procurement_profile(
+            recorded_problem=recorded_problem,
+            tmp_path=tmp_path,
+            artifact_store=artifact_store,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            source_root=source_root,
+            repo_root=source_root,
+            basis_repo_root=source_root,
+            selected_skg_source=selected_skg,
+        )
+    l6_witness = bind_l6_source(profile.context_inputs.intervention_substrate)
+    actual_kref_roots: list[str] = []
+    source_bound_builder = bind_candidate_cycle_kref_builder_root(
+        credal_reference.build_credal_reference,
+        expected_repo_root=source_root,
+        observed_repo_roots=actual_kref_roots,
+        mismatch_code="configured_procurement_kref_source_root_mismatch",
+    )
+    monkeypatch.setattr(credal_reference, "build_credal_reference", source_bound_builder)
+    monkeypatch.setattr(design_generation, "build_credal_reference", source_bound_builder)
+    assert_l6_reader()
+    return SimpleNamespace(
+        source_root=source_root,
+        catalog_selection=catalog_selection,
+        selected_skg=selected_skg,
+        catalog_source=catalog_source,
+        profile=profile,
+        declaration=declaration,
+        actual_kref_roots=actual_kref_roots,
+        l6_reads=l6_reads,
+        l6_witness=l6_witness,
+        assert_l6_reader=assert_l6_reader,
+    )

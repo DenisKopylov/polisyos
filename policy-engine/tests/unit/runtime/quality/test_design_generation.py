@@ -746,11 +746,7 @@ class TerminalCriticTransientClient:
                     {
                         "intervention_id": "tax_credit_alias_probe",
                         "kind": "tax_credit_rate",
-                        "target": {
-                            "field": "id",
-                            "operator": "==",
-                            "value": "all",
-                        },
+                        "target": _selector().model_dump(mode="json"),
                         "schedule": {"start_step": 0, "duration_steps": 1},
                         "params": {
                             "rate": "0.08",
@@ -780,11 +776,7 @@ class TerminalCriticTransientClient:
                         {
                             "intervention_id": "tax_credit_alias_probe",
                             "kind": "tax_credit_rate",
-                            "target": {
-                                "field": "id",
-                                "operator": "==",
-                                "value": "all",
-                            },
+                            "target": _selector().model_dump(mode="json"),
                             "schedule": {"start_step": 0, "duration_steps": 1},
                             "params": {
                                 "rate": "0.08",
@@ -1088,6 +1080,67 @@ def test_v5_source_profile_scopes_n4_to_current_candidate_rows(
     assert prompt_slice.status == "derived"
     assert len(prompt_slice.entries) == expected_selected_rows
     assert context.context_binding_hash in prompt_slice.owner_refs
+    assert prompt_slice.source_context_content_hash == context.content_hash
+    assert prompt_slice.source_profile_content_hash == source_profile.content_hash
+    frame = problem.to_scientist_problem_frame()
+    prompt = dg._with_lever_space_prompt_slice(
+        frame,
+        design_problem=problem,
+        lever_space_prompt_slice=prompt_slice,
+        cycle_substrate_context=context,
+    )
+    assert (
+        prompt.context["lever_space_prompt_slice_ref"]["content_hash"] == prompt_slice.content_hash
+    )
+    selected_entries = prompt.success_criteria["lever_space_prompt_slice"]["entries"]
+    assert len(selected_entries) == expected_selected_rows
+    with pytest.raises(
+        dg.DesignGenerationError, match="lever_space_prompt_slice_source_context_missing"
+    ):
+        dg._with_lever_space_prompt_slice(
+            frame, design_problem=problem, lever_space_prompt_slice=prompt_slice
+        )
+    with pytest.raises(
+        dg.DesignGenerationError, match="lever_space_prompt_slice_content_hash_mismatch"
+    ):
+        dg._with_lever_space_prompt_slice(
+            frame,
+            design_problem=problem,
+            cycle_substrate_context=context,
+            lever_space_prompt_slice=prompt_slice.model_copy(
+                update={"content_hash": "sha256:" + "e" * 64}
+            ),
+        )
+
+    # Preserve every real row and its reference, then append one invented
+    # world-bound action. A valid digest over the supplied rows is insufficient.
+    extra = dg.LeverSpaceSliceEntry(
+        operator_kind="invented_action", target_world_slots=("global.tax_rate",)
+    )
+    forged_rows = (*prompt_slice.entries, extra)
+    rewritten = dg._lever_space_prompt_slice_payload(
+        design_problem_id=problem.design_problem_id,
+        entries=forged_rows,
+        owner_refs=prompt_slice.owner_refs,
+        source_context_content_hash=context.content_hash,
+        source_profile_content_hash=source_profile.content_hash,
+    )
+    forged = dg.LeverSpacePromptSlice.model_validate(
+        {
+            **prompt_slice.model_dump(mode="python"),
+            "entries": forged_rows,
+            "content_hash": dg.gy_content_hash(rewritten),
+        }
+    )
+    with pytest.raises(
+        dg.DesignGenerationError, match="lever_space_prompt_slice_candidate_rows_mismatch"
+    ):
+        dg._with_lever_space_prompt_slice(
+            frame,
+            design_problem=problem,
+            cycle_substrate_context=context,
+            lever_space_prompt_slice=forged,
+        )
 
     intervention = InterventionSpec(
         intervention_id="unscoped_empty_v5_probe",
@@ -3437,6 +3490,11 @@ def _scenario_input(recording: dict[str, Any]) -> dict[str, Any]:
         rows[:] = [draft_row, review, copy.deepcopy(review), consolidation, final, critic]
         for index, row in enumerate(rows):
             row["call_index"] = index
+    # No historical critique applies to a changed target.
+    from tests._helpers.controlled_candidate_profile import _declare_synthetic_scope_objection
+
+    (scenario_critic,) = (row for row in rows if row["role"] == "critic")
+    _declare_synthetic_scope_objection(scenario_critic)
     child["response"] = copy.deepcopy(draft_row)
     child["derived_from_recording_id"] = recording["recording_id"]
     child["derived_from_content_hash"] = recording["recording_content_hash"]
@@ -4024,11 +4082,11 @@ async def test_existing_candidate_scenario_grounds_against_configured_owner_wmr(
     from polisyos.core.artifacts import FileSystemCAS
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality.credal_reference import credal_reference_l2_source_profile
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from tests._helpers.controlled_candidate_profile import (
-        _configured_procurement_profile,
+        _compact_configured_procurement_fixture,
         _controlled_procurement_recording,
         _current_compiler_problem,
-        _seed_controlled_selected_skg_source,
     )
 
     original_recording = _candidate_scenario_recording()
@@ -4036,6 +4094,7 @@ async def test_existing_candidate_scenario_grounds_against_configured_owner_wmr(
     recording = _controlled_procurement_recording(
         original_recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     problem = _current_compiler_problem(recording)
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -4046,23 +4105,17 @@ async def test_existing_candidate_scenario_grounds_against_configured_owner_wmr(
         cell_id=cell_id,
         ownership_enforced=True,
     )
-    source_root = tmp_path / "selected-skg-owner"
-    selected_skg = _seed_controlled_selected_skg_source(
-        tmp_path,
-        source_root=source_root,
-        recorded_problem=problem,
-    )
-    profile, _declaration = _configured_procurement_profile(
+    fixture = _compact_configured_procurement_fixture(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
         recorded_problem=problem,
         artifact_store=store,
         tenant_id=tenant_id,
         cell_id=cell_id,
-        tmp_path=tmp_path / "configured-profile",
-        source_root=source_root,
-        selected_skg_source=selected_skg,
-        repo_root=REPO_ROOT,
+        include_synthetic_legal_reference=True,
     )
-    inputs = profile.context_inputs
+    selected_skg = fixture.selected_skg
+    inputs = fixture.profile.context_inputs
     world_model_record = inputs.world_model_record
     assert world_model_record.skg_causal_prior_ref.skg_snapshot_ref == selected_skg.snapshot_ref
     assert world_model_record.skg_causal_prior_ref.skg_version_id == str(selected_skg.version_id)
@@ -4092,19 +4145,29 @@ async def test_existing_candidate_scenario_grounds_against_configured_owner_wmr(
 
     monkeypatch.setattr(dg, "_content_bound_candidates", run_actual_cgf)
     monkeypatch.setattr(dg, "_run_design_generation_under_a", reject_second_n4_generation)
-    run = dg.ground_existing_candidate_scenario_proposal(
-        proposal,
-        problem=problem,
-        context=context,
-        repo_root=REPO_ROOT,
-    )
-
+    assert fixture.actual_kref_roots == []
+    with catalog_serving_source_scope(fixture.catalog_source):
+        run = dg.ground_existing_candidate_scenario_proposal(
+            proposal,
+            problem=problem,
+            context=context,
+            repo_root=fixture.source_root,
+        )
+    assert fixture.actual_kref_roots == [str(fixture.source_root)]
+    fixture.assert_l6_reader()
+    assert fixture.l6_reads
+    assert all(read["bundle"] == fixture.l6_witness for read in fixture.l6_reads)
     assert type(run) is dg.DesignGenerationOrganRun
     reference = run.credal_reference
     assert type(reference) is CredalReference
     assert reference.reference_hash.startswith("sha256:")
     assert reference.component_versions["WMR"] == world_model_record.content_hash
-    assert {"L3", "L6", "WMR"}.issubset(reference.component_versions)
+    assert {"L2", "L3", "L6", "WMR"}.issubset(reference.component_versions)
+    assert [
+        edge.modality
+        for edge in reference.essential_edges.values()
+        if edge.modality.startswith("L3_")
+    ] == ["L3_REFERENCE_EDGE"]
     selected_l2_profile = credal_reference_l2_source_profile(reference)
     assert selected_l2_profile is not None
     assert selected_l2_profile.skg_causal_prior_ref == world_model_record.skg_causal_prior_ref
@@ -4442,7 +4505,8 @@ async def test_unknown_substrate_candidate_proposal_stops_before_atom_binding(
     assert proposal.n9_status == proposal.s8_status == "not_run"
     assert proposal.draft.narrative
     assert proposal.trinity_bundle.policy_spec.interventions
-    assert proposal.critique.verdict
+    assert proposal.critique.verdict == "NEEDS_REVISION"
+    assert any(issue.issue_id == "unverified_eligibility" for issue in proposal.critique.issues)
     assert (
         proposal.drafter_path
         == proposal.formalizer_path
@@ -4792,7 +4856,7 @@ def test_candidate_proposal_link_requires_matching_revalidated_l6_context_bundle
         raise InterventionSubstrateError("candidate_proposal_link_probe_complete")
 
     monkeypatch.setattr(
-        "polisyos.runtime.quality.intervention_substrate._link_candidate_scenario_intervention",
+        "polisyos.runtime.quality.intervention_substrate._link_candidate_scenario_with_scope",
         stop_after_verified_route,
     )
 

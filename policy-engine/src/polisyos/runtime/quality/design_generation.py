@@ -713,21 +713,42 @@ class LeverSpaceSliceEntry(_StrictModel):
 
 
 class LeverSpacePromptSlice(_StrictModel):
-    """Hash-bound owner-derived prompt slice for N4 generation."""
+    """Hash-bound, non-constraining owner-derived prompt slice for N4."""
 
     status: LeverSpaceSliceStatus
     content_hash: str | None = Field(None, pattern=r"^sha256:[0-9a-f]{64}$")
     entries: tuple[LeverSpaceSliceEntry, ...] = ()
     owner_refs: tuple[str, ...] = ()
+    source_context_content_hash: str | None = Field(
+        None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    source_profile_content_hash: str | None = Field(
+        None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
     failure_reason: str | None = None
     non_constraining: bool = True
 
     @model_validator(mode="after")
     def _hash_status_consistent(self) -> LeverSpacePromptSlice:
-        if self.status == "derived" and (not self.content_hash or not self.entries):
-            raise ValueError("lever_space_prompt_slice_missing_hash_or_entries")
+        if self.status == "derived" and not self.content_hash:
+            raise ValueError("lever_space_prompt_slice_missing_hash")
+        has_source_context = self.source_context_content_hash is not None
+        has_source_profile = self.source_profile_content_hash is not None
+        if has_source_context != has_source_profile:
+            raise ValueError("lever_space_prompt_slice_source_binding_incomplete")
+        if self.status == "derived" and not self.entries and not has_source_context:
+            raise ValueError("lever_space_prompt_slice_empty_source_binding_missing")
+        if has_source_context and not {
+            self.source_context_content_hash,
+            self.source_profile_content_hash,
+        }.issubset(self.owner_refs):
+            raise ValueError("lever_space_prompt_slice_source_refs_missing")
         if self.status == "unavailable" and self.entries:
             raise ValueError("unavailable_lever_space_slice_must_not_carry_entries")
+        if self.status == "unavailable" and has_source_context:
+            raise ValueError("unavailable_lever_space_slice_must_not_carry_source_binding")
         if not self.non_constraining:
             raise ValueError("lever_space_prompt_slice_must_be_non_constraining")
         return self
@@ -2731,7 +2752,9 @@ async def _generate_design_candidate_bundle_under_a(
     )
     scientist_frame = _with_lever_space_prompt_slice(
         base_scientist_frame,
+        design_problem=design_problem,
         lever_space_prompt_slice=lever_space_prompt_slice,
+        cycle_substrate_context=cycle_substrate_context,
     )
     prompt_size_estimate = _prompt_size_estimate(base_scientist_frame, scientist_frame)
     multipass_config = _n4_multipass_config()
@@ -4589,6 +4612,7 @@ def _content_bound_candidates(
         context = _cycle_substrate_context_for_problem(
             cycle_substrate_context,
             design_problem=design_problem,
+            repo_root=repo_root,
         )
         world_record = context.world_model_record
         resolved_world_model_record_ref = world_record.world_model_record_id
@@ -4959,6 +4983,95 @@ def _candidate_parameter_value(intervention: InterventionSpec, *, default: objec
     return default
 
 
+def _lever_space_prompt_slice_payload(
+    *,
+    design_problem_id: str,
+    entries: Sequence[LeverSpaceSliceEntry],
+    owner_refs: Sequence[str],
+    source_context_content_hash: str | None = None,
+    source_profile_content_hash: str | None = None,
+) -> dict[str, Any]:
+    """Build the canonical content-hash payload for one prompt slice."""
+
+    payload: dict[str, Any] = {
+        "design_problem_id": design_problem_id,
+        "entries": [entry.model_dump(mode="json") for entry in entries],
+        "owner_refs": list(owner_refs),
+        "non_constraining": True,
+    }
+    if source_context_content_hash is not None:
+        payload["source_context_content_hash"] = source_context_content_hash
+        payload["source_profile_content_hash"] = source_profile_content_hash
+    return payload
+
+
+def _selected_candidate_slice(
+    design_problem: DesignProblem, context: CycleSubstrateContext
+) -> LeverSpacePromptSlice:
+    """Project the exact ordered candidate rows, including a verified empty set."""
+    entries = tuple(
+        LeverSpaceSliceEntry(
+            operator_kind=candidate.lever_id,
+            instrument=candidate.instrument,
+            aliases=(candidate.instrument, candidate.target_concept),
+            target_world_slots=(),
+            source_refs=tuple(
+                dict.fromkeys(
+                    (
+                        *candidate.source_refs,
+                        candidate.entry_content_hash,
+                        candidate.selected_registry_entry_hash,
+                        context.substrate_registry_content_hash,
+                        context.world_model_record_content_hash,
+                    )
+                )
+            ),
+            binding_status="candidate_unbound",
+            candidate_entry_content_hash=candidate.entry_content_hash,
+            context_binding_hash=context.context_binding_hash,
+            substrate_registry_content_hash=(context.substrate_registry_content_hash),
+            world_model_record_content_hash=(context.world_model_record_content_hash),
+        )
+        for candidate in context.candidate_levers
+    )
+    owner_refs = tuple(
+        str(item)
+        for item in dict.fromkeys(
+            (
+                context.source_pack_content_hash,
+                context.substrate_input_content_hash,
+                context.substrate_registry_content_hash,
+                context.world_model_record_content_hash,
+                context.context_binding_hash,
+                context.content_hash if context.source_profile is not None else None,
+                context.source_profile.content_hash if context.source_profile is not None else None,
+            )
+        )
+        if item
+    )
+    source_context_content_hash = (
+        context.content_hash if context.source_profile is not None else None
+    )
+    source_profile_content_hash = (
+        context.source_profile.content_hash if context.source_profile is not None else None
+    )
+    payload = _lever_space_prompt_slice_payload(
+        design_problem_id=design_problem.design_problem_id,
+        entries=entries,
+        owner_refs=owner_refs,
+        source_context_content_hash=source_context_content_hash,
+        source_profile_content_hash=source_profile_content_hash,
+    )
+    return LeverSpacePromptSlice(
+        status="derived",
+        content_hash=gy_content_hash(payload),
+        entries=entries,
+        owner_refs=owner_refs,
+        source_context_content_hash=source_context_content_hash,
+        source_profile_content_hash=source_profile_content_hash,
+    )
+
+
 def derive_lever_space_prompt_slice(
     design_problem: DesignProblem,
     *,
@@ -4972,59 +5085,10 @@ def derive_lever_space_prompt_slice(
         context = _cycle_substrate_context_for_problem(
             cycle_substrate_context,
             design_problem=design_problem,
+            repo_root=repo_root,
         )
         if context.candidate_levers or context.source_profile is not None:
-            entries = tuple(
-                LeverSpaceSliceEntry(
-                    operator_kind=candidate.lever_id,
-                    instrument=candidate.instrument,
-                    aliases=(candidate.instrument, candidate.target_concept),
-                    target_world_slots=(),
-                    source_refs=tuple(
-                        dict.fromkeys(
-                            (
-                                *candidate.source_refs,
-                                candidate.entry_content_hash,
-                                candidate.selected_registry_entry_hash,
-                                context.substrate_registry_content_hash,
-                                context.world_model_record_content_hash,
-                            )
-                        )
-                    ),
-                    binding_status="candidate_unbound",
-                    candidate_entry_content_hash=candidate.entry_content_hash,
-                    context_binding_hash=context.context_binding_hash,
-                    substrate_registry_content_hash=(context.substrate_registry_content_hash),
-                    world_model_record_content_hash=(context.world_model_record_content_hash),
-                )
-                for candidate in context.candidate_levers
-            )
-            selected = entries
-            owner_refs = tuple(
-                str(item)
-                for item in dict.fromkeys(
-                    (
-                        context.source_pack_content_hash,
-                        context.substrate_input_content_hash,
-                        context.substrate_registry_content_hash,
-                        context.world_model_record_content_hash,
-                        context.context_binding_hash,
-                    )
-                )
-                if item
-            )
-            payload = {
-                "design_problem_id": design_problem.design_problem_id,
-                "entries": [entry.model_dump(mode="json") for entry in selected],
-                "owner_refs": list(owner_refs),
-                "non_constraining": True,
-            }
-            return LeverSpacePromptSlice(
-                status="derived",
-                content_hash=gy_content_hash(payload),
-                entries=selected,
-                owner_refs=owner_refs,
-            )
+            return _selected_candidate_slice(design_problem, context)
         if context.intervention_substrate is not None:
             return _world_bound_lever_space_prompt_slice(
                 design_problem,
@@ -5112,20 +5176,21 @@ def derive_lever_space_prompt_slice(
         bundle.source_content_hashes.get("slot_family_manifest", ""),
         bundle.source_content_hashes.get("owner_authority_bindings", ""),
     )
-    payload = {
-        "design_problem_id": design_problem.design_problem_id,
-        "entries": [
-            entry.model_dump(mode="json")
-            for entry in _cap_lever_space_entries(entries, design_problem=design_problem)
-        ],
-        "owner_refs": [item for item in owner_refs if item],
-        "non_constraining": True,
-    }
+    selected = tuple(
+        LeverSpaceSliceEntry.model_validate(item)
+        for item in _cap_lever_space_entries(entries, design_problem=design_problem)
+    )
+    selected_owner_refs = tuple(item for item in owner_refs if item)
+    payload = _lever_space_prompt_slice_payload(
+        design_problem_id=design_problem.design_problem_id,
+        entries=selected,
+        owner_refs=selected_owner_refs,
+    )
     return LeverSpacePromptSlice(
         status="derived",
         content_hash=gy_content_hash(payload),
-        entries=tuple(LeverSpaceSliceEntry.model_validate(item) for item in payload["entries"]),
-        owner_refs=tuple(item for item in owner_refs if item),
+        entries=selected,
+        owner_refs=selected_owner_refs,
     )
 
 
@@ -5211,12 +5276,11 @@ def _world_bound_lever_space_prompt_slice(
         )
         if item
     )
-    payload = {
-        "design_problem_id": design_problem.design_problem_id,
-        "entries": [entry.model_dump(mode="json") for entry in selected],
-        "owner_refs": list(owner_refs),
-        "non_constraining": True,
-    }
+    payload = _lever_space_prompt_slice_payload(
+        design_problem_id=design_problem.design_problem_id,
+        entries=selected,
+        owner_refs=owner_refs,
+    )
     return LeverSpacePromptSlice(
         status="derived",
         content_hash=gy_content_hash(payload),
@@ -5229,10 +5293,12 @@ def _cycle_substrate_context_for_problem(
     cycle_substrate_context: CycleSubstrateContext,
     *,
     design_problem: DesignProblem,
+    repo_root: Path,
 ) -> CycleSubstrateContext:
     """Revalidate one context and reject cross-problem substitution."""
 
     from polisyos.runtime.quality.cycle_substrate import (
+        revalidate_candidate_cycle_substrate_context,
         revalidate_cycle_substrate_context,
     )
 
@@ -5240,16 +5306,68 @@ def _cycle_substrate_context_for_problem(
     expected_problem_ref = gy_content_hash(design_problem.model_dump(mode="json"))
     if context.design_problem_ref != expected_problem_ref:
         raise DesignGenerationError("cycle_substrate_design_problem_mismatch")
+    if context.source_profile is not None:
+        try:
+            context = revalidate_candidate_cycle_substrate_context(
+                context,
+                repo_root=repo_root.resolve(),
+                problem=design_problem,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise DesignGenerationError(
+                "candidate_cycle_source_profile_revalidation_failed",
+                type(exc).__name__,
+            ) from exc
     return context
 
 
 def _with_lever_space_prompt_slice(
     scientist_frame: object,
     *,
+    design_problem: DesignProblem | None = None,
     lever_space_prompt_slice: LeverSpacePromptSlice,
+    cycle_substrate_context: CycleSubstrateContext | None = None,
 ) -> object:
     if lever_space_prompt_slice.status != "derived":
         return scientist_frame
+    source_context_hash = lever_space_prompt_slice.source_context_content_hash
+    source_profile_hash = lever_space_prompt_slice.source_profile_content_hash
+    if design_problem is None:
+        if source_context_hash is not None or not lever_space_prompt_slice.entries:
+            raise DesignGenerationError("lever_space_prompt_slice_problem_context_missing")
+    else:
+        expected_payload = _lever_space_prompt_slice_payload(
+            design_problem_id=design_problem.design_problem_id,
+            entries=lever_space_prompt_slice.entries,
+            owner_refs=lever_space_prompt_slice.owner_refs,
+            source_context_content_hash=source_context_hash,
+            source_profile_content_hash=source_profile_hash,
+        )
+        if lever_space_prompt_slice.content_hash != gy_content_hash(expected_payload):
+            raise DesignGenerationError("lever_space_prompt_slice_content_hash_mismatch")
+    if source_context_hash is not None or (
+        cycle_substrate_context is not None and cycle_substrate_context.source_profile is not None
+    ):
+        if cycle_substrate_context is None or design_problem is None:
+            raise DesignGenerationError("lever_space_prompt_slice_source_context_missing")
+        from polisyos.runtime.quality.cycle_substrate import (
+            revalidate_cycle_substrate_context,
+        )
+
+        context = revalidate_cycle_substrate_context(cycle_substrate_context)
+        expected_problem_ref = gy_content_hash(design_problem.model_dump(mode="json"))
+        profile = context.source_profile
+        if (
+            context.design_problem_ref != expected_problem_ref
+            or context.content_hash != source_context_hash
+            or profile is None
+            or profile.content_hash != source_profile_hash
+        ):
+            raise DesignGenerationError("lever_space_prompt_slice_source_context_mismatch")
+        # Compare every term with the owner projection. The same edge IDs and
+        # a self-consistent digest cannot establish new slot bindings or labels.
+        if lever_space_prompt_slice != _selected_candidate_slice(design_problem, context):
+            raise DesignGenerationError("lever_space_prompt_slice_candidate_rows_mismatch")
     payload = {
         "content_hash": lever_space_prompt_slice.content_hash,
         "non_constraining": True,

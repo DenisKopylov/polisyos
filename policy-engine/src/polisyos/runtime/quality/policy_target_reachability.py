@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from functools import partial
+from itertools import combinations
+from math import ceil
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
@@ -197,6 +199,35 @@ class PolicyTargetWorldReading(_Record):
     hard_bounds: tuple[MeasuredBoundReading, ...]
 
 
+class PolicyTargetOutcomeOverlap(_Record):
+    """Compare target outcomes at identical cohort positions within one simulated world.
+
+    Neither a union nor an intersection of separate runs predicts joint execution.
+    All replayed alternatives participate, including infeasible ones.
+    """
+
+    world_id: str
+    left_program_id: str
+    right_program_id: str
+    denominator: int = Field(gt=0)
+    both: int = Field(ge=0)
+    left_only: int = Field(ge=0)
+    right_only: int = Field(ge=0)
+    neither: int = Field(ge=0)
+    basis: Literal["same_world_simulated_target_positions"] = (
+        "same_world_simulated_target_positions"
+    )
+
+    @model_validator(mode="after")
+    def _check_partition(self) -> Self:
+        if (
+            self.left_program_id >= self.right_program_id
+            or self.both + self.left_only + self.right_only + self.neither != self.denominator
+        ):
+            raise ValueError("policy_target_invalid_outcome_partition")
+        return self
+
+
 class PolicyTargetProgramReading(_Record):
     """One fully executed world family and its deciding feasibility signals."""
 
@@ -264,7 +295,16 @@ class PolicyTargetRead(_Record):
     best_program_id: str | None
     best_level: PolicyTargetLevel | None
     confirmed_ceiling: PolicyTargetLevel | None
+    required_successes: int = Field(ge=0)
+    remaining_gap_count: int | None = Field(ge=0)
     remaining_gap: Decimal | None
+    least_spend_program_ids: tuple[str, ...]
+    least_spend: Decimal | None
+    least_spend_scope: (
+        Literal["minimum_over_frozen_menu", "best_found_over_observed_programs"] | None
+    )
+    spend_basis: Literal["declared_program_spend"] = "declared_program_spend"
+    outcome_overlaps: tuple[PolicyTargetOutcomeOverlap, ...]
     reaches_target: bool
     target_status: Literal[
         "witnessed_reachable",
@@ -494,7 +534,7 @@ def _measure(
     native: ExecuteRequest,
     world_id: str,
     ref: SimulationResultRef,
-) -> PolicyTargetWorldReading:
+) -> tuple[PolicyTargetWorldReading, int]:
     world = basis.worlds[world_id]
     views = world_model_artifact_views(world)
     execution = admit_execution_source(store, ref)
@@ -533,6 +573,7 @@ def _measure(
     state = load_state_snapshot(store, snapshot_ref=snapshot)
     active = np.asarray(get_state_path(state, "agents.active"))
     outcomes = {}
+    target_mask = None
     for metric, slot in space.outcome_slots.items():
         binding = world.slot_binding(slot)
         if binding is None:
@@ -548,7 +589,14 @@ def _measure(
             or not active[list(members)].all()
         ):
             raise ValueError("policy_target_outcome_cohort_state_mismatch")
-        outcomes[metric] = _level(int(values[list(members)].sum()), len(members))
+        selected = values[list(members)]
+        outcomes[metric] = _level(int(selected.sum()), len(members))
+        if metric == space.target_metric:
+            # Cohort indices are sorted once from the selected observation.
+            # Only this replay needs the packed positions, never the public output.
+            target_mask = int.from_bytes(np.packbits(selected).tobytes(), "big")
+    if target_mask is None:
+        raise ValueError("policy_target_outcome_slot_missing")
     thresholds = []
     for key, rule in sorted(basis.required.items()):
         measured = outcomes.get(rule.slot_id or "")
@@ -572,8 +620,11 @@ def _measure(
                 }
             )
         thresholds.append(bound)
-    return PolicyTargetWorldReading(
-        world_id=world_id, result_ref=ref, outcomes=outcomes, hard_bounds=tuple(thresholds)
+    return (
+        PolicyTargetWorldReading(
+            world_id=world_id, result_ref=ref, outcomes=outcomes, hard_bounds=tuple(thresholds)
+        ),
+        target_mask,
     )
 
 
@@ -736,6 +787,40 @@ def _repairs(
     return tuple(sorted(alternatives, key=lambda row: (row.price, row.total_spend, row.program_id)))
 
 
+def _outcome_overlaps(
+    masks: dict[str, dict[str, int]], denominator: int
+) -> tuple[PolicyTargetOutcomeOverlap, ...]:
+    """Partition the common cohort without exposing or pooling subject identities."""
+    pairs = []
+    for world, programs in sorted(masks.items()):
+        for (left, a), (right, b) in combinations(sorted(programs.items()), 2):
+            both = (a & b).bit_count()
+            pairs.append(
+                PolicyTargetOutcomeOverlap(
+                    world_id=world,
+                    left_program_id=left,
+                    right_program_id=right,
+                    denominator=denominator,
+                    both=both,
+                    left_only=a.bit_count() - both,
+                    right_only=b.bit_count() - both,
+                    neither=denominator - (a | b).bit_count(),
+                )
+            )
+    return tuple(pairs)
+
+
+def _target_gap(target: Fraction, observed: PolicyTargetLevel | None) -> Decimal | None:
+    if observed is None:
+        return None
+    # Subtract exact fractions before rounding the display value, especially
+    # when the threshold sits just above a repeating decimal.
+    gap = max(Fraction(0), target - observed.exact())
+    with localcontext() as context:
+        context.prec = 36
+        return Decimal(gap.numerator) / gap.denominator
+
+
 def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRead:
     """Reopen every terminal Foundry witness and independently determine coverage and bounds."""
     receipt = _read(store, ref, _RESULT, _RunReceipt)
@@ -750,6 +835,8 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
     basis = _basis(store, space)
     options = {program.program_id: program for program in space.programs}
     readings = {}
+    denominator = len(basis.cohorts[space.target_metric])
+    masks: dict[str, dict[str, int]] = {world: {} for world in basis.worlds}
     for trial in receipt.trials:
         option = options.get(trial.program_id)
         if (
@@ -758,10 +845,12 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
             or trial.results.keys() != option.runs.keys()
         ):
             raise ValueError("policy_target_trial_denominator_invalid")
-        models = tuple(
-            _measure(store, space, basis, option.runs[world], world, ref)
-            for world, ref in sorted(trial.results.items())
-        )
+        measured = []
+        for world, result_ref in sorted(trial.results.items()):
+            model, mask = _measure(store, space, basis, option.runs[world], world, result_ref)
+            masks[world][trial.program_id] = mask
+            measured.append(model)
+        models = tuple(measured)
         readings[trial.program_id] = PolicyTargetProgramReading(
             program_id=trial.program_id,
             channel=option.channel,
@@ -787,14 +876,22 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
     ):
         limitations += ("mandatory_constraint_unestablished",)
     complete = not limitations
+    feasible = tuple(
+        row for row in readings.values() if row.hard_limits_pass and not row.operational_limits
+    )
     best = max(
-        (row for row in readings.values() if row.hard_limits_pass and not row.operational_limits),
-        key=lambda row: (row.conservative_level.exact(), -options[row.program_id].spend),
+        feasible,
+        key=lambda row: (row.conservative_level.exact(), -Fraction(row.spend)),
         default=None,
     )
     level = best.conservative_level if best is not None else None
     target = Fraction(request.target)
-    reached = level is not None and level.exact() >= target
+    required = ceil(target * denominator)
+    reaching = tuple(row for row in feasible if row.conservative_level.exact() >= target)
+    reached = bool(reaching)
+    least_spend = min((row.spend for row in reaching), default=None)
+    minimizers = tuple(sorted(row.program_id for row in reaching if row.spend == least_spend))
+    scope = "minimum_over_frozen_menu" if complete else "best_found_over_observed_programs"
     pair_repairs = () if reached else _repairs(options, tuple(readings.values()), request)
     binding_resources = tuple(
         dict.fromkeys(
@@ -868,17 +965,19 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
         best_program_id=best.program_id if best else None,
         best_level=level,
         confirmed_ceiling=level if complete else None,
-        remaining_gap=max(Decimal(0), request.target - level.ratio) if level is not None else None,
+        required_successes=required,
+        remaining_gap_count=max(0, required - level.successes) if level is not None else None,
+        remaining_gap=_target_gap(target, level),
+        least_spend_program_ids=minimizers,
+        least_spend=least_spend,
+        least_spend_scope=scope if reached else None,
+        outcome_overlaps=_outcome_overlaps(masks, denominator),
         reaches_target=reached,
         target_status=target_status,
         hard_legal_ceiling=tuple(hard_caps),
         binding_resources=binding_resources,
         repairs=pair_repairs,
         minimum_repair=pair_repairs[0] if pair_repairs else None,
-        minimum_repair_scope=(
-            ("minimum_over_frozen_menu" if complete else "best_found_over_observed_programs")
-            if pair_repairs
-            else None
-        ),
+        minimum_repair_scope=scope if pair_repairs else None,
         next_action=next_action,
     )

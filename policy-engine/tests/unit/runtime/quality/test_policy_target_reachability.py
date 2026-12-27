@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -373,6 +374,14 @@ def _write(path: Path, value: object) -> None:
     path.write_text(value.model_dump_json(indent=2) + "\n", encoding="utf-8")
 
 
+def _execute_and_read(
+    store: FileSystemCAS, request: owner.PolicyTargetRequest
+) -> owner.PolicyTargetRead:
+    """Run the frozen request through native Foundry and reopen its result."""
+    ref = owner.execute_policy_target(store, request)
+    return owner.read_policy_target(store, ref)
+
+
 def test_native_target_bound_and_false_closure(
     target_case: tuple[FileSystemCAS, owner.PolicyTargetRequest],
     tmp_path: Path,
@@ -446,6 +455,10 @@ def test_native_target_bound_and_false_closure(
         "deadline": (_SCHEDULES["later"][1] - 2) * 30,
     }
     assert actual == oracle
+    assert full.required_successes == 32
+    assert full.remaining_gap_count == 2
+    assert full.least_spend_program_ids == ()
+    assert full.least_spend is None and full.least_spend_scope is None
     assert full.frontier_status == "proved_on_frozen_space"
     assert full.target_status == "unreachable_on_frozen_space"
     assert full.best_program_id == independently_best == "office"
@@ -469,6 +482,117 @@ def test_native_target_bound_and_false_closure(
     assert full.minimum_repair_scope == "minimum_over_frozen_menu"
 
     selected = owner._read(store, full.result_ref, owner._RESULT, owner._RunReceipt)
+
+    # A fresh native replay at a lower goal. The best outcome and the
+    # least-spend qualifying program answer different questions.
+    lower_goal = request.model_copy(update={"target": Decimal(".7")})
+    lower = _execute_and_read(store, lower_goal)
+    assert lower.required_successes == 28
+    assert lower.remaining_gap_count == 0
+    assert lower.best_program_id == "office"
+    assert lower.best_level is not None and lower.best_level.successes == 30
+    assert lower.least_spend == Decimal(17)
+    assert lower.least_spend_program_ids == ("reserve",)
+    assert lower.least_spend_scope == "minimum_over_frozen_menu"
+
+    # Removing the cheaper qualifying program leaves the next candidate as an
+    # observed minimum, with the result explicitly limited by the open menu.
+    without_reserve = _execute_and_read(
+        store, lower_goal.model_copy(update={"max_programs": len(request.space.programs) - 1})
+    )
+    assert without_reserve.frontier_status == "open"
+    assert without_reserve.best_program_id == "office"
+    assert without_reserve.least_spend == Decimal(20)
+    assert without_reserve.least_spend_program_ids == ("office",)
+    assert without_reserve.least_spend_scope == "best_found_over_observed_programs"
+    assert all(
+        "reserve" not in {row.left_program_id, row.right_program_id}
+        for row in without_reserve.outcome_overlaps
+    )
+    assert len(without_reserve.outcome_overlaps) == 2 * (7 * 6 // 2)
+
+    # Equal declared costs retain every qualifying minimizer in stable order.
+    tied_space = request.space.model_copy(
+        update={
+            "programs": tuple(
+                program.model_copy(update={"spend": Decimal(20)})
+                if program.program_id == "reserve"
+                else program
+                for program in request.space.programs
+            )
+        }
+    )
+    tied = _execute_and_read(store, lower_goal.model_copy(update={"space": tied_space}))
+    assert tied.least_spend == Decimal(20)
+    assert tied.least_spend_program_ids == ("office", "reserve")
+    assert tied.least_spend_scope == "minimum_over_frozen_menu"
+
+    # An exact decimal just above 28/40 requires the twenty-ninth success.
+    near_boundary = _execute_and_read(
+        store, request.model_copy(update={"target": Decimal(".7000000001")})
+    )
+    assert near_boundary.required_successes == 29
+    assert near_boundary.remaining_gap_count == 0
+    assert near_boundary.least_spend == Decimal(20)
+    assert near_boundary.least_spend_program_ids == ("office",)
+
+    ticks_without_observations = iter((0.0, 2.0, 2.0))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(owner, "monotonic", lambda: next(ticks_without_observations))
+        no_observations_ref = owner.execute_policy_target(
+            store, lower_goal.model_copy(update={"wall_seconds": 1.0})
+        )
+    no_observations = owner.read_policy_target(store, no_observations_ref)
+    assert no_observations.required_successes == 28
+    assert no_observations.remaining_gap_count is None
+    assert no_observations.best_level is None
+    assert no_observations.least_spend_program_ids == ()
+    assert no_observations.least_spend is None
+    assert no_observations.least_spend_scope is None
+
+    # Independently enumerate successful positions in the common 40-person
+    # world. The held world keeps person 39 employed except when the native
+    # capacity bundle also runs its prepare action. These are outcome counts,
+    # not a claim that separate policies execute jointly.
+    successful_positions = {
+        program_id: {
+            "base": set(members),
+            "held": set(members) | ({39} if program_id != "capacity" else set()),
+        }
+        for program_id, members in _MASKS.items()
+    }
+    expected_overlaps = []
+    for world_id in ("base", "held"):
+        for left, right in combinations(sorted(_MASKS), 2):
+            left_members = successful_positions[left][world_id]
+            right_members = successful_positions[right][world_id]
+            expected_overlaps.append(
+                (
+                    world_id,
+                    left,
+                    right,
+                    40,
+                    len(left_members & right_members),
+                    len(left_members - right_members),
+                    len(right_members - left_members),
+                    40 - len(left_members | right_members),
+                )
+            )
+    assert tuple(
+        (
+            row.world_id,
+            row.left_program_id,
+            row.right_program_id,
+            row.denominator,
+            row.both,
+            row.left_only,
+            row.right_only,
+            row.neither,
+        )
+        for row in full.outcome_overlaps
+    ) == tuple(expected_overlaps)
+    assert len(full.outcome_overlaps) == 2 * (len(_MASKS) * (len(_MASKS) - 1) // 2)
+
     c = owner.PolicyTargetLimits.model_validate({**request.limits.model_dump(), "capacity": 31})
     upgraded = request.model_copy(update={"limits": c})
     raised = owner.read_policy_target(store, owner.execute_policy_target(store, upgraded))

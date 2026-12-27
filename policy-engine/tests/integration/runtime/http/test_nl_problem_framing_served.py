@@ -19,6 +19,7 @@ from polisyos.runtime.quality.generation_source import (
     N4CandidateProposalRecordV3,
 )
 from polisyos.runtime.quality.problem_framing import (
+    FRAMING_CONTEXT_KEY,
     ProblemFramingReadback,
     ProblemFramingRepository,
     ProblemFramingSelectionRequest,
@@ -38,6 +39,10 @@ from tests._helpers.controlled_candidate_profile import (
 from tests._helpers.generic_n4_served_replay import _RECORDING_ID, REPO_ROOT
 from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run, install_local_nl_fixture
 from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+from tests.integration.runtime.http.test_nl_district_recovery import (
+    _ordinary_request,
+    _persist_two_district_snapshot,
+)
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
 if TYPE_CHECKING:
@@ -609,5 +614,367 @@ def test_ambiguous_percentage_target_keeps_both_candidate_frames(
         assert explicit.revision.revision_number == 4
         assert explicit.revision.original_question == request["question"]
         assert _read(client, denied.revision_ref) == denied
+    finally:
+        close_runtime_api_env(env)
+
+
+@pytest.mark.integration
+def test_selected_simulated_framing_keeps_whole_program_review_and_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Carry a simulator-produced whole-program relation through framed selection."""
+    from polisyos.core.canon import to_canonical_bytes
+    from polisyos.runtime.http.services.control import run_lifecycle
+    from polisyos.runtime.quality.program_composition import candidate_program_review
+    from polisyos.runtime.quality.program_review_source import (
+        PROGRAM_CHOICE_KEY,
+        ProgramReviewChoice,
+        read_framed_program_selection,
+        read_program_review_source,
+    )
+    from polisyos.scientist.orchestration.llm import simulated_gateway
+
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
+    monkeypatch.setenv("POLISYOS_CACHE_HOME", str(tmp_path / "cache"))
+
+    question = (
+        "For the fictional north and south districts, choose either home repair and cash "
+        "support or cash support and relocation. Keep the options candidate-only."
+    )
+    program_proposal: dict[str, object] = {
+        "status": "candidate_relation",
+        "relation": "one_of_bundles",
+        "source_quote": ("either home repair and cash support or cash support and relocation"),
+        "member_ids": ["home_repair", "cash_support", "relocation"],
+        "options": [
+            {
+                "source_quote": "home repair and cash support",
+                "member_ids": ["home_repair", "cash_support"],
+            },
+            {
+                "source_quote": "cash support and relocation",
+                "member_ids": ["cash_support", "relocation"],
+            },
+        ],
+    }
+    original_problem_payload = simulated_gateway._design_problem_payload
+    compiler_requests: list[str] = []
+
+    def framed_simulator_payload(
+        prompt: str, *, schema_version: str | None = None
+    ) -> dict[str, object]:
+        payload = original_problem_payload(prompt, schema_version=schema_version)
+        provenance = payload.get("nl_provenance")
+        assert isinstance(provenance, dict)
+        raw_request = provenance.get("raw_request")
+        assert raw_request == question
+        compiler_requests.append(str(raw_request))
+        payload["candidate_lever_space"] = {
+            "allowed_operator_kinds": ["targeted_support"],
+            "candidate_levers": [
+                {
+                    "lever_id": lever_id,
+                    "operator_kind": "targeted_support",
+                    "instrument": instrument,
+                    "target_slot": "target_population",
+                }
+                for lever_id, instrument in (
+                    ("home_repair", "home repair support"),
+                    ("cash_support", "cash support"),
+                    ("relocation", "relocation support"),
+                )
+            ],
+        }
+        payload["candidate_program_composition"] = program_proposal
+        return payload
+
+    monkeypatch.setattr(simulated_gateway, "_design_problem_payload", framed_simulator_payload)
+
+    principal = build_fixture_identity_claims().model_copy(update={"cell_id": "cell-a"})
+    monkeypatch.setattr(dev_identity_middleware, "build_fixture_identity_claims", lambda: principal)
+
+    async def forbid_provider_preflight(**kwargs: object) -> None:
+        raise AssertionError("A local program review or selection must not preflight a provider")
+
+    monkeypatch.setattr(run_lifecycle, "run_provider_preflight", forbid_provider_preflight)
+    env = build_runtime_api_env(
+        tmp_path,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
+    try:
+        client = env["client"]
+        assert client is not None
+        service = env["app"].state._control_service
+        stop_embedded_control_worker(service)
+        selected_snapshot = _persist_two_district_snapshot(
+            root=Path(env["cas_root"]),
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+        )
+
+        framing_response = client.post(
+            f"{_INTAKE}/proposal",
+            headers={"Idempotency-Key": "framed-program-proposal"},
+            json={"case_id": "district-program", "question": question, "language": "en"},
+        )
+        assert framing_response.status_code == 200, framing_response.text
+        framed = ProblemFramingReadback.model_validate(framing_response.json())
+        case_context = framed.revision.submission.case_context
+        assert case_context is not None and case_context.producer_kind == "local_simulation"
+        assert case_context.compiled_problem.nl_provenance.raw_request == question
+        compiled_review = candidate_program_review(case_context.compiled_problem)
+        assert compiled_review is not None
+        assert compiled_review.relation == "one_of_bundles"
+        assert compiled_review.complete_options() == (
+            ("home_repair", "cash_support"),
+            ("cash_support", "relocation"),
+        )
+
+        frame = framed.revision.submission.frames[0]
+        selection = ProblemFramingSelectionRequest(
+            revision_ref=framed.revision_ref,
+            frame_id=frame.frame_id,
+            frame_scope_ref=framed.frame_scope_refs[frame.frame_id],
+        )
+        parent_request = {
+            **_ordinary_request(selected_snapshot),
+            "request": question,
+            "context": {FRAMING_CONTEXT_KEY: selection.model_dump(mode="json")},
+        }
+        accepted = client.post(
+            _LAUNCH,
+            headers={"Idempotency-Key": "framed-program-parent"},
+            json=parent_request,
+        )
+        assert accepted.status_code == 200, accepted.text
+        parent_job_id = accepted.json()["job_id"]
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=parent_job_id,
+            )
+            == parent_job_id
+        )
+        parent = service._control_store.get_job(parent_job_id)
+        assert parent is not None and parent.state == "completed", (
+            None if parent is None else (parent.error_message, parent.progress)
+        )
+        served_parent = client.get(f"/api/v1/control/jobs/{parent_job_id}")
+        assert served_parent.status_code == 200, served_parent.text
+        parent_progress = served_parent.json()["progress"]
+        assert parent_progress["stage"] == "program_composition_review"
+        assert parent_progress["execution_intent_band"] == "candidate_only"
+        assert parent_progress["program_review_relation"] == "one_of_bundles"
+        assert parent_progress["program_review_options"] == [
+            ["home_repair", "cash_support"],
+            ["cash_support", "relocation"],
+        ]
+        assert parent_progress["program_review_option_spans"] == [
+            {
+                "start": question.index("home repair and cash support"),
+                "end": question.index("home repair and cash support")
+                + len("home repair and cash support"),
+            },
+            {
+                "start": question.index("cash support and relocation"),
+                "end": question.index("cash support and relocation")
+                + len("cash support and relocation"),
+            },
+        ]
+        assert parent_progress["n4_status"] == "not_run"
+        assert parent_progress["n5_status"] == "not_run"
+        assert parent_progress.get("candidate_proposal_ref") is None
+        assert parent_progress["candidate_computation_status"] == "not_established"
+
+        review_ref = artifacts.ArtifactRef.model_validate(parent_progress["program_review_ref"])
+        tenant_store = artifacts.FileSystemCAS(Path(env["cas_root"])).for_tenant(
+            principal.tenant_id, principal.cell_id
+        )
+        source = read_program_review_source(
+            tenant_store,
+            review_ref,
+            job_id=parent.job_id,
+            run_id=str(parent.run_id),
+            core_run_id=str(parent_progress["core_run_id"]),
+            attempt=parent.attempt,
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+            raw_request=question,
+        )
+        selected_problem = source.problem
+        assert candidate_program_review(selected_problem) == compiled_review
+        framing_ref = problem_framing_selection_ref(selected_problem)
+        assert framing_ref is not None
+        reopened_problem = ProblemFramingRepository(tenant_store).read_selected_problem(
+            framing_ref,
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+            job_id=parent.job_id,
+            run_id=str(parent.run_id),
+        )
+        assert reopened_problem == selected_problem
+        review_manifest = tenant_store.get_manifest(review_ref)
+        assert review_manifest.producer == artifacts.ProducerInfo(
+            component="polisyos.runtime.quality.program_review_source",
+            version="1.1",
+        )
+        assert tuple(review_manifest.inputs or ()) == (
+            artifacts.input_ref_from_artifact_ref(framing_ref, role="framing_selection"),
+        )
+        choice = ProgramReviewChoice(
+            parent_job_id=parent.job_id,
+            review_ref=review_ref,
+            member_ids=("home_repair", "cash_support"),
+        )
+
+        def request_with_choice(choice_payload: dict[str, object]) -> dict[str, Any]:
+            return {
+                **parent_request,
+                "context": {**parent_request["context"], PROGRAM_CHOICE_KEY: choice_payload},
+            }
+
+        def parent_snapshot_without_choice(payload: dict[str, Any]) -> dict[str, Any]:
+            return {
+                **payload,
+                "context": {
+                    key: value
+                    for key, value in payload["context"].items()
+                    if key != PROGRAM_CHOICE_KEY
+                },
+            }
+
+        partial_choice = {**choice.model_dump(mode="json"), "member_ids": ["cash_support"]}
+        refused_payload = request_with_choice(partial_choice)
+        assert to_canonical_bytes(parent_snapshot_without_choice(refused_payload)) == (
+            to_canonical_bytes(parent_request)
+        )
+        refused = client.post(
+            _LAUNCH,
+            headers={"Idempotency-Key": "framed-program-partial-choice"},
+            json=refused_payload,
+        )
+        assert refused.status_code == 422, refused.text
+        assert "nl_program_choice_not_admitted" in refused.text
+
+        selected_payload = request_with_choice(choice.model_dump(mode="json"))
+        assert to_canonical_bytes(parent_snapshot_without_choice(selected_payload)) == (
+            to_canonical_bytes(parent_request)
+        )
+        selected = client.post(
+            _LAUNCH,
+            headers={"Idempotency-Key": "framed-program-whole-choice"},
+            json=selected_payload,
+        )
+        assert selected.status_code == 200, selected.text
+        child_job_id = selected.json()["job_id"]
+        assert child_job_id != parent_job_id
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=child_job_id,
+            )
+            == child_job_id
+        )
+        child = service._control_store.get_job(child_job_id)
+        assert child is not None and child.state == "completed", (
+            None if child is None else (child.error_message, child.progress)
+        )
+        served_choice = client.get(f"/api/v1/control/jobs/{child_job_id}")
+        assert served_choice.status_code == 200, served_choice.text
+        choice_progress = served_choice.json()["progress"]
+        assert choice_progress["program_selection_status"] == "selected_for_planning"
+        assert choice_progress["program_selection_authority_purpose"] == "candidate_planning_only"
+        assert choice_progress["program_selection_choice"] == choice.model_dump(mode="json")
+        assert [lever["lever_id"] for lever in choice_progress["program_selection_levers"]] == [
+            "home_repair",
+            "cash_support",
+        ]
+        assert all(
+            choice_progress[f"{stage}_status"] == "not_run"
+            for stage in ("n4", "n5", "n8", "n9", "s8", "simulation")
+        )
+        selection_ref = artifacts.ArtifactRef.model_validate(
+            choice_progress["program_selection_ref"]
+        )
+        reopened_selection = read_framed_program_selection(
+            tenant_store,
+            selection_ref,
+            problem=source.problem,
+            job_id=parent.job_id,
+            run_id=str(parent.run_id),
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+        )
+        assert reopened_selection.choice == choice
+        assert tuple(lever.lever_id for lever in reopened_selection.selected_levers) == (
+            "home_repair",
+            "cash_support",
+        )
+
+        framing_payload_path = tenant_store._paths(framing_ref.artifact_id)[0]
+        framing_bytes = framing_payload_path.read_bytes()
+        held_framing_payload_path = framing_payload_path.with_name(
+            framing_payload_path.name + ".framing-withdrawn"
+        )
+        framing_payload_path.rename(held_framing_payload_path)
+        try:
+            withdrawn_parent = client.get(f"/api/v1/control/jobs/{parent_job_id}")
+            assert withdrawn_parent.status_code == 200, withdrawn_parent.text
+            withdrawn_parent_progress = withdrawn_parent.json()["progress"]
+            assert withdrawn_parent_progress["program_review_status"] == "not_established"
+            assert withdrawn_parent_progress["program_review_option_count"] == 0
+            for field in (
+                "program_review_ref",
+                "program_review_relation",
+                "program_review_options",
+                "program_review_option_spans",
+                "program_review_group_member_ids",
+                "program_review_unresolved_member_ids",
+            ):
+                assert field not in withdrawn_parent_progress
+
+            withdrawn_child = client.get(f"/api/v1/control/jobs/{child_job_id}")
+            assert withdrawn_child.status_code == 200, withdrawn_child.text
+            withdrawn_child_progress = withdrawn_child.json()["progress"]
+            assert withdrawn_child_progress["program_selection_status"] == "not_established"
+            for field in (
+                "program_selection_ref",
+                "program_selection_choice",
+                "program_selection_levers",
+            ):
+                assert field not in withdrawn_child_progress
+        finally:
+            held_framing_payload_path.rename(framing_payload_path)
+
+        assert framing_payload_path.read_bytes() == framing_bytes
+        restored_parent = client.get(f"/api/v1/control/jobs/{parent_job_id}")
+        assert restored_parent.status_code == 200, restored_parent.text
+        restored_parent_progress = restored_parent.json()["progress"]
+        assert restored_parent_progress["program_review_ref"] == review_ref.model_dump(mode="json")
+        assert restored_parent_progress["program_review_status"] == "candidate_relation"
+        assert restored_parent_progress["program_review_options"] == [
+            ["home_repair", "cash_support"],
+            ["cash_support", "relocation"],
+        ]
+        restored_child = client.get(f"/api/v1/control/jobs/{child_job_id}")
+        assert restored_child.status_code == 200, restored_child.text
+        restored_child_progress = restored_child.json()["progress"]
+        assert restored_child_progress["program_selection_ref"] == selection_ref.model_dump(
+            mode="json"
+        )
+        assert restored_child_progress["program_selection_status"] == "selected_for_planning"
+        assert restored_child_progress["program_selection_choice"] == choice.model_dump(mode="json")
     finally:
         close_runtime_api_env(env)

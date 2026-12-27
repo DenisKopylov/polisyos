@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, m
 from polisyos.core import artifacts, canon
 from polisyos.core.contracts import AgentPipelineCostEvent
 from polisyos.runtime.quality.design_problem import CandidateLever, DesignProblem
+from polisyos.runtime.quality.problem_framing import (
+    FRAMING_CONTEXT_KEY,
+    ProblemFramingRepository,
+    problem_framing_selection_ref,
+)
 from polisyos.runtime.quality.program_composition import (
     CandidateProgramAlternatives,
     CandidateProgramReview,
@@ -23,6 +28,7 @@ PROGRAM_CHOICE_KEY = "program_review_choice"
 PROGRAM_SELECTION_SOURCE_KIND = "runtime.quality.program_composition_selection"
 PROGRAM_SELECTION_SOURCE_SCHEMA = "polisyos.runtime.program_composition_selection.v1"
 _PRODUCER_VERSION = "1.0"
+_FRAMED_REVIEW_PRODUCER_VERSION = "1.1"
 _CANON = canon.CanonSpec(forbid_floats=False, exclude_none=False)
 
 
@@ -89,11 +95,18 @@ class ProgramReviewSource(BaseModel):
 
 def _write_options(source: ProgramReviewSource) -> artifacts.ArtifactWriteOptions:
     """Return the candidate-only manifest profile for one review source."""
+    frame_ref = problem_framing_selection_ref(source.problem)
     return artifacts.ArtifactWriteOptions(
+        inputs=[artifacts.input_ref_from_artifact_ref(frame_ref, role="framing_selection")]
+        if frame_ref is not None
+        else [],
         kind=PROGRAM_REVIEW_SOURCE_KIND,
         media_type="application/json",
         schema=_review_schema(source.review),
-        producer=artifacts.ProducerInfo(component=__name__, version=_PRODUCER_VERSION),
+        producer=artifacts.ProducerInfo(
+            component=__name__,
+            version=_FRAMED_REVIEW_PRODUCER_VERSION if frame_ref is not None else _PRODUCER_VERSION,
+        ),
         canon=artifacts.CanonInfo.from_spec(_CANON),
         tenant_context=artifacts.ArtifactTenantContextInfo(
             tenant_id=source.tenant_id,
@@ -114,6 +127,7 @@ def _write_options(source: ProgramReviewSource) -> artifacts.ArtifactWriteOption
 
 
 def _source(
+    store: artifacts.ArtifactStore,
     *,
     problem: DesignProblem,
     job_id: str,
@@ -130,6 +144,13 @@ def _source(
         raise TypeError("program_review_design_problem_required")
     if type(raw_request) is not str or raw_request != problem.nl_provenance.raw_request:
         raise ValueError("program_review_raw_request_mismatch")
+    frame_ref = problem_framing_selection_ref(problem)
+    if frame_ref is not None:
+        framed = ProblemFramingRepository(store).read_selected_problem(
+            frame_ref, tenant_id=tenant_id, cell_id=cell_id, job_id=job_id, run_id=run_id
+        )
+        if framed != problem:
+            raise ValueError("program_review_selected_framing_mismatch")
     review = candidate_program_review(problem)
     if review is None:
         raise ValueError("program_review_candidate_missing")
@@ -162,6 +183,7 @@ def write_program_review_source(
 ) -> artifacts.ArtifactRef:
     """Persist and reopen one source-bound candidate composition review."""
     source = _source(
+        store,
         problem=problem,
         job_id=job_id,
         run_id=run_id,
@@ -222,22 +244,23 @@ def read_program_review_source(
     if canon.to_canonical_bytes(source, _CANON) != body:
         raise ValueError("program_review_source_wire_not_canonical")
     manifest = store.get_manifest(ref)
+    profile = _write_options(source)
     if (
         artifacts.artifact_ref_for_manifest(manifest) != ref
         or manifest.kind != PROGRAM_REVIEW_SOURCE_KIND
         or manifest.media_type != "application/json"
         or manifest.artifact_schema != _review_schema(source.review)
-        or manifest.producer
-        != artifacts.ProducerInfo(component=__name__, version=_PRODUCER_VERSION)
+        or manifest.producer != profile.producer
         or manifest.canon != artifacts.CanonInfo.from_spec(_CANON)
-        or manifest.inputs
+        or manifest.inputs != profile.inputs
         or manifest.tenant_context
         != artifacts.ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
-        or manifest.same_input_closure != _write_options(source).same_input_closure
+        or manifest.same_input_closure != profile.same_input_closure
         or manifest.authority is not None
     ):
         raise ValueError("program_review_source_manifest_binding_mismatch")
     expected = _source(
+        store,
         problem=source.problem,
         job_id=job_id,
         run_id=run_id,
@@ -496,6 +519,61 @@ def write_program_selection_source(
         raw_request=raw_request,
     )
     return ref
+
+
+def read_framed_program_selection(
+    store: artifacts.ArtifactStore,
+    ref: artifacts.ArtifactRef,
+    *,
+    problem: DesignProblem,
+    job_id: str,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> ProgramSelectionSource:
+    """Verify candidate membership against one independently selected frame.
+
+    This verifies the selected planning inputs, not a current user grant or
+    permission to commission a model call. The job owner separately authenticates
+    the actor, request and completed attempts on the served selection route.
+    """
+    frame_ref = problem_framing_selection_ref(problem)
+    if (
+        frame_ref is None
+        or ref.kind != PROGRAM_SELECTION_SOURCE_KIND
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("program_selection_selected_frame_required")
+    revision_ref = artifacts.ArtifactRef.model_validate(
+        problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]["revision_ref"]
+    )
+    revision = (
+        ProblemFramingRepository(store)
+        .read(revision_ref, tenant_id=tenant_id, cell_id=cell_id)
+        .revision
+    )
+    # Decode only to locate the child and its exact parent. The existing
+    # owner reader reopens both manifests and recomputes every selected lever.
+    child = ProgramSelectionSource.model_validate(artifacts.load_core_json_artifact(store, ref))
+    parent = ProgramReviewSource.model_validate(
+        artifacts.load_core_json_artifact(store, child.choice.review_ref)
+    )
+    if parent.problem != problem or (parent.job_id, parent.run_id) != (job_id, run_id):
+        raise ValueError("program_selection_selected_frame_mismatch")
+    return read_program_selection_source(
+        store,
+        ref,
+        choice=child.choice,
+        parent=parent,
+        actor_subject=revision.actor_subject,
+        job_id=child.job_id,
+        run_id=child.run_id,
+        core_run_id=child.core_run_id,
+        attempt=child.attempt,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        raw_request=problem.nl_provenance.raw_request,
+    )
 
 
 def read_program_selection_source(

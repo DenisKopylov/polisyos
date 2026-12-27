@@ -32,6 +32,10 @@ from polisyos.runtime.quality.framing_case import (
     FramingAnswerRecord,
     FramingCaseContext,
 )
+from polisyos.runtime.quality.program_composition import (
+    PROGRAM_COMPOSITION_HINT,
+    candidate_program_review,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
@@ -1055,6 +1059,18 @@ class ProblemFramingRepository:
             ],
             outcome_of_interest=frame.outcome,
             candidate_lever_space=frame.candidate_lever_space,
+            # Carry only the reviewed composition proposal. Arbitrary runtime
+            # hints from an earlier compiler call do not bind this selection.
+            runtime_hints=(
+                {
+                    PROGRAM_COMPOSITION_HINT: case_context.compiled_problem.runtime_hints[
+                        PROGRAM_COMPOSITION_HINT
+                    ]
+                }
+                if case_context is not None
+                and PROGRAM_COMPOSITION_HINT in case_context.compiled_problem.runtime_hints
+                else {}
+            ),
             evidence_acquisition_needs=EvidenceAcquisitionNeeds(needs=list(frame.evidence_needs)),
         )
 
@@ -1131,6 +1147,17 @@ class ProblemFramingRepository:
         case_context = revision.submission.case_context
         if case_context is None:
             return {}
+
+        compiled = case_context.compiled_problem
+        if PROGRAM_COMPOSITION_HINT in compiled.runtime_hints:
+            if frame.candidate_lever_space != compiled.candidate_lever_space:
+                raise DesignProblemAuthorityError("pdc_framing_program_lever_scope_changed")
+            try:
+                candidate_program_review(compiled)
+            except ValueError as exc:
+                raise DesignProblemAuthorityError(
+                    "pdc_framing_program_composition_invalid"
+                ) from exc
 
         answers_by_unknown: dict[tuple[str, str, str], FramingAnswer] = {}
         for record in case_context.answers:

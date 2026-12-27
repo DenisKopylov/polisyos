@@ -33,6 +33,11 @@ from polisyos.runtime.quality.problem_framing import (
     ProblemFramingSelectionRequest,
     ProblemFramingSubmission,
 )
+from polisyos.runtime.quality.program_composition import (
+    PROGRAM_COMPOSITION_HINT,
+    CandidateProgramAlternatives,
+    candidate_program_review,
+)
 
 
 def _single_frame_payload(
@@ -1033,6 +1038,123 @@ def test_selected_problem_round_trips_constraints_and_evidence_needs(tmp_path) -
         constraint.model_dump() for constraint in submission.frames[0].constraints
     ]
     assert selected.evidence_acquisition_needs.needs == list(submission.frames[0].evidence_needs)
+
+
+def test_selected_problem_preserves_whole_program_options_and_rejects_changed_levers(
+    tmp_path: Any,
+) -> None:
+    """Carry the compiler's grouped options through authenticated framing selection."""
+    question = (
+        "For the fictional north and south districts, choose either home repair and cash "
+        "support or cash support and relocation. Keep the options candidate-only."
+    )
+    proposal: dict[str, Any] = {
+        "status": "candidate_relation",
+        "relation": "one_of_bundles",
+        "source_quote": "either home repair and cash support or cash support and relocation",
+        "member_ids": ["home_repair", "cash_support", "relocation"],
+        "options": [
+            {
+                "source_quote": "home repair and cash support",
+                "member_ids": ["home_repair", "cash_support"],
+            },
+            {
+                "source_quote": "cash support and relocation",
+                "member_ids": ["cash_support", "relocation"],
+            },
+        ],
+    }
+    payload = _single_frame_payload(question=question)
+    frame = payload["frames"][0]
+    frame["candidate_lever_space"] = {
+        "allowed_operator_kinds": ["home_repair", "cash_support", "relocation"],
+        "candidate_levers": [
+            {
+                "lever_id": "home_repair",
+                "operator_kind": "home_repair",
+                "instrument": "home repair",
+                "target_slot": "district.housing",
+            },
+            {
+                "lever_id": "cash_support",
+                "operator_kind": "cash_support",
+                "instrument": "cash support",
+                "target_slot": "district.income",
+            },
+            {
+                "lever_id": "relocation",
+                "operator_kind": "relocation",
+                "instrument": "relocation support",
+                "target_slot": "district.residence",
+            },
+        ],
+    }
+    compiler_context = _server_case_context(question, frame)
+    compiled_problem = compiler_context.compiled_problem.model_copy(
+        update={"runtime_hints": {PROGRAM_COMPOSITION_HINT: proposal}}
+    )
+    payload["case_context"] = compiler_context.model_copy(
+        update={"compiled_problem": compiled_problem}
+    ).model_dump(mode="json")
+    submission = ProblemFramingSubmission.model_validate(payload)
+
+    repo = ProblemFramingRepository(FileSystemCAS(tmp_path / "cas"))
+    scope = {"tenant_id": "tenant-a", "cell_id": "cell-a"}
+    actor = {"actor_subject": "analyst-a"}
+    saved = repo.submit(submission, **scope, **actor)
+    selection = ProblemFramingSelectionRequest(
+        revision_ref=saved.revision_ref,
+        frame_id=submission.frames[0].frame_id,
+        frame_scope_ref=saved.frame_scope_refs[submission.frames[0].frame_id],
+    )
+    selected = repo.resolve_for_n4(
+        selection,
+        question=question,
+        **scope,
+        **actor,
+        job_id="job-program-options",
+        run_id="run-program-options",
+    )
+
+    review = candidate_program_review(selected)
+    assert review is not None
+    assert review.authority_purpose == "candidate_review_only"
+    assert review.relation == "one_of_bundles"
+    assert review.member_ids == ("home_repair", "cash_support", "relocation")
+    assert review.complete_options() == (
+        ("home_repair", "cash_support"),
+        ("cash_support", "relocation"),
+    )
+    assert isinstance(review.proposal, CandidateProgramAlternatives)
+    assert [question[start:end] for start, end in review.option_source_spans()] == [
+        option["source_quote"] for option in proposal["options"]
+    ]
+    assert selected.candidate_lever_space == compiled_problem.candidate_lever_space
+
+    changed_payload = deepcopy(payload)
+    changed_payload["previous_revision_ref"] = saved.revision_ref.model_dump(mode="json")
+    changed_payload["frames"][0]["candidate_lever_space"]["candidate_levers"][0]["target_slot"] = (
+        "district.repair"
+    )
+    changed_submission = ProblemFramingSubmission.model_validate(changed_payload)
+    changed = repo.submit(changed_submission, **scope, **actor)
+    changed_selection = ProblemFramingSelectionRequest(
+        revision_ref=changed.revision_ref,
+        frame_id=changed_submission.frames[0].frame_id,
+        frame_scope_ref=changed.frame_scope_refs[changed_submission.frames[0].frame_id],
+    )
+    with pytest.raises(
+        DesignProblemAuthorityError,
+        match="pdc_framing_program_lever_scope_changed",
+    ):
+        repo.resolve_for_n4(
+            changed_selection,
+            question=question,
+            **scope,
+            **actor,
+            job_id="job-changed-program-options",
+            run_id="run-changed-program-options",
+        )
 
 
 def test_legacy_scope_digest_is_replay_only_and_rollover_preserves_history(tmp_path) -> None:

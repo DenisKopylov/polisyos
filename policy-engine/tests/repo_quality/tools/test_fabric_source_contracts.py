@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,10 +23,16 @@ def _catalog_reconciliation_fixture() -> tuple[
         for contract in fabric_source_contracts.build_source_contracts()
         if contract.source.connector_id == "worldbank.wdi"
     )
+    source = next(
+        row
+        for row in fabric_source_contracts.load_catalog_source_registry().sources
+        if row.connector_id == template.source.connector_id
+        and row.profile_id == template.source.profile_id
+    )
+    profile = SourceProfileRegistry.get_instance().get(template.source.profile_id)
+    assert profile is not None
     source_contract_source = template.source.model_copy(
         update={
-            "connector_id": "demo.connector",
-            "profile_id": "demo_profile",
             "source_url": "https://metadata.example.test/source-description",
         }
     )
@@ -34,21 +41,7 @@ def _catalog_reconciliation_fixture() -> tuple[
         update={"source": source_contract_source, "terms": terms},
         deep=True,
     )
-    catalog_source = CatalogSourceRegistryEntry(
-        source_id="demo_source",
-        family="demo",
-        wave="1",
-        endpoint="https://api.example.test/v1/records",
-        connector_id="demo.connector",
-        profile_id="demo_profile",
-    )
-    profile = SourceProfile(
-        profile_id="demo_profile",
-        display_name="Demo profile",
-        connector_family="demo",
-        base_url="https://api.example.test/v1",
-    )
-    return catalog_source, profile, contract
+    return source, profile, contract
 
 
 def test_catalog_reconciliation_binds_exact_pair_and_keeps_terms_unestablished() -> None:
@@ -74,6 +67,16 @@ def test_catalog_reconciliation_binds_exact_pair_and_keeps_terms_unestablished()
     assert contract.content_hash.startswith("sha256:")
     assert contract.source.source_url != source.endpoint
     assert row["contract"]["source_contract_endpoint_field"] == "absent"
+    assert row["catalog_family"] == source.family
+    assert row["catalog_wave"] == source.wave
+    assert row["supplier_declaration"]["status"] == "declaration_only"
+    assert row["supplier_identity_status"] == "not_established"
+    assert row["source_release_identity_status"] == "not_established"
+    assert row["read_object_identity_status"] == "not_established"
+    assert row["contract"]["replay"]["fixture_content_status"] == (
+        "matches_contract_generated_fixture"
+    )
+    assert row["contract"]["replay"]["fixture_is_provider_observation"] is False
     assert row["contract"]["terms"] == {
         "authority_status": "not_established",
         "allowed_use_declarations": list(contract.terms.allowed_uses),
@@ -86,6 +89,78 @@ def test_catalog_reconciliation_binds_exact_pair_and_keeps_terms_unestablished()
     assert report["digest"] == fabric_source_contracts._checksum(
         {key: value for key, value in report.items() if key != "digest"}
     )
+
+
+def test_reconciliation_checks_fixture_bytes_but_never_calls_them_a_provider_release(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    source, profile, contract = _catalog_reconciliation_fixture()
+    fixture_ref = "tests/_data/fabric/shared/source_contracts/wdi-d08.replay.json"
+    contract_payload = contract.model_dump(mode="json", by_alias=True)
+    contract_payload["replay"]["fixture_ref"] = fixture_ref
+    contract = SourceContract.model_validate(contract_payload)
+    monkeypatch.setattr(fabric_source_contracts, "REPO_ROOT", tmp_path)
+    fixture_path = tmp_path / fixture_ref
+    fixture_path.parent.mkdir(parents=True)
+    expected = fabric_source_contracts.source_replay_fixture_json(contract)
+    fixture_path.write_text(expected, encoding="utf-8")
+
+    report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,), contracts=(contract,), profiles=(profile,)
+    )
+    row = report["sources"][0]
+    assert report["summary"]["contract_replay_fixture_matches"] == 1
+    assert row["contract"]["replay"]["fixture_content_status"] == (
+        "matches_contract_generated_fixture"
+    )
+    assert row["contract"]["replay"]["fixture_content_sha256"] == (
+        "sha256:" + hashlib.sha256(expected.encode()).hexdigest()
+    )
+    assert row["source_release_identity_status"] == "not_established"
+    assert row["read_object_identity_status"] == "not_established"
+    assert row["contract"]["replay"]["fixture_is_provider_observation"] is False
+    assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == []
+
+    changed_payload = contract.model_dump(mode="json", by_alias=True)
+    changed_payload["version"] = "2.0.0"
+    changed_payload["terms"]["allowed_uses"] = ["different-declaration"]
+    changed_contract = SourceContract.model_validate(changed_payload)
+    assert changed_contract.content_hash != contract.content_hash
+    changed_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,), contracts=(changed_contract,), profiles=(profile,)
+    )
+    changed_row = changed_report["sources"][0]
+    assert changed_row["endpoint"] == row["endpoint"]
+    assert changed_row["contract"]["contract_version"] == "2.0.0"
+    assert (
+        changed_row["contract"]["contract_content_hash"] != row["contract"]["contract_content_hash"]
+    )
+    assert changed_row["contract"]["replay"]["fixture_content_status"] == (
+        "matches_contract_generated_fixture"
+    )
+    assert changed_report["summary"]["rights_use_admissibility"] == "not_established"
+    assert changed_row["source_release_identity_status"] == "not_established"
+
+    fixture_path.unlink()
+    missing_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,), contracts=(contract,), profiles=(profile,)
+    )
+    missing_row = missing_report["sources"][0]
+    assert missing_row["contract"]["replay"]["fixture_content_status"] == "missing"
+    assert missing_row["binding_status"] == "blocked"
+    assert "source_replay_fixture_unavailable" in {issue["code"] for issue in missing_row["issues"]}
+
+    fixture_path.write_text(expected + "\n", encoding="utf-8")
+    changed_bytes_report = fabric_source_contracts.build_catalog_source_contract_reconciliation(
+        catalog_sources=(source,), contracts=(contract,), profiles=(profile,)
+    )
+    changed_bytes_row = changed_bytes_report["sources"][0]
+    assert changed_bytes_row["contract"]["replay"]["fixture_content_status"] == "content_mismatch"
+    assert changed_bytes_row["binding_status"] == "blocked"
+    assert "source_replay_fixture_content_mismatch" in {
+        issue["code"] for issue in changed_bytes_row["issues"]
+    }
 
 
 def test_catalog_reconciliation_rejects_endpoint_and_identity_ambiguity() -> None:
@@ -225,9 +300,14 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
         "src/polisyos/fabric/connectors/profiles/registry.py::SourceProfileRegistry.snapshot_all",
     ]
     assert report["summary"]["shared_catalog_endpoint_binding_count"] == 7
+    assert report["summary"]["exact_connector_profile_contract_match_count"] == 14
     assert report["summary"]["profile_endpoint_compatible_entry_count"] == 33
+    assert report["summary"]["contract_replay_fixture_matches"] == 14
     assert report["summary"]["error_count"] == 24
     assert report["summary"]["structural_binding_complete"] is False
+    assert report["summary"]["supplier_identity_not_established_entry_count"] == 35
+    assert report["summary"]["source_release_identity_not_established_entry_count"] == 35
+    assert report["summary"]["read_object_identity_not_established_entry_count"] == 35
     rows_by_source = {row["source_id"]: row for row in report["sources"]}
     for source_id in ("eurostat", "ukons"):
         row = rows_by_source[source_id]
@@ -258,6 +338,14 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     assert worldbank_row["contract"]["contract_status"] == "active"
     assert worldbank_row["live_availability"] == "not_checked"
     assert worldbank_row["terms_authority_status"] == "not_established"
+    assert worldbank_row["supplier_declaration"]["status"] == "declaration_only"
+    assert worldbank_row["supplier_identity_status"] == "not_established"
+    assert worldbank_row["source_release_identity_status"] == "not_established"
+    assert worldbank_row["read_object_identity_status"] == "not_established"
+    assert worldbank_row["contract"]["replay"]["fixture_content_status"] == (
+        "matches_contract_generated_fixture"
+    )
+    assert worldbank_row["contract"]["replay"]["fixture_is_provider_observation"] is False
     assert worldbank_row["contract"]["terms"]["authority_status"] == "not_established"
     assert worldbank_row["contract"]["terms"]["reference_is_independent_evidence"] is False
     assert {

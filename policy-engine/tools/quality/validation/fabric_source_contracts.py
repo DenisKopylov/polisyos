@@ -254,12 +254,22 @@ def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
     """Summarize declared contract evidence without upgrading declarations to authority."""
 
     fixture_ref = contract.replay.fixture_ref
+    replay_fixture = _source_replay_fixture_evidence(contract)
     return {
         "contract_id": contract.id,
         "contract_version": contract.version,
         "contract_schema_version": contract.schema_version,
         "contract_content_hash": contract.content_hash,
         "contract_status": contract.status,
+        "supplier_declaration": {
+            "status": (
+                "declaration_only"
+                if contract.source.source_name or contract.source.source_organization
+                else "not_established"
+            ),
+            "source_name": contract.source.source_name or None,
+            "source_organization": contract.source.source_organization or None,
+        },
         "dataset_pattern": contract.source.dataset_pattern,
         "source_contract_endpoint_field": "absent",
         "owner": contract.owner,
@@ -307,6 +317,10 @@ def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
             "required": contract.replay.required,
             "fixture_ref": fixture_ref,
             "fixture_artifact_present": (bool(fixture_ref) and (REPO_ROOT / fixture_ref).is_file()),
+            "fixture_content_status": replay_fixture["status"],
+            "fixture_content_sha256": replay_fixture["content_sha256"],
+            "expected_fixture_content_sha256": replay_fixture["expected_content_sha256"],
+            "fixture_is_provider_observation": False,
             "non_replayable_reason_present": bool(contract.replay.non_replayable_reason),
         },
         "freshness": {
@@ -320,6 +334,48 @@ def _contract_evidence_summary(contract: SourceContract) -> dict[str, Any]:
             "artifact_days": contract.retention.artifact_retention_days,
             "cold_storage_required": contract.retention.cold_storage_required,
         },
+    }
+
+
+def _source_replay_fixture_evidence(contract: SourceContract) -> dict[str, str | None]:
+    """Read and byte-check the declared generated replay fixture for one contract.
+
+    This establishes only that the checked-in fixture still matches the deterministic,
+    schema-generated replay example. It does not establish a provider publication, a
+    provider release, or bytes received from a live provider.
+    """
+
+    fixture_ref = contract.replay.fixture_ref
+    if not fixture_ref:
+        return {"status": "not_declared", "content_sha256": None, "expected_content_sha256": None}
+
+    relative_path = Path(fixture_ref)
+    if relative_path.is_absolute() or ".." in relative_path.parts:
+        return {"status": "invalid_path", "content_sha256": None, "expected_content_sha256": None}
+
+    try:
+        root = REPO_ROOT.resolve(strict=True)
+        path = (root / relative_path).resolve(strict=True)
+        path.relative_to(root)
+        if not path.is_file():
+            return {"status": "unreadable", "content_sha256": None, "expected_content_sha256": None}
+        actual = path.read_bytes()
+    except FileNotFoundError:
+        return {"status": "missing", "content_sha256": None, "expected_content_sha256": None}
+    except ValueError:
+        return {"status": "outside_repo", "content_sha256": None, "expected_content_sha256": None}
+    except OSError:
+        return {"status": "unreadable", "content_sha256": None, "expected_content_sha256": None}
+
+    expected = source_replay_fixture_json(contract).encode("utf-8")
+    actual_digest = "sha256:" + hashlib.sha256(actual).hexdigest()
+    expected_digest = "sha256:" + hashlib.sha256(expected).hexdigest()
+    return {
+        "status": "matches_contract_generated_fixture"
+        if actual == expected
+        else "content_mismatch",
+        "content_sha256": actual_digest,
+        "expected_content_sha256": expected_digest,
     }
 
 
@@ -504,6 +560,7 @@ def build_catalog_source_contract_reconciliation(
         if source.connector_id and source.profile_id:
             contract_group = contract_key_groups.get((source.connector_id, source.profile_id), [])
         contract: SourceContract | None = None
+        contract_evidence: dict[str, Any] | None = None
         if len(contract_group) > 1:
             row_issue(
                 "source_contract_ambiguous",
@@ -513,6 +570,15 @@ def build_catalog_source_contract_reconciliation(
             contract = contract_group[0]
             exact_contract_match_count += 1
             referenced_contract_ids.add(contract.id)
+            contract_evidence = _contract_evidence_summary(contract)
+            fixture_status = contract_evidence["replay"]["fixture_content_status"]
+            if contract.replay.required and fixture_status != "matches_contract_generated_fixture":
+                row_issue(
+                    "source_replay_fixture_content_mismatch"
+                    if fixture_status == "content_mismatch"
+                    else "source_replay_fixture_unavailable",
+                    "The declared replay fixture does not match readable bytes generated from the selected SourceContract.",
+                )
         else:
             same_connector = connector_contract_groups.get(source.connector_id, [])
             same_profile = profile_contract_groups.get(source.profile_id, [])
@@ -577,16 +643,30 @@ def build_catalog_source_contract_reconciliation(
 
         source_report: dict[str, Any] = {
             "source_id": source.source_id,
+            "catalog_family": source.family,
+            "catalog_wave": source.wave,
             "connector_id": source.connector_id,
             "profile_id": source.profile_id,
             "endpoint": source.endpoint,
             "catalog_enabled": source.enabled,
+            "supplier_declaration": (
+                contract_evidence["supplier_declaration"]
+                if contract_evidence is not None
+                else {
+                    "status": "not_established",
+                    "source_name": None,
+                    "source_organization": None,
+                }
+            ),
+            "supplier_identity_status": "not_established",
+            "source_release_identity_status": "not_established",
+            "read_object_identity_status": "not_established",
             "live_availability": "not_checked",
             "endpoint_binding_status": endpoint_status,
             "profile_endpoint_bases": list(profile_endpoint_bases),
             "endpoint_bound_base_url": endpoint_bound_base_url,
             "binding_status": binding_status,
-            "contract": (_contract_evidence_summary(contract) if contract is not None else None),
+            "contract": contract_evidence,
             "terms_authority_status": "not_established",
             "issues": row_findings,
         }
@@ -671,6 +751,16 @@ def build_catalog_source_contract_reconciliation(
             "profile_endpoint_compatible_entry_count": endpoint_compatible_count,
             "unreferenced_source_contract_ids": unreferenced_contract_ids,
             "terms_authority_not_established_entry_count": len(catalog_rows),
+            "supplier_identity_not_established_entry_count": len(catalog_rows),
+            "source_release_identity_not_established_entry_count": len(catalog_rows),
+            "read_object_identity_not_established_entry_count": len(catalog_rows),
+            "contract_replay_fixture_matches": sum(
+                1
+                for row in source_reports
+                if row["contract"] is not None
+                and row["contract"]["replay"]["fixture_content_status"]
+                == "matches_contract_generated_fixture"
+            ),
             "structural_binding_complete": structural_binding_complete,
             "rights_use_admissibility": "not_established",
             "error_count": error_count,
@@ -681,6 +771,9 @@ def build_catalog_source_contract_reconciliation(
         "limitations": [
             "Unmatched catalog pairs are not auto-scaffolded: connector-level wildcard contracts do not establish profile-specific schema or semantics.",
             "SourceContract v2 does not carry a concrete catalog endpoint; endpoint checks prove only that the configured catalog endpoint stays within the selected SourceProfile base URL.",
+            "Catalog family and SourceContract source name/organization are declarations, not independently verified supplier identity.",
+            "SourceContract version and content hash identify the contract, not a provider publication release. No owner-verified provider release identifier is present in these inputs.",
+            "Replay fixture byte equality proves only that a generated example matches its selected SourceContract. It is not an observed provider response, and no receipt binds the actual read object to this catalog entry.",
             "SourceContract terms.allowed_uses, terms.disallowed_uses, terms_url, and the contract digest are declarations, not independent evidence that a use is licensed.",
             "Catalog enabled state and SourceContract status are reported separately from live availability; no source is contacted by this check.",
         ],

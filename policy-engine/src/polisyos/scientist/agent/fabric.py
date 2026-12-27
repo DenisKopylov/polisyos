@@ -30,6 +30,7 @@ from polisyos.scientist.agent.reflexion_evaluator import (
 from polisyos.scientist.agent.supervisor import (
     ScientistSupervisorAgent,
     ScientistSupervisorConfig,
+    SupervisorRunResult,
     SupervisorSynthesisMode,
 )
 from polisyos.scientist.agent.tools.scholar_search_tools import build_scholar_search_tool_registry
@@ -792,16 +793,13 @@ class ScientistAgentFabric:
             self_moa_replicas=self._config.drafter_self_moa_replicas,
         )
         traces.setdefault("supervisor", {})["drafting"] = result.model_dump(mode="json")
-        for worker_result in result.worker_results:
-            payload = worker_result.output_data.get("draft")
-            if worker_result.success and isinstance(payload, dict):
-                return draft_from_payload(payload)
-        return await request.drafter.draft_policy(
-            problem_frame,
-            data_context=data_context or None,
-            hints=hint_lines or None,
-            prior_drafts=prior_drafts or None,
-        )
+        payload = _selected_worker_output(result, "drafting").get("draft")
+        if not isinstance(payload, dict):
+            raise ValueError("missing_worker_draft")
+        draft = draft_from_payload(payload)
+        if draft.problem_frame_ref != problem_frame.frame_id:
+            raise ValueError("inconsistent_worker_draft")
+        return draft
 
     async def _critique_policy(
         self,
@@ -853,17 +851,9 @@ class ScientistAgentFabric:
             run_id=f"{request.run_id}.{request.variant_id}.critique.{iteration + 1}",
         )
         traces.setdefault("supervisor", {})["critique"] = result.model_dump(mode="json")
-        winner_ids = set(result.winner_task_ids)
-        ordered_results = [
-            item
-            for item in result.worker_results
-            if item.success and (not winner_ids or item.task_id in winner_ids)
-        ]
-        if ordered_results:
-            return _read_worker_critique(
-                ordered_results[0].output_data, problem_frame, trinity_bundle
-            )
-        return await request.critic.critique(trinity_bundle, problem_frame)
+        return _read_worker_critique(
+            _selected_worker_output(result, "critique"), problem_frame, trinity_bundle
+        )
 
     async def _evaluate_iteration(
         self,
@@ -928,6 +918,30 @@ class ScientistAgentFabric:
             max_total_budget_usd=self._config.max_swarm_budget_usd,
             default_worker_budget_usd=Decimal("0.003"),
         )
+
+
+def _selected_worker_output(result: SupervisorRunResult, stage: str) -> dict[str, Any]:
+    """Use the supervisor's single elected output without issuing a new attempt."""
+    if not result.winner_task_ids:
+        reason = "skipped" if result.skipped_task_ids and not result.worker_results else "failed"
+        raise ValueError(f"supervised_{stage}_{reason}")
+    # The vote list can also contain a separate diagnostic row for failed tasks.
+    votes = [
+        row
+        for row in result.synthesized_data.get("votes", [])
+        if isinstance(row, dict) and "winner_task_ids" in row
+    ]
+    if len(votes) != 1 or votes[0]["winner_task_ids"] != result.winner_task_ids:
+        raise ValueError(f"supervised_{stage}_inconsistent_vote")
+    selected = votes[0].get("output_data")
+    for worker in result.worker_results:
+        if (
+            worker.success
+            and worker.task_id in result.winner_task_ids
+            and worker.output_data == selected
+        ):
+            return worker.output_data
+    raise ValueError(f"supervised_{stage}_missing_representative")
 
 
 def _read_worker_critique(

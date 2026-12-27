@@ -652,3 +652,44 @@ async def test_unavailable_critic_cannot_approve_by_matching_the_metric_name():
     assert any(issue.issue_id == "critic_unavailable" for issue in restored.issues)
     with pytest.raises(ValueError):
         critique_from_payload({**_critique_to_payload(failed), "verdict": "APPROVE"})
+
+
+@pytest.mark.asyncio
+async def test_critic_disagreement_consumes_exact_report_selected_by_supervisor():
+    from polisyos.scientist.agent.fabric import ScientistAgentFabric, ScientistAgentFabricConfig
+
+    class Reviews(JSONLLM):
+        async def generate(self, **kwargs):
+            index = len(self.calls)
+            self.payload = {
+                "report_id": f"review-{index}",
+                "verdict": ("APPROVE", "NEEDS_REVISION", "NEEDS_REVISION")[index],
+                "issues": [],
+                "alignment_score": 0.95,
+                "overall_quality": (0.99, 0.65, 0.85)[index],
+            }
+            return await super().generate(**kwargs)
+
+    client = Reviews({})
+    frame = create_mock_problem_frame()
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(critic_vote_workers=3, max_parallel_workers=1)
+    )
+    traces = {}
+    report = await fabric._critique_policy(
+        request=SimpleNamespace(
+            run_id="run", variant_id="variant", model_name="local", critic=LLMCriticAgent(client)
+        ),
+        supervisor=fabric._make_supervisor({}),
+        problem_frame=frame,
+        trinity_bundle=await _bundle_with_declared_goal(),
+        traces=traces,
+        iteration=0,
+    )
+    trace = traces["supervisor"]["critique"]
+    assert len(client.calls) == 3
+    assert len(trace["winner_task_ids"]) == 2
+    assert trace["worker_results"][0]["output_data"]["verdict"] == "APPROVE"
+    elected = trace["synthesized_data"]["votes"][0]["output_data"]["critique"]
+    assert report.report_id == elected["report_id"] == "review-2"
+    assert report.verdict == elected["verdict"] == "NEEDS_REVISION"

@@ -1000,3 +1000,16 @@ objection can request review without establishing a prohibition. Resolve it agai
 the cited field, version and applicable rule before changing its standing. Exercise
 a clean approval, a real blocker, an unsupported objection, a missing prerequisite,
 and a damaged or foreign result through the selected worker and downstream decision.
+
+### P02/P05/P12 · A supervisor decision is ignored by its caller
+
+**Diagnostic question.** Can a skipped or failed group trigger an unrecorded direct
+attempt? Does the next stage actually consume the elected output, including when
+the first response loses or another worker fails?
+
+**Repair.** Keep intentional direct execution separate from supervised execution.
+Make the consumer use the recorded representative of a successful winning task.
+On refusal or missing output preserve the reason and end the attempt. Any new
+attempt needs its own admission. Count calls at the executor, compare them with
+the trace, and test no admission, exhausted attempts and a mixed group. A group
+limit alone does not establish a shared remaining budget.

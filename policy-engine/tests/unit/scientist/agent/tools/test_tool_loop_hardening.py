@@ -112,21 +112,31 @@ class TestRegistryTimeout:
 
 class TestToolLoopFaultIsolation:
     @pytest.mark.asyncio
-    async def test_one_exploding_tool_does_not_drop_sibling_result(self):
+    async def test_one_exploding_tool_does_not_drop_sibling_result(self, tmp_path):
+        from polisyos.core.artifacts.store import FileSystemCAS
+        from polisyos.scientist.agent.tools.registry import load_tool_execution_artifact
+
+        store = FileSystemCAS(tmp_path / "cas")
+        entered = []
+        handled = []
+
         class FaultyRegistry(ToolRegistry):
-            async def aexecute(self, name: str, arguments: dict[str, Any]) -> ToolCallResult:
+            async def aexecute(
+                self, name: str, arguments: dict[str, Any], **kwargs: Any
+            ) -> ToolCallResult:
+                entered.append((name, kwargs["call_id"]))
                 if name == "boom":
                     raise RuntimeError("kaboom")
-                await asyncio.sleep(0)
-                return ToolCallResult(
-                    tool_name=name,
-                    arguments=arguments,
-                    result={"ok": name},
-                )
+                return await super().aexecute(name, arguments, **kwargs)
+
+        async def succeed():
+            await asyncio.sleep(0)
+            handled.append("ok")
+            return {"ok": "ok"}
 
         registry = FaultyRegistry()
-        registry.register(_make_tool("ok"), lambda: "unused")
-        registry.register(_make_tool("boom"), lambda: "unused")
+        registry.register(_make_tool("ok"), succeed)
+        registry.register(_make_tool("boom"), lambda: pytest.fail("failed before handler"))
 
         client = AsyncMock()
         client.generate.side_effect = [
@@ -145,13 +155,30 @@ class TestToolLoopFaultIsolation:
             system="sys",
             user="run tools",
             tool_registry=registry,
+            result_store=store,
+            run_id="sibling-check",
         )
 
+        assert sorted(entered) == [("boom", "1:tc-boom"), ("ok", "1:tc-ok")]
+        assert handled == ["ok"]
+        assert len(result.tool_calls_made) == 2
         by_name = {item.tool_name: item for item in result.tool_calls_made}
         assert result.content == "final"
         assert by_name["ok"].result == {"ok": "ok"}
         assert by_name["boom"].error_type == "task_exception"
-        assert "kaboom" in str(by_name["boom"].error)
+        assert "kaboom" not in str(by_name["boom"].error)
+        for name, status in (("ok", "completed"), ("boom", "failed")):
+            call = by_name[name]
+            assert call.call_ref is not None
+            record = load_tool_execution_artifact(store, call.call_ref)
+            assert record.run_id == "sibling-check"
+            assert record.call_id == f"1:tc-{name}"
+            assert record.tool_name == name
+            assert record.status == status
+            assert record.error_type == call.error_type
+            assert record.result == call.result
+        assert by_name["boom"].output_ref is None
+        assert by_name["ok"].output_ref == by_name["ok"].call_ref
 
 
 class TestRegistryCircuitBreaker:

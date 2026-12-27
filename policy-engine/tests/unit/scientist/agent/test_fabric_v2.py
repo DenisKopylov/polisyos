@@ -244,3 +244,144 @@ async def test_scoped_candidate_discovery_stays_non_authoritative_through_fabric
     assert "Candidate discovery only" in captured_frame.context["web_evidence_context"]
     assert fixture.request.gap in captured_frame.context["web_evidence_context"]
     assert fixture.provider.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["drafting", "critique"])
+@pytest.mark.parametrize("admitted", [False, True], ids=["skipped_for_cost", "all_failed"])
+async def test_no_direct_attempt_after_supervised_refusal_or_failure(stage, admitted):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+    bundle = await MockFormalizerAgent().formalize(
+        create_mock_draft(problem_frame_ref=frame.frame_id)
+    )
+    attempt = AsyncMock(side_effect=RuntimeError("provider was called"))
+    request = SimpleNamespace(
+        run_id="run",
+        variant_id="variant",
+        model_name="local",
+        drafter=SimpleNamespace(draft_policy=attempt),
+        critic=SimpleNamespace(critique=attempt),
+    )
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            max_swarm_budget_usd=Decimal("0.01" if admitted else "0.001"),
+            drafter_self_moa_replicas=2,
+            critic_vote_workers=2,
+        )
+    )
+    traces = {}
+    common = dict(
+        request=request,
+        supervisor=fabric._make_supervisor({}),
+        problem_frame=frame,
+        traces=traces,
+        iteration=0,
+    )
+    reason = "failed" if admitted else "skipped"
+    command = (
+        fabric._draft_policy(**common, data_context={}, hint_lines=[])
+        if stage == "drafting"
+        else fabric._critique_policy(**common, trinity_bundle=bundle)
+    )
+    with pytest.raises(ValueError, match=f"^supervised_{stage}_{reason}$"):
+        await command
+    trace = traces["supervisor"][stage]
+    assert trace["winner_task_ids"] == []
+    assert len(trace["skipped_task_ids"]) == (0 if admitted else 2)
+    assert attempt.await_count == len(trace["worker_results"]) == (2 if admitted else 0)
+    assert all(not worker["success"] for worker in trace["worker_results"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_supervised_draft_consumes_the_elected_representative(partial):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+    drafts = [
+        create_mock_draft(draft_id=f"draft_{i}", narrative=text, problem_frame_ref=frame.frame_id)
+        for i, text in enumerate(["other", "shared", "shared"])
+    ]
+    for draft, score in zip(drafts, (0.95, 0.6, 0.9), strict=True):
+        draft.confidence = score
+    attempts = [*drafts, RuntimeError("failed replica")] if partial else drafts
+    attempt = AsyncMock(side_effect=attempts)
+    request = SimpleNamespace(
+        run_id="run",
+        variant_id="variant",
+        model_name="local",
+        drafter=SimpleNamespace(draft_policy=attempt),
+    )
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            max_parallel_workers=1, drafter_self_moa_replicas=len(attempts)
+        )
+    )
+    traces = {}
+    draft = await fabric._draft_policy(
+        request=request,
+        supervisor=fabric._make_supervisor({}),
+        problem_frame=frame,
+        traces=traces,
+        data_context={},
+        hint_lines=[],
+    )
+    result = traces["supervisor"]["drafting"]
+    assert attempt.await_count == len(attempts)
+    assert result["status"] == ("partial" if partial else "ok")
+    assert len(result["winner_task_ids"]) == 2
+    assert (
+        draft.draft_id == result["synthesized_data"]["votes"][0]["output_data"]["draft"]["draft_id"]
+    )
+    assert draft.draft_id == "draft_2"
+
+    from polisyos.scientist.agent.fabric import _selected_worker_output
+    from polisyos.scientist.agent.supervisor import SupervisorRunResult
+
+    replay = SupervisorRunResult.model_validate(result)
+    assert _selected_worker_output(replay, "drafting")["draft"]["draft_id"] == "draft_2"
+    # Replacing the elected result with a real but losing draft must not work.
+    replay.synthesized_data["votes"][0]["output_data"] = replay.worker_results[0].output_data
+    with pytest.raises(ValueError, match="supervised_drafting_missing_representative"):
+        _selected_worker_output(replay, "drafting")
+    replay.winner_task_ids.clear()
+    with pytest.raises(ValueError, match="supervised_drafting_failed"):
+        _selected_worker_output(replay, "drafting")
+
+
+@pytest.mark.asyncio
+async def test_supervised_draft_refuses_a_different_problem_without_retry():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    attempt = AsyncMock(return_value=create_mock_draft(problem_frame_ref="other"))
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(drafter_self_moa_replicas=1))
+    request = SimpleNamespace(
+        run_id="run",
+        variant_id="variant",
+        model_name="local",
+        drafter=SimpleNamespace(draft_policy=attempt),
+    )
+    with pytest.raises(ValueError, match="^inconsistent_worker_draft$"):
+        await fabric._draft_policy(
+            request=request,
+            supervisor=fabric._make_supervisor({}),
+            problem_frame=create_mock_problem_frame(frame_id="this"),
+            traces={},
+            data_context={},
+            hint_lines=[],
+        )
+    assert attempt.await_count == 1

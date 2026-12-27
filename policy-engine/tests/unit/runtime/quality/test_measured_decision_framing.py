@@ -7,10 +7,13 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
+import pytest
+
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.ir.governance.problem_frame import ProblemFrame
 from polisyos.runtime.http.openapi_contract import _nl_problem_framing_documentation_payload
+from polisyos.runtime.quality.design_problem import DesignProblemAuthorityError
 from polisyos.runtime.quality.problem_framing import (
     FRAMING_CONTEXT_KEY,
     ProblemFramingRepository,
@@ -77,6 +80,25 @@ def test_fresh_search_revalidates_the_selected_policy_framing(tmp_path: Path) ->
     actor = {"actor_subject": "fixture-analyst"}
     saved = repo.submit(source, **scope, **actor)
     run = {"job_id": "job-framing-search", "run_id": "run-framing-search"}
+    unresolved = ProblemFramingSelectionRequest(
+        revision_ref=saved.revision_ref,
+        frame_id=frame.problem_id,
+        frame_scope_ref=saved.frame_scope_refs[frame.problem_id],
+    )
+    with pytest.raises(DesignProblemAuthorityError, match="pdc_framing_hard_unknown_unanswered"):
+        repo.resolve_for_n4(unresolved, question=source.question, **scope, **actor, **run)
+
+    # Limit the new question to the supplied synthetic register. This
+    # denominator makes no claim about unlogged requests in the district.
+    example["previous_revision_ref"] = saved.revision_ref.model_dump(mode="json")
+    draft.update(
+        problem_statement="Compare timely service among the eligible registered requests only.",
+        unknowns=[],
+        evidence_needs=[],
+    )
+    source = ProblemFramingSubmission.model_validate(example)
+    saved = repo.submit(source, **scope, **actor)
+    assert saved.frame_scope_refs[frame.problem_id] != unresolved.frame_scope_ref
     problem = repo.resolve_for_n4(
         ProblemFramingSelectionRequest(
             revision_ref=saved.revision_ref,
@@ -124,6 +146,10 @@ def test_fresh_search_revalidates_the_selected_policy_framing(tmp_path: Path) ->
     assert first.returncode == 0, first.stdout + first.stderr
     decision = MeasuredDecisionReadback.model_validate_json(first.stdout)
     assert decision.selection.selected_framing == frame_source
+    assert decision.rule_version == "scientist.measured_candidate_search.v2"
+    balanced = next(row for row in decision.alternatives if row.alternative_id == "balanced")
+    assert balanced.measurement_counts == {"overall": (32, 40), "small": (2, 4)}
+    assert balanced.objective_score_ratio == (-4, 5)
     assert decision.admissible_alternative_ids == ("access", "balanced")
 
     ref = tmp_path / "selected-result.json"

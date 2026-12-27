@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from polisyos.core.artifacts import FileSystemCAS, PutOptions, ensure_ir_artifact_store
+from polisyos.core.artifacts import (
+    FileSystemCAS,
+    PutOptions,
+    ensure_ir_artifact_store,
+    validate_core_model_json_artifact,
+)
 from polisyos.core.contracts import (
     SelectedArtifactRef,
     SelectedVariableBindingRef,
@@ -41,7 +46,9 @@ from polisyos.scientist.methods.backtesting.windowed_measurement import (
     persist_windowed_measurement_events,
 )
 from polisyos.scientist.methods.search.measured_decision import (
+    MeasuredDecisionReadback,
     MeasuredDecisionRule,
+    MeasuredDecisionRuleRef,
     MeasuredDecisionSelection,
     materialize_measured_decision,
     persist_measured_decision_rule,
@@ -135,7 +142,10 @@ def _observed(
     cohort_end: date = _COHORT_END,
     context: str = "operations",
     subgroup_completions: int | None = None,
+    eligible_count: int | None = None,
 ) -> WindowedRateObservationRef:
+    if eligible_count is not None and not 1 <= eligible_count <= _SIZES[group]:
+        raise ValueError("eligible_count must be within the selected fixture population")
     completed = set(range(completions))
     if subgroup_completions is not None:
         small_size = _SIZES["small"]
@@ -150,7 +160,7 @@ def _observed(
             occurred_at=_START + timedelta(days=day),
             channel="office",
         )
-        for index in range(_SIZES[group])
+        for index in range(eligible_count or _SIZES[group])
         for (kind, day) in [("eligible", 2), ("registered", 3), ("completed", 5)]
         if (kind != "completed" or index in completed)
         and (kind != "registered" or index < _SIZES[group] - 1)
@@ -181,6 +191,45 @@ def _observed(
             cohort_end=cohort_end,
             as_of=_AS_OF,
         ),
+    )
+
+
+def _rebind_frame_and_rule(
+    store: FileSystemCAS,
+    frame: ProblemFrame,
+    selection: MeasuredDecisionSelection,
+    *,
+    objectives: list[ObjectiveSpec],
+    hard_constraints: list[ConstraintSpec] | None = None,
+    rule_revision: str,
+) -> tuple[ProblemFrame, MeasuredDecisionSelection]:
+    """Persist the altered goal against the same selected local rule owner."""
+    selected_frame = frame.model_copy(
+        update={
+            "objectives": objectives,
+            "hard_constraints": hard_constraints or frame.hard_constraints,
+        }
+    )
+    frame_ref = _frame_ref(store, selected_frame)
+    if selection.rule_ref is None:
+        raise AssertionError("fixture needs its authenticated local rule")
+    parent_rule = validate_core_model_json_artifact(
+        MeasuredDecisionRule,
+        store,
+        MeasuredDecisionRuleRef.model_validate(selection.rule_ref.model_dump()),
+    )
+    rule_ref = persist_measured_decision_rule(
+        store,
+        parent_rule.model_copy(
+            update={
+                "revision": rule_revision,
+                "source_ref": frame_ref,
+                "constraints": tuple(selected_frame.hard_constraints),
+            }
+        ),
+    )
+    return selected_frame, selection.model_copy(
+        update={"frame_ref": frame_ref, "rule_ref": rule_ref}
     )
 
 
@@ -329,6 +378,246 @@ def test_floor_gates_weighted_search_in_two_cases(tmp_path: Path, case_id: str, 
     assert not result.alternatives[1].preferred_targets_satisfied["timely"]
     assert edited_result.alternatives[1].preferred_targets_satisfied["timely"]
     assert edited_result.alternatives[1].objective_score == Decimal("-1.6")
+
+
+def test_decimal_objective_weights_keep_the_exact_winner_after_reopen(
+    tmp_path: Path,
+) -> None:
+    """Keep the small weight that breaks an otherwise exact policy-search tie."""
+    store = FileSystemCAS(tmp_path)
+    frame, selection = build_measured_case(
+        store, case_id="weighted_queue", rule_owner="service-owner"
+    )
+
+    def goals(small_weight: Decimal) -> list[ObjectiveSpec]:
+        return [
+            ObjectiveSpec(
+                objective_id="timely",
+                metric_id="overall",
+                direction="maximize",
+                target=Decimal(".75"),
+                weight=Decimal(1),
+            ),
+            ObjectiveSpec(
+                objective_id="small_access",
+                metric_id="small",
+                direction="maximize",
+                target=Decimal(".625"),
+                weight=small_weight,
+            ),
+        ]
+
+    def replay(
+        small_weight: Decimal, revision: str, *, reverse: bool = False
+    ) -> MeasuredDecisionReadback:
+        selected_goals = goals(small_weight)
+        if reverse:
+            selected_goals.reverse()
+        _, selected = _rebind_frame_and_rule(
+            store,
+            frame,
+            selection,
+            objectives=selected_goals,
+            rule_revision=revision,
+        )
+        result_ref = materialize_measured_decision(store, selected)
+        return read_measured_decision(FileSystemCAS(tmp_path), result_ref)
+
+    tie = replay(Decimal(".4"), "weighted.tie.v1")
+    reverse_tie = replay(Decimal(".4"), "weighted.tie.reversed.v1", reverse=True)
+    assert tie.rule_version == "scientist.measured_candidate_search.v2"
+    assert tie.controlling_rule is not None
+    assert tie.controlling_rule.rule_owner == "service-owner"
+    assert set(tie.best_admissible_alternative_ids) == {"access", "balanced"}
+    tie_scores = {row.alternative_id: row.objective_score for row in tie.alternatives}
+    assert tie_scores["access"] == tie_scores["balanced"] == Decimal("-1")
+    assert reverse_tie.best_admissible_alternative_ids == tie.best_admissible_alternative_ids
+    assert {
+        row.alternative_id: row.objective_score for row in reverse_tie.alternatives
+    } == tie_scores
+
+    just_above = replay(Decimal("0.40000000000000000001"), "weighted.access.v1")
+    just_below = replay(Decimal("0.39999999999999999999"), "weighted.balanced.v1")
+    assert just_above.best_admissible_alternative_ids == ("access",)
+    assert just_below.best_admissible_alternative_ids == ("balanced",)
+    above_reversed = replay(
+        Decimal("0.40000000000000000001"), "weighted.access.reversed.v1", reverse=True
+    )
+    below_reversed = replay(
+        Decimal("0.39999999999999999999"), "weighted.balanced.reversed.v1", reverse=True
+    )
+    for original, reversed_goals in ((just_above, above_reversed), (just_below, below_reversed)):
+        assert (
+            reversed_goals.best_admissible_alternative_ids
+            == original.best_admissible_alternative_ids
+        )
+        assert {
+            row.alternative_id: row.objective_score_ratio for row in reversed_goals.alternatives
+        } == {row.alternative_id: row.objective_score_ratio for row in original.alternatives}
+    above_scores = {row.alternative_id: row.objective_score for row in just_above.alternatives}
+    below_scores = {row.alternative_id: row.objective_score for row in just_below.alternatives}
+    assert above_scores["access"] < above_scores["balanced"]
+    assert below_scores["balanced"] < below_scores["access"]
+
+
+def test_exact_measured_ratio_controls_floor_and_preferred_target(tmp_path: Path) -> None:
+    """Compare the exact 2/3 ratio against adjacent decimal gates on owner-backed data."""
+    store = FileSystemCAS(tmp_path)
+    frame, selection = build_measured_case(
+        store, case_id="ratio_boundary", rule_owner="service-owner"
+    )
+    small_observation = _observed(
+        store,
+        "small",
+        2,
+        selection.measurement_definitions["small"],
+        eligible_count=3,
+    )
+    selected_alternatives = {
+        **selection.alternatives,
+        "balanced": {
+            **selection.alternatives["balanced"],
+            "small": small_observation,
+        },
+    }
+    selected = selection.model_copy(update={"alternatives": selected_alternatives})
+    rounded_ratio = Decimal("0.6666666666666666666666666667")
+
+    def replay(threshold: Decimal, revision: str) -> MeasuredDecisionReadback:
+        floor = frame.hard_constraints[0].model_copy(update={"value": RateValue(value=threshold)})
+        goals = [
+            ObjectiveSpec(
+                objective_id="timely",
+                metric_id="overall",
+                direction="maximize",
+                target=Decimal(".85"),
+                weight=Decimal(".6"),
+            ),
+            ObjectiveSpec(
+                objective_id="small_access",
+                metric_id="small",
+                direction="maximize",
+                target=threshold,
+                weight=Decimal(".4"),
+            ),
+        ]
+        _, constrained = _rebind_frame_and_rule(
+            store,
+            frame,
+            selected,
+            objectives=goals,
+            hard_constraints=[floor, *frame.hard_constraints[1:]],
+            rule_revision=revision,
+        )
+        result_ref = materialize_measured_decision(store, constrained)
+        return read_measured_decision(FileSystemCAS(tmp_path), result_ref)
+
+    above = replay(rounded_ratio, "ratio.above.v1")
+    below_threshold = Decimal("0.6666666666666666666666666666")
+    below = replay(below_threshold, "ratio.below.v1")
+    assert above.controlling_rule is not None
+    assert above.controlling_rule.source_ref == above.frame_ref
+    assert above.controlling_rule.rule_owner == "service-owner"
+    assert (
+        above.selection.alternatives["balanced"]["small"]
+        == (below.selection.alternatives["balanced"]["small"])
+    )
+
+    above_balanced = next(row for row in above.alternatives if row.alternative_id == "balanced")
+    above_floor = next(
+        bound for bound in above_balanced.bounds if bound.constraint_id == "small_floor"
+    )
+    assert above_balanced.measurements["small"] == rounded_ratio
+    assert above_balanced.measurement_counts == {"overall": (32, 40), "small": (2, 3)}
+    assert above_balanced.objective_score_ratio == (-56, 75)
+    assert above_floor.measured == rounded_ratio
+    assert above_floor.threshold == rounded_ratio
+    assert above_floor.status == "violated"
+    assert above_balanced.preferred_targets_satisfied["small_access"] is False
+    assert above.admissible_alternative_ids == ("access",)
+
+    below_balanced = next(row for row in below.alternatives if row.alternative_id == "balanced")
+    below_floor = next(
+        bound for bound in below_balanced.bounds if bound.constraint_id == "small_floor"
+    )
+    assert below_balanced.measurements["small"] == rounded_ratio
+    assert below_floor.measured == rounded_ratio
+    assert below_floor.threshold == below_threshold
+    assert below_floor.status == "compliant"
+    assert below_balanced.preferred_targets_satisfied["small_access"] is True
+    assert set(below.admissible_alternative_ids) == {"access", "balanced"}
+
+
+def test_exact_rule_replay_separates_measurement_revisions_from_migration(tmp_path: Path) -> None:
+    """Reopen old ties, reject mixed-rule attribution and forged new decisions."""
+    from polisyos.core.artifacts import ProducerInfo, SchemaInfo
+    from polisyos.scientist.methods.search import measured_decision as owner
+
+    store = FileSystemCAS(tmp_path)
+    frame, selection = build_measured_case(store, case_id="history", rule_owner="operations")
+    controls = [
+        frame.objectives[0],
+        ObjectiveSpec(
+            objective_id="access",
+            metric_id="small",
+            direction="maximize",
+            weight=Decimal(".40000000000000000001"),
+        ),
+    ]
+    _, selected = _rebind_frame_and_rule(
+        store, frame, selection, objectives=controls, rule_revision="access.v1"
+    )
+    legacy = owner._search(
+        store, selected, None, rule_version="scientist.measured_candidate_search.v1"
+    )
+
+    def persist(
+        result: owner.MeasuredDecisionResult, version: str
+    ) -> owner.MeasuredDecisionResultRef:
+        ref = store.put_json(
+            result,
+            PutOptions(
+                kind=result.ARTIFACT_KIND,
+                media_type=result.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(name=result.ARTIFACT_SCHEMA_NAME, version=version),
+                producer=ProducerInfo(component=owner.__name__, version=result.rule_version),
+                inputs=selected.lineage_inputs(),
+            ),
+            return_selected_profile=True,
+        )
+        return owner.MeasuredDecisionResultRef.model_validate(ref.model_dump())
+
+    old_ref = persist(legacy, "1.0")
+    current_ref = materialize_measured_decision(store, selected)
+    old = read_measured_decision(store, old_ref)
+    current = read_measured_decision(store, current_ref)
+    assert old.best_admissible_alternative_ids == ("access", "balanced")
+    assert current.best_admissible_alternative_ids == ("access",)
+    assert all("measurement_counts" not in row.model_dump() for row in old.alternatives)
+    bad_manifest = persist(legacy, "2.0")
+    with pytest.raises(ValueError, match="measured_decision_rule_schema_mismatch"):
+        read_measured_decision(store, bad_manifest)
+    with pytest.raises(
+        ValueError, match="measured_decision_revision_requires_current_rule_baseline"
+    ):
+        owner.replay_measured_decision_observation(
+            store,
+            predecessor_ref=old_ref,
+            alternative_id="balanced",
+            metric_id="small",
+            previous_observation_ref=selected.alternatives["balanced"]["small"],
+            replacement_observation_ref=selected.alternatives["access"]["small"],
+        )
+    actual = owner.MeasuredDecisionResult.model_validate(current.model_dump(exclude={"result_ref"}))
+    forged = persist(
+        actual.model_copy(
+            update={"best_admissible_alternative_ids": old.best_admissible_alternative_ids}
+        ),
+        "2.0",
+    )
+    with pytest.raises(ValueError, match="measured_decision_replay_mismatch"):
+        read_measured_decision(store, forged)
+    assert read_measured_decision(store, old_ref) == old
 
 
 def test_changed_denominator_scope_and_unattached_floor_retain_conditional_search(

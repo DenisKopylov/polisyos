@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import operator
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation
+from fractions import Fraction
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -51,10 +52,15 @@ if TYPE_CHECKING:
     from polisyos.ir.governance import ProblemFrame
 
 _RULE = "scientist.measured_candidate_search.v1"
+_EXACT_RULE = "scientist.measured_candidate_search.v2"
+type _SearchRule = Literal[
+    "scientist.measured_candidate_search.v1", "scientist.measured_candidate_search.v2"
+]
 _RULE_KIND = "scientist.measured_decision_rule"
 _RESULT_KIND = "scientist.measured_decision_result"
 _REVISION_KIND = "scientist.measured_decision_revision"
 _PRODUCER = ProducerInfo(component=__name__, version=_RULE)
+_EXACT_PRODUCER = ProducerInfo(component=__name__, version=_EXACT_RULE)
 _COMPARATORS = {
     "<": operator.lt,
     "<=": operator.le,
@@ -230,6 +236,14 @@ class MeasuredAlternativeResult(_Record):
     constraint_status: _BoundStatus
     objective_score: Decimal | None = None
     preferred_targets_satisfied: dict[str, bool | None]
+    # In v2 the original counts and exact signed, weighted score decide ties.
+    # Historical v1 artifacts never carried those values.
+    measurement_counts: dict[str, tuple[int, int]] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    objective_score_ratio: tuple[int, int] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MeasuredDecisionResult(_Record):
@@ -238,9 +252,10 @@ class MeasuredDecisionResult(_Record):
     ARTIFACT_KIND: ClassVar[str] = _RESULT_KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.MeasuredDecisionResult"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "2.0"
+    LEGACY_ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
 
-    rule_version: Literal["scientist.measured_candidate_search.v1"] = _RULE
+    rule_version: _SearchRule
     case_id: str
     frame_ref: SelectedArtifactRef
     selection: MeasuredDecisionSelection
@@ -297,9 +312,14 @@ class MeasuredDecisionRevisionReadback(_Record):
     choice_changed: bool
 
 
-def _threshold(constraint: ConstraintSpec) -> Decimal | None:
+def _threshold(constraint: ConstraintSpec, *, exact: bool = False) -> Decimal | None:
     value = constraint.value
     if isinstance(value, RateValue):
+        if exact and value.base == "percent":
+            sign, digits, exponent = value.value.as_tuple()
+            if not isinstance(exponent, int):
+                return None
+            return Decimal((sign, digits, exponent - 2))
         return value.as_ratio()
     if isinstance(value, (Decimal, str)) or type(value) is int:
         try:
@@ -340,9 +360,15 @@ def _verify_rule_source(store: ArtifactStore, rule: MeasuredDecisionRule) -> Non
         raise ValueError("measured_decision_rule_source_condition_mismatch")
 
 
-def _verify_owner(store: ArtifactStore, ref: SelectedArtifactRef, inputs: list[InputRef]) -> None:
+def _verify_owner(
+    store: ArtifactStore,
+    ref: SelectedArtifactRef,
+    inputs: list[InputRef],
+    *,
+    producer: ProducerInfo = _PRODUCER,
+) -> None:
     manifest = store.get_manifest(ref)
-    if manifest.producer != _PRODUCER or manifest.inputs != inputs:
+    if manifest.producer != producer or manifest.inputs != inputs:
         raise ValueError("measured_decision_exact_owner_or_lineage_mismatch")
 
 
@@ -416,7 +442,8 @@ def _read_measurements(
     store: ArtifactStore,
     selection: MeasuredDecisionSelection,
     refs: dict[str, WindowedRateObservationRef],
-) -> tuple[dict[str, Decimal], dict[str, str]]:
+) -> tuple[dict[str, Decimal], dict[str, str], dict[str, tuple[int, int]]]:
+    counts: dict[str, tuple[int, int]] = {}
     measurements: dict[str, Decimal] = {}
     limitations: dict[str, str] = {}
     for metric, expected in selection.measurement_definitions.items():
@@ -436,7 +463,8 @@ def _read_measurements(
             limitations[metric] = f"measurement_{observation.status}"
         else:
             measurements[metric] = observation.rate
-    return measurements, limitations
+            counts[metric] = (observation.numerator, observation.denominator)
+    return measurements, limitations, counts
 
 
 def check_measured_hard_bound(
@@ -447,8 +475,20 @@ def check_measured_hard_bound(
     group_matches: bool,
 ) -> MeasuredBoundReading:
     """Evaluate an attached hard bound against a same-scope exact measurement."""
-    value = measurements.get(required.slot_id or "")
-    threshold = _threshold(required)
+    return _check_bound(required, attached, measurements, group_matches=group_matches, counts=None)
+
+
+def _check_bound(
+    required: ConstraintSpec,
+    attached: ConstraintSpec | None,
+    measurements: dict[str, Decimal],
+    *,
+    group_matches: bool,
+    counts: dict[str, tuple[int, int]] | None,
+) -> MeasuredBoundReading:
+    key = required.slot_id or ""
+    value = measurements.get(key)
+    threshold = _threshold(required, exact=counts is not None)
     status: _BoundStatus = "unknown"
     if (
         attached is None
@@ -458,7 +498,9 @@ def check_measured_hard_bound(
         reason = "obligatory_condition_unattached_or_scope_mismatched"
     elif value is None or not value.is_finite() or threshold is None or required.operator is None:
         reason = "constraint_measurement_unavailable"
-    elif _COMPARATORS[required.operator](value, threshold):
+    elif _COMPARATORS[required.operator](
+        value if counts is None else Fraction(*counts[key]), threshold
+    ):
         status, reason = "compliant", "bound_satisfied"
     else:
         status, reason = "violated", "bound_violated"
@@ -473,10 +515,37 @@ def check_measured_hard_bound(
     )
 
 
+def _exact_score(
+    objectives: list[ObjectiveSpec], counts: dict[str, tuple[int, int]]
+) -> Fraction | None:
+    """Evaluate the directional raw-metric sum without rounding any operand."""
+    total = Fraction()
+    for objective in objectives:
+        if objective.metric_id not in counts:
+            return None
+        weight = objective.weight
+        # Bound expansion before constructing a power of ten for the exact
+        # operand. A magnitude outside the integer wire budget must not be
+        # silently clamped or rounded to a zero weight.
+        scale = weight.as_tuple().exponent
+        if not isinstance(scale, int) or abs(scale) > 1000 or weight.adjusted() > 1000:
+            raise ValueError("measured_decision_weight_outside_exact_wire_budget")
+        term = Fraction(*counts[objective.metric_id]) * Fraction(weight)
+        total += -term if objective.direction.value == "maximize" else term
+    return total
+
+
+def _score_display(score: Fraction) -> Decimal:
+    """Render a stable decimal while retaining the exact comparison basis."""
+    return Context(prec=34).divide(Decimal(score.numerator), Decimal(score.denominator))
+
+
 def _search(
     store: ArtifactStore,
     selection: MeasuredDecisionSelection,
     verify_framing: MeasuredDecisionFramingVerifier | None,
+    *,
+    rule_version: _SearchRule = _EXACT_RULE,
 ) -> MeasuredDecisionResult:
     frame = load_trinity_bundle_artifact(
         ensure_ir_artifact_store(store),
@@ -495,17 +564,22 @@ def _search(
         for item in frame.objectives
     ):
         raise ValueError("measured_decision_objective_definition_unavailable")
-    objective = CompositeObjective(
-        [
-            RawMetricObjective(
-                item.metric_id,
-                direction=OptimizationDirection(item.direction.value),
-                expected_unit=definitions[item.metric_id].unit,
-                weight=float(item.weight),
-                threshold=float(item.target) if item.target is not None else None,
-            )
-            for item in frame.objectives
-        ]
+    legacy = rule_version == _RULE
+    objective = (
+        CompositeObjective(
+            [
+                RawMetricObjective(
+                    item.metric_id,
+                    direction=OptimizationDirection(item.direction.value),
+                    expected_unit=definitions[item.metric_id].unit,
+                    weight=float(item.weight),
+                    threshold=float(item.target) if item.target is not None else None,
+                )
+                for item in frame.objectives
+            ]
+        )
+        if legacy
+        else None
     )
     attached = {item.constraint_id: item for item in frame.hard_constraints}
     required = dict(attached)
@@ -514,13 +588,15 @@ def _search(
     group_bindings = rule.protected_groups if rule is not None else {}
     rule_definitions = rule.measurement_definitions if rule is not None else {}
     rows = []
+    ranking: dict[str, Fraction] = {}
     for alternative, refs in sorted(selection.alternatives.items()):
-        measurements, limitations = _read_measurements(store, selection, refs)
+        measurements, limitations, counts = _read_measurements(store, selection, refs)
         bounds = tuple(
-            check_measured_hard_bound(
+            _check_bound(
                 required[key],
                 attached.get(key),
                 measurements,
+                counts=None if legacy else counts,
                 group_matches=(
                     key not in group_bindings
                     or selection.measurement_groups.get(required[key].slot_id or "")
@@ -540,12 +616,24 @@ def _search(
             status = "unknown"
         else:
             status = "compliant"
-        assessment = objective.evaluate(
-            {
-                **{key: float(value) for key, value in measurements.items()},
-                "metric_units": {key: definitions[key].unit for key in measurements},
-            }
-        )
+        score: Decimal | None = None
+        score_ratio = None
+        if objective is not None:
+            assessment = objective.evaluate(
+                {
+                    **{key: float(value) for key, value in measurements.items()},
+                    "metric_units": {key: definitions[key].unit for key in measurements},
+                }
+            )
+            if assessment.score_status == ObjectiveScoreStatus.AVAILABLE:
+                score = Decimal(str(assessment.raw_value))
+                ranking[alternative] = Fraction(score)
+        else:
+            exact_score = _exact_score(frame.objectives, counts)
+            if exact_score is not None:
+                ranking[alternative] = exact_score
+                score_ratio = exact_score.as_integer_ratio()
+                score = _score_display(exact_score)
         rows.append(
             MeasuredAlternativeResult(
                 alternative_id=alternative,
@@ -553,15 +641,17 @@ def _search(
                 bounds=bounds,
                 measurement_limitations=limitations,
                 constraint_status=status,
-                objective_score=Decimal(str(assessment.raw_value))
-                if (assessment.score_status == ObjectiveScoreStatus.AVAILABLE)
-                else None,
+                objective_score=score,
+                measurement_counts=None if legacy else counts,
+                objective_score_ratio=score_ratio,
                 preferred_targets_satisfied={
                     item.objective_id: (
                         None
                         if item.metric_id not in measurements
                         else _COMPARATORS[">=" if item.direction.value == "maximize" else "<="](
-                            measurements[item.metric_id],
+                            measurements[item.metric_id]
+                            if legacy
+                            else Fraction(*counts[item.metric_id]),
                             item.target,
                         )
                     )
@@ -571,9 +661,10 @@ def _search(
             )
         )
     admissible = [row for row in rows if row.constraint_status == "compliant"]
-    scores = [row.objective_score for row in admissible if row.objective_score is not None]
+    scores = [ranking[row.alternative_id] for row in admissible if row.alternative_id in ranking]
     best = min(scores) if scores else None
     return MeasuredDecisionResult(
+        rule_version=rule_version,
         case_id=frame.problem_id,
         frame_ref=selection.frame_ref,
         selection=selection,
@@ -591,7 +682,7 @@ def _search(
         best_admissible_alternative_ids=tuple(
             row.alternative_id
             for row in admissible
-            if best is not None and row.objective_score == best
+            if best is not None and ranking.get(row.alternative_id) == best
         ),
     )
 
@@ -610,8 +701,10 @@ def materialize_measured_decision(
             PutOptions(
                 kind=result.ARTIFACT_KIND,
                 media_type=result.ARTIFACT_MEDIA_TYPE,
-                schema=SchemaInfo(name=result.ARTIFACT_SCHEMA_NAME, version="1.0"),
-                producer=_PRODUCER,
+                schema=SchemaInfo(
+                    name=result.ARTIFACT_SCHEMA_NAME, version=result.ARTIFACT_SCHEMA_VERSION
+                ),
+                producer=_EXACT_PRODUCER,
                 inputs=selection.lineage_inputs(),
             ),
             return_selected_profile=True,
@@ -628,8 +721,18 @@ def read_measured_decision(
     """Verify and recompute the persisted search before returning its decision scope."""
     selected = MeasuredDecisionResultRef.model_validate(ref.model_dump())
     result = validate_core_model_json_artifact(MeasuredDecisionResult, store, selected)
-    _verify_owner(store, selected, result.selection.lineage_inputs())
-    if _search(store, result.selection, verify_framing) != result:
+    legacy = result.rule_version == _RULE
+    _verify_owner(
+        store,
+        selected,
+        result.selection.lineage_inputs(),
+        producer=_PRODUCER if legacy else _EXACT_PRODUCER,
+    )
+    schema = store.get_manifest(selected).artifact_schema
+    expected = result.LEGACY_ARTIFACT_SCHEMA_VERSION if legacy else result.ARTIFACT_SCHEMA_VERSION
+    if schema is None or schema.version != expected:
+        raise ValueError("measured_decision_rule_schema_mismatch")
+    if _search(store, result.selection, verify_framing, rule_version=result.rule_version) != result:
         raise ValueError("measured_decision_replay_mismatch")
     return MeasuredDecisionReadback(**result.model_dump(), result_ref=selected)
 
@@ -756,6 +859,8 @@ def replay_measured_decision_observation(
 ) -> MeasuredDecisionRevisionRef:
     """Persist a fixed-horizon, candidate-only replay for one measured observation."""
     previous = read_measured_decision(store, predecessor_ref, verify_framing=verify_framing)
+    if previous.rule_version != _EXACT_RULE:
+        raise ValueError("measured_decision_revision_requires_current_rule_baseline")
     revised_selection = _replacement_selection(
         store,
         previous,
@@ -833,7 +938,11 @@ def read_measured_decision_revision(
     choice_changed = (
         previous.best_admissible_alternative_ids != revised.best_admissible_alternative_ids
     )
-    if revised.selection != expected_selection or choice_changed != revision.choice_changed:
+    if (
+        previous.rule_version != revised.rule_version
+        or revised.selection != expected_selection
+        or choice_changed != revision.choice_changed
+    ):
         raise ValueError("measured_decision_revision_replay_mismatch")
     return MeasuredDecisionRevisionReadback(
         revision=revision,

@@ -38,6 +38,7 @@ from polisyos.runtime.http.services.run_paper_contracts import (
     RunPaperSourceBinding,
     RunPaperSourceError,
     RunPaperStageTraceResolution,
+    UnavailableRunPaperCase,
     UnavailableRunPaperStageTrace,
     build_run_paper_semantic_projection,
     run_paper_artifact_href,
@@ -80,6 +81,8 @@ class RunPaperProjectionService:
         store: artifacts.ArtifactStore,
         core_runs_root: Path,
         tenant_id: str,
+        admit_proposal_only: Callable[[artifacts.ArtifactRef, str, artifacts.ArtifactRef], None]
+        | None = None,
         admit_capacity_source: Callable[[artifacts.ArtifactRef, str | None], None] | None = None,
         decision_validity_reader: _DecisionValidityReader | None = None,
         claim_ledger_owner: ClaimLedgerOwnerPort | None = None,
@@ -88,6 +91,7 @@ class RunPaperProjectionService:
         self._core_runs_root = core_runs_root
         self._resolver = RunBoundDesignRecordResolver(store, core_runs_root)
         self._tenant_id = tenant_id
+        self._admit_proposal_only = admit_proposal_only
         self._admit_capacity_source = admit_capacity_source
         self._decision_validity_reader = decision_validity_reader
         self._claim_ledger_owner = claim_ledger_owner
@@ -179,6 +183,16 @@ class RunPaperProjectionService:
         )
 
     def _resolve_case_record(self, terminal: TerminalCoreRunSource) -> RunPaperCaseRecord:
+        from polisyos.runtime.quality.generation_source import N4_CANDIDATE_PROPOSAL_KIND
+
+        outputs = terminal.manifest.outputs
+        if len(outputs) == 1 and outputs[0].kind == N4_CANDIDATE_PROPOSAL_KIND:
+            proposal = outputs[0]
+            if self._admit_proposal_only is None or not proposal.manifest_profile_sha256:
+                raise RunPaperSourceError("proposal-only terminal requires its verified job owner")
+            self._admit_proposal_only(proposal, terminal.run_id, terminal.manifest_ref)
+            return UnavailableRunPaperCase()
+
         capacity_refs = [
             ref for ref in terminal.manifest.outputs if ref.kind == CAPACITY_CANDIDATE_HANDOFF_KIND
         ]

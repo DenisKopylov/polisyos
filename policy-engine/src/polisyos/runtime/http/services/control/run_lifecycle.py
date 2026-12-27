@@ -9980,6 +9980,84 @@ class ControlPlaneService(
             cell_id=cell_id,
         )
 
+    def require_proposal_only_terminal(
+        self,
+        *,
+        job_id: str,
+        reader_scope: AccessScope,
+        core_run_id: str,
+        proposal_ref: ArtifactRef,
+        manifest_ref: ArtifactRef,
+    ) -> None:
+        """Verify the live job, sealed attempt and sole N4 output before projecting an absence."""
+        from polisyos.runtime.quality.generation_source import (
+            GenerationSourceRepository,
+            N4CandidateProposalLocator,
+            N4CandidateProposalRecordV3,
+        )
+
+        job, evidence = self._control_job_record_for_reader(
+            job_id, reader_scope=reader_scope, allow_legacy_fixture_scope=False
+        )
+        if (
+            evidence is None
+            or evidence[0].status != "established"
+            or not reader_scope.cell_id
+            or not job.run_id
+            or job.kind != "natural_language_run"
+            or job.state != "completed"
+            or job.progress.get("execution_intent_band") != "candidate_only"
+            or job.progress.get("execution_intent_limitation_code") is not None
+            or job.progress.get("status") != "candidate_limited"
+            or job.progress.get("stage") != "n4_proposal_only"
+            or job.progress.get("capacity_candidate_handoff_ref") is not None
+        ):
+            raise ValueError("proposal_terminal_job_not_established")
+        locator = N4CandidateProposalLocator.model_validate(
+            job.progress.get("candidate_proposal_ref")
+        )
+        if locator.artifact_ref != proposal_ref:
+            raise ValueError("proposal_terminal_selection_changed")
+        terminal = self.resolve_completed_control_job_core_run_source(
+            job,
+            expected_control_run_id=job.run_id,
+            tenant_id=reader_scope.tenant_id,
+            cell_id=reader_scope.cell_id,
+        )
+        if (
+            terminal.run_id != core_run_id
+            or terminal.manifest_ref != manifest_ref
+            or terminal.manifest.outputs != [proposal_ref]
+            or terminal.manifest.execution_profile != job.effective_execution_profile
+        ):
+            raise ValueError("proposal_terminal_attempt_changed")
+        payload = self._load_control_nl_job_payload(job)
+        raw_request = payload.get("request")
+        if (
+            not isinstance(raw_request, str)
+            or not raw_request.strip()
+            or payload.get("run_id") != job.run_id
+        ):
+            raise ValueError("proposal_terminal_request_unavailable")
+        proposal = GenerationSourceRepository(
+            self._artifact_store
+        ).load_candidate_proposal_for_served_job(
+            locator,
+            job_id=job.job_id,
+            run_id=job.run_id,
+            tenant_id=reader_scope.tenant_id,
+            cell_id=reader_scope.cell_id,
+            raw_request=raw_request,
+        )
+        if (
+            type(proposal) is not N4CandidateProposalRecordV3
+            or proposal.core_run_id != terminal.run_id
+            or type(proposal.control_job_attempt) is not int
+            or proposal.control_job_attempt != job.attempt
+            or proposal.simulation_disposition is not None
+        ):
+            raise ValueError("proposal_terminal_claim_not_established")
+
     def verify_acquisition_source_budget_owner(
         self,
         *,

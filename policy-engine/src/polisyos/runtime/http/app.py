@@ -769,23 +769,9 @@ def create_runtime_api_app(
     if governed_projections_router is not None:
         app.include_router(governed_projections_router)
 
-    if (
-        security_middlewares_enabled
-        or runtime_container.control_registry_providers.framing_live_profiles
-        or any(
-            owner is not None
-            for owner in (
-                local_grants,
-                organization_authority,
-                private_source_service,
-                holder_compute_receiver,
-                source_retirement,
-                context_candidates,
-                source_claims,
-            )
-        )
-    ):
-        app.add_middleware(TemporaryArtifactEgressMiddleware)
+    # Route owners may enroll live checks even when no optional source service
+    # is installed. Unmarked responses pass through without body buffering.
+    app.add_middleware(TemporaryArtifactEgressMiddleware)
     assert_mutating_route_authorization_contract(app)
     assert_high_stakes_step_up_contract(app)
     install_runtime_openapi_contract(app)

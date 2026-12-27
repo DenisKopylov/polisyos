@@ -9165,6 +9165,48 @@ def _enroll_run_paper_delivery(
         )
 
 
+def _admit_proposal_only_paper(
+    request: Request,
+    ctx: RuntimeApiContext,
+    proposal_ref: ArtifactRef,
+    core_run_id: str,
+    manifest_ref: ArtifactRef,
+) -> None:
+    """Bind a proposal-only diagnostic to exactly one owner through delivery."""
+    control = _control_service_from_request(request)
+    if control is None:
+        raise RunPaperSourceError("proposal-only job owner unavailable")
+
+    def recheck() -> None:
+        scope = require_access_scope(request)
+        if not scope.cell_id:
+            raise conflict("Proposal owner cell unavailable", code="run_paper_proposal_changed")
+        try:
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                owners = ctx.run_index.output_job_ids(
+                    proposal_ref, tenant_id=scope.tenant_id, cell_id=scope.cell_id
+                )
+                if len(owners) != 1:
+                    raise ValueError("proposal_terminal_owner_not_unique")
+                control.require_proposal_only_terminal(
+                    job_id=owners[0],
+                    reader_scope=scope,
+                    core_run_id=core_run_id,
+                    proposal_ref=proposal_ref,
+                    manifest_ref=manifest_ref,
+                )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise conflict(
+                "The selected proposal no longer matches its completed job",
+                code="run_paper_proposal_changed",
+            ) from exc
+
+    prepare_source_delivery(
+        request, proposal_ref, recheck_recipient=True, currentness_check=recheck
+    )
+    recheck()
+
+
 def _admit_run_paper_capacity_source(
     request: Request, handoff_ref: ArtifactRef, cell_id: str | None
 ) -> None:
@@ -9627,6 +9669,7 @@ if router is not None:
             core_runs_root=ctx.core_runs_root,
             tenant_id=scope.tenant_id,
             admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
+            admit_proposal_only=partial(_admit_proposal_only_paper, request, ctx),
             decision_validity_reader=container.decision_validity_service if container else None,
             claim_ledger_owner=container.claim_ledger_owner if container else None,
         )
@@ -9711,6 +9754,7 @@ if router is not None:
                 core_runs_root=ctx.core_runs_root,
                 tenant_id=scope.tenant_id,
                 admit_capacity_source=partial(_admit_run_paper_capacity_source, request),
+                admit_proposal_only=partial(_admit_proposal_only_paper, request, ctx),
                 decision_validity_reader=(
                     container.decision_validity_service if container else None
                 ),

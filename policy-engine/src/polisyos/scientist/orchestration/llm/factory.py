@@ -622,7 +622,7 @@ class GatewayLLMConfig:
 
 # Pinned wire grammar, not a capability claim. The integration test rebuilds
 # this exact projection from the runtime compiler; schema drift blocks bootstrap.
-_FRAMING_TOOL_CONTRACT_SHA256 = "edb44d90355da1487093b373061ee547ec35fc48ea9995b39c84c9d4ce586730"
+_FRAMING_TOOL_CONTRACT_SHA256 = "5b0b12803501ca88b47d138c52f6e174ba56fa059661fd3e26e39f0a65466b00"
 _TOOL_PROBE_KINDS = frozenset({"scientist.gateway.tool_probe", "scientist.gateway.framing_probe"})
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -16,7 +17,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from polisyos.core.artifacts import FileSystemCAS
-from polisyos.core.llm import LLMProducerOperationBinding
+from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershipError
 from polisyos.core.security import AccessScope
 from polisyos.core.security.identity import PIIAccessLevel, PolicyOSRole
 from polisyos.core.security.tenant_context import tenant_scope
@@ -253,6 +254,13 @@ async def test_live_framing_http_and_job_use_installed_profile_and_current_sourc
             "tools": prepared.arguments["tools"],
             "tool_choice": prepared.arguments["tool_choice"],
         }
+        stale = deepcopy(schema)
+        del stale["tools"][0]["function"]["parameters"]["properties"][
+            "candidate_program_composition"
+        ]
+        with pytest.raises(LLMSettlementOwnershipError, match="framing_probe_schema_unverified"):
+            config.synthetic_framing_probe(stale)
+        assert received == []
         probe_request = config.synthetic_framing_probe(schema)
         probe_tariff = tariff.model_copy(
             update={
@@ -439,7 +447,9 @@ async def test_live_framing_http_and_job_use_installed_profile_and_current_sourc
             )
             base = _current_compiler_problem(recording)
             controlled = _controlled_procurement_recording(
-                recording, outcome_variable=base.outcome_of_interest.target_variable
+                recording,
+                outcome_variable=base.outcome_of_interest.target_variable,
+                new_scope_review=True,
             )
             provider = synthetic_controlled_candidate_provider_profile(
                 recording, controlled, problem=base, evidence_root=tmp_path / "provider"

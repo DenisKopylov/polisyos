@@ -83,6 +83,54 @@ def _agent(provider, **profile):
     )
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        '{"data_needs": []}',
+        '{"status": "simulated", "message": "No draft"}',
+        '{"narrative": "  ", "interventions": []}',
+        '{"narrative": "", "interventions": [{}]}',
+    ],
+)
+def test_real_drafter_refuses_unrelated_or_empty_policy_response(response: str) -> None:
+    provider = WireProvider([response])
+
+    with pytest.raises(ValueError, match="drafter_response_policy_content_missing"):
+        asyncio.run(LLMDrafterAgent(provider).draft_policy(_problem()))
+
+    assert len(provider.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_narrative", "expected_interventions"),
+    [
+        (_draft(), "Useful candidate", []),
+        (
+            json.dumps(
+                {
+                    "narrative": "",
+                    "interventions": [{"intervention_id": "grant", "kind": "grant"}],
+                }
+            ),
+            "",
+            [{"intervention_id": "grant", "kind": "grant"}],
+        ),
+    ],
+)
+def test_real_drafter_preserves_narrative_only_and_actions_only_candidates(
+    response: str,
+    expected_narrative: str,
+    expected_interventions: list[dict[str, Any]],
+) -> None:
+    provider = WireProvider([response])
+
+    result = asyncio.run(LLMDrafterAgent(provider).draft_policy(_problem()))
+
+    assert len(provider.calls) == 1
+    assert result.narrative == expected_narrative
+    assert result.interventions == expected_interventions
+
+
 @pytest.mark.parametrize("second_version", ["fixture-weights-1", "fixture-weights-2"])
 def test_configured_real_drafter_consumes_fresh_critique_on_one_model_basis(
     second_version: str,

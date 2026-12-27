@@ -308,6 +308,36 @@ async def test_simulated_llm_mode_exercises_agent_json_contracts(monkeypatch):
     assert {event["provider"] for event in call_events} == {"simulated_gateway"}
 
 
+@pytest.mark.asyncio
+async def test_simulated_mixed_data_context_does_not_change_agent_task() -> None:
+    """Data requirements in a draft request cannot change the response producer."""
+    from polisyos.scientist.agent.data_need_extractor import LLMDataNeedExtractorAgent
+
+    client = SimulatedGatewayLLMClient(model="simulated-qwen")
+    frame = await LLMPIAgent(llm_client=client).create_problem_frame(
+        "Compare policy alternatives for unemployment."
+    )
+    drafter = LLMDrafterAgent(llm_client=client)
+    before = await drafter.draft_policy(frame)
+    needs = await LLMDataNeedExtractorAgent(client, allow_fallback=False).extract_data_needs(frame)
+    after = await drafter.draft_policy(
+        frame,
+        data_context={
+            "data_needs": [item.metric for item in needs],
+            "source": "DataNeedExtractor",
+        },
+    )
+    assert [call["response_kind"] for call in client.calls] == [
+        "pi",
+        "draft",
+        "data_needs",
+        "draft",
+    ]
+    assert before.interventions == after.interventions
+    assert before.narrative == after.narrative != ""
+    assert after.interventions and after.problem_frame_ref == frame.frame_id
+
+
 def test_stable_scientist_facade_preserves_factory_object_identity() -> None:
     """The public scope is the existing admission owner, not a wrapper copy."""
     from polisyos import scientist

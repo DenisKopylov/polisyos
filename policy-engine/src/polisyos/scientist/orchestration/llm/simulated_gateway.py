@@ -171,7 +171,15 @@ class SimulatedGatewayLLMClient:
                 ],
             )
 
-        payload = _payload_for_prompt(prompt)
+        # The task belongs to the current caller. Nested data and earlier turns
+        # can contain complete prompts for a different agent.
+        system_prompt = system or ""
+        task_prompt = user or ""
+        if messages:
+            latest = {str(item.get("role")): str(item.get("content") or "") for item in messages}
+            system_prompt = latest.get("system", system_prompt)
+            task_prompt = latest.get("user", task_prompt)
+        payload = _payload_for_prompt(task_prompt or prompt, system_prompt=system_prompt)
         content = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         prompt_tokens = max(1, len(prompt) // 4)
         completion_tokens = max(1, len(content) // 4)
@@ -404,22 +412,35 @@ def _extract_design_problem_request(prompt: str) -> tuple[str, dict[str, object]
     )
 
 
-def _payload_for_prompt(prompt: str) -> dict[str, object]:
+def _payload_for_prompt(prompt: str, *, system_prompt: str = "") -> dict[str, object]:
+    """Prefer the declared agent to any example, earlier prompt or data context."""
+    role = re.search(r"^You are the \*\*([^*\n]+)\*\*", system_prompt, flags=re.MULTILINE)
+    agent = role[1] if role else None
+    if agent == "Drafter Agent":
+        return _draft_payload(prompt)
+    if agent == "DataNeedExtractor":
+        return _data_needs_payload(prompt)
+    if agent == "Formalizer Agent":
+        return _trinity_payload(prompt)
+    if agent == "Principal Investigator (PI)":
+        return _pi_payload(prompt)
     review = re.search(
         r"^TRINITY BUNDLE TO REVIEW(?: \(copy ir_ref exactly: ([^()\r\n]+)\))?:",
         prompt,
         flags=re.MULTILINE,
     )
-    if review:
+    if review or agent == "Critic Agent":
         payload = _critic_payload()
-        if review[1] is not None:
+        if review and review[1] is not None:
             payload["ir_ref"] = review[1]
         return payload
     if "DRAFT TO FORMALIZE:" in prompt:
         return _trinity_payload(prompt)
-    if "DataNeedExtractor" in prompt or '"data_needs"' in prompt:
+    if "Generate a draft JSON object" in prompt or prompt.lstrip().startswith("PROBLEM FRAME:"):
+        return _draft_payload(prompt)
+    if "DataNeedExtractor" in system_prompt or '"data_needs"' in system_prompt:
         return _data_needs_payload(prompt)
-    if "Generate a draft JSON object" in prompt or "PROBLEM FRAME:" in prompt:
+    if "PROBLEM FRAME:" in prompt:
         return _draft_payload(prompt)
     if "USER REQUEST:" in prompt:
         return _pi_payload(prompt)

@@ -429,6 +429,14 @@ Generate a draft JSON object.
                 hints=hints,
                 prior_drafts=prior_drafts,
             )
+        narrative = data.get("narrative", "")
+        interventions = data.get("interventions", [])
+        if not isinstance(narrative, str) or not isinstance(interventions, list):
+            raise ValueError("drafter_response_policy_content_invalid")
+        if any(not isinstance(intervention, dict) for intervention in interventions):
+            raise ValueError("drafter_response_interventions_invalid")
+        if not narrative.strip() and not any(interventions):
+            raise ValueError("drafter_response_policy_content_missing")
         capture = self._capture_convergence_observations
         observed_confidence = (
             finite_candidate_confidence(data.get("confidence"))

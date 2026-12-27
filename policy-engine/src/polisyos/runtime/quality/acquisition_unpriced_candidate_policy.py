@@ -1091,11 +1091,15 @@ def _require_candidate_experiment_policy_intent_historical(
     if type(evidence) is not OriginalRunBudgetScopeEvidence:
         raise ValueError("candidate_experiment_policy_intent_not_established")
     snapshot_schema_matches = (
-        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
-        and evidence.memory_use_intent is None
-    ) or (
-        evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
-        and evidence.memory_use_intent == "advisory_run_memory.v1"
+        (
+            evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v5"
+            and evidence.memory_use_intent is None
+        )
+        or (
+            evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v6"
+            and evidence.memory_use_intent == "advisory_run_memory.v1"
+        )
+        or evidence.request_snapshot_schema == "polisyos.runtime.control_nl_request_snapshot.v7"
     )
     if (
         (

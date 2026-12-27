@@ -71,7 +71,11 @@ if TYPE_CHECKING:
     )
     from polisyos.runtime.quality.world_model_record import WorldModelRecord
 
-_RULE = "local_selected_package.v1"
+_LEGACY_RULE = "local_selected_package.v1"
+_RULE = "local_selected_package.v2"
+type _PackageRule = Literal["local_selected_package.v1", "local_selected_package.v2"]
+type _CapacityEvaluation = Literal["physical_slots_only.v1", "slots_and_operator_minutes.v2"]
+_PACKAGE_PRODUCER = ProducerInfo(component=__name__, version="2.0")
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
 _MANDATE_KIND = "runtime.quality.policy_package_mandate"
 _MANDATE_PRODUCER = ProducerInfo(component=__name__, version="1.0")
@@ -362,7 +366,7 @@ class PolicyPackageRead(_Record):
     """Selected package, compared scopes, and the outcome of actually rerunning the residue."""
 
     result_ref: ArtifactRef
-    rule_version: Literal["local_selected_package.v1"] = _RULE
+    rule_version: _PackageRule
     purpose: Literal["candidate_local_package_review"] = "candidate_local_package_review"
     request: PolicyPackageRequest
     case_id: str
@@ -373,6 +377,7 @@ class PolicyPackageRead(_Record):
     policy_ref: ArtifactRef
     resource_unit: Literal["service_slot"] = "service_slot"
     resource_reading: Literal["new_native_threshold_crossings"] = "new_native_threshold_crossings"
+    capacity_evaluation: _CapacityEvaluation
     capacity_limit: _Count | None
     capacity_limitation: str | None
     legal: tuple[PackageLegalReading, ...]
@@ -401,6 +406,7 @@ class PolicyPackageChoiceModelReading(_Record):
     model_valid_time_scope: str
     model_transaction_time: str
     policy_ref: ArtifactRef
+    capacity_evaluation: _CapacityEvaluation
     capacity_limit: _Count | None
     capacity_limitation: str | None
     baseline: PackageArmReading
@@ -522,11 +528,12 @@ class _NativeArm(_Record):
 class _Receipt(_Record):
     ARTIFACT_KIND: ClassVar[str] = "runtime.quality.policy_package"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.PolicyPackage"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "2.0"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0")
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
 
     request: PolicyPackageRequest
-    rule_version: Literal["local_selected_package.v1"] = _RULE
+    rule_version: _PackageRule
     arms: tuple[_NativeArm, ...]
 
 
@@ -688,6 +695,25 @@ def _mandated_inputs(receipt: _MandatedReceipt) -> list[InputRef]:
     ]
 
 
+def _read_package_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Receipt:
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("package_read_requires_exact_selected_result")
+    receipt = validate_core_model_json_artifact(_Receipt, store, ref)
+    manifest = store.get_manifest(ref)
+    legacy = receipt.rule_version == _LEGACY_RULE
+    if (
+        manifest.producer != (_PRODUCER if legacy else _PACKAGE_PRODUCER)
+        or manifest.artifact_schema
+        != SchemaInfo(
+            name=receipt.ARTIFACT_SCHEMA_NAME,
+            version="1.0" if legacy else receipt.ARTIFACT_SCHEMA_VERSION,
+        )
+        or list(manifest.inputs) != _inputs(receipt)
+    ):
+        raise ValueError("package_selected_receipt_owner_or_inputs_mismatch")
+    return receipt
+
+
 def persist_mandated_policy_package(
     store: FileSystemCAS,
     request: PolicyPackageMandateRequest,
@@ -715,11 +741,9 @@ def persist_mandated_policy_package(
         mandate_refs = (*previous.mandate_refs, *mandate_refs)
     elif prior_ref.kind != _Receipt.ARTIFACT_KIND:
         raise ValueError("package_mandate_requires_selected_policy_package")
-    else:
-        source = validate_core_model_json_artifact(_Receipt, store, prior_ref)
-        manifest = store.get_manifest(prior_ref)
-        if manifest.producer != _PRODUCER or list(manifest.inputs) != _inputs(source):
-            raise ValueError("package_mandate_source_package_owner_or_inputs_mismatch")
+    source = _read_package_receipt(store, source_package_ref)
+    if source.rule_version != _RULE:
+        raise ValueError("package_historical_capacity_requires_reissue")
     if len({artifact_ref_identity_key(ref) for ref in mandate_refs}) != len(mandate_refs):
         raise ValueError("mandated_package_history_refs_must_be_unique")
     receipt = _MandatedReceipt(
@@ -743,7 +767,12 @@ def persist_mandated_policy_package(
 
 
 def _capacity(
-    store: FileSystemCAS, request: PolicyPackageRequest, case_id: str, district: str
+    store: FileSystemCAS,
+    request: PolicyPackageRequest,
+    case_id: str,
+    district: str,
+    *,
+    package_rule: _PackageRule = _RULE,
 ) -> tuple[int | None, str | None]:
     try:
         capacity = read_policy_delivery_capacity(store, request.capacity_ref)
@@ -758,7 +787,12 @@ def _capacity(
     ]
     if len(matching) != 1:
         return None, "selected_capacity_period_or_channel_unavailable"
-    return matching[0].available_slots, None
+    if package_rule == _LEGACY_RULE:
+        return matching[0].available_slots, "package_historical_capacity_requires_reissue"
+    limit = capacity.isolated_channel_limit(matching[0])
+    if limit is None:
+        return None, "shared_operator_pool_requires_joint_schedule"
+    return limit, None
 
 
 def _legal(
@@ -833,6 +867,7 @@ def _basis(
     trust: PolicyPackageTrust,
     *,
     historical_read: bool = False,
+    package_rule: _PackageRule = _RULE,
 ) -> _Basis:
     search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
     if not historical_read:
@@ -889,7 +924,11 @@ def _basis(
     requirements = {name: row.lex_provision_ref for name, row in actions.items()}
     needs = {name: tuple(sorted(row.execution_prerequisites)) for name, row in actions.items()}
     capacity, limitation = _capacity(
-        store, request, prepared.decision.case_id, world.region_or_jurisdiction
+        store,
+        request,
+        prepared.decision.case_id,
+        world.region_or_jurisdiction,
+        package_rule=package_rule,
     )
     return _Basis(
         search_rule=search.rule_version,
@@ -1154,7 +1193,7 @@ def execute_policy_package(
                     f"package_native_trial_did_not_establish_composition:{selected}:{execution.notes}"
                 )
         arms.append(_NativeArm(measures=selected, composition_ref=composition))
-    receipt = _Receipt(request=request, arms=tuple(arms))
+    receipt = _Receipt(request=request, arms=tuple(arms), rule_version=_RULE)
     return store.put_json(
         receipt.model_dump(mode="json"),
         PutOptions(
@@ -1163,7 +1202,7 @@ def execute_policy_package(
             schema=SchemaInfo(
                 name=receipt.ARTIFACT_SCHEMA_NAME, version=receipt.ARTIFACT_SCHEMA_VERSION
             ),
-            producer=_PRODUCER,
+            producer=_PACKAGE_PRODUCER,
             inputs=_inputs(receipt),
         ),
         return_selected_profile=True,
@@ -1174,15 +1213,10 @@ def read_policy_package(
     store: FileSystemCAS, ref: ArtifactRef, *, trust: PolicyPackageTrust
 ) -> PolicyPackageRead:
     """Reopen exact legal and native sources and recompute package, interactions, and residue."""
-    if ref.manifest_profile_sha256 is None:
-        raise ValueError("package_read_requires_exact_selected_result")
     trust = PolicyPackageTrust.model_validate(trust)
-    receipt = validate_core_model_json_artifact(_Receipt, store, ref)
-    manifest = store.get_manifest(ref)
-    if manifest.producer != _PRODUCER or list(manifest.inputs) != _inputs(receipt):
-        raise ValueError("package_selected_receipt_owner_or_inputs_mismatch")
+    receipt = _read_package_receipt(store, ref)
     request = receipt.request
-    basis = _basis(store, request, trust, historical_read=True)
+    basis = _basis(store, request, trust, historical_read=True, package_rule=receipt.rule_version)
     arms = {row.measures: row for row in receipt.arms}
     fixed = _denominator(basis, request)
     if (
@@ -1220,6 +1254,12 @@ def read_policy_package(
         gained_slots = len(residual_completed - full_completed)
     return PolicyPackageRead(
         result_ref=ref,
+        rule_version=receipt.rule_version,
+        capacity_evaluation=(
+            "physical_slots_only.v1"
+            if receipt.rule_version == _LEGACY_RULE
+            else "slots_and_operator_minutes.v2"
+        ),
         request=request,
         case_id=basis.case_id,
         district=basis.world.region_or_jurisdiction,
@@ -1241,7 +1281,8 @@ def read_policy_package(
         lost_interactions=lost,
         lost_service_slots=lost_slots,
         gained_service_slots=gained_slots,
-        recalculation_required=residual.composition_ref is None,
+        recalculation_required=residual.composition_ref is None
+        or receipt.rule_version == _LEGACY_RULE,
     )
 
 
@@ -1354,6 +1395,8 @@ def read_restricted_policy_package_choice(
         request.package_refs, key=lambda ref: str(artifact_ref_identity_key(ref))
     ):
         package = read_policy_package(store, package_ref, trust=trust)
+        if package.rule_version != _RULE:
+            raise ValueError("package_historical_capacity_requires_reissue")
         if not _exact(package.request.search_ref, request.search_ref):
             raise ValueError("package_choice_search_ref_mismatch")
         pair = (package.request.candidate_id, package.request.model_id)
@@ -1441,6 +1484,7 @@ def read_restricted_policy_package_choice(
                     model_valid_time_scope=package.model_valid_time_scope,
                     model_transaction_time=package.model_transaction_time,
                     policy_ref=package.policy_ref,
+                    capacity_evaluation=package.capacity_evaluation,
                     capacity_limit=package.capacity_limit,
                     capacity_limitation=package.capacity_limitation,
                     baseline=package.baseline,

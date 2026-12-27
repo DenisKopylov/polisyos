@@ -21,10 +21,16 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     KeyPair,
     PutOptions,
+    SchemaInfo,
     load_core_json_artifact,
 )
 from polisyos.runtime.quality.design_axes.executed_composition import (
     read_executed_composition,
+)
+from polisyos.runtime.quality.policy_delivery_incidence import (
+    OperatorCapacityPool,
+    persist_policy_delivery_capacity,
+    read_policy_delivery_capacity,
 )
 from polisyos.runtime.quality.policy_package import (
     PackageMandateProfile,
@@ -116,6 +122,87 @@ def _latent_oracle() -> dict[tuple[str, ...], int]:
                     amount *= Fraction(9, 8)
             all_outcomes[selected] = int(amount >= Fraction("10.8"))
     return all_outcomes
+
+
+def _assert_operator_budgets(
+    store: FileSystemCAS, request: PolicyPackageRequest, trust: PolicyPackageTrust
+) -> None:
+    """Keep the same 80-person residue and vary only its declared staffing."""
+    calendar = read_policy_delivery_capacity(store, request.capacity_ref)
+    (bucket,) = calendar.buckets
+    assert bucket.available_slots == 100
+    staffed = bucket.model_copy(
+        update={"operator_minutes_per_delivery": 2, "available_operator_minutes": 159}
+    )
+    shared = bucket.model_copy(
+        update={"operator_minutes_per_delivery": 2, "operator_pool_id": "shared"}
+    )
+    peer = shared.model_copy(update={"channel": "mobile"})
+    pool = OperatorCapacityPool(
+        pool_id="shared", start_on=bucket.start_on, until_on=bucket.until_on, available_minutes=200
+    )
+
+    def replay(changes: dict[str, object]) -> PolicyPackageRead:
+        ref = persist_policy_delivery_capacity(store, calendar.model_copy(update=changes))
+        selection = request.model_copy(update={"capacity_ref": ref})
+        result = execute_policy_package(store, selection, trust=trust)
+        return read_policy_package(FileSystemCAS(store.root), result, trust=trust)
+
+    dedicated = replay({"revision": "staff-159", "buckets": (staffed,)})
+    assert dedicated.rule_version == "local_selected_package.v2"
+    assert dedicated.capacity_evaluation == "slots_and_operator_minutes.v2"
+    assert dedicated.capacity_limit == 79
+    assert dedicated.residual.service_slots_used == 80
+    assert dedicated.residual.resource_state == "exceeded"
+    assert dedicated.residual.status == "blocked"
+    assert all(arm.status == "admissible" for arm in dedicated.singletons)
+
+    from polisyos.runtime.quality.policy_package import _PRODUCER, _inputs, _read_package_receipt
+
+    current = _read_package_receipt(store, dedicated.result_ref)
+    original = current.model_copy(update={"rule_version": "local_selected_package.v1"})
+
+    def historical_manifest(*, current_rule: bool) -> ArtifactRef:
+        selected = current if current_rule else original
+        return store.put_json(
+            selected.model_dump(mode="json"),
+            PutOptions(
+                kind=selected.ARTIFACT_KIND,
+                media_type=selected.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(name=selected.ARTIFACT_SCHEMA_NAME, version="1.0"),
+                producer=_PRODUCER,
+                inputs=_inputs(selected),
+            ),
+            return_selected_profile=True,
+        )
+
+    old_ref = historical_manifest(current_rule=False)
+    old = read_policy_package(FileSystemCAS(store.root), old_ref, trust=trust)
+    assert old.rule_version == "local_selected_package.v1"
+    assert old.capacity_evaluation == "physical_slots_only.v1"
+    assert old.capacity_limit == 100
+    assert old.capacity_limitation == "package_historical_capacity_requires_reissue"
+    assert old.residual.status == "limited"
+    assert old.recalculation_required
+    with pytest.raises(ValueError, match="package_historical_capacity_requires_reissue"):
+        read_restricted_policy_package_choice(
+            store,
+            PolicyPackageChoiceRequest(search_ref=request.search_ref, package_refs=(old_ref,)),
+            trust=trust,
+        )
+    with pytest.raises(ValueError, match="package_selected_receipt_owner_or_inputs_mismatch"):
+        read_policy_package(store, historical_manifest(current_rule=True), trust=trust)
+    assert read_policy_package(store, dedicated.result_ref, trust=trust) == dedicated
+
+    unresolved = replay(
+        {"revision": "staff-shared", "buckets": (shared, peer), "operator_pools": (pool,)}
+    )
+    assert unresolved.capacity_limit is None
+    assert unresolved.capacity_limitation == "shared_operator_pool_requires_joint_schedule"
+    assert unresolved.residual.service_slots_used == 80
+    assert unresolved.residual.resource_state == "unavailable"
+    assert unresolved.residual.status == "limited"
+    assert unresolved.capacity_limitation in unresolved.residual.reasons
 
 
 def _duplicate_participant(store: FileSystemCAS, ref: ArtifactRef) -> None:
@@ -257,6 +344,7 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
         80,
         40,
     )
+    _assert_operator_budgets(store, main.request, trust)
     assert main.residual.measures == ("a", "b")
     assert main.residual.composition_ref != main.full.composition_ref
     assert all(arm.hard_bounds[0].status == "compliant" for arm in _arms(main).values())
@@ -324,7 +412,8 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
     )
 
     store, requests, trust = _fixture(tmp_path)
-    first = next(iter(requests.values()))
+    first = requests["capacity_clash"]
+    assert first.removed_measures == ("c",)
     _validate_choice_review_scope(first.search_ref, tuple(requests.values()))
     changed_model_scope = first.model_copy(update={"model_id": "alternate", "removed_measures": ()})
     assert _candidate_scope_reasons((first, changed_model_scope)) == (
@@ -362,6 +451,11 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
     }
     assert choice.baseline_by_model.keys() == {"controlled"}
     assert all(row.model_readings for row in choice.candidates)
+    assert all(
+        model.capacity_evaluation == "slots_and_operator_minutes.v2"
+        for row in choice.candidates
+        for model in row.model_readings
+    )
     assert all(
         set(model.residual.objective_values) == {axis.metric_id for axis in choice.axes}
         and model.residual.hard_bounds
@@ -413,6 +507,50 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
     assert "wait_measurement_and_delay_cost_not_established" in choice.limitations
     assert "reversibility_and_operational_authority_not_established" in choice.limitations
 
+    # A complete ledger with an unidentified share must not look like a
+    # complete choice. No missing candidate or missing source explains this.
+    calendar = read_policy_delivery_capacity(store, first.capacity_ref)
+    (bucket,) = calendar.buckets
+    counter = bucket.model_copy(update={"operator_pool_id": "staff"})
+    mobile = counter.model_copy(update={"channel": "mobile"})
+    pool = OperatorCapacityPool(
+        pool_id="staff",
+        start_on=bucket.start_on,
+        until_on=bucket.until_on,
+        available_minutes=100,
+    )
+    shared = persist_policy_delivery_capacity(
+        store,
+        calendar.model_copy(
+            update={
+                "revision": "shared-staff",
+                "buckets": (counter, mobile),
+                "operator_pools": (pool,),
+            }
+        ),
+    )
+    shared_refs = tuple(
+        execute_policy_package(
+            store, request.model_copy(update={"capacity_ref": shared}), trust=trust
+        )
+        for _, request in sorted(requests.items())
+    )
+    scarce = read_restricted_policy_package_choice(
+        FileSystemCAS(store.root),
+        choice_request.model_copy(update={"package_refs": shared_refs}),
+        trust=trust,
+    )
+    assert not scarce.missing_candidate_model_pairs
+    assert scarce.status == "abstain_research"
+    assert scarce.selected_candidate_id is None
+    assert all(
+        model.capacity_limit is None
+        and model.capacity_limitation == "shared_operator_pool_requires_joint_schedule"
+        and model.capacity_evaluation == "slots_and_operator_minutes.v2"
+        for row in scarce.candidates
+        for model in row.model_readings
+    )
+
     partial = read_restricted_policy_package_choice(
         store,
         choice_request.model_copy(update={"package_refs": package_refs[:-1]}),
@@ -422,8 +560,7 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
     assert partial.selected_candidate_id is None
     assert len(partial.missing_candidate_model_pairs) == 1
 
-    package_request = next(iter(requests.values()))
-    capacity_path, _ = store._paths(package_request.capacity_ref.artifact_id)
+    capacity_path, _ = store._paths(first.capacity_ref.artifact_id)
     held_capacity = tmp_path / "capacity-held-for-choice-falsifier"
     assert capacity_path.exists() and not held_capacity.exists()
     capacity_path.rename(held_capacity)
@@ -448,16 +585,31 @@ def test_restricted_choice_reopens_complete_package_reads_and_abstains_on_capaci
         )
 
 
+def _mandate_inputs(tmp_path: Path, *, include_reverse: bool) -> tuple[Path, Path]:
+    """Reopen supplied evidence or produce the needed packages in an isolated local CAS."""
+    evidence_root = os.environ.get("POLISYOS_L0806_EVIDENCE_ROOT")
+    cas_root = os.environ.get("POLISYOS_L1102_CAS_ROOT")
+    if evidence_root is not None or cas_root is not None:
+        if not evidence_root or not cas_root:
+            raise ValueError("Supply both L08.06 evidence and a disposable L11.02 CAS")
+        return Path(evidence_root), Path(cas_root)
+
+    store, requests, trust = _fixture(tmp_path)
+    names = (
+        ("capacity_dependency", "latent_reverse") if include_reverse else ("capacity_dependency",)
+    )
+    for name in names:
+        ref = execute_policy_package(store, requests[name], trust=trust)
+        read = read_policy_package(FileSystemCAS(tmp_path / "cas"), ref, trust=trust)
+        (tmp_path / f"{name}-ref.json").write_text(ref.model_dump_json())
+        (tmp_path / f"{name}-read.json").write_text(read.model_dump_json())
+    return tmp_path, tmp_path / "cas"
+
+
 @pytest.mark.integration
 def test_independent_mandates_compose_with_role_scoped_cli_reads(tmp_path: Path) -> None:
     """Prove two configured issuers can share a stage without sharing evidence custody."""
-    evidence_root = os.environ.get("POLISYOS_L0806_EVIDENCE_ROOT")
-    cas_root_env = os.environ.get("POLISYOS_L1102_CAS_ROOT")
-    if evidence_root is None or cas_root_env is None:
-        pytest.skip("local L08.06 evidence and a disposable CAS clone are required")
-
-    root = Path(evidence_root)
-    cas_root = Path(cas_root_env)
+    root, cas_root = _mandate_inputs(tmp_path, include_reverse=True)
     proof_root = Path(os.environ.get("POLISYOS_L1102_EVIDENCE_OUT", tmp_path / "l11-02-proof"))
     proof_root.mkdir(parents=True, exist_ok=True)
     store = FileSystemCAS(cas_root)
@@ -850,13 +1002,7 @@ def test_signed_grant_deadline_expires_only_dependent_branch_with_fresh_reader(
     tmp_path: Path,
 ) -> None:
     """Recompute a short signed deadline and reopen the still-active party's branch."""
-    evidence_root = os.environ.get("POLISYOS_L0806_EVIDENCE_ROOT")
-    cas_root_env = os.environ.get("POLISYOS_L1102_CAS_ROOT")
-    if evidence_root is None or cas_root_env is None:
-        pytest.skip("local L08.06 evidence and a disposable CAS clone are required")
-
-    root = Path(evidence_root)
-    cas_root = Path(cas_root_env)
+    root, cas_root = _mandate_inputs(tmp_path, include_reverse=False)
     proof_root = Path(os.environ.get("POLISYOS_L1102_EVIDENCE_OUT", tmp_path / "l11-02-proof"))
     proof_root.mkdir(parents=True, exist_ok=True)
     store = FileSystemCAS(cas_root)

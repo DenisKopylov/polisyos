@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -204,9 +205,25 @@ class CapabilityExecutionResolver:
         capability_ref: str,
         producer_ref: str,
         provenance_refs: tuple[str, ...],
+        discovery_provider_result_digest: str,
         observed_at: datetime | None = None,
     ) -> CapabilityExecutionPostureResult:
-        """Resolve execution without consulting discovery rank or metadata."""
+        """Resolve execution for one content-bound discovery result.
+
+        Discovery rank and metadata do not affect operation eligibility. The
+        selected provider-result digest is carried into every outcome so a
+        consumer can keep the execution posture bound to the searched result.
+        """
+
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", discovery_provider_result_digest):
+            raise ValueError("execution reconciliation requires a provider result digest")
+
+        def posture(**fields: object) -> CapabilityExecutionPostureResult:
+            existing_digest = fields.get("discovery_provider_result_digest")
+            if existing_digest not in (None, discovery_provider_result_digest):
+                raise ValueError("execution posture conflicts with provider result digest")
+            fields["discovery_provider_result_digest"] = discovery_provider_result_digest
+            return CapabilityExecutionPostureResult.model_validate(fields)
 
         checked_at = observed_at or datetime.now(UTC)
         if checked_at.tzinfo is None:
@@ -219,7 +236,7 @@ class CapabilityExecutionResolver:
         )
         operation_registry = self._operation_registry
         if operation_registry is None:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 reason_codes=("live_operation_registry_not_established",),
@@ -228,7 +245,7 @@ class CapabilityExecutionResolver:
             )
         operation = operation_registry.resolve_operation(capability_ref)
         if operation is None:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="operation_missing",
                 producer_ref=producer_ref,
                 reason_codes=("operation_registration_missing",),
@@ -236,7 +253,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         if type(operation) is not CapabilityLiveOperationReceipt:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 reason_codes=("operation_receipt_invalid_source",),
@@ -247,7 +264,7 @@ class CapabilityExecutionResolver:
             dict.fromkeys((*provenance_refs, operation.snapshot_ref, *operation.provenance_refs))
         )
         if operation.capability_ref != capability_ref:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 reason_codes=("operation_receipt_capability_mismatch",),
@@ -255,7 +272,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         if operation.operation_digest != _operation_receipt_digest(operation):
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 reason_codes=("operation_receipt_content_mismatch",),
@@ -264,7 +281,7 @@ class CapabilityExecutionResolver:
             )
         conformance_verifier = self._conformance_verifier
         if conformance_verifier is None:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -278,7 +295,7 @@ class CapabilityExecutionResolver:
             observed_at=checked_at,
         )
         if conformance is None:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -287,7 +304,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         if type(conformance) is not CapabilityConformanceReceipt:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -305,7 +322,7 @@ class CapabilityExecutionResolver:
             or conformance.operation_ref != operation.operation_ref
             or conformance.operation_digest != operation.operation_digest
         ):
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -314,7 +331,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         if conformance.conformance_digest != _conformance_receipt_digest(conformance):
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="not_established",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -323,7 +340,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         if not conformance.conformance_passed:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="conformance_failed",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -338,7 +355,7 @@ class CapabilityExecutionResolver:
                 if conformance.valid_until.tzinfo is None
                 else "conformance_expired"
             )
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="conformance_failed",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -350,7 +367,7 @@ class CapabilityExecutionResolver:
         try:
             policy = self._policy_resolver.resolve(requested_profile=operation.requested_profile)
         except (ExecutionProfileError, PolicyFlagForbiddenError) as exc:
-            return CapabilityExecutionPostureResult(
+            return posture(
                 state="policy_disabled",
                 producer_ref=producer_ref,
                 operation_ref=operation.operation_ref,
@@ -360,7 +377,7 @@ class CapabilityExecutionResolver:
                 time=time,
             )
         policy_ref = f"runtime-execution-policy:sha256:{policy.config_fingerprint}"
-        return CapabilityExecutionPostureResult(
+        return posture(
             state="executable",
             producer_ref=producer_ref,
             operation_ref=operation.operation_ref,

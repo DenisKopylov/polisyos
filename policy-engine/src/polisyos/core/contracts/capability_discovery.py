@@ -114,6 +114,10 @@ class CapabilityDiscoveryPostureResult(_CapabilityPostureResult):
     state: CapabilityDiscoveryState
     snapshot_ref: str | None = None
     freshness_ref: str | None = None
+    provider_result_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
 
     @model_validator(mode="after")
     def _discovery_state_has_index_evidence_or_negative(self) -> CapabilityDiscoveryPostureResult:
@@ -134,6 +138,10 @@ class CapabilityExecutionPostureResult(_CapabilityPostureResult):
     operation_ref: str | None = None
     conformance_ref: str | None = None
     policy_ref: str | None = None
+    discovery_provider_result_digest: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
 
     @model_validator(mode="after")
     def _execution_positive_has_all_independent_inputs(self) -> CapabilityExecutionPostureResult:
@@ -144,6 +152,8 @@ class CapabilityExecutionPostureResult(_CapabilityPostureResult):
                 raise ValueError("executable requires conformance_ref")
             if not self.policy_ref:
                 raise ValueError("executable requires policy_ref")
+            if not self.discovery_provider_result_digest:
+                raise ValueError("executable requires discovery_provider_result_digest")
             if self.reason_codes:
                 raise ValueError("executable cannot carry negative reason_codes")
         elif not self.reason_codes:
@@ -198,6 +208,12 @@ class CapabilityDiscoveryItem(_CapabilityDiscoveryModel):
     def _authority_boundary_matches_authority_arm(self) -> CapabilityDiscoveryItem:
         if self.authority_result.authority_purpose != self.authority_purpose:
             raise ValueError("authority_result purpose must match item authority_purpose")
+        if self.discovery_result.provider_result_digest != (
+            self.execution_result.discovery_provider_result_digest
+        ):
+            raise ValueError(
+                "execution posture must bind the exact provider result used for discovery"
+            )
         overlap = set(self.authoritative_for) & set(self.may_not_use_for)
         if overlap:
             raise ValueError("authoritative_for and may_not_use_for must be disjoint")

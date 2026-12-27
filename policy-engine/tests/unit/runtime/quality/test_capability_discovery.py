@@ -14,11 +14,13 @@ from types import MappingProxyType
 
 import duckdb
 import pytest
+from pydantic import ValidationError
 
 import polisyos.runtime.quality.capability_discovery as capability_discovery_module
 from polisyos.core import artifacts
 from polisyos.core.contracts.capability_discovery import (
     CapabilityDiscoveryRequest,
+    CapabilityExecutionPostureResult,
     CapabilityTimeSemantics,
 )
 from polisyos.core.contracts.runtime import ApiMeta
@@ -294,6 +296,93 @@ def test_capability_discovery_postures_use_three_independent_producers() -> None
     assert item.authority_result.state == "bridge_missing"
     assert "not_established" in item.authority_result.reason_codes
     assert item.authoritative_for == ()
+    assert item.discovery_result.provider_result_digest == method.owner_receipt.result_digest
+    assert item.execution_result.discovery_provider_result_digest == (
+        method.owner_receipt.result_digest
+    )
+
+
+def test_changed_provider_result_changes_execution_discovery_binding() -> None:
+    capability_ref = "capability:method:stable-reference"
+    original = _provider_result("method", capability_ref)
+    changed = _provider_result(
+        "method",
+        capability_ref,
+        row_content_digest="sha256:" + "4" * 64,
+    )
+    assert original.rows[0].capability_ref == changed.rows[0].capability_ref
+    assert original.rows[0].content_digest != changed.rows[0].content_digest
+    assert original.owner_receipt.result_digest != changed.owner_receipt.result_digest
+
+    original_item = (
+        _composer(providers=(_Provider(original, []),))
+        .search(_request(("method",)), meta=ApiMeta(request_id="http:original"))
+        .results[0]
+    )
+    changed_item = (
+        _composer(providers=(_Provider(changed, []),))
+        .search(_request(("method",)), meta=ApiMeta(request_id="http:changed"))
+        .results[0]
+    )
+
+    assert original_item.execution_result.state == "not_established"
+    assert changed_item.execution_result.state == "not_established"
+    assert original_item.discovery_result.provider_result_digest == (
+        original.owner_receipt.result_digest
+    )
+    assert original_item.execution_result.discovery_provider_result_digest == (
+        original.owner_receipt.result_digest
+    )
+    assert (
+        changed_item.discovery_result.provider_result_digest == changed.owner_receipt.result_digest
+    )
+    assert changed_item.execution_result.discovery_provider_result_digest == (
+        changed.owner_receipt.result_digest
+    )
+    assert (
+        original_item.execution_result.discovery_provider_result_digest
+        != changed_item.execution_result.discovery_provider_result_digest
+    )
+
+
+def test_composer_rejects_conflicting_digest_returned_by_execution_resolver() -> None:
+    provider_result = _provider_result("method", "capability:method:generated")
+    conflicting_digest = "sha256:" + "f" * 64
+
+    class _ConflictingResolver:
+        def resolve(
+            self,
+            *,
+            capability_ref: str,
+            producer_ref: str,
+            provenance_refs: tuple[str, ...],
+            discovery_provider_result_digest: str,
+            observed_at: datetime,
+        ) -> CapabilityExecutionPostureResult:
+            assert capability_ref == "capability:method:generated"
+            assert discovery_provider_result_digest == provider_result.owner_receipt.result_digest
+            return CapabilityExecutionPostureResult(
+                state="not_established",
+                producer_ref=producer_ref,
+                reason_codes=("test_conflicting_digest",),
+                provenance_refs=provenance_refs,
+                time=CapabilityTimeSemantics(
+                    observed_at=observed_at,
+                    valid_from=observed_at,
+                    valid_until=observed_at + timedelta(hours=1),
+                    freshness="current",
+                ),
+                discovery_provider_result_digest=conflicting_digest,
+            )
+
+    composer = CapabilityDiscoveryComposer(
+        providers=(_Provider(provider_result, []),),
+        execution_resolver=_ConflictingResolver(),  # type: ignore[arg-type]
+        authority_resolver=CapabilityDiscoveryAuthorityResolver(production_approval_resolver=None),
+        observed_at=lambda: NOW,
+    )
+    with pytest.raises(ValidationError, match="exact provider result"):
+        composer.search(_request(("method",)), meta=ApiMeta(request_id="http:conflict"))
 
 
 def test_default_causal_method_index_provider_projects_owner_rows_without_execution_promotion(
@@ -824,8 +913,15 @@ def test_incomplete_selected_row_is_not_a_discovery_positive(
     current_item = current_response.results[0]
     assert item.discovery_result.state == status
     assert item.discovery_result.reason_codes == (reason,)
-    assert item.execution_result == current_item.execution_result
     assert item.execution_result.state == "not_established"
+    assert item.execution_result.reason_codes == current_item.execution_result.reason_codes
+    assert item.execution_result.provenance_refs == current_item.execution_result.provenance_refs
+    assert item.execution_result.discovery_provider_result_digest == (
+        item.discovery_result.provider_result_digest
+    )
+    assert item.execution_result.discovery_provider_result_digest != (
+        current_item.execution_result.discovery_provider_result_digest
+    )
     assert item.authority_result == current_item.authority_result
     assert item.authority_result.state == "bridge_missing"
 
@@ -1339,6 +1435,7 @@ def _provider_result(
     incompleteness_reasons: tuple[str, ...] = (),
     actual_cutoff: int | None = None,
     receipt_kind: str | None = None,
+    row_content_digest: str = "sha256:" + "3" * 64,
 ) -> CapabilityProviderSearchResult:
     selected = (_candidate(selected_ref, resource_kind),) if selected_ref else ()
     rejected = (_candidate(rejected_ref, resource_kind),) if rejected_ref else ()
@@ -1393,7 +1490,11 @@ def _provider_result(
         replay_command=f"owner-search --kind {resource_kind}",
         replay_expected_output_hash="sha256:" + "2" * 64,
     )
-    rows = (_row(selected_ref, resource_kind),) if selected_ref else ()
+    rows = (
+        (_row(selected_ref, resource_kind, content_digest=row_content_digest),)
+        if selected_ref
+        else ()
+    )
     payload = {
         "resource_kind": resource_kind,
         "producer_ref": f"producer:{resource_kind}:owner",
@@ -1478,7 +1579,12 @@ def _candidate(ref: str, resource_kind: str) -> SearchCandidate:
     )
 
 
-def _row(ref: str, resource_kind: str) -> CapabilityIndexDiscoveryRow:
+def _row(
+    ref: str,
+    resource_kind: str,
+    *,
+    content_digest: str = "sha256:" + "3" * 64,
+) -> CapabilityIndexDiscoveryRow:
     owner_truth = None
     if resource_kind == "legal_norm":
         owner_truth = LegalNormOwnerTruth(
@@ -1509,7 +1615,7 @@ def _row(ref: str, resource_kind: str) -> CapabilityIndexDiscoveryRow:
         )
     return CapabilityIndexDiscoveryRow(
         capability_ref=ref,
-        content_digest="sha256:" + "3" * 64,
+        content_digest=content_digest,
         resource_kind=resource_kind,
         construct_refs=("construct:generated",),
         label="Generated owner row",

@@ -175,6 +175,27 @@ def test_discovery_positive_cannot_establish_execution_or_authority() -> None:
     assert "publication_authority" in item.may_not_use_for
 
 
+def test_execution_posture_must_bind_the_discovery_provider_result() -> None:
+    response = _adversarial_contract()
+    payload = response.model_dump(mode="python")
+    discovery_digest = "sha256:" + "a" * 64
+    execution_digest = "sha256:" + "b" * 64
+    item = payload["results"][0]
+    item["discovery_result"]["provider_result_digest"] = discovery_digest
+    item["execution_result"]["discovery_provider_result_digest"] = discovery_digest
+
+    bound_response = CapabilityDiscoveryResponse.model_validate(payload)
+    assert bound_response.results[0].discovery_result.provider_result_digest == discovery_digest
+    assert (
+        bound_response.results[0].execution_result.discovery_provider_result_digest
+        == discovery_digest
+    )
+
+    item["execution_result"]["discovery_provider_result_digest"] = execution_digest
+    with pytest.raises(ValidationError, match="exact provider result"):
+        CapabilityDiscoveryResponse.model_validate(payload)
+
+
 def test_candidate_only_rejects_authority_scope_while_preserving_independent_negatives() -> None:
     """Reject authority scope laundering without collapsing independent negative arms."""
     response = _adversarial_contract()
@@ -281,6 +302,20 @@ def test_typed_positive_postures_require_their_independent_producer_evidence() -
     payload["results"][0]["execution_result"]["conformance_ref"] = "conformance:generated"
     with pytest.raises(ValidationError, match="policy_ref"):
         CapabilityDiscoveryResponse.model_validate(payload)
+    item = payload["results"][0]
+    item["execution_result"]["policy_ref"] = "policy:generated"
+    # Two absent references cannot prove that this operation came from the search.
+    with pytest.raises(ValidationError, match="discovery_provider_result_digest"):
+        CapabilityDiscoveryResponse.model_validate(payload)
+    digest = "sha256:" + "d" * 64
+    item["execution_result"]["discovery_provider_result_digest"] = digest
+    with pytest.raises(ValidationError, match="exact provider result"):
+        CapabilityDiscoveryResponse.model_validate(payload)
+    item["discovery_result"]["provider_result_digest"] = digest
+    assert (
+        CapabilityDiscoveryResponse.model_validate(payload).results[0].execution_result.state
+        == "executable"
+    )
 
     payload = response.model_dump(mode="python")
     payload["results"][0]["authority_result"] = {

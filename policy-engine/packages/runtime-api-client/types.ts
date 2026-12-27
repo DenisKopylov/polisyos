@@ -6950,6 +6950,8 @@ export interface components {
             producer_ref: string;
             /** Provenance Refs */
             provenance_refs: string[];
+            /** Provider Result Digest */
+            provider_result_digest?: string | null;
             /**
              * Reason Codes
              * @default []
@@ -7016,6 +7018,8 @@ export interface components {
         CapabilityExecutionPostureResult: {
             /** Conformance Ref */
             conformance_ref?: string | null;
+            /** Discovery Provider Result Digest */
+            discovery_provider_result_digest?: string | null;
             /** Operation Ref */
             operation_ref?: string | null;
             /** Policy Ref */

@@ -34,6 +34,8 @@ from polisyos.runtime.quality.capability_resolver import (
 )
 from polisyos.runtime.quality.hypothesis_ledger import HypothesisLedger
 
+_DISCOVERY_PROVIDER_RESULT_DIGEST = "sha256:" + "9" * 64
+
 
 def test_resolver_ranks_exact_observed_before_derived_proxy_and_records_rejections() -> None:
     resolver = RequirementToCapabilityResolver(
@@ -394,6 +396,7 @@ def test_execution_requires_operation_conformance_and_current_policy() -> None:
         capability_ref="capability:method:generated",
         producer_ref="execution:method-registry",
         provenance_refs=("registry:operations",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
@@ -427,11 +430,36 @@ def test_execution_rejects_expired_conformance_receipt() -> None:
         capability_ref="capability:method:generated",
         producer_ref="execution:method-registry",
         provenance_refs=("registry:operations",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
     assert result.state == "conformance_failed"
     assert result.reason_codes == ("conformance_expired",)
+
+
+def test_execution_rejects_empty_discovery_provider_result_digest() -> None:
+    policy = RuntimeExecutionPolicyResolver(
+        default_profile="dev",
+        worker_backend="embedded",
+        state_store_backend="sqlite",
+        sqlite_path=":memory:",
+        postgres_dsn=None,
+    )
+    resolver = CapabilityExecutionResolver(
+        operation_registry=None,
+        conformance_verifier=None,
+        policy_resolver=policy,
+    )
+
+    with pytest.raises(ValueError, match="provider result digest"):
+        resolver.resolve(
+            capability_ref="capability:method:generated",
+            producer_ref="execution:method-registry",
+            provenance_refs=("registry:operations",),
+            discovery_provider_result_digest="",
+            observed_at=datetime(2026, 8, 25, tzinfo=UTC),
+        )
 
 
 def test_execution_does_not_fall_back_from_discovery_metadata() -> None:
@@ -452,6 +480,7 @@ def test_execution_does_not_fall_back_from_discovery_metadata() -> None:
         capability_ref="capability:source:metadata-only",
         producer_ref="execution:source-registry",
         provenance_refs=("fabric:best-effort-metadata",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
@@ -495,6 +524,7 @@ def test_content_mutated_operation_receipt_cannot_become_executable() -> None:
         capability_ref="capability:method:generated",
         producer_ref="execution:method-registry",
         provenance_refs=("registry:operations",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
@@ -524,6 +554,7 @@ def test_content_mutated_conformance_receipt_cannot_become_executable() -> None:
         capability_ref="capability:method:generated",
         producer_ref="execution:method-registry",
         provenance_refs=("registry:operations",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
@@ -551,6 +582,7 @@ def test_verified_operation_conformance_and_policy_are_executable() -> None:
         capability_ref="capability:method:generated",
         producer_ref="execution:method-registry",
         provenance_refs=("discovery:index",),
+        discovery_provider_result_digest=_DISCOVERY_PROVIDER_RESULT_DIGEST,
         observed_at=datetime(2026, 8, 25, tzinfo=UTC),
     )
 
@@ -558,6 +590,7 @@ def test_verified_operation_conformance_and_policy_are_executable() -> None:
     assert result.operation_ref == "operation:method:generated"
     assert result.conformance_ref == "conformance:method:generated"
     assert result.policy_ref.startswith("runtime-execution-policy:sha256:")
+    assert result.discovery_provider_result_digest == _DISCOVERY_PROVIDER_RESULT_DIGEST
     assert "operation-registry:snapshot:test" in result.provenance_refs
     assert "conformance-verifier:snapshot:test" in result.provenance_refs
 

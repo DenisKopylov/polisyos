@@ -2914,11 +2914,13 @@ class CapabilityDiscoveryComposer:
         else:
             discovery_state = provider_result.completeness_status
             discovery_reasons = provider_result.incompleteness_reasons
+        provider_result_digest = provider_result.owner_receipt.result_digest
         discovery = CapabilityDiscoveryPostureResult(
             state=discovery_state,
             producer_ref=row.producer_ref,
             snapshot_ref=row.snapshot_ref,
             freshness_ref=row.freshness_ref,
+            provider_result_digest=provider_result_digest,
             reason_codes=discovery_reasons,
             provenance_refs=row.provenance_refs,
             time=row.time,
@@ -2927,6 +2929,7 @@ class CapabilityDiscoveryComposer:
             capability_ref=row.capability_ref,
             producer_ref="runtime-quality:capability-execution-reconciler",
             provenance_refs=row.provenance_refs,
+            discovery_provider_result_digest=provider_result_digest,
             observed_at=observed_at,
         )
         authority = self._authority_resolver.resolve(

@@ -904,6 +904,7 @@ def _capability_discovery_example(
                     "state": "discoverable",
                     "producer_ref": "producer:method:owner",
                     "snapshot_ref": "snapshot:method:owner",
+                    "provider_result_digest": "sha256:" + "5" * 64,
                     "freshness_ref": "freshness:method:owner",
                     "reason_codes": [],
                     "provenance_refs": ["provenance:method:owner"],
@@ -911,6 +912,7 @@ def _capability_discovery_example(
                 },
                 "execution_result": {
                     "state": "executable" if executable else "not_established",
+                    "discovery_provider_result_digest": "sha256:" + "5" * 64,
                     "producer_ref": "runtime-quality:capability-execution-reconciler",
                     "operation_ref": "operation:method:owner" if executable else None,
                     "conformance_ref": "conformance:method:owner" if executable else None,

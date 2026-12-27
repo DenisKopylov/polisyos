@@ -9498,6 +9498,18 @@
             "title": "Provenance Refs",
             "type": "array"
           },
+          "provider_result_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Result Digest"
+          },
           "reason_codes": {
             "default": [],
             "items": {
@@ -9677,6 +9689,18 @@
               }
             ],
             "title": "Conformance Ref"
+          },
+          "discovery_provider_result_digest": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Provider Result Digest"
           },
           "operation_ref": {
             "anyOf": [
@@ -78792,6 +78816,7 @@
                             "provenance_refs": [
                               "provenance:method:owner"
                             ],
+                            "provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "reason_codes": [],
                             "snapshot_ref": "snapshot:method:owner",
                             "state": "discoverable",
@@ -78804,6 +78829,7 @@
                           },
                           "execution_result": {
                             "conformance_ref": null,
+                            "discovery_provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "operation_ref": null,
                             "policy_ref": null,
                             "producer_ref": "runtime-quality:capability-execution-reconciler",
@@ -79078,6 +79104,7 @@
                             "provenance_refs": [
                               "provenance:method:owner"
                             ],
+                            "provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "reason_codes": [],
                             "snapshot_ref": "snapshot:method:owner",
                             "state": "discoverable",
@@ -79090,6 +79117,7 @@
                           },
                           "execution_result": {
                             "conformance_ref": "conformance:method:owner",
+                            "discovery_provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "operation_ref": "operation:method:owner",
                             "policy_ref": "policy:method:enabled",
                             "producer_ref": "runtime-quality:capability-execution-reconciler",
@@ -80070,6 +80098,7 @@
                             "provenance_refs": [
                               "provenance:method:owner"
                             ],
+                            "provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "reason_codes": [],
                             "snapshot_ref": "snapshot:method:owner",
                             "state": "discoverable",
@@ -80082,6 +80111,7 @@
                           },
                           "execution_result": {
                             "conformance_ref": null,
+                            "discovery_provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "operation_ref": null,
                             "policy_ref": null,
                             "producer_ref": "runtime-quality:capability-execution-reconciler",
@@ -80356,6 +80386,7 @@
                             "provenance_refs": [
                               "provenance:method:owner"
                             ],
+                            "provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "reason_codes": [],
                             "snapshot_ref": "snapshot:method:owner",
                             "state": "discoverable",
@@ -80368,6 +80399,7 @@
                           },
                           "execution_result": {
                             "conformance_ref": "conformance:method:owner",
+                            "discovery_provider_result_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
                             "operation_ref": "operation:method:owner",
                             "policy_ref": "policy:method:enabled",
                             "producer_ref": "runtime-quality:capability-execution-reconciler",

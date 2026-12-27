@@ -7,6 +7,7 @@ import {
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation, requireSelectedRun } from "../runIdentity";
 import { runWorkflowSchema } from "../validators";
 
 async function fetchRunWorkflow(runId: string) {
@@ -30,6 +31,7 @@ async function fetchRunWorkflow(runId: string) {
   }
 
   const parsed = runWorkflowSchema.parse(data);
+  requireSelectedRun(runId, parsed.workflow.run_id);
   return {
     ...parsed,
     workflow: {
@@ -44,7 +46,8 @@ async function fetchRunWorkflow(runId: string) {
 export function runWorkflowQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.runWorkflow(runId),
-    queryFn: () => fetchRunWorkflow(runId),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunWorkflow(runId)),
   });
 }
 

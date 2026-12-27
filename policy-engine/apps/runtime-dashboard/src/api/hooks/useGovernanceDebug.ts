@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import {
   queryOptions,
-  type QueryFunctionContext,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
@@ -18,6 +17,7 @@ import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation } from "../runIdentity";
 import { governanceDebugSchema } from "../validators";
 import {
   authMeQueryOptions,
@@ -227,31 +227,14 @@ export function governanceDebugQueryOptions(
     gcTime: 0,
     retry: false,
     refetchOnMount: "always",
-    queryFn: async ({
-      client,
-      queryKey: activeQueryKey,
-      signal,
-    }: QueryFunctionContext) => {
-      if (!owner) throw new GovernanceDebugReaderUnavailableError();
-      try {
-        return await readInGovernanceScope(owner, () =>
+    queryFn: (context) => {
+      const { signal } = context;
+      return readRunObservation(context, async () => {
+        if (!owner) throw new GovernanceDebugReaderUnavailableError();
+        return readInGovernanceScope(owner, () =>
           fetchGovernanceDebug(runId, owner, signal),
         );
-      } catch (error) {
-        if (!signal.aborted) {
-          const cached = client
-            .getQueryCache()
-            .find({ queryKey: activeQueryKey, exact: true });
-          if (cached?.state.data !== undefined) {
-            cached.setState({
-              data: undefined,
-              dataUpdatedAt: 0,
-              status: "pending",
-            });
-          }
-        }
-        throw error;
-      }
+      });
     },
   });
 }

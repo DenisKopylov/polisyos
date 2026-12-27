@@ -285,6 +285,190 @@ describe("control pre-admission recovery repository", () => {
     expect(admitted.intentSha256).toBe("b".repeat(64));
   });
 
+  it("verifies an older admitted attempt without changing a newer launch record", async () => {
+    const backing = memoryPort();
+    let reads = 0;
+    let updates = 0;
+    const port: ControlPreAdmissionRecoveryPort = {
+      read: async (key) => {
+        reads += 1;
+        return backing.read(key);
+      },
+      update: async (key, update) => {
+        updates += 1;
+        return backing.update(key, update);
+      },
+    };
+    const repository = createControlPreAdmissionRecoveryRepository(port);
+    await repository.claim(scope, request);
+    const admitted = response("admitted", "job-old", "dev", "not_applicable");
+    await observeCurrent(repository, admitted);
+    await repository.claim(scope, { ...request, nl_request: "A newer launch" });
+
+    const storedBefore = JSON.stringify([...backing.records.entries()]);
+    reads = 0;
+    updates = 0;
+    await repository.verifyAdmitted(scope, admitted, {
+      attemptId: admitted.attempt_id,
+      jobId: "job-old",
+      runId: admitted.run_id,
+    });
+
+    expect(reads).toBe(0);
+    expect(updates).toBe(0);
+    expect(JSON.stringify([...backing.records.entries()])).toBe(storedBefore);
+  });
+
+  it("rejects an admitted attempt bound to another actor", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const admitted = response("admitted", "job-a", "dev", "not_applicable");
+    admitted.owner_binding.actor_subject_sha256 = "e".repeat(64);
+
+    await expect(
+      repository.verifyAdmitted(scope, admitted, {
+        attemptId: admitted.attempt_id,
+        jobId: "job-a",
+        runId: admitted.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_owner_binding_invalid",
+    });
+  });
+
+  it("rejects invalid history and a response outside the current tenant and cell", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const malformed = response("admitted", "job-a", "dev", "not_applicable");
+    malformed.history[1].sequence = 3;
+
+    await expect(
+      repository.verifyAdmitted(scope, malformed, {
+        attemptId: malformed.attempt_id,
+        jobId: "job-a",
+        runId: malformed.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_history_invalid",
+    });
+
+    const admitted = response("admitted", "job-a", "dev", "not_applicable");
+    await expect(
+      repository.verifyAdmitted({ ...scope, cellId: "cell-other" }, admitted, {
+        attemptId: admitted.attempt_id,
+        jobId: "job-a",
+        runId: admitted.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_owner_binding_invalid",
+    });
+    await expect(
+      repository.verifyAdmitted(
+        { ...scope, tenantId: "tenant-other" },
+        admitted,
+        {
+          attemptId: admitted.attempt_id,
+          jobId: "job-a",
+          runId: admitted.run_id,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_owner_binding_invalid",
+    });
+  });
+
+  it("requires an exact admitted attempt, job, and run pointer", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const admitted = response("admitted", "job-a", "dev", "not_applicable");
+    const expected = {
+      attemptId: admitted.attempt_id,
+      jobId: "job-a",
+      runId: admitted.run_id,
+    };
+
+    for (const mismatched of [
+      { ...expected, attemptId: "c".repeat(32) },
+      { ...expected, jobId: "job-other" },
+      { ...expected, runId: "run-other" },
+    ]) {
+      await expect(
+        repository.verifyAdmitted(scope, admitted, mismatched),
+      ).rejects.toMatchObject({
+        code: "control_pre_admission_recovery_attempt_pointer_mismatch",
+      });
+    }
+  });
+
+  it("rejects missing identifiers and attempts that are not admitted", async () => {
+    const repository =
+      createControlPreAdmissionRecoveryRepository(memoryPort());
+    const admittedWithoutJob = response(
+      "admitted",
+      null,
+      "dev",
+      "not_applicable",
+    );
+    await expect(
+      repository.verifyAdmitted(scope, admittedWithoutJob, {
+        attemptId: admittedWithoutJob.attempt_id,
+        jobId: "job-a",
+        runId: admittedWithoutJob.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_attempt_pointer_invalid",
+    });
+
+    const settled = response("settled");
+    await expect(
+      repository.verifyAdmitted(scope, settled, {
+        attemptId: settled.attempt_id,
+        jobId: "job-a",
+        runId: settled.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_attempt_not_admitted",
+    });
+    await expect(
+      repository.verifyAdmitted(scope, settled, {
+        attemptId: "",
+        jobId: "job-a",
+        runId: settled.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_expected_pointer_invalid",
+    });
+    await expect(
+      repository.verifyAdmitted(
+        scope,
+        undefined as unknown as ControlPreAdmissionAttemptResponse,
+        {
+          attemptId: settled.attempt_id,
+          jobId: "job-a",
+          runId: settled.run_id,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_attempt_pointer_invalid",
+    });
+    const malformedAttemptId = response(
+      "admitted",
+      "job-a",
+      "dev",
+      "not_applicable",
+    );
+    malformedAttemptId.attempt_id = "";
+    await expect(
+      repository.verifyAdmitted(scope, malformedAttemptId, {
+        attemptId: settled.attempt_id,
+        jobId: "job-a",
+        runId: malformedAttemptId.run_id,
+      }),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_attempt_pointer_invalid",
+    });
+  });
+
   it("keeps a settled owner unresolved when a later producer read becomes unavailable", async () => {
     const repository =
       createControlPreAdmissionRecoveryRepository(memoryPort());

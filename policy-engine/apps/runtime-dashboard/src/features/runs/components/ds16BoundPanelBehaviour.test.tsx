@@ -1,6 +1,7 @@
 import { http, HttpResponse } from "msw";
 import type { RunAuthorityProjection } from "@polisyos/runtime-api-client";
 import { act, screen, waitFor, within } from "@testing-library/react";
+import type { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 
 import { queryKeys } from "@/api/queryKeys";
@@ -421,6 +422,21 @@ function serveProjection(
   return requestedRuns;
 }
 
+async function waitForSettledProjection(
+  queryClient: QueryClient,
+  selectedRunId: string,
+  returnedRunId: string,
+) {
+  await waitFor(() => {
+    const query = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["runs", selectedRunId, "authority-values"] })
+      .find((candidate) => candidate.state.data !== undefined);
+    expect(query?.state.status).toBe("success");
+    expect(query?.state.data).toMatchObject({ run_id: returnedRunId });
+  });
+}
+
 describe("DS16-C05 bound panel behaviour", () => {
   it("renders the producer's typed refusal, with its reason and code, on the glass", async () => {
     serve([
@@ -628,6 +644,7 @@ describe("DS16-C05 bound panel behaviour", () => {
     try {
       await waitFor(() => expect(withdrawnRequests).toEqual([runId]));
       await waitFor(() => expect(diagnostic).not.toBeInTheDocument());
+      expect(screen.queryAllByTestId("authority-refusal")).toHaveLength(0);
     } finally {
       finishWithdrawal();
       await act(() => revalidation);
@@ -635,7 +652,10 @@ describe("DS16-C05 bound panel behaviour", () => {
     expect(
       screen.queryByTestId("run-sensitivity-diagnostic"),
     ).not.toBeInTheDocument();
-    expect(screen.getAllByTestId("authority-refusal")).toHaveLength(11);
+    await waitForSettledProjection(queryClient, runId, runId);
+    await waitFor(() =>
+      expect(screen.getAllByTestId("authority-refusal")).toHaveLength(11),
+    );
 
     const restoredRequests = serveProjection(R1_AUTHORITY_VALUES);
     await act(() => queryClient.refetchQueries({ queryKey: key }));
@@ -688,10 +708,31 @@ describe("DS16-C05 bound panel behaviour", () => {
         ...fields,
       },
     });
-    renderWithProviders(<ScientificDepthPanel runId={selectedRun} />);
-    await waitFor(() =>
-      expect(rowFor("scientific.stress_ranking")).toBeDefined(),
+    const { queryClient } = renderWithProviders(
+      <ScientificDepthPanel runId={selectedRun} />,
     );
+    await waitFor(() => expect(requestedRuns).toEqual([selectedRun]));
+    await waitForSettledProjection(queryClient, selectedRun, runId);
+    const matching = runId === selectedRun;
+    await waitFor(() => {
+      const row = rowFor("scientific.stress_ranking");
+      expect(Boolean(row)).toBe(matching);
+      expect(row?.getAttribute("data-refusal-code")).toBe(
+        matching ? "no_runtime_producer" : undefined,
+      );
+      expect(screen.queryAllByTestId("authority-refusal")).toHaveLength(
+        matching
+          ? R1_AUTHORITY_VALUES.values.filter(
+              (member) => member.surface === "scientific",
+            ).length
+          : 0,
+      );
+    });
+    const reason = screen.queryByText(
+      "This projection has no selected stress ranking for the run. " +
+        "Scientist stress tests can produce reports for configured scenarios.",
+    );
+    expect(Boolean(reason)).toBe(matching);
     expect(
       screen.queryByTestId("run-sensitivity-diagnostic"),
     ).not.toBeInTheDocument();
@@ -1060,10 +1101,18 @@ describe("DS16-C05 bound panel behaviour", () => {
       },
     );
 
-    renderWithProviders(<ScientificDepthPanel runId={R6_RUN_ID} />);
-    expect(
-      await screen.findByText("reason for scientific.stress_ranking"),
-    ).toBeVisible();
+    const { queryClient } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    await waitFor(() => expect(requestedRuns).toEqual([R6_RUN_ID]));
+    await waitForSettledProjection(queryClient, R6_RUN_ID, "foreign-run");
+    await waitFor(() => {
+      expect(rowFor("scientific.stress_ranking")).toBeUndefined();
+      expect(screen.queryAllByTestId("authority-refusal")).toHaveLength(0);
+      expect(
+        screen.queryByText("reason for scientific.stress_ranking"),
+      ).not.toBeInTheDocument();
+    });
     expect(
       screen.queryByTestId("stress-scenario-diagnostics"),
     ).not.toBeInTheDocument();

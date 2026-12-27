@@ -1,14 +1,16 @@
 const ensureQueryData = vi.fn();
 
 vi.mock("@/api/queryClient", () => ({
-  queryClient: { ensureQueryData },
+  queryClient: { ensureQueryData, fetchQuery: ensureQueryData },
 }));
 
 import { RuntimeApiRequestError } from "@/api/http";
 
 describe("route intent prefetch", () => {
   beforeEach(() => {
-    ensureQueryData.mockReset();
+    ensureQueryData.mockReset().mockResolvedValue({
+      run: { source_kind: "core_run", run_id: "run-42" },
+    });
   });
 
   it("does not fetch paper or case authority before review authorization", async () => {
@@ -58,7 +60,9 @@ describe("route intent prefetch", () => {
         }
         return options.queryKey.includes("lineage")
           ? Promise.reject(deniedLineage)
-          : Promise.resolve(undefined);
+          : Promise.resolve({
+              run: { source_kind: "core_run", run_id: "run-42" },
+            });
       },
     );
     const { primeRunTab } = await import("@/app/routes/prefetch");
@@ -91,7 +95,9 @@ describe("route intent prefetch", () => {
           }
           return options.queryKey.includes(failedSurface)
             ? Promise.reject(failure)
-            : Promise.resolve(undefined);
+            : Promise.resolve({
+                run: { source_kind: "core_run", run_id: "run-42" },
+              });
         },
       );
 

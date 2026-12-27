@@ -6,6 +6,9 @@ import {
   scenarioInventoryMessageKey,
 } from "@/api/hooks/scenarioInventory";
 import { useRunScenarios } from "@/api/hooks/useScenarioCapabilities";
+import { useRunDetails } from "@/api/hooks/useRunDetails";
+import { coreRunIdFromDetails } from "@/api/runIdentity";
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { AppMobileNav } from "@/app/layout/AppMobileNav";
 import { ConnectedTemporalScrubber } from "@/app/layout/ConnectedTemporalScrubber";
 import { GlobalRuntimeBanner } from "@/app/layout/GlobalRuntimeBanner";
@@ -33,11 +36,30 @@ function resolveRunId(pathname: string) {
 function CounterfactualShellRail({ runId }: { runId: string }) {
   const { t } = useI18n();
   const counterfactual = useMaybeCounterfactual();
-  const scenariosQuery = useRunScenarios(runId);
-  const { inventoryState, scenarios } = resolveScenarioInventory(
-    runId,
-    scenariosQuery,
-  );
+  const runDetailsQuery = useRunDetails(runId, { resolveCurrentAlias: true });
+  const observedCoreRunId = coreRunIdFromDetails(runDetailsQuery.data?.run);
+  const runDetailsSettled =
+    !runDetailsQuery.isFetching &&
+    (runDetailsQuery.isFetchedAfterMount ||
+      (runDetailsQuery.isSuccess && observedCoreRunId === runId));
+  const currentRunId =
+    runDetailsSettled && runDetailsQuery.isSuccess && !runDetailsQuery.isError
+      ? observedCoreRunId
+      : undefined;
+  const scenariosQuery = useRunScenarios(currentRunId, {
+    enabled: currentRunId !== undefined,
+  });
+  const { inventoryState, scenarios } = currentRunId
+    ? resolveScenarioInventory(currentRunId, scenariosQuery)
+    : {
+        inventoryState:
+          runDetailsSettled && runDetailsQuery.isError
+            ? ({ kind: "error" } as const)
+            : runDetailsSettled && runDetailsQuery.isSuccess
+              ? ({ kind: "empty" } as const)
+              : ({ kind: "pending" } as const),
+        scenarios: [],
+      };
   const firstScenarioId = scenarios[0]?.id ?? null;
   const disabledReason =
     inventoryState.kind === "available"
@@ -81,6 +103,8 @@ export default function AppShell({ children }: PropsWithChildren) {
   const { flags } = useFeatureFlags();
   const isMobile = useIsMobile();
   const location = useLocation();
+  const authz = useMaybeAuthz();
+  const canViewRuns = authz?.status === "ready" && authz.can("runs.view");
   const runId = resolveRunId(location.pathname);
 
   return (
@@ -116,7 +140,7 @@ export default function AppShell({ children }: PropsWithChildren) {
               className={runId ? "mb-2" : "mb-4"}
               runId={runId}
             />
-            {runId && flags.enableWhatIfAnalysis ? (
+            {runId && flags.enableWhatIfAnalysis && canViewRuns ? (
               <CounterfactualShellRail runId={runId} />
             ) : null}
             <main id="main-content" className="shell-main" tabIndex={-1}>

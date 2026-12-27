@@ -1339,7 +1339,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/api/hooks/useGovernanceDebug.ts",
-          "line": 276,
+          "line": 259,
           "kind": "prop"
         },
         {
@@ -1349,7 +1349,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
-          "line": 206,
+          "line": 204,
           "kind": "prop"
         },
         {
@@ -1365,6 +1365,11 @@
         {
           "path": "apps/runtime-dashboard/src/app/authz/AuthzProvider.tsx",
           "line": 174,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/app/layout/AppShell.tsx",
+          "line": 107,
           "kind": "prop"
         },
         {
@@ -1493,6 +1498,11 @@
           "kind": "prop"
         },
         {
+          "path": "apps/runtime-dashboard/src/features/runs/api/currentNlJob.ts",
+          "line": 14,
+          "kind": "prop"
+        },
+        {
           "path": "apps/runtime-dashboard/src/features/runs/api/useRunDesignWorkspace.ts",
           "line": 70,
           "kind": "prop"
@@ -1509,12 +1519,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/components/ControlPreAdmissionRecoveryNotice.tsx",
-          "line": 238,
-          "kind": "prop"
-        },
-        {
-          "path": "apps/runtime-dashboard/src/features/runs/components/ControlPreAdmissionRecoveryNotice.tsx",
-          "line": 287,
+          "line": 258,
           "kind": "prop"
         },
         {
@@ -1545,6 +1550,11 @@
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
           "line": 910,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/routes/LaunchedNlRun.tsx",
+          "line": 68,
           "kind": "prop"
         },
         {
@@ -5718,8 +5728,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
-        "start_line": 122,
-        "end_line": 122,
+        "start_line": 123,
+        "end_line": 123,
         "field_name": "status"
       },
       "literal_members": [],
@@ -8066,8 +8076,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/app/routes/prefetch.ts",
-        "start_line": 167,
-        "end_line": 167,
+        "start_line": 177,
+        "end_line": 177,
         "declaration_name": "EvidenceWorkspaceRead"
       },
       "literal_members": [
@@ -8146,8 +8156,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/evidence/routes/EvidenceFabricPage.tsx",
-        "start_line": 61,
-        "end_line": 68,
+        "start_line": 63,
+        "end_line": 70,
         "declaration_name": "DATA_VIEW_REQUEST_PROFILE_STATUS_LABELS"
       },
       "literal_members": [

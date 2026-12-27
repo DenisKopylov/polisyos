@@ -7,6 +7,7 @@ import {
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation, requireSelectedRun } from "../runIdentity";
 import { runAgentsSchema } from "../validators";
 
 async function fetchRunAgents(runId: string) {
@@ -30,6 +31,7 @@ async function fetchRunAgents(runId: string) {
   }
 
   const parsed = runAgentsSchema.parse(data);
+  requireSelectedRun(runId, parsed.pipeline.run_id);
   return {
     ...parsed,
     pipeline: {
@@ -42,7 +44,8 @@ async function fetchRunAgents(runId: string) {
 export function runAgentsQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.runAgents(runId),
-    queryFn: () => fetchRunAgents(runId),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunAgents(runId)),
   });
 }
 

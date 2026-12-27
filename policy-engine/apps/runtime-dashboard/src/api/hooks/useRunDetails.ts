@@ -15,6 +15,7 @@ import {
   type TemporalScope,
 } from "@/shared/lib/domain/temporal";
 import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
+import { coreRunIdFromDetails } from "../runIdentity";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError, isRuntimeApiNotFound } from "../http";
 import { queryKeys } from "../queryKeys";
@@ -127,10 +128,7 @@ export function runDetailsQueryOptions(
     state: { data?: { run?: QueryRun }; error?: unknown };
   };
   const isResolvedDirectCoreRun = (run: QueryRun | undefined) =>
-    run?.source_kind === "core_run" &&
-    typeof run.run_id === "string" &&
-    run.run_id.trim().length > 0 &&
-    run.run_id === runId;
+    coreRunIdFromDetails(run) === runId;
   const isResolvedCurrentAlias = (query: QuerySnapshot) =>
     resolveCurrentAlias &&
     (query.state.error === undefined || query.state.error === null) &&

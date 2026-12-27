@@ -3044,7 +3044,20 @@ export function NaturalLanguageComposerSection({
       onSuccess: (data) => {
         discardDraft();
         onLaunchCreated(data.run_id, data.status);
-        navigate(`/runs/${data.run_id}/overview`);
+        navigate(
+          `/runs/${data.run_id}/overview`,
+          data.status === "accepted"
+            ? {
+                state: {
+                  acceptedNlRun: {
+                    jobId: data.job_id,
+                    runId: data.run_id,
+                    attemptId: data.pre_admission_attempt_id,
+                  },
+                },
+              }
+            : undefined,
+        );
       },
     });
   };

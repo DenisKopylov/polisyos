@@ -1152,13 +1152,17 @@ function RunInspectorContent() {
                     </div>
                   </section>
 
-                  <ScientificDepthPanel runId={runId} />
+                  {coreRunId ? (
+                    <ScientificDepthPanel runId={coreRunId} />
+                  ) : null}
                   {run.operator_diagnostic ? (
                     <OperatorDiagnosticPanel
                       diagnostic={run.operator_diagnostic}
                     />
                   ) : null}
-                  <PublicSectorReadinessPanel runId={runId} />
+                  {coreRunId ? (
+                    <PublicSectorReadinessPanel runId={coreRunId} />
+                  ) : null}
                   <PublicationReadinessPanel packet={signedPacket} />
                   <OperatorCraftPanel
                     canReview={canReviewRuns}
@@ -1203,7 +1207,10 @@ function RunInspectorContent() {
               new URLSearchParams(location.search).has("policyRevision") ? (
                 <PolicyRevisionEditor runId={runId} />
               ) : null}
+              {/* A reissued run keeps its route. Mount a new tab tree so errors
+                  and transient panel state cannot cross Core attempts. */}
               <PageErrorBoundary
+                key={coreRunId}
                 resetKey={location.pathname}
                 title={t("pages.runs.tabErrorTitle")}
                 body={t("pages.runs.tabErrorBody")}

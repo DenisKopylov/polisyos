@@ -32,6 +32,8 @@ export function useControlJobStatus(
     queryKey: queryKeys.controlJobStatus(jobId ?? "", scope),
     queryFn: () => fetchControlJobStatus(jobId!),
     enabled: Boolean(jobId) && scope !== null,
+    // A previous observer cannot establish this session’s current job state.
+    ...(scope ? { refetchOnMount: "always" as const } : {}),
     refetchInterval: (query) => {
       const state = query.state.data?.state;
       if (state === "pending" || state === "running") {

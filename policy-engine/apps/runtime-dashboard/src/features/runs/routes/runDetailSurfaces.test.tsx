@@ -67,6 +67,7 @@ const {
   useRunNodesMock,
   useRunScenariosMock,
   useRunTimelineMock,
+  useRunAuthorityValuesMock,
   useRunWorkflowMock,
   useTelemetryReadyMarkMock,
   useTelemetryTrackMock,
@@ -97,6 +98,7 @@ const {
   useRunNodesMock: vi.fn(),
   useRunScenariosMock: vi.fn(),
   useRunTimelineMock: vi.fn(),
+  useRunAuthorityValuesMock: vi.fn(),
   useRunWorkflowMock: vi.fn(),
   useTelemetryReadyMarkMock: vi.fn(),
   useTelemetryTrackMock: vi.fn(),
@@ -238,6 +240,11 @@ vi.mock("@/api/hooks/useRunWorkflow", () => ({
 vi.mock("@/api/hooks/useRunLineage", () => ({
   useRunLineage: (...args: unknown[]) => useRunLineageMock(...args),
   useSuspenseRunLineage: (...args: unknown[]) => useRunLineageMock(...args),
+}));
+
+vi.mock("@/api/hooks/useRunAuthorityValues", () => ({
+  useRunAuthorityValues: (...args: unknown[]) =>
+    useRunAuthorityValuesMock(...args),
 }));
 
 vi.mock("@/api/hooks/useGovernanceDebug", () => ({
@@ -893,6 +900,12 @@ describe("run detail surfaces", () => {
       isError: false,
       isLoading: false,
     });
+    useRunAuthorityValuesMock.mockReset();
+    useRunAuthorityValuesMock.mockReturnValue({
+      sensitivityDiagnostics: [],
+      stressScenarios: [],
+      values: [],
+    });
     useArtifactContentMock.mockImplementation(
       (
         artifactRef?:
@@ -1076,6 +1089,19 @@ describe("run detail surfaces", () => {
 
     renderNestedRunDetail("/runs/control-run-alias/overview");
 
+    expect(screen.getByTestId("scientific-depth-panel")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("public-sector-readiness-panel"),
+    ).toBeInTheDocument();
+    expect(useRunAuthorityValuesMock).toHaveBeenCalledWith(
+      "core-attempt-1",
+      "scientific",
+    );
+    expect(useRunAuthorityValuesMock).toHaveBeenCalledWith(
+      "core-attempt-1",
+      "readiness",
+    );
+
     expect(useEpochStalenessMock).toHaveBeenLastCalledWith({
       enabled: true,
       runId: "core-attempt-1",
@@ -1088,6 +1114,34 @@ describe("run detail surfaces", () => {
     expect(
       within(nonreceipt).getByText("epochChrome.admissionUnavailable"),
     ).toBeInTheDocument();
+  });
+
+  it("keeps run authority panels unavailable without a resolved Core identity", () => {
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        coreRunId: undefined,
+        run: {
+          duration_ms: 1200,
+          root_artifacts: [],
+          run_id: "control-run-alias",
+          source_kind: "control_run",
+          started_at: "2026-03-09T10:00:00Z",
+          status: "completed",
+        },
+      }),
+    );
+    useRunAuthorityValuesMock.mockClear();
+
+    renderNestedRunDetail("/runs/control-run-alias/overview");
+
+    expect(screen.getByTestId("run-detail-page")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("scientific-depth-panel"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("public-sector-readiness-panel"),
+    ).not.toBeInTheDocument();
+    expect(useRunAuthorityValuesMock).not.toHaveBeenCalled();
   });
 
   it("shows a terminal run-detail error instead of a pending deck", () => {
@@ -1545,7 +1599,10 @@ describe("run detail surfaces", () => {
       media_type: "application/json",
       manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
     };
-    useRunInspectorMock.mockReturnValue(selectedDecisionSummary(selectedRef));
+    useRunInspectorMock.mockReturnValue({
+      ...selectedDecisionSummary(selectedRef),
+      coreRunId: "run-1",
+    });
     const positive = epochStalenessPositiveFixture();
     useEpochStalenessMock.mockReturnValue({
       data: {
@@ -2255,23 +2312,84 @@ describe("run detail surfaces", () => {
     ).toHaveAttribute("data-presentation", "owner-label-neutral");
   });
 
-  it("renders EvidenceTab with deep links and warnings", () => {
-    renderRoute("/runs/run-1/evidence", "/runs/:runId/:tab", <EvidenceTab />);
+  it("reads evidence by Core ID and preserves alias deep links", () => {
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        coreRunId: "core-attempt-1",
+        run: {
+          duration_ms: 1200,
+          root_artifacts: [],
+          run_id: "core-attempt-1",
+          source_kind: "core_run",
+          started_at: "2026-03-09T10:00:00Z",
+          status: "completed",
+        },
+      }),
+    );
+    useRunEvidenceContextMock.mockClear();
+
+    renderRoute(
+      "/runs/control-run-alias/evidence",
+      "/runs/:runId/:tab",
+      <EvidenceTab />,
+    );
 
     expect(screen.getByTestId("run-tab-evidence")).toBeInTheDocument();
+    expect(useRunEvidenceContextMock).toHaveBeenCalledWith("core-attempt-1");
     expect(screen.getByTestId("evidence-link-need-need-1")).toHaveAttribute(
       "href",
-      expect.stringContaining("/evidence?runId=run-1&focus=need&needId=need-1"),
+      expect.stringContaining(
+        "/evidence?runId=control-run-alias&focus=need&needId=need-1",
+      ),
     );
     expect(
       screen.getByTestId("promotion-action-link-promotion-1"),
     ).toHaveAttribute(
       "href",
       expect.stringContaining(
-        "/evidence?runId=run-1&focus=promotion&promotionId=promotion-1",
+        "/evidence?runId=control-run-alias&focus=promotion&promotionId=promotion-1",
       ),
     );
     expect(screen.getAllByText("warning-a")).toHaveLength(2);
+  });
+
+  it("does not issue evidence or workflow reads while alias identity is unresolved", () => {
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        coreRunId: undefined,
+        run: null,
+        runBootstrapPending: false,
+      }),
+    );
+    useRunEvidenceContextMock.mockClear();
+    useRunWorkflowMock.mockClear();
+    useRunTimelineMock.mockClear();
+    useRunLineageMock.mockClear();
+
+    const evidence = renderRoute(
+      "/runs/control-run-alias/evidence",
+      "/runs/:runId/:tab",
+      <EvidenceTab />,
+    );
+    expect(
+      screen.getByTestId("run-evidence-core-identity-unavailable"),
+    ).toHaveAttribute("role", "status");
+    evidence.unmount();
+
+    const workflow = renderRoute(
+      "/runs/control-run-alias/workflow",
+      "/runs/:runId/:tab",
+      <WorkflowTab />,
+    );
+    expect(screen.getByTestId("run-tab-workflow")).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(useRunEvidenceContextMock).not.toHaveBeenCalled();
+    expect(useRunWorkflowMock).not.toHaveBeenCalled();
+    expect(useRunTimelineMock).not.toHaveBeenCalled();
+    expect(useRunLineageMock).not.toHaveBeenCalled();
+    workflow.unmount();
   });
 
   it("renders ArtifactsTab and switches the selected artifact", async () => {
@@ -2399,7 +2517,9 @@ describe("run detail surfaces", () => {
         manifest_profile_sha256: secondProfile,
       },
     ];
-    useRunInspectorMock.mockReturnValue(createSummary({ artifactRefs: refs }));
+    useRunInspectorMock.mockReturnValue(
+      createSummary({ artifactRefs: refs, coreRunId: "run-1" }),
+    );
 
     renderRoute("/runs/run-1/evidence", "/runs/:runId/:tab", <EvidenceTab />);
 
@@ -2477,20 +2597,45 @@ describe("run detail surfaces", () => {
   });
 
   it("renders WorkflowTab with DAG, lineage graph, and missing artifact warning", async () => {
-    renderRoute("/runs/run-1/workflow", "/runs/:runId/:tab", <WorkflowTab />);
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        coreRunId: "core-attempt-1",
+        run: {
+          duration_ms: 1200,
+          root_artifacts: [],
+          run_id: "core-attempt-1",
+          source_kind: "core_run",
+          started_at: "2026-03-09T10:00:00Z",
+          status: "completed",
+        },
+      }),
+    );
+    useRunWorkflowMock.mockClear();
+    useRunTimelineMock.mockClear();
+    useRunLineageMock.mockClear();
+
+    renderRoute(
+      "/runs/control-run-alias/workflow",
+      "/runs/:runId/:tab",
+      <WorkflowTab />,
+    );
 
     expect(screen.getByTestId("run-tab-workflow")).toBeInTheDocument();
+    expect(useRunWorkflowMock).toHaveBeenCalledWith("core-attempt-1");
+    expect(useRunTimelineMock).toHaveBeenCalledWith("core-attempt-1");
+    expect(useRunLineageMock).toHaveBeenCalledWith("core-attempt-1");
     expect(
       await screen.findByTestId("run-choreography-panel"),
     ).toHaveTextContent("1");
     expect(await screen.findByTestId("workflow-dag-panel")).toHaveTextContent(
-      "run-1",
+      "control-run-alias",
     );
     expect(await screen.findByTestId("lineage-graph")).toHaveTextContent("2");
     expect(screen.getByText("pages.runs.missingArtifacts")).toBeInTheDocument();
   });
 
   it("keeps workflow available and exposes a typed lineage authority limitation", async () => {
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
     useRunLineageMock.mockReturnValue({
       data: undefined,
       error: new RuntimeApiRequestError(
@@ -2533,6 +2678,7 @@ describe("run detail surfaces", () => {
   });
 
   it("keeps unrelated lineage errors visible without hiding the workflow", async () => {
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
     useRunLineageMock.mockReturnValue({
       data: undefined,
       error: new Error("lineage transport failed"),
@@ -2655,6 +2801,7 @@ describe("run detail surfaces", () => {
   });
 
   it("renders AgentsTab and GovernanceTab through lazy panels", async () => {
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
     renderRoute("/runs/run-1/agents", "/runs/:runId/:tab", <AgentsTab />);
     expect(await screen.findByTestId("agent-pipeline-panel")).toHaveTextContent(
       "nl",
@@ -2677,20 +2824,60 @@ describe("run detail surfaces", () => {
   });
 
   it("renders both producer-bound panels with their sanctioned refusal", () => {
-    // C05 replaced containment with binding: the panels now read a producer and render
-    // its typed refusals. The sanctioned refusal key is still what a panel shows when
-    // the producer has served no member.
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
+    useRunAuthorityValuesMock.mockImplementation(
+      (_runId: string, surface: string) => ({
+        sensitivityDiagnostics: [],
+        stressScenarios: [],
+        values: [
+          {
+            detail: `${surface} producer refusal`,
+            ownerSurface: null,
+            refusalCode: "no_runtime_producer",
+            state: "refused",
+            valueId: `${surface}.no_runtime_producer`,
+          },
+        ],
+      }),
+    );
     renderNestedRunDetail("/runs/run-1/overview");
 
     expect(
       screen.getByTestId("public-sector-readiness-panel"),
-    ).toHaveTextContent("common.unavailable");
+    ).toHaveTextContent("readiness producer refusal");
     expect(screen.getByTestId("scientific-depth-panel")).toHaveTextContent(
-      "common.unavailable",
+      "scientific producer refusal",
+    );
+    expect(useRunAuthorityValuesMock).toHaveBeenCalledWith(
+      "run-1",
+      "readiness",
+    );
+    expect(useRunAuthorityValuesMock).toHaveBeenCalledWith(
+      "run-1",
+      "scientific",
     );
   });
 
-  it("renders public-sector containment in Governance", async () => {
+  it("renders the producer's public-sector refusal in Governance", async () => {
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
+    useRunAuthorityValuesMock.mockImplementation(
+      (runId: string, surface: string) => ({
+        sensitivityDiagnostics: [],
+        stressScenarios: [],
+        values:
+          runId === "run-1" && surface === "readiness"
+            ? [
+                {
+                  detail: "readiness producer refusal",
+                  ownerSurface: null,
+                  refusalCode: "no_runtime_producer",
+                  state: "refused",
+                  valueId: "readiness.no_runtime_producer",
+                },
+              ]
+            : [],
+      }),
+    );
     renderRoute(
       "/runs/run-1/governance",
       "/runs/:runId/:tab",
@@ -2699,10 +2886,11 @@ describe("run detail surfaces", () => {
 
     expect(
       await screen.findByTestId("public-sector-readiness-panel"),
-    ).toHaveTextContent("unavailable");
+    ).toHaveTextContent("readiness producer refusal");
   });
 
   it("persists locally added dispute objections across governance remounts", async () => {
+    useRunInspectorMock.mockReturnValue(createSummary({ coreRunId: "run-1" }));
     const rendered = renderRoute(
       "/runs/run-1/governance",
       "/runs/:runId/:tab",

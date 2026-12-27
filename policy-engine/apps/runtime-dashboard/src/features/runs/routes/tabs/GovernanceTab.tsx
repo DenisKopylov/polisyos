@@ -16,6 +16,7 @@ import {
 import { useReviewCollaborationSurface } from "@/app/realtime/useReviewCollaborationSurface";
 import { DisputeRegistryPanel } from "@/features/runs/components/DisputeRegistryPanel";
 import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
+import { useRunInspector } from "@/features/runs/context/RunInspectorContext";
 import { normalizeGovernanceIssues } from "@/shared/lib/domain/governance";
 import { FeatureAsyncBoundary } from "@/shared/components/FeatureAsyncBoundary";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -31,12 +32,14 @@ const GovernanceReport = lazy(
 
 function GovernanceTabContent({
   reviewSelection,
-  runId,
+  routeRunId,
+  coreRunId,
 }: {
   reviewSelection: ReviewResourceSelection;
-  runId: string;
+  routeRunId: string;
+  coreRunId: string;
 }) {
-  const governanceQuery = useSuspenseGovernanceDebug(runId);
+  const governanceQuery = useSuspenseGovernanceDebug(coreRunId);
   const governanceIssues = normalizeGovernanceIssues(
     governanceQuery.data.debug.issues,
   );
@@ -51,8 +54,8 @@ function GovernanceTabContent({
   const collaboration = useReviewCollaborationSurface({
     enabled: showCollaboration,
     resourceBinding,
-    reviewId: buildGovernanceReviewId(runId),
-    runId,
+    reviewId: buildGovernanceReviewId(routeRunId),
+    runId: routeRunId,
     surfaceRef,
   });
 
@@ -85,8 +88,8 @@ function GovernanceTabContent({
       ) : null}
       <ReviewCursorLayer cursors={collaboration.cursors} />
       <GovernanceReport data={governanceQuery.data.debug} />
-      <DisputeRegistryPanel issues={governanceIssues} runId={runId} />
-      <PublicSectorReadinessPanel runId={runId} />
+      <DisputeRegistryPanel issues={governanceIssues} runId={routeRunId} />
+      <PublicSectorReadinessPanel runId={coreRunId} />
     </div>
   );
 }
@@ -94,6 +97,7 @@ function GovernanceTabContent({
 export default function GovernanceTab() {
   const { t } = useI18n();
   const { runId } = useParams();
+  const summary = useRunInspector();
   const { search } = useLocation();
   const reviewSelection = useMemo(
     () => parseReviewResourceSelection(new URLSearchParams(search)),
@@ -111,9 +115,19 @@ export default function GovernanceTab() {
         title={t("pages.runs.governanceLoadError")}
         body={t("common.pageErrorBody")}
         loading={<PanelSkeleton rows={6} />}
-        resetKeys={[runId]}
+        resetKeys={[runId, summary.coreRunId]}
       >
-        <GovernanceTabContent reviewSelection={reviewSelection} runId={runId} />
+        {summary.coreRunId ? (
+          <GovernanceTabContent
+            coreRunId={summary.coreRunId}
+            reviewSelection={reviewSelection}
+            routeRunId={runId}
+          />
+        ) : summary.runBootstrapPending ? (
+          <PanelSkeleton rows={6} />
+        ) : (
+          <p role="status">{t("common.unavailable")}</p>
+        )}
       </FeatureAsyncBoundary>
     </div>
   );

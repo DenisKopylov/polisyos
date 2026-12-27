@@ -135,18 +135,24 @@ export function useRunAuthorityValues(
     staleTime: 0,
   });
 
-  const values = (query.data?.values ?? [])
-    .filter((value) => value.surface === surface)
-    .map(toMember);
-
-  const scientificProjection =
-    surface === "scientific" &&
-    scope?.cellId &&
+  // Query data survives failed refetches. Only expose a settled response for this
+  // exact run and current authenticated scope to either consumer surface.
+  const currentProjection =
+    scope !== null &&
     query.isSuccess &&
     !query.isFetching &&
     !query.isPaused &&
     query.data.run_id === runId
       ? query.data
+      : undefined;
+
+  const values = (currentProjection?.values ?? [])
+    .filter((value) => value.surface === surface)
+    .map(toMember);
+
+  const scientificProjection =
+    surface === "scientific" && scope?.cellId && currentProjection
+      ? currentProjection
       : undefined;
 
   const stress = scientificProjection?.stress_scenarios;

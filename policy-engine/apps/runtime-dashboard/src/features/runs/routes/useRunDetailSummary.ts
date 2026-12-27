@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useGovernanceDebug } from "@/api/hooks/useGovernanceDebug";
 import { isRuntimeApiNotFound } from "@/api/http";
-import type { RunDetailsView } from "@/api/validators";
+import { coreRunIdFromDetails } from "@/api/runIdentity";
 import { useRunAgents } from "@/api/hooks/useRunAgents";
 import { useRunDetails } from "@/api/hooks/useRunDetails";
 import { useRunEvidenceContext } from "@/api/hooks/useRunEvidenceContext";
@@ -37,17 +37,7 @@ function isDecisionArtifact(
   return kind.includes("decision");
 }
 
-/** Resolve the typed Core identity carried by the strict run-details response. */
-export function coreRunIdFromDetails(
-  run: RunDetailsView | null | undefined,
-): string | undefined {
-  const runId = run?.run_id;
-  return run?.source_kind === "core_run" &&
-    typeof runId === "string" &&
-    runId.trim().length > 0
-    ? runId
-    : undefined;
-}
+export { coreRunIdFromDetails };
 
 export function buildEvidenceHref(
   runId: string,

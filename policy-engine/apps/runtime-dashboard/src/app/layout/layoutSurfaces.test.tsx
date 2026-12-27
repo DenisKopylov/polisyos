@@ -18,6 +18,7 @@ const {
   useHealthMock,
   useInterfaceModeMock,
   useMaybeCounterfactualMock,
+  useRunDetailsMock,
   useRunsLiveStatusMock,
   useRunsSampleMock,
   useRunScenariosMock,
@@ -42,6 +43,7 @@ const {
   useHealthMock: vi.fn(),
   useInterfaceModeMock: vi.fn(),
   useMaybeCounterfactualMock: vi.fn(),
+  useRunDetailsMock: vi.fn(),
   useRunsLiveStatusMock: vi.fn(),
   useRunsSampleMock: vi.fn(),
   useRunScenariosMock: vi.fn(),
@@ -81,6 +83,10 @@ vi.mock("@/api/hooks/useHealth", () => ({
 vi.mock("@/api/hooks/useScenarioCapabilities", () => ({
   useRunScenarios: (...args: unknown[]) => useRunScenariosMock(...args),
   useScenarioCapabilities: vi.fn(),
+}));
+
+vi.mock("@/api/hooks/useRunDetails", () => ({
+  useRunDetails: (...args: unknown[]) => useRunDetailsMock(...args),
 }));
 
 vi.mock("@/app/providers/useCounterfactual", () => ({
@@ -159,6 +165,21 @@ function renderWithRouter(ui: ReactNode, initialEntry = "/runs") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>{ui}</MemoryRouter>,
   );
+}
+
+function authorizeRunViewing(canView = true) {
+  useMaybeAuthzMock.mockReturnValue({
+    can: (permission: string) => canView && permission === "runs.view",
+    decision: { kind: canView ? "verified" : "unknown" },
+    errorKind: null,
+    hasRole: () => false,
+    isWorkspaceAllowed: () => canView,
+    permissions: new Set(canView ? ["runs.view"] : []),
+    roles: new Set<string>(),
+    sessionGeneration: 17,
+    status: "ready",
+    user: undefined,
+  });
 }
 
 function mockViewport(width: number) {
@@ -288,6 +309,16 @@ describe("layout surfaces", () => {
       isError: false,
       isLoading: false,
     });
+    useRunDetailsMock.mockReset();
+    useRunDetailsMock.mockReturnValue({
+      data: { run: { run_id: "run-1", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isLoading: false,
+      isSuccess: true,
+    });
     useRuntimeApiIncidentMock.mockReset();
     useRuntimeApiIncidentMock.mockReturnValue({
       dismissIncident: dismissIncidentMock,
@@ -319,6 +350,7 @@ describe("layout surfaces", () => {
   it("opens visible search and keyboard help from the production shell", async () => {
     const user = userEvent.setup();
     useMaybeAuthzMock.mockReturnValue({
+      can: (permission: string) => permission === "runs.view",
       decision: {
         kind: "verified",
         isWorkspaceAllowed: () => true,
@@ -376,6 +408,7 @@ describe("layout surfaces", () => {
   ] as const)(
     "keeps an unavailable scenario out of shell controls for %o",
     (data, reason) => {
+      authorizeRunViewing();
       useRunScenariosMock.mockReturnValueOnce({
         data,
         isPending: false,
@@ -403,6 +436,7 @@ describe("layout surfaces", () => {
 
   it("shows counterfactual controls on concrete run routes", async () => {
     const user = userEvent.setup();
+    authorizeRunViewing();
     useRunScenariosMock.mockReturnValueOnce({
       data: {
         run_id: "run-1",
@@ -439,6 +473,211 @@ describe("layout surfaces", () => {
       "actual_vs_scenario",
     );
   });
+
+  it("loads shell scenarios from the resolved Core run for a stable alias", () => {
+    authorizeRunViewing();
+    useRunDetailsMock.mockReturnValueOnce({
+      data: { run: { run_id: "core-run-1", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isLoading: false,
+      isSuccess: true,
+    });
+    useRunScenariosMock.mockReturnValueOnce({
+      data: {
+        run_id: "core-run-1",
+        scenarios: [
+          {
+            baseline_run_id: "core-run-1",
+            id: "scn-1",
+            policy_question: "Rate cut",
+            status: "computed",
+          },
+        ],
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    renderWithRouter(
+      <AppShell>
+        <div>Run detail</div>
+      </AppShell>,
+      "/runs/R_control-alias/overview",
+    );
+
+    expect(useRunDetailsMock).toHaveBeenCalledWith("R_control-alias", {
+      resolveCurrentAlias: true,
+    });
+    expect(useRunScenariosMock).toHaveBeenCalledWith("core-run-1", {
+      enabled: true,
+    });
+    expect(screen.getByTestId("counterfactual-shell-rail")).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", {
+        name: "shared.ui.counterfactual.scenario",
+      }),
+    ).toBeEnabled();
+  });
+
+  it("uses a cached direct Core observation without waiting for a new fetch", () => {
+    authorizeRunViewing();
+    useRunDetailsMock.mockReturnValueOnce({
+      data: { run: { run_id: "run-1", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isFetchedAfterMount: false,
+      isFetching: false,
+      isLoading: false,
+      isSuccess: true,
+    });
+
+    renderWithRouter(
+      <AppShell>
+        <div>Run detail</div>
+      </AppShell>,
+      "/runs/run-1/overview",
+    );
+
+    expect(useRunScenariosMock).toHaveBeenCalledWith("run-1", {
+      enabled: true,
+    });
+  });
+
+  it("keeps direct non-Core run routes without requesting scenarios", () => {
+    authorizeRunViewing();
+    useRunDetailsMock.mockReturnValueOnce({
+      data: { run: { run_id: "run-1", source_kind: "workflow_run" } },
+      error: null,
+      isError: false,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isLoading: false,
+      isSuccess: true,
+    });
+
+    renderWithRouter(
+      <AppShell>
+        <div>Workflow run</div>
+      </AppShell>,
+      "/runs/run-1/overview",
+    );
+
+    expect(useRunScenariosMock).toHaveBeenCalledWith(undefined, {
+      enabled: false,
+    });
+    expect(
+      screen.getByRole("option", {
+        name: "shared.ui.counterfactual.noScenarioSupport",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("waits for post-mount refresh of a prefetched alias observation", () => {
+    authorizeRunViewing();
+    useRunDetailsMock.mockReturnValueOnce({
+      data: { run: { run_id: "core-run-1", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isFetchedAfterMount: false,
+      isFetching: false,
+      isLoading: false,
+      isSuccess: true,
+    });
+
+    renderWithRouter(
+      <AppShell>
+        <div>Run detail</div>
+      </AppShell>,
+      "/runs/R_control-alias/overview",
+    );
+
+    expect(useRunScenariosMock).toHaveBeenCalledWith(undefined, {
+      enabled: false,
+    });
+    expect(
+      screen.getByRole("option", {
+        name: "shared.ui.counterfactual.loadingScenarios",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      "resolving",
+      { isFetchedAfterMount: false, isFetching: true, isError: false },
+    ],
+    ["denied", { isFetchedAfterMount: true, isFetching: false, isError: true }],
+  ] as const)(
+    "does not request scenarios while run identity is %s",
+    (_state, queryState) => {
+      authorizeRunViewing();
+      useRunDetailsMock.mockReturnValueOnce({
+        data: undefined,
+        error: queryState.isError ? new Error("unavailable") : null,
+        ...queryState,
+        isLoading: !queryState.isFetchedAfterMount,
+        isSuccess: false,
+      });
+
+      renderWithRouter(
+        <AppShell>
+          <div>Run detail</div>
+        </AppShell>,
+        "/runs/R_control-alias/overview",
+      );
+
+      expect(useRunScenariosMock).toHaveBeenCalledWith(undefined, {
+        enabled: false,
+      });
+      expect(
+        screen.getByRole("combobox", {
+          name: "shared.ui.counterfactual.scenario",
+        }),
+      ).toBeDisabled();
+      expect(
+        screen.getByRole("option", {
+          name:
+            "shared.ui.counterfactual." +
+            (queryState.isError ? "scenarioLoadError" : "loadingScenarios"),
+        }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it.each(["loading", "denied"] as const)(
+    "does not load protected run details while run viewing is %s",
+    (authzState) => {
+      useMaybeAuthzMock.mockReturnValue({
+        can: () => false,
+        decision: { kind: "unknown" },
+        errorKind: null,
+        hasRole: () => false,
+        isWorkspaceAllowed: () => false,
+        permissions: new Set<string>(),
+        roles: new Set<string>(),
+        sessionGeneration: null,
+        status: authzState === "loading" ? "loading" : "ready",
+        user: undefined,
+      });
+
+      renderWithRouter(
+        <AppShell>
+          <div>Protected run detail</div>
+        </AppShell>,
+        "/runs/run-1/overview",
+      );
+
+      expect(useRunDetailsMock).not.toHaveBeenCalled();
+      expect(useRunScenariosMock).not.toHaveBeenCalled();
+      expect(
+        screen.queryByTestId("counterfactual-shell-rail"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("does not mount run-scoped controls for the global Cycle Board", () => {
     renderWithRouter(

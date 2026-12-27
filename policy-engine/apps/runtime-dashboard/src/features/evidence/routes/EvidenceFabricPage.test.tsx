@@ -17,8 +17,10 @@ const {
   useConnectorsMock,
   useDataIndexStatsMock,
   useDataPromotionCandidatesMock,
+  useRunDetailsMock,
   useRunEvidenceContextMock,
   useSourceProfilesMock,
+  runDetailsById,
 } = vi.hoisted(() => ({
   markUiMilestoneMock: vi.fn(),
   measureUiLatencyMock: vi.fn(),
@@ -26,8 +28,10 @@ const {
   useConnectorsMock: vi.fn(),
   useDataIndexStatsMock: vi.fn(),
   useDataPromotionCandidatesMock: vi.fn(),
+  useRunDetailsMock: vi.fn(),
   useRunEvidenceContextMock: vi.fn(),
   useSourceProfilesMock: vi.fn(),
+  runDetailsById: new Map<string, unknown>(),
 }));
 
 vi.mock("@/features/evidence/components/CapabilityDiscoveryPanel", () => ({
@@ -58,6 +62,10 @@ vi.mock("@/api/hooks/useDataPromotionCandidates", () => ({
 vi.mock("@/api/hooks/useRunEvidenceContext", () => ({
   useRunEvidenceContext: (...args: unknown[]) =>
     useRunEvidenceContextMock(...args),
+}));
+
+vi.mock("@/api/hooks/useRunDetails", () => ({
+  useRunDetails: (...args: unknown[]) => useRunDetailsMock(...args),
 }));
 
 vi.mock("@/api/hooks/useSourceProfiles", () => ({
@@ -215,6 +223,32 @@ describe("EvidenceFabricPage", () => {
     localeMode.actual = false;
     markUiMilestoneMock.mockReset();
     measureUiLatencyMock.mockReset();
+    runDetailsById.clear();
+    useRunDetailsMock.mockReset();
+    useRunDetailsMock.mockImplementation((runId: unknown) => {
+      if (typeof runId !== "string") {
+        return {
+          data: undefined,
+          error: null,
+          isError: false,
+          isFetching: false,
+          isFetchedAfterMount: false,
+          isLoading: false,
+          isSuccess: false,
+        };
+      }
+      return (
+        runDetailsById.get(runId) ?? {
+          data: { run: { run_id: runId, source_kind: "core_run" } },
+          error: null,
+          isError: false,
+          isFetching: false,
+          isFetchedAfterMount: false,
+          isLoading: false,
+          isSuccess: true,
+        }
+      );
+    });
     useConnectorsMock.mockReset();
     useConnectorsMock.mockReturnValue({
       data: {
@@ -598,6 +632,14 @@ describe("EvidenceFabricPage", () => {
 
     renderEvidencePage("/evidence?runId=run-profile-origin");
 
+    expect(useRunDetailsMock).toHaveBeenCalledWith("run-profile-origin", {
+      resolveCurrentAlias: true,
+    });
+    expect(useRunEvidenceContextMock).toHaveBeenCalledWith(
+      "run-profile-origin",
+      true,
+    );
+
     const profileStatus = screen.getByTestId(
       "evidence-data-view-request-profile-status",
     );
@@ -610,6 +652,233 @@ describe("EvidenceFabricPage", () => {
     );
     expect(profileStatus).toHaveTextContent(
       "pages.evidence.profileSelection.provenanceOnly",
+    );
+  });
+
+  it("resolves a stable alias to Core context while keeping evidence links on the alias", () => {
+    const artifactRef = {
+      artifact_id: "alias-artifact",
+      kind: "fabric.data_snapshot",
+      media_type: "application/json",
+      manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
+    };
+    runDetailsById.set("R_control-alias", {
+      data: {
+        run: { run_id: "core-attempt-1", source_kind: "core_run" },
+      },
+      error: null,
+      isError: false,
+      isFetching: false,
+      isFetchedAfterMount: true,
+      isLoading: false,
+      isSuccess: true,
+    });
+    useRunEvidenceContextMock.mockReturnValueOnce({
+      data: {
+        context: {
+          dataNeeds: [],
+          dataSnapshotRef: artifactRef,
+          dataViewRequestRef: null,
+          evidenceBundleRef: null,
+          executionPlanRef: null,
+          fetchPlans: [],
+          inputBindingsRef: null,
+          promotionCandidates: [],
+          relatedArtifacts: [],
+          runId: "core-attempt-1",
+          warnings: [],
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    renderEvidencePage(
+      "/evidence?runId=R_control-alias&artifactId=alias-artifact",
+    );
+
+    expect(useRunEvidenceContextMock).toHaveBeenCalledWith(
+      "core-attempt-1",
+      true,
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "runId=R_control-alias",
+    );
+    const evidenceLink = screen.getByRole("link", {
+      name: /Open evidence alias-artifact/,
+    });
+    expect(
+      new URL(
+        evidenceLink.getAttribute("href") ?? "",
+        window.location.origin,
+      ).searchParams.get("runId"),
+    ).toBe("R_control-alias");
+  });
+
+  it.each([
+    {
+      name: "non-Core route observation",
+      details: {
+        data: {
+          run: { run_id: "R_control-alias", source_kind: "control_run" },
+        },
+        error: null,
+        isError: false,
+        isFetching: false,
+        isFetchedAfterMount: true,
+        isLoading: false,
+        isSuccess: true,
+      },
+    },
+    {
+      name: "old Core observation during alias refresh",
+      details: {
+        data: {
+          run: { run_id: "core-attempt-old", source_kind: "core_run" },
+        },
+        error: null,
+        isError: false,
+        isFetching: true,
+        isFetchedAfterMount: true,
+        isLoading: false,
+        isSuccess: true,
+      },
+    },
+    {
+      name: "Core observation after a failed alias refresh",
+      details: {
+        data: {
+          run: { run_id: "core-attempt-old", source_kind: "core_run" },
+        },
+        error: new Error("alias refresh failed"),
+        isError: true,
+        isFetching: false,
+        isFetchedAfterMount: true,
+        isLoading: false,
+        isSuccess: false,
+      },
+    },
+  ])("does not expose cached context for $name", ({ details }) => {
+    runDetailsById.set("R_control-alias", details);
+    useRunEvidenceContextMock.mockReturnValue({
+      data: {
+        context: {
+          dataNeeds: [{ needId: "previous-attempt-need" }],
+          executionPlanRef: null,
+          evidenceBundleRef: null,
+          fetchPlans: [],
+          inputBindingsRef: null,
+          promotionCandidates: [],
+          relatedArtifacts: [],
+          runId: "core-attempt-old",
+          warnings: [],
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    renderEvidencePage(
+      "/evidence?runId=R_control-alias&focus=need&needId=previous-attempt-need",
+    );
+
+    expect(useRunEvidenceContextMock).toHaveBeenCalledWith(undefined, false);
+    expect(
+      screen.queryByTestId("evidence-need-previous-attempt-need"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("data-intelligence-panel")).toHaveTextContent(
+      "pages.evidence.degraded.needMissing",
+    );
+    expect(Boolean(screen.queryByText("pages.evidence.contextLoadError"))).toBe(
+      details.isError,
+    );
+    expect(Boolean(screen.queryByText("pages.evidence.contextLoading"))).toBe(
+      details.isFetching,
+    );
+  });
+
+  it("switches evidence context after the same alias resolves to a new Core run", async () => {
+    const user = userEvent.setup();
+    const alias = "control-run-alias";
+    const runA = "core-attempt-1";
+    const runB = "core-attempt-2";
+    const details = (coreRunId: string, isFetching = false) => ({
+      data: { run: { run_id: coreRunId, source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isFetching,
+      isFetchedAfterMount: true,
+      isLoading: false,
+      isSuccess: true,
+    });
+    const context = (runId: string, needId: string) => ({
+      data: {
+        context: {
+          dataNeeds: [{ needId }],
+          dataViewRequestRef: null,
+          executionPlanRef: null,
+          evidenceBundleRef: null,
+          fetchPlans: [],
+          inputBindingsRef: null,
+          promotionCandidates: [],
+          relatedArtifacts: [],
+          runId,
+          warnings: [],
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    let runBContextAvailable = false;
+    runDetailsById.set(alias, details(runA));
+    useRunEvidenceContextMock.mockImplementation((requestedRunId: unknown) => {
+      if (requestedRunId === runA) return context(runA, "need-from-run-a");
+      if (requestedRunId === runB && runBContextAvailable) {
+        return context(runB, "need-from-run-b");
+      }
+      return context(runA, "need-from-run-a");
+    });
+
+    renderEvidencePage(
+      `/evidence?runId=${alias}&focus=need&needId=need-from-run-a`,
+    );
+    expect(
+      await screen.findByTestId("evidence-need-need-from-run-a"),
+    ).toBeInTheDocument();
+
+    runDetailsById.set(alias, details(runB, true));
+    await user.click(screen.getByTestId("evidence-focus-plan"));
+    expect(useRunEvidenceContextMock).toHaveBeenLastCalledWith(
+      undefined,
+      false,
+    );
+    expect(
+      screen.queryByTestId("evidence-need-need-from-run-a"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("evidence-need-need-from-run-b"),
+    ).not.toBeInTheDocument();
+
+    runDetailsById.set(alias, details(runB));
+    await user.click(screen.getByTestId("evidence-focus-promotion"));
+    expect(useRunEvidenceContextMock).toHaveBeenLastCalledWith(runB, true);
+    expect(
+      screen.queryByTestId("evidence-need-need-from-run-a"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("evidence-need-need-from-run-b"),
+    ).not.toBeInTheDocument();
+
+    runBContextAvailable = true;
+    await user.click(screen.getByTestId("evidence-focus-overview"));
+    expect(
+      screen.getByTestId("evidence-need-need-from-run-b"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "runId=control-run-alias",
     );
   });
 
@@ -702,6 +971,7 @@ describe("EvidenceFabricPage", () => {
           inputBindingsRef: null,
           promotionCandidates: [],
           relatedArtifacts: [],
+          runId: "run-1",
           warnings: [],
         },
       },

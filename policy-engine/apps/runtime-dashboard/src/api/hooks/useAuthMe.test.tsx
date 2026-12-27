@@ -244,6 +244,11 @@ describe("useAuthMe", () => {
           firstRevision,
         ),
       );
+      client.setQueryData(
+        queryKeys.runEvidenceContext("core-a"),
+        "previous scope",
+      );
+      client.setQueryData(queryKeys.run("core-a"), "previous graph");
       const observedBefore = view.result.current.data;
       expect(client.getQueryData(originalKey)).toBe(observedBefore);
 
@@ -270,6 +275,10 @@ describe("useAuthMe", () => {
       expect(client.getQueryData(currentKey)).toBe(view.result.current.data);
       expect(client.getQueryData(originalKey)).toBeUndefined();
 
+      expect(
+        client.getQueryData(queryKeys.runEvidenceContext("core-a")),
+      ).toBeUndefined();
+      expect(client.getQueryData(queryKeys.run("core-a"))).toBeUndefined();
       const observedCurrent = view.result.current.data;
       act(() => client.setQueryData(queryKeys.authMe(), observedBefore));
       await waitFor(() => expect(view.result.current.data).toBeUndefined());
@@ -304,6 +313,154 @@ describe("useAuthMe", () => {
       await waitFor(() => expect(view.result.current.data).toBeUndefined());
       view.unmount();
     } finally {
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("withdraws run observations before the next session can read a direct Core address", async () => {
+    const client = createTestQueryClient();
+    const actor = {
+      ...TEST_AUTH_ME,
+      auth_session_revision: "sha256:" + "a".repeat(64),
+    };
+    authAwareRuntimeFetchMock.mockImplementation(async () =>
+      jsonResponse(actor),
+    );
+    setAuthAccessToken("test-session-1");
+    const view = renderHook(() => useAuthMe(true), {
+      wrapper: createWrapper({ client }),
+    });
+    try {
+      await waitFor(() =>
+        expect(view.result.current.data?.user_id).toBe(actor.user_id),
+      );
+      const keys = [
+        queryKeys.run("core-a"),
+        queryKeys.runEvidenceContext("core-a"),
+        queryKeys.runTimeline("core-a"),
+        queryKeys.runPaper("core-a", ""),
+        queryKeys.runsRoot(),
+        ["runs", "core-a", "authority-values", 1],
+      ];
+      const marker = ["ui", "layout"] as const;
+      client.setQueryData(marker, "compact");
+      for (const key of keys) client.setQueryData(key, "previous observation");
+      // A fresh observation of the same grant does not drop a working view.
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: queryKeys.authMe(),
+          exact: true,
+        });
+      });
+      expect(keys.map((key) => client.getQueryData(key))).toEqual(
+        keys.map(() => "previous observation"),
+      );
+      const lateKey = queryKeys.runAgents("core-a");
+      let releaseLate!: (value: string) => void;
+      const lateReply = new Promise<string>((resolveReply) => {
+        releaseLate = resolveReply;
+      });
+      const oldRead = client
+        .fetchQuery({ queryKey: lateKey, queryFn: () => lateReply })
+        .catch(() => undefined);
+      let release!: (response: Response) => void;
+      const next = new Promise<Response>((resolveResponse) => {
+        release = resolveResponse;
+      });
+      authAwareRuntimeFetchMock.mockReturnValueOnce(next);
+      act(() => setAuthAccessToken("test-session-2"));
+      await waitFor(() =>
+        expect(authAwareRuntimeFetchMock).toHaveBeenCalledTimes(3),
+      );
+      expect(view.result.current.data).toBeUndefined();
+      expect(keys.map((key) => client.getQueryData(key))).toEqual(
+        keys.map(() => undefined),
+      );
+      expect(client.getQueryData(marker)).toBe("compact");
+      release(jsonResponse(actor));
+      await waitFor(() =>
+        expect(view.result.current.data?.user_id).toBe(actor.user_id),
+      );
+      expect(client.getQueryData(queryKeys.run("core-a"))).toBeUndefined();
+      client.setQueryData(lateKey, "next session");
+      releaseLate("late old answer");
+      await oldRead;
+      expect(client.getQueryData(lateKey)).toBe("next session");
+    } finally {
+      view.unmount();
+      client.clear();
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("keeps only the shared base graph during a same-session change of review rights", async () => {
+    const client = createTestQueryClient();
+    const base = queryKeys.run("core-a");
+    const privateReads = [
+      queryKeys.runTimeline("core-a"),
+      [...base, "retainedFabricInputScope", { userId: "a" }],
+      queryKeys.runsRoot(),
+    ];
+    const reader = { ...TEST_AUTH_ME, permissions: ["runs.view"] };
+    setAuthAccessToken("same-session");
+    try {
+      for (const actor of [
+        TEST_AUTH_ME,
+        reader,
+        { ...reader, permissions: [] },
+      ]) {
+        authAwareRuntimeFetchMock.mockResolvedValueOnce(jsonResponse(actor));
+        await client.fetchQuery(authMeQueryOptions());
+        const visible = client.getQueryData(base);
+        const ordinaryOnly = actor === reader;
+        expect(visible).toBe(ordinaryOnly ? "graph" : undefined);
+        expect(privateReads.map((key) => client.getQueryData(key))).toEqual(
+          privateReads.map(() => undefined),
+        );
+        client.setQueryData(base, "graph");
+        for (const key of privateReads) client.setQueryData(key, "scope-bound");
+        client.removeQueries({ queryKey: queryKeys.authMe(), exact: true });
+      }
+    } finally {
+      client.clear();
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("withdraws reads when an appointment removes effective access despite identical raw permissions", async () => {
+    const client = createTestQueryClient();
+    const base = queryKeys.run("core-a");
+    const evidence = queryKeys.runEvidenceContext("core-a");
+    const withheld = {
+      ...TEST_AUTH_ME,
+      organization_authority: {
+        membership_revision: 1,
+        source_revision: 2,
+        membership_source: null,
+        group_ids: [],
+        action_status: { "runs.view": "organization_appointment_revoked" },
+        appointments: [],
+      },
+    };
+    setAuthAccessToken("appointment-session");
+    try {
+      authAwareRuntimeFetchMock.mockResolvedValueOnce(
+        jsonResponse(TEST_AUTH_ME),
+      );
+      await client.fetchQuery(authMeQueryOptions());
+      client.setQueryData(base, "previous graph");
+      client.setQueryData(evidence, "previous evidence");
+      authAwareRuntimeFetchMock.mockResolvedValueOnce(jsonResponse(withheld));
+      await client.fetchQuery(authMeQueryOptions());
+      expect(client.getQueryData(base)).toBeUndefined();
+      expect(client.getQueryData(evidence)).toBeUndefined();
+      authAwareRuntimeFetchMock.mockResolvedValueOnce(
+        jsonResponse(TEST_AUTH_ME),
+      );
+      await client.fetchQuery(authMeQueryOptions());
+      expect(client.getQueryData(evidence)).toBeUndefined();
+    } finally {
+      client.clear();
       setAuthAccessToken(null);
     }
   });

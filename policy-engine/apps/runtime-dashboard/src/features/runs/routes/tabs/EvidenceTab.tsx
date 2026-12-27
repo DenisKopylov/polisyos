@@ -21,10 +21,16 @@ import {
 } from "@/shared/telemetry/performance";
 import { Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
 
-function EvidenceTabContent({ runId }: { runId: string }) {
+function EvidenceTabContent({
+  runId,
+  coreRunId,
+}: {
+  runId: string;
+  coreRunId: string;
+}) {
   const { t, label } = useI18n();
   const summary = useRunInspector();
-  const evidenceContextQuery = useSuspenseRunEvidenceContext(runId);
+  const evidenceContextQuery = useSuspenseRunEvidenceContext(coreRunId);
   const context = normalizeRunEvidenceContext(
     evidenceContextQuery.data.context,
   );
@@ -278,9 +284,22 @@ function EvidenceTabContent({ runId }: { runId: string }) {
 export default function EvidenceTab() {
   const { t } = useI18n();
   const { runId } = useParams();
+  const summary = useRunInspector();
 
   if (!runId) {
     return null;
+  }
+
+  if (!summary.coreRunId) {
+    if (summary.runBootstrapPending) {
+      return <PanelSkeleton rows={6} />;
+    }
+
+    return (
+      <div data-testid="run-evidence-core-identity-unavailable" role="status">
+        {t("pages.runs.unavailableRun")}
+      </div>
+    );
   }
 
   return (
@@ -289,9 +308,9 @@ export default function EvidenceTab() {
       title={t("pages.runs.evidenceLoadError")}
       body={t("common.pageErrorBody")}
       loading={<PanelSkeleton rows={6} />}
-      resetKeys={[runId]}
+      resetKeys={[runId, summary.coreRunId]}
     >
-      <EvidenceTabContent runId={runId} />
+      <EvidenceTabContent runId={runId} coreRunId={summary.coreRunId} />
     </FeatureAsyncBoundary>
   );
 }

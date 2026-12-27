@@ -12,7 +12,8 @@ apply the measured choice and launch once. The loopback server stays open while
 the browser waits for the accepted job. The fixture checks its fresh
 receipt, paper and source withdrawal through the HTTP test. All identities,
 measurements and model calls are synthetic. Dispatch runs inside this process.
-Stop Vite after the check.
+With --require-report, open Audit report on the new run. The fixture waits
+for the new Core paper request before checking withdrawal. Stop Vite afterward.
 """
 
 from __future__ import annotations
@@ -55,10 +56,12 @@ async def _serve(
     dispatch: Callable[[str], ControlJobRecord],
     api_port: int,
     ui_port: int,
+    require_report: bool,
 ) -> ControlJobRecord:
     origin = f"http://127.0.0.1:{ui_port}"
     accepted: asyncio.Future[tuple[str, str]] = asyncio.get_running_loop().create_future()
     reads: set[str] = set()
+    papers: set[str] = set()
     polled = asyncio.Event()
     opened = asyncio.Event()
     job_path = alias_path = ""
@@ -98,6 +101,12 @@ async def _serve(
                         polled.set()
                     if path == alias_path:
                         opened.set()
+                    if (
+                        require_report
+                        and path.startswith("/api/v1/runs/")
+                        and path.endswith("/paper")
+                    ):
+                        papers.add(path)
                     if path == paper:
                         reads.add("paper")
                     if path.startswith(f"{_LAUNCH}/framing/"):
@@ -154,6 +163,14 @@ async def _serve(
             if result.state != "completed" or result.run_id != alias:
                 raise RuntimeError("browser job did not complete under its accepted alias")
             await asyncio.wait_for(opened.wait(), timeout=30)
+            if require_report:
+                successor = result.progress["core_run_id"]
+                if not successor or successor == run_id:
+                    raise RuntimeError("expected a distinct successor Core result")
+                async with asyncio.timeout(60):
+                    while f"/api/v1/runs/{successor}/paper" not in papers:
+                        await asyncio.sleep(0.1)
+                sys.stdout.write("Browser requested the successor Core paper.\n")
             await asyncio.sleep(8)
             return result
     finally:
@@ -166,6 +183,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api-port", type=int, default=18761)
     parser.add_argument("--ui-port", type=int, default=15761)
+    parser.add_argument("--require-report", action="store_true")
     args = parser.parse_args()
 
     def browser(
@@ -184,6 +202,7 @@ def main() -> None:
                 dispatch=dispatch,
                 api_port=args.api_port,
                 ui_port=args.ui_port,
+                require_report=args.require_report,
             )
         )
 

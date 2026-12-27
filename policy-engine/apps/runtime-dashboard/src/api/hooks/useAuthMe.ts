@@ -16,6 +16,7 @@ import {
   readAuthSessionState,
   subscribeAuthSession,
 } from "@/app/auth/authSession";
+import { deriveCurrentPermissions } from "@/app/authz/organizationActions";
 import { buildRuntimeApiUrl } from "@/api/url";
 import { createRuntimeApiError } from "@/api/http";
 import { authMeAuthorityKey, queryKeys } from "@/api/queryKeys";
@@ -88,6 +89,56 @@ function authorityScope(identity: AuthMePayload) {
   };
 }
 
+function runReaderBinding(identity: AuthMePayload) {
+  return JSON.stringify([
+    identity.tenant_id,
+    identity.cell_id ?? null,
+    identity.user_id,
+    identity.principal_type,
+    identity.auth_session_revision ?? null,
+    identity.mfa_verified,
+    identity.organization_authority ?? null,
+    [...identity.permissions].sort(),
+    [...identity.roles].sort(),
+  ]);
+}
+
+// Authenticate the transition against the last actual reply, independent of
+// authMe cache eviction, test/loader prefill, or a credential refresh.
+const observedRunReaders = new WeakMap<
+  QueryFunctionContext["client"],
+  {
+    generation: number;
+    identity: AuthMePayload;
+  }
+>();
+
+function withdrawRunObservations(
+  client: QueryFunctionContext["client"],
+  keepViewBase = false,
+) {
+  // A direct Core URL may be reopened by another reader. Evict these reads
+  // before mounting that reader and cancel any outstanding old requests.
+  client.removeQueries({
+    queryKey: ["runtime", "run"],
+    predicate: ({ queryKey }) => {
+      // The ordinary graph is shared by runs.view readers in this session.
+      // useRunDetails separately checks reviewed fields against the exact
+      // observed identity. Retained inputs and child reads are never shared.
+      const selector = queryKey[3];
+      return !(
+        keepViewBase &&
+        queryKey.length === 4 &&
+        typeof selector === "object" &&
+        selector !== null &&
+        Object.hasOwn(selector, "temporal")
+      );
+    },
+  });
+  client.removeQueries({ queryKey: queryKeys.runsRoot() });
+  client.removeQueries({ queryKey: ["runs"] });
+}
+
 async function fetchAuthMe({
   client,
 }: QueryFunctionContext): Promise<AuthMePayload> {
@@ -136,6 +187,25 @@ async function fetchAuthMe({
       readUsableSessionGeneration() === generation &&
       readAuthSessionCredentialGeneration() === credentialGeneration
     ) {
+      const prior = observedRunReaders.get(client);
+      if (
+        prior &&
+        (prior.generation !== generation ||
+          runReaderBinding(prior.identity) !== runReaderBinding(identity))
+      ) {
+        const shareBase =
+          prior.generation === generation &&
+          Boolean(identity.tenant_id) &&
+          prior.identity.tenant_id === identity.tenant_id &&
+          (prior.identity.auth_session_revision ?? null) ===
+            (identity.auth_session_revision ?? null) &&
+          JSON.stringify(prior.identity.organization_authority ?? null) ===
+            JSON.stringify(identity.organization_authority ?? null) &&
+          deriveCurrentPermissions(prior.identity).has("runs.view") &&
+          deriveCurrentPermissions(identity).has("runs.view");
+        withdrawRunObservations(client, shareBase);
+      }
+      observedRunReaders.set(client, { generation, identity });
       const previous = client.getQueryData<AuthMePayload>(queryKeys.authMe());
       if (previous) {
         observedSessionGenerations.delete(previous);
@@ -208,6 +278,7 @@ export function useAuthMe(watchSession = false) {
     const previous = previousObservation.current;
     previousObservation.current = { generation, credentialGeneration };
     const sessionChanged = previous.generation !== generation;
+    if (watchSession && sessionChanged) withdrawRunObservations(queryClient);
     const credentialChanged =
       previous.credentialGeneration !== credentialGeneration;
     if (

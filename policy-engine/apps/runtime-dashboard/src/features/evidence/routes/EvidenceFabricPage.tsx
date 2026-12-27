@@ -5,8 +5,10 @@ import { createCapabilitySearchRequest } from "@/api/hooks/useCapabilitySearch";
 import { useConnectors } from "@/api/hooks/useConnectors";
 import { useDataIndexStats } from "@/api/hooks/useDataIndexStats";
 import { useDataPromotionCandidates } from "@/api/hooks/useDataPromotionCandidates";
+import { useRunDetails } from "@/api/hooks/useRunDetails";
 import { useRunEvidenceContext } from "@/api/hooks/useRunEvidenceContext";
 import { useSourceProfiles } from "@/api/hooks/useSourceProfiles";
+import { coreRunIdFromDetails } from "@/api/runIdentity";
 import { PrefetchButton } from "@/app/routes/PrefetchButton";
 import {
   buildEvidenceHref,
@@ -110,6 +112,26 @@ export default function EvidenceFabric() {
 
   const requestedFocus = parsedFocus ? parseEvidenceFocus(parsedFocus) : null;
 
+  const runDetailsQuery = useRunDetails(runId, { resolveCurrentAlias: true });
+  const observedCoreRunId = coreRunIdFromDetails(runDetailsQuery.data?.run);
+  const coreRunId =
+    !runDetailsQuery.isError &&
+    observedCoreRunId &&
+    (observedCoreRunId === runId ||
+      (runDetailsQuery.isSuccess &&
+        runDetailsQuery.isFetchedAfterMount &&
+        !runDetailsQuery.isFetching))
+      ? observedCoreRunId
+      : undefined;
+  const runIdentityPending = Boolean(
+    runId &&
+    !runDetailsQuery.isError &&
+    !coreRunId &&
+    (runDetailsQuery.isLoading ||
+      runDetailsQuery.isFetching ||
+      (observedCoreRunId && !runDetailsQuery.isFetchedAfterMount)),
+  );
+
   const capabilitySearchRequest = useMemo(
     () =>
       createCapabilitySearchRequest(
@@ -122,10 +144,7 @@ export default function EvidenceFabric() {
   const profilesQuery = useSourceProfiles();
   const indexStatsQuery = useDataIndexStats();
   const promotionCandidatesQuery = useDataPromotionCandidates();
-  const runContextQuery = useRunEvidenceContext(
-    runId ?? undefined,
-    Boolean(runId),
-  );
+  const runContextQuery = useRunEvidenceContext(coreRunId, Boolean(coreRunId));
 
   const profileRows = profilesQuery.data?.profiles;
   const connectorResponse = connectorsQuery.isError
@@ -197,10 +216,23 @@ export default function EvidenceFabric() {
     docsAddedCount === null
       ? `${t("panels.dataIntelligence.docsAddedLastRun")} · ${t("common.unknown")}`
       : t("pages.evidence.docsAdded", { count: docsAddedCount });
-  const runContext = useMemo(
+  const observedRunContext = useMemo(
     () => normalizeRunEvidenceContext(runContextQuery.data?.context),
     [runContextQuery.data],
   );
+  const runContext =
+    coreRunId &&
+    !runContextQuery.isError &&
+    observedRunContext?.runId === coreRunId
+      ? observedRunContext
+      : null;
+  const runContextLoading =
+    runIdentityPending || Boolean(coreRunId && runContextQuery.isLoading);
+  const runContextError = runDetailsQuery.isError
+    ? runDetailsQuery.error
+    : coreRunId && runContextQuery.isError
+      ? runContextQuery.error
+      : undefined;
   const dataViewRequestProfileStatus =
     runContext?.dataViewRequestProfileStatus ?? "not_established";
   const effectiveFocus =
@@ -288,7 +320,7 @@ export default function EvidenceFabric() {
       buildFreshnessBraidView({
         connectors,
         generatedAt:
-          runContextQuery.data?.meta?.generated_at ??
+          (runContext ? runContextQuery.data?.meta?.generated_at : null) ??
           promotionCandidatesQuery.data?.meta?.generated_at ??
           connectorResponse?.meta?.generated_at ??
           null,
@@ -996,15 +1028,16 @@ export default function EvidenceFabric() {
 
           {runId ? (
             <div className="space-y-4">
-              {runContextQuery.isLoading ? (
+              {runContextLoading ? (
                 <p className="text-muted text-sm">
                   {t("pages.evidence.contextLoading")}
                 </p>
               ) : null}
-              {runContextQuery.isError ? (
+              {runDetailsQuery.isError ||
+              (coreRunId && runContextQuery.isError) ? (
                 <ApiErrorAlert
                   title={t("pages.evidence.contextLoadError")}
-                  error={runContextQuery.error}
+                  error={runContextError}
                 />
               ) : null}
               {runContext ? (
@@ -1326,7 +1359,7 @@ export default function EvidenceFabric() {
                       artifactId: ref.artifact_id,
                       identityKey: evidenceArtifactRefKey(ref),
                       href: buildEvidenceHref({
-                        runId: runContext?.runId,
+                        runId,
                         focus: "artifact",
                         artifactId: ref.artifact_id,
                         artifactRefKey: evidenceArtifactRefKey(ref),

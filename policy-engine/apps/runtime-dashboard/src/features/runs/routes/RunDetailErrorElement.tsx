@@ -1,4 +1,5 @@
 import {
+  Navigate,
   isRouteErrorResponse,
   matchPath,
   useLocation,
@@ -21,6 +22,12 @@ import {
 import { PolicyRevisionEditor } from "@/features/runs/components/PolicyRevisionEditor";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { Card } from "@polisyos/atlas-ui";
+import { asRecord } from "@/shared/lib/parsing";
+import {
+  LaunchedNlRun,
+  launchedAttemptId,
+  launchedJobId,
+} from "./LaunchedNlRun";
 
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const RUN_ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
@@ -216,6 +223,7 @@ function ProtectedBranchRead({
 /** A denied broad run may still expose its independently authorized exact candidate. */
 export function RunDetailErrorElement() {
   const error = useRouteError();
+  const { t } = useI18n();
   const location = useLocation();
   const { flags } = useFeatureFlags();
   const status = isRouteErrorResponse(error)
@@ -230,6 +238,39 @@ export function RunDetailErrorElement() {
   if (status === 403 && flags.enableRunsWorkspace) {
     const runId = exactOverviewRun(location.pathname);
     const query = new URLSearchParams(location.search);
+    // The detail and tab loaders both run before the inspector mounts.
+    // Retry their normal ownership check once after a confirmed completion.
+    if (
+      runId &&
+      !location.search &&
+      !location.hash &&
+      isRuntimeApiRequestError(error) &&
+      error.code === "authorization_binding_run_unresolved" &&
+      asRecord(location.state)?.retriedNlAlias !== runId
+    ) {
+      return (
+        <LaunchedNlRun
+          runId={runId}
+          jobId={launchedJobId(location.state, runId)}
+          attemptId={launchedAttemptId(location.state, runId)}
+          waiting={
+            <Card role="status" data-testid="nl-launch-waiting">
+              <h2>{t("pages.runs.detailTitle", { runId })}</h2>
+              <p>{t("pages.runs.initializingBody")}</p>
+            </Card>
+          }
+          completed={
+            <Navigate
+              replace
+              to={location.pathname}
+              state={{ retriedNlAlias: runId }}
+            />
+          }
+        >
+          <RouteErrorElement />
+        </LaunchedNlRun>
+      );
+    }
     const edition = query.get("policyRevision");
     if (
       runId &&

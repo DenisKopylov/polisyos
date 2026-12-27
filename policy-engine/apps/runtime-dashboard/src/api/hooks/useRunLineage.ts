@@ -12,6 +12,7 @@ import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBrid
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation } from "../runIdentity";
 import { runLineageSchema } from "../validators";
 
 async function fetchRunLineage(
@@ -62,7 +63,8 @@ export function runLineageQueryOptions(
 ) {
   return queryOptions({
     queryKey: queryKeys.runLineage(runId, temporalScope),
-    queryFn: () => fetchRunLineage(runId, temporalScope),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunLineage(runId, temporalScope)),
   });
 }
 

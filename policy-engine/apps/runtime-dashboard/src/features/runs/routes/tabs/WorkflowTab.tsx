@@ -7,6 +7,7 @@ import { useSuspenseRunWorkflow } from "@/api/hooks/useRunWorkflow";
 import { isRuntimeApiRequestError } from "@/api/http";
 import { RunChoreographyPanel } from "@/features/runs/components/RunChoreographyPanel";
 import { MetricCard } from "@/features/runs/components/MetricCard";
+import { useRunInspector } from "@/features/runs/context/RunInspectorContext";
 import { buildRunChoreographyView } from "@/features/runs/domain/runChoreography";
 import { buildArtifactHref } from "@/features/artifacts";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -19,17 +20,26 @@ const WorkflowDagPanel = lazy(
   () => import("@/features/runs/components/WorkflowDagPanel"),
 );
 
-function WorkflowPanelContent({ runId }: { runId: string }) {
-  const workflowQuery = useSuspenseRunWorkflow(runId);
+function WorkflowPanelContent({
+  coreRunId,
+  routeRunId,
+}: {
+  coreRunId: string;
+  routeRunId: string;
+}) {
+  const workflowQuery = useSuspenseRunWorkflow(coreRunId);
 
   return (
-    <WorkflowDagPanel payload={workflowQuery.data.workflow} runId={runId} />
+    <WorkflowDagPanel
+      payload={workflowQuery.data.workflow}
+      runId={routeRunId}
+    />
   );
 }
 
-function RunChoreographyPanelContent({ runId }: { runId: string }) {
-  const workflowQuery = useSuspenseRunWorkflow(runId);
-  const timelineQuery = useSuspenseRunTimeline(runId);
+function RunChoreographyPanelContent({ coreRunId }: { coreRunId: string }) {
+  const workflowQuery = useSuspenseRunWorkflow(coreRunId);
+  const timelineQuery = useSuspenseRunTimeline(coreRunId);
   const view = buildRunChoreographyView({
     timelineEvents: timelineQuery.data.timeline.events,
     workflow: workflowQuery.data.workflow,
@@ -69,9 +79,9 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function LineagePanelContent({ runId }: { runId: string }) {
+function LineagePanelContent({ coreRunId }: { coreRunId: string }) {
   const { t } = useI18n();
-  const lineageQuery = useRunLineage(runId);
+  const lineageQuery = useRunLineage(coreRunId);
 
   if (lineageQuery.isPending) {
     return <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />;
@@ -176,10 +186,25 @@ function LineagePanelContent({ runId }: { runId: string }) {
 export default function WorkflowTab() {
   const { t } = useI18n();
   const { runId } = useParams();
+  const summary = useRunInspector();
 
   if (!runId) {
     return null;
   }
+
+  if (!summary.coreRunId) {
+    if (summary.runBootstrapPending) {
+      return <PanelSkeleton rows={5} />;
+    }
+
+    return (
+      <div data-testid="run-tab-workflow" role="status">
+        {t("pages.runs.unavailableRun")}
+      </div>
+    );
+  }
+
+  const coreRunId = summary.coreRunId;
 
   return (
     <div className="space-y-5" data-testid="run-tab-workflow">
@@ -200,9 +225,9 @@ export default function WorkflowTab() {
           loading={
             <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
           }
-          resetKeys={[runId]}
+          resetKeys={[runId, coreRunId]}
         >
-          <RunChoreographyPanelContent runId={runId} />
+          <RunChoreographyPanelContent coreRunId={coreRunId} />
         </FeatureAsyncBoundary>
       </Card>
 
@@ -220,9 +245,9 @@ export default function WorkflowTab() {
           loading={
             <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
           }
-          resetKeys={[runId]}
+          resetKeys={[runId, coreRunId]}
         >
-          <WorkflowPanelContent runId={runId} />
+          <WorkflowPanelContent coreRunId={coreRunId} routeRunId={runId} />
         </FeatureAsyncBoundary>
       </Card>
 
@@ -240,9 +265,9 @@ export default function WorkflowTab() {
           loading={
             <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
           }
-          resetKeys={[runId]}
+          resetKeys={[runId, coreRunId]}
         >
-          <LineagePanelContent runId={runId} />
+          <LineagePanelContent coreRunId={coreRunId} />
         </FeatureAsyncBoundary>
       </Card>
     </div>

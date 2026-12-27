@@ -106,7 +106,12 @@ describe("route loaders", () => {
     expect(ensureQueryData).not.toHaveBeenCalled();
   });
 
-  it("hydrates evidence workspace search state", async () => {
+  it("resolves a stable evidence link without changing its visible selector", async () => {
+    fetchQuery.mockImplementation(async ({ queryKey }) =>
+      JSON.stringify(queryKey) === JSON.stringify(queryKeys.run("run-42"))
+        ? { run: { source_kind: "core_run", run_id: "core-17" } }
+        : {},
+    );
     const { loadEvidenceWorkspace } = await import("@/app/routes/loaders");
 
     const result = await loadEvidenceWorkspace(
@@ -119,8 +124,13 @@ describe("route loaders", () => {
 
     expect(fetchQuery).toHaveBeenCalledWith(
       expect.objectContaining({
-        queryKey: queryKeys.runEvidenceContext("run-42"),
+        queryKey: queryKeys.runEvidenceContext("core-17"),
         staleTime: 0,
+      }),
+    );
+    expect(fetchQuery).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: queryKeys.runEvidenceContext("run-42"),
       }),
     );
     expect(result).toMatchObject({
@@ -162,6 +172,11 @@ describe("route loaders", () => {
           const failure = errors.get(JSON.stringify(queryKey));
           if (failure) {
             throw failure;
+          }
+          if (
+            JSON.stringify(queryKey) === JSON.stringify(queryKeys.run("run-42"))
+          ) {
+            return { run: { source_kind: "core_run", run_id: "run-42" } };
           }
           return {};
         },
@@ -247,6 +262,11 @@ describe("route loaders", () => {
       status: 503,
     },
     {
+      name: "denied alias resolution",
+      key: queryKeys.run("run-42"),
+      status: 403,
+    },
+    {
       name: "missing selected run",
       key: queryKeys.runEvidenceContext("run-42"),
       status: 404,
@@ -270,7 +290,18 @@ describe("route loaders", () => {
 
   it("retains cache-first behavior when prefetching selected Evidence data", async () => {
     const { prefetchRouteHref } = await import("@/app/routes/prefetch");
+    ensureQueryData.mockResolvedValue({
+      run: { source_kind: "core_run", run_id: "earlier-core" },
+    });
     await prefetchRouteHref(evidenceUrl);
+    expect(ensureQueryData).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: queryKeys.run("run-42") }),
+    );
+    expect(ensureQueryData).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: queryKeys.runEvidenceContext("earlier-core"),
+      }),
+    );
     expect(ensureQueryData).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: selectedSearch }),
     );
@@ -292,8 +323,7 @@ describe("route loaders", () => {
 
   it("returns bootstrap pending after repeated 404 detail misses", async () => {
     vi.useFakeTimers();
-    ensureQueryData.mockImplementationOnce(() => Promise.resolve(null));
-    ensureQueryData.mockImplementation(() => {
+    fetchQuery.mockImplementation(() => {
       const error = Object.assign(new Error("not_found"), {
         code: "not_found",
         status: 404,
@@ -313,12 +343,16 @@ describe("route loaders", () => {
       runBootstrapPending: true,
       runId: "run-404",
     });
-    expect(ensureQueryData).toHaveBeenCalledTimes(9);
+    expect(ensureQueryData).toHaveBeenCalledTimes(1);
+    expect(fetchQuery).toHaveBeenCalledTimes(8);
   });
 
   it("hydrates tab-specific queries once a run is ready", async () => {
     const { createRunTabLoader } = await import("@/app/routes/loaders");
 
+    fetchQuery.mockResolvedValueOnce({
+      run: { source_kind: "core_run", run_id: "run-42" },
+    });
     const result = await createRunTabLoader("overview")(
       buildLoaderArgs(new Request("http://localhost/runs/run-42/overview"), {
         runId: "run-42",
@@ -330,9 +364,14 @@ describe("route loaders", () => {
       runId: "run-42",
       tabKey: "overview",
     });
+    expect(fetchQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: ["runtime", "run", "run-42", defaultTemporalScope],
+        staleTime: 0,
+      }),
+    );
     expect(ensureQueryData.mock.calls.map((call) => call[0]?.queryKey)).toEqual(
       [
-        ["runtime", "run", "run-42", defaultTemporalScope],
         ["runtime", "run", "run-42", "agents"],
         ["runtime", "run", "run-42", "evidence-context"],
         ["runtime", "run", "run-42", "timeline", defaultTemporalScope],
@@ -340,8 +379,58 @@ describe("route loaders", () => {
     );
   });
 
+  it("keeps the route selector but primes only the currently resolved Core run", async () => {
+    const { createRunTabLoader } = await import("@/app/routes/loaders");
+    const load = createRunTabLoader("overview");
+    const args = buildLoaderArgs(
+      new Request("http://localhost/runs/control-alias/overview"),
+      { runId: "control-alias" },
+    );
+    for (const core of ["run-initial", "run-reissued"]) {
+      fetchQuery.mockResolvedValueOnce({
+        run: { source_kind: "core_run", run_id: core },
+      });
+      ensureQueryData.mockClear();
+      expect(await load(args)).toMatchObject({
+        runId: "control-alias",
+        runBootstrapPending: false,
+      });
+      expect(fetchQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          queryKey: ["runtime", "run", "control-alias", defaultTemporalScope],
+          staleTime: 0,
+        }),
+      );
+      expect(
+        ensureQueryData.mock.calls.map(([options]) => options.queryKey),
+      ).toEqual([
+        ["runtime", "run", core, "agents"],
+        ["runtime", "run", core, "evidence-context"],
+        ["runtime", "run", core, "timeline", defaultTemporalScope],
+      ]);
+    }
+    ensureQueryData.mockClear();
+    for (const run of [
+      { source_kind: "other", run_id: "run-initial" },
+      { source_kind: "core_run", run_id: "  " },
+      { source_kind: "core_run", run_id: " run-initial" },
+    ]) {
+      fetchQuery.mockResolvedValueOnce({ run });
+      await expect(load(args)).rejects.toThrow("no canonical Core identity");
+      expect(ensureQueryData).not.toHaveBeenCalled();
+    }
+    fetchQuery.mockRejectedValueOnce(
+      Object.assign(new Error("withdrawn"), {
+        status: 403,
+        code: "authorization_binding_run_unresolved",
+      }),
+    );
+    await expect(load(args)).rejects.toThrow("withdrawn");
+    expect(ensureQueryData).not.toHaveBeenCalled();
+  });
+
   it("bubbles non-404 bootstrap failures from run tab loaders", async () => {
-    ensureQueryData.mockRejectedValue(new Error("runtime_failed"));
+    fetchQuery.mockRejectedValue(new Error("runtime_failed"));
     const { createRunTabLoader } = await import("@/app/routes/loaders");
 
     await expect(

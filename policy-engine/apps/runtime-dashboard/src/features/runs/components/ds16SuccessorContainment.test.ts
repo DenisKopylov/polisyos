@@ -304,7 +304,14 @@ export function PublicSectorReadinessPanel() {
   it("censuses the production mount graph and refuses a minted mount prop", () => {
     const census = mountGraphCensus();
 
-    // Re-measured, not inherited: three production mounts, all propless.
+    // Each negative control must still target a unique production mount.
+    for (const panel of [
+      "PublicSectorReadinessPanel",
+      "ScientificDepthPanel",
+    ]) {
+      const mount = `<${panel} runId={coreRunId} />`;
+      expect(layoutSource.split(mount)).toHaveLength(2);
+    }
     expect(census.findings).toEqual([]);
     expect(census.mounts).toHaveLength(3);
     // C02 generalized the ancestor's "zero mount props" to "no MINTED mount props",
@@ -335,8 +342,8 @@ export function PublicSectorReadinessPanel() {
     expect(
       mountGraphCensus({
         [runDetailLayoutPath]: layoutSource.replace(
-          "<PublicSectorReadinessPanel runId={runId} />",
-          "<PublicSectorReadinessPanel runId={runId} score={summary.coverage * 0.6} />",
+          "<PublicSectorReadinessPanel runId={coreRunId} />",
+          "<PublicSectorReadinessPanel runId={coreRunId} score={summary.coverage * 0.6} />",
         ),
       }).findings,
     ).toEqual([
@@ -348,8 +355,8 @@ export function PublicSectorReadinessPanel() {
     expect(
       mountGraphCensus({
         [runDetailLayoutPath]: layoutSource.replace(
-          "<PublicSectorReadinessPanel runId={runId} />",
-          "<PublicSectorReadinessPanel runId={runId} {...composed} />",
+          "<PublicSectorReadinessPanel runId={coreRunId} />",
+          "<PublicSectorReadinessPanel runId={coreRunId} {...composed} />",
         ),
       }).findings,
     ).toEqual([
@@ -365,8 +372,8 @@ export function PublicSectorReadinessPanel() {
           'import { RunBreadcrumbs } from "@/features/runs/components/RunBreadcrumbs";\nimport { ReadinessSiblingWrapper } from "@/features/runs/components/ReadinessSiblingWrapper";',
         )
         .replace(
-          "<ScientificDepthPanel runId={runId} />",
-          "<ReadinessSiblingWrapper />\n                <ScientificDepthPanel runId={runId} />",
+          "<ScientificDepthPanel runId={coreRunId} />",
+          "<ReadinessSiblingWrapper />\n                <ScientificDepthPanel runId={coreRunId} />",
         ),
       [siblingWrapperPath]: `import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
 

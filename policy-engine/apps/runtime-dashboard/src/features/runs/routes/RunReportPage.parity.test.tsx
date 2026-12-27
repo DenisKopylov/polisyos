@@ -159,9 +159,18 @@ describe("RunReportPage MACHINE/rendered-DOM parity", () => {
         );
 
     const english = renderPacket(packet, "en");
+    const labelAt = (root: HTMLElement) =>
+      required(root, '[data-run-paper-status-identity="run_id"] dt')
+        .textContent;
+    expect(labelAt(english.container)).toBe(
+      "pages.runs.report.paper.fields.run",
+    );
     const englishFacts = factsIn();
     english.unmount();
     const ukrainian = renderPacket(packet, "uk");
+    expect(labelAt(ukrainian.container)).toBe(
+      "pages.runs.report.paper.fields.run",
+    );
     const ukrainianFacts = factsIn();
 
     expect(englishFacts).toEqual(projection.facts);

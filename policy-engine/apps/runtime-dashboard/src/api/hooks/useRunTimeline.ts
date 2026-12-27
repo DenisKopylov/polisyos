@@ -12,6 +12,7 @@ import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBrid
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation, requireSelectedRun } from "../runIdentity";
 import { runTimelineSchema } from "../validators";
 
 async function fetchRunTimeline(
@@ -39,6 +40,8 @@ async function fetchRunTimeline(
   }
 
   const parsed = runTimelineSchema.parse(data);
+  requireSelectedRun(runId, parsed.timeline.run_id);
+  requireSelectedRun(runId, parsed.timeline.summary.run_id);
   return {
     ...parsed,
     timeline: {
@@ -55,7 +58,8 @@ export function runTimelineQueryOptions(
 ) {
   return queryOptions({
     queryKey: queryKeys.runTimeline(runId, temporalScope),
-    queryFn: () => fetchRunTimeline(runId, temporalScope),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunTimeline(runId, temporalScope)),
   });
 }
 

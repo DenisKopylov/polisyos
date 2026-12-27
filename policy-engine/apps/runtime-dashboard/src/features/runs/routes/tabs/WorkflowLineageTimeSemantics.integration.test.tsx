@@ -17,7 +17,9 @@ import {
 import { server } from "@/test/msw/server";
 import { createAppRenderHarness } from "@/test/render";
 
+import { RunInspectorProvider } from "@/features/runs/context/RunInspectorContext";
 import RunDetailLayout from "../RunDetailLayout";
+import EvidenceTab from "./EvidenceTab";
 import WorkflowTab from "./WorkflowTab";
 
 // Keep the real generated clients on the MSW transport under Node's Request.
@@ -27,7 +29,9 @@ vi.hoisted(() => {
 afterAll(() => vi.unstubAllEnvs());
 
 const coreRunId = runDetailsFixture.run.run_id;
+const aliasRunId = "control-run-alias";
 const runPath = `/api/v1/runs/${coreRunId}`;
+const aliasRunPath = `/api/v1/runs/${aliasRunId}`;
 const epochPath = `/api/v1/temporal/runs/${coreRunId}/epoch-staleness`;
 const scope = {
   valid_at: "2026-02-11T12:00:00.000Z",
@@ -39,7 +43,8 @@ const ownerAsOf = "2026-02-11T11:58:00Z";
 
 type WorkflowContract =
   | "/api/v1/runs/{run_id}/lineage"
-  | "/api/v1/runs/{run_id}/workflow";
+  | "/api/v1/runs/{run_id}/workflow"
+  | "/api/v1/runs/{run_id}/timeline";
 type ExampleOperation = {
   get: {
     responses: {
@@ -64,6 +69,7 @@ function runWorkflowExamples() {
   }
   return {
     lineage: example("/api/v1/runs/{run_id}/lineage"),
+    timeline: example("/api/v1/runs/{run_id}/timeline"),
     workflow: example("/api/v1/runs/{run_id}/workflow"),
   };
 }
@@ -83,7 +89,7 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
   const lineageScopes: Array<Record<string, string>> = [];
   let lineageRefused = false;
   const { meta, run } = runDetailsFixture;
-  const route = `/runs/${coreRunId}/workflow?${new URLSearchParams(scope)}`;
+  const route = `/runs/${aliasRunId}/workflow?${new URLSearchParams(scope)}`;
   const previousUrl = window.location.href;
   window.history.replaceState(null, "", route);
   onTestFinished(() => window.history.replaceState(null, "", previousUrl));
@@ -92,7 +98,7 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
     http.get("*/api/v1/auth/me", () =>
       HttpResponse.json(TEST_AUTH_ME_RESPONSE),
     ),
-    http.get(`*${runPath}`, () =>
+    http.get(`*${aliasRunPath}`, () =>
       HttpResponse.json({
         meta,
         run: {
@@ -206,8 +212,9 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
   const debugLinks = within(nodes).getAllByRole("link", { name: "open debug" });
   expect(debugLinks).toHaveLength(2);
   for (const link of debugLinks) {
-    expect(link).toHaveAttribute("href", `/runs/${coreRunId}/debug`);
+    expect(link).toHaveAttribute("href", `/runs/${aliasRunId}/debug`);
   }
+  expect(window.location.pathname).toBe(`/runs/${aliasRunId}/workflow`);
   const related = await within(workflow).findByTestId(
     "lineage-related-materials",
   );
@@ -267,4 +274,156 @@ it("keeps the mounted workflow and time scope while lineage admission changes", 
   );
   expect(epochScopes).toEqual([scope, scope]);
   expect(lineageScopes).toEqual([scope, scope]);
+});
+
+it("recovers Evidence and Workflow boundaries when the same alias resolves from Core A to Core B", async () => {
+  const examples = runWorkflowExamples();
+  const coreAId = "core-attempt-a";
+  const coreBId = coreRunId;
+  const workflowRunIds: string[] = [];
+  const evidenceRunIds: string[] = [];
+  const timelineRunIds: string[] = [];
+  const { meta, run } = runDetailsFixture;
+  const aliasRoute = `/runs/${aliasRunId}/workflow`;
+  let aliasTargetCoreId = coreAId;
+  const detailFor = (resolvedCoreId: string) => ({
+    meta,
+    run: {
+      run_id: resolvedCoreId,
+      source_kind: "core_run",
+      status: run.status,
+      started_at: run.started_at,
+      finished_at: run.finished_at,
+    },
+    temporal_scope: null,
+  });
+
+  server.use(
+    http.get("*/api/v1/auth/me", () =>
+      HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+    ),
+    http.get(`*${aliasRunPath}`, () =>
+      HttpResponse.json(detailFor(aliasTargetCoreId)),
+    ),
+    http.get("*/api/v1/runs/:runId/agents", ({ params }) =>
+      HttpResponse.json({
+        meta,
+        pipeline: {
+          run_id: String(params.runId),
+          source_kind: "core_run",
+        },
+      }),
+    ),
+    http.get("*/api/v1/runs/:runId/evidence-context", ({ params }) => {
+      const requestedRunId = String(params.runId);
+      evidenceRunIds.push(requestedRunId);
+      if (requestedRunId === coreAId) {
+        return HttpResponse.json(
+          { detail: "Core A evidence context is unavailable" },
+          { status: 503 },
+        );
+      }
+      return HttpResponse.json({
+        meta,
+        context: {
+          run_id: requestedRunId,
+          source_kind: "core_run",
+        },
+      });
+    }),
+    http.get("*/api/v1/runs/:runId/workflow", ({ params }) => {
+      const requestedRunId = String(params.runId);
+      workflowRunIds.push(requestedRunId);
+      if (requestedRunId === coreAId) {
+        return HttpResponse.json(
+          { detail: "Core A workflow is unavailable" },
+          { status: 503 },
+        );
+      }
+      if (requestedRunId === coreBId) {
+        return HttpResponse.json(examples.workflow);
+      }
+      return HttpResponse.json(
+        { detail: "Unexpected run identity" },
+        { status: 404 },
+      );
+    }),
+    http.get("*/api/v1/runs/:runId/timeline", ({ params }) => {
+      timelineRunIds.push(String(params.runId));
+      return HttpResponse.json(examples.timeline);
+    }),
+    http.get("*/api/v1/runs/:runId/lineage", ({ params }) =>
+      params.runId === coreBId
+        ? HttpResponse.json(examples.lineage)
+        : HttpResponse.json(
+            { detail: "Previous lineage unavailable" },
+            { status: 503 },
+          ),
+    ),
+  );
+
+  const { queryClient, baseWrapper: AppProviders } = createAppRenderHarness();
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/runs/:runId/workflow",
+        element: (
+          <AppProviders>
+            <nav data-testid="stable-run-navigation">
+              <a href={`/runs/${aliasRunId}/overview`}>Run overview</a>
+            </nav>
+            <RunInspectorProvider runId={aliasRunId}>
+              <EvidenceTab />
+              <WorkflowTab />
+            </RunInspectorProvider>
+          </AppProviders>
+        ),
+      },
+    ],
+    { initialEntries: [aliasRoute] },
+  );
+  render(<RouterProvider router={router} />);
+
+  await waitFor(() => {
+    expect(
+      screen.getAllByRole("button", { name: /retry/i }).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(workflowRunIds).toContain(coreAId);
+    expect(evidenceRunIds).toContain(coreAId);
+  });
+
+  // Capture the settled failed panels after the reader has mounted.
+  const navigation = screen.getByTestId("stable-run-navigation");
+  const workflow = screen.getByTestId("run-tab-workflow");
+  await act(async () => {
+    aliasTargetCoreId = coreBId;
+    queryClient.setQueriesData(
+      { queryKey: ["runtime", "run", aliasRunId] },
+      detailFor(coreBId),
+    );
+  });
+
+  expect(await screen.findByTestId("run-tab-evidence")).toBeInTheDocument();
+  const diagram = await within(workflow).findByRole("region", {
+    name: "Workflow diagram",
+  });
+  expect(within(diagram).getAllByRole("group")).toHaveLength(2);
+  expect(
+    await within(workflow).findByTestId("lineage-related-materials"),
+  ).toBeVisible();
+  expect(
+    within(workflow).queryByRole("button", { name: /retry/i }),
+  ).not.toBeInTheDocument();
+  expect(
+    await within(workflow).findByTestId("run-choreography-panel"),
+  ).toBeInTheDocument();
+  expect(screen.getByTestId("stable-run-navigation")).toBe(navigation);
+  expect(screen.getByTestId("run-tab-workflow")).toBe(workflow);
+  expect(router.state.location.pathname).toBe(aliasRoute);
+  expect(workflowRunIds).toContain(coreBId);
+  expect(evidenceRunIds).toContain(coreBId);
+  expect(timelineRunIds).toContain(coreBId);
+  expect(workflowRunIds).not.toContain(aliasRunId);
+  expect(evidenceRunIds).not.toContain(aliasRunId);
+  expect(timelineRunIds).not.toContain(aliasRunId);
 });

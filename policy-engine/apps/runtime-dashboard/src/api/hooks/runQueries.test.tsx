@@ -994,4 +994,169 @@ describe("run query hooks", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("accepts matching Core identities and rejects mismatched child responses", async () => {
+    const { runTimelineQueryOptions } =
+      await import("@/api/hooks/useRunTimeline");
+    const otherRunId = "R_core_api_other";
+    const timelinePayload = (selectedRunId: string) => ({
+      meta,
+      temporal_scope: null,
+      timeline: {
+        run_id: selectedRunId,
+        source_kind: "core_run",
+        summary: { run_id: selectedRunId, total_events: 0 },
+      },
+    });
+    const { queryClient } = createAppRenderHarness();
+    const cases = [
+      {
+        name: "errors",
+        read: () => queryClient.fetchQuery(runErrorsQueryOptions(runId)),
+        key: runErrorsQueryOptions(runId).queryKey,
+        payload: (selectedRunId: string) => ({
+          ...runErrorsPayload,
+          run_id: selectedRunId,
+        }),
+        observedRunId: (data: unknown) => (data as { run_id: string }).run_id,
+      },
+      {
+        name: "agents",
+        read: () => queryClient.fetchQuery(runAgentsQueryOptions(runId)),
+        key: runAgentsQueryOptions(runId).queryKey,
+        payload: (selectedRunId: string) => ({
+          ...runAgentsPayload,
+          pipeline: { ...runAgentsPayload.pipeline, run_id: selectedRunId },
+        }),
+        observedRunId: (data: unknown) =>
+          (data as { pipeline: { run_id: string } }).pipeline.run_id,
+      },
+      {
+        name: "nodes",
+        read: () => queryClient.fetchQuery(runNodesQueryOptions(runId)),
+        key: runNodesQueryOptions(runId).queryKey,
+        payload: (selectedRunId: string) => ({
+          ...runNodesPayload,
+          run_id: selectedRunId,
+        }),
+        observedRunId: (data: unknown) => (data as { run_id: string }).run_id,
+      },
+      {
+        name: "workflow",
+        read: () => queryClient.fetchQuery(runWorkflowQueryOptions(runId)),
+        key: runWorkflowQueryOptions(runId).queryKey,
+        payload: (selectedRunId: string) => ({
+          ...runWorkflowPayload,
+          workflow: { ...runWorkflowPayload.workflow, run_id: selectedRunId },
+        }),
+        observedRunId: (data: unknown) =>
+          (data as { workflow: { run_id: string } }).workflow.run_id,
+      },
+      {
+        name: "evidence context",
+        read: () =>
+          queryClient.fetchQuery(runEvidenceContextQueryOptions(runId)),
+        key: runEvidenceContextQueryOptions(runId).queryKey,
+        payload: (selectedRunId: string) => ({
+          ...runEvidenceContextPayload,
+          context: {
+            ...runEvidenceContextPayload.context,
+            run_id: selectedRunId,
+          },
+        }),
+        observedRunId: (data: unknown) =>
+          (data as { context: { run_id: string } }).context.run_id,
+      },
+      {
+        name: "timeline",
+        read: () => queryClient.fetchQuery(runTimelineQueryOptions(runId)),
+        key: runTimelineQueryOptions(runId).queryKey,
+        payload: timelinePayload,
+        observedRunId: (data: unknown) =>
+          (data as { timeline: { run_id: string } }).timeline.run_id,
+      },
+    ] as const;
+
+    for (const scenario of cases) {
+      const selectedReply = mockRuntimeGetSuccess(scenario.payload(runId));
+      const selectedData = await scenario.read();
+      expect(scenario.observedRunId(selectedData)).toBe(runId);
+      expect(selectedReply.mock.calls[0]?.[1]).toMatchObject({
+        params: { path: { run_id: runId } },
+      });
+      expect(queryClient.getQueryData(scenario.key)).toBeDefined();
+      queryClient.clear();
+      selectedReply.mockRestore();
+
+      const foreignReply = mockRuntimeGetSuccess(scenario.payload(otherRunId));
+      await expect(scenario.read()).rejects.toThrow(
+        "Run response does not match the selected Core run",
+      );
+      expect(foreignReply.mock.calls[0]?.[1]).toMatchObject({
+        params: { path: { run_id: runId } },
+      });
+      expect(queryClient.getQueryState(scenario.key)).toMatchObject({
+        data: undefined,
+        status: "error",
+      });
+      queryClient.clear();
+      foreignReply.mockRestore();
+    }
+    const inconsistent = timelinePayload(runId);
+    inconsistent.timeline.summary.run_id = otherRunId;
+    const summaryReply = mockRuntimeGetSuccess(inconsistent);
+    await expect(
+      queryClient.fetchQuery(runTimelineQueryOptions(runId)),
+    ).rejects.toThrow("Run response does not match the selected Core run");
+    expect(
+      queryClient.getQueryData(runTimelineQueryOptions(runId).queryKey),
+    ).toBeUndefined();
+    summaryReply.mockRestore();
+    queryClient.clear();
+  });
+
+  it("withholds cached Evidence context after a foreign Core run is returned", async () => {
+    let returnedRunId = runId;
+    server.use(
+      http.get("*/api/v1/runs/:runId/evidence-context", () =>
+        HttpResponse.json({
+          ...runEvidenceContextPayload,
+          context: {
+            ...runEvidenceContextPayload.context,
+            run_id: returnedRunId,
+          },
+        }),
+      ),
+    );
+    const { queryClient, baseWrapper } = createAppRenderHarness();
+    const { result } = renderHook(() => useRunEvidenceContext(runId), {
+      wrapper: baseWrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSuccess).toBe(true);
+      expect(result.current.data?.context.run_id).toBe(runId);
+    });
+
+    returnedRunId = "R_core_api_foreign";
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.runEvidenceContext(runId),
+      });
+    });
+
+    await waitFor(() => {
+      expect(result.current.isError).toBe(true);
+      expect(result.current.isFetching).toBe(false);
+    });
+    expect(result.current.error).toHaveProperty(
+      "message",
+      "Run response does not match the selected Core run",
+    );
+    expect(result.current.data).toBeUndefined();
+    expect(
+      queryClient.getQueryData(queryKeys.runEvidenceContext(runId)),
+    ).toBeUndefined();
+  });
 });

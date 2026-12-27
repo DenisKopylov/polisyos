@@ -7,6 +7,7 @@ import {
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation, requireSelectedRun } from "../runIdentity";
 import { runEvidenceContextSchema } from "../validators";
 
 async function fetchRunEvidenceContext(runId: string) {
@@ -30,6 +31,7 @@ async function fetchRunEvidenceContext(runId: string) {
   }
 
   const parsed = runEvidenceContextSchema.parse(data);
+  requireSelectedRun(runId, parsed.context.run_id);
   return {
     ...parsed,
     context: {
@@ -46,7 +48,8 @@ async function fetchRunEvidenceContext(runId: string) {
 export function runEvidenceContextQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.runEvidenceContext(runId),
-    queryFn: () => fetchRunEvidenceContext(runId),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunEvidenceContext(runId)),
   });
 }
 

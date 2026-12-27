@@ -35,7 +35,7 @@ export function RunPaperStatusProjectionView({
       </header>
       <dl className="grid gap-2 font-mono text-xs sm:grid-cols-2">
         <div data-run-paper-status-identity="run_id">
-          <dt>{t("pages.runs.report.paper.fields.runId")}</dt>
+          <dt>{t("pages.runs.report.paper.fields.run")}</dt>
           <dd className="break-all">{projection.runId}</dd>
         </div>
         <div data-run-paper-status-identity="packet_schema_version">

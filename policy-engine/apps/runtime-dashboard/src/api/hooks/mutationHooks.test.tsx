@@ -392,7 +392,7 @@ describe("mutation hooks", () => {
     );
     expect(getSpy).toHaveBeenCalledWith(
       "/api/v1/control/admission-attempts/{attempt_id}",
-      { params: { path: { attempt_id: "b".repeat(32) } } },
+      { cache: "no-store", params: { path: { attempt_id: "b".repeat(32) } } },
     );
   });
 
@@ -409,7 +409,10 @@ describe("mutation hooks", () => {
     ).resolves.toMatchObject({ attempt_id: "e".repeat(32), status: "settled" });
     expect(getSpy).toHaveBeenCalledWith(
       "/api/v1/control/admission-attempts/by-idempotency-key",
-      { params: { header: { "Idempotency-Key": "opaque-key-r215" } } },
+      {
+        cache: "no-store",
+        params: { header: { "Idempotency-Key": "opaque-key-r215" } },
+      },
     );
   });
 

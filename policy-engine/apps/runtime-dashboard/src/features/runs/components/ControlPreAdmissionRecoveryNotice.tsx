@@ -12,6 +12,11 @@ import {
 import { queryKeys, type ControlJobStatusScope } from "@/api/queryKeys";
 import { useControlPlaneMutation } from "@/api/useControlPlaneMutation";
 import { runDetailsQueryOptions } from "@/api/hooks/useRunDetails";
+import {
+  matchedNlJob,
+  nlJobScope,
+  scopedAttempt,
+} from "@/features/runs/api/currentNlJob";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -229,39 +234,8 @@ export function ControlPreAdmissionRecoveryNotice({
 }) {
   const { t, label } = useI18n();
   const authz = useMaybeAuthz();
-  const verifiedIdentity = authz?.user;
-  const tenantId = verifiedIdentity?.tenant_id;
-  const cellId = verifiedIdentity?.cell_id;
-  const userId = verifiedIdentity?.user_id;
-  const sessionGeneration = authz?.sessionGeneration;
-  const statusScope: ControlJobStatusScope | null =
-    authz?.status === "ready" &&
-    authz.decision.kind === "verified" &&
-    typeof tenantId === "string" &&
-    tenantId.trim().length > 0 &&
-    typeof cellId === "string" &&
-    cellId.trim().length > 0 &&
-    typeof userId === "string" &&
-    userId.trim().length > 0 &&
-    typeof sessionGeneration === "number" &&
-    Number.isSafeInteger(sessionGeneration)
-      ? {
-          tenantId,
-          cellId,
-          userId,
-          sessionGeneration,
-        }
-      : null;
-  const receivedAttempt = data?.attempt;
-  const attempt =
-    !error &&
-    receivedAttempt &&
-    statusScope !== null &&
-    receivedAttempt.owner_binding.tenant_id === statusScope.tenantId &&
-    receivedAttempt.owner_binding.cell_id === statusScope.cellId &&
-    receivedAttempt.owner_binding.run_id === receivedAttempt.run_id
-      ? receivedAttempt
-      : null;
+  const statusScope = nlJobScope(authz);
+  const attempt = scopedAttempt(data, error, statusScope);
   const recoveredRunId =
     attempt?.status === "admitted" && attempt.job_id ? attempt.run_id : null;
   const canReadRuns = statusScope !== null && authz?.can("runs.view") === true;
@@ -274,11 +248,8 @@ export function ControlPreAdmissionRecoveryNotice({
     canReadRuns &&
     jobStatus.isSuccess &&
     jobStatus.isFetchedAfterMount &&
-    !jobStatus.isFetching &&
-    jobStatus.data?.job_id === attempt?.job_id &&
-    jobStatus.data?.run_id === recoveredRunId &&
-    jobStatus.data?.kind === "natural_language_run"
-      ? jobStatus.data
+    !jobStatus.isFetching
+      ? matchedNlJob(jobStatus.data, attempt?.job_id, recoveredRunId)
       : null;
   const candidateContinuation = selectedCandidateContinuation(currentJob);
   const pausedContinuation =

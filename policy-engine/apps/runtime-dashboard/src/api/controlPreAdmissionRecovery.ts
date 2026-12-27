@@ -662,6 +662,30 @@ function validateAttemptEvidence(
   }
 }
 
+function validateAttemptForActor(
+  response: ControlPreAdmissionAttemptResponse,
+  scope: ControlPreAdmissionRecoveryScope,
+  actorSubjectSha256: string,
+): void {
+  validateAttemptEvidence(response, scope);
+  if (response.owner_binding.actor_subject_sha256 !== actorSubjectSha256) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_pre_admission_recovery_owner_binding_invalid",
+      "The recovered attempt belongs to a different authenticated principal.",
+    );
+  }
+}
+
+function hasNonEmptyIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value === value.trim()
+  );
+}
+
+function isAttemptIdentifier(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+}
+
 function isResolved(response: ControlPreAdmissionAttemptResponse): boolean {
   const profile = response.effective_execution_profile;
   const observation = String(response.producer_event_observation);
@@ -747,6 +771,59 @@ export function createControlPreAdmissionRecoveryRepository(
         );
       }
       return record;
+    },
+
+    async verifyAdmitted(
+      scope: ControlPreAdmissionRecoveryScope,
+      response: ControlPreAdmissionAttemptResponse,
+      expected: { attemptId: string; jobId: string; runId: string },
+    ): Promise<void> {
+      if (
+        !expected ||
+        !isAttemptIdentifier(expected.attemptId) ||
+        !hasNonEmptyIdentifier(expected.jobId) ||
+        !hasNonEmptyIdentifier(expected.runId)
+      ) {
+        throw new ControlPreAdmissionRecoveryError(
+          "control_pre_admission_recovery_expected_pointer_invalid",
+          "The expected admitted attempt, job, and run identifiers must be present.",
+        );
+      }
+      if (typeof response !== "object" || response === null) {
+        throw new ControlPreAdmissionRecoveryError(
+          "control_pre_admission_recovery_attempt_pointer_invalid",
+          "The recovered admitted attempt response is missing.",
+        );
+      }
+      if (response.status !== "admitted") {
+        throw new ControlPreAdmissionRecoveryError(
+          "control_pre_admission_recovery_attempt_not_admitted",
+          "The freshly read attempt is not admitted.",
+        );
+      }
+      if (
+        !isAttemptIdentifier(response.attempt_id) ||
+        !hasNonEmptyIdentifier(response.job_id) ||
+        !hasNonEmptyIdentifier(response.run_id)
+      ) {
+        throw new ControlPreAdmissionRecoveryError(
+          "control_pre_admission_recovery_attempt_pointer_invalid",
+          "The admitted attempt is missing a valid attempt, job, or run identifier.",
+        );
+      }
+      if (
+        response.attempt_id !== expected.attemptId ||
+        response.job_id !== expected.jobId ||
+        response.run_id !== expected.runId
+      ) {
+        throw new ControlPreAdmissionRecoveryError(
+          "control_pre_admission_recovery_attempt_pointer_mismatch",
+          "The freshly read admitted attempt does not match the expected attempt, job, and run.",
+        );
+      }
+      const scoped = requireScope(scope);
+      const actorSubjectSha256 = await sha256Hex(scoped.userId, cryptoProvider);
+      validateAttemptForActor(response, scoped, actorSubjectSha256);
     },
 
     async claim(
@@ -974,15 +1051,7 @@ export function createControlPreAdmissionRecoveryRepository(
           return record;
         }
         matches = true;
-        validateAttemptEvidence(response, scoped);
-        if (
-          response.owner_binding.actor_subject_sha256 !== actorSubjectSha256
-        ) {
-          throw new ControlPreAdmissionRecoveryError(
-            "control_pre_admission_recovery_owner_binding_invalid",
-            "The recovered attempt belongs to a different authenticated principal.",
-          );
-        }
+        validateAttemptForActor(response, scoped, actorSubjectSha256);
         const lastSequence = response.history.at(-1)?.sequence ?? 0;
         const lastEventId = response.history.at(-1)?.event_id ?? null;
         if (

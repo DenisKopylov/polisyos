@@ -15,7 +15,7 @@ export async function fetchControlPreAdmissionAttemptStatus(
 ): Promise<ControlPreAdmissionAttemptResponse | null> {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/control/admission-attempts/{attempt_id}",
-    { params: { path: { attempt_id: attemptId } } },
+    { cache: "no-store", params: { path: { attempt_id: attemptId } } },
   );
   if (response.status === 404) return null;
   if (error || !response.ok || !data) {
@@ -33,7 +33,10 @@ export async function fetchControlPreAdmissionAttemptByIdempotencyKey(
 ): Promise<ControlPreAdmissionAttemptResponse | null> {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/control/admission-attempts/by-idempotency-key",
-    { params: { header: { "Idempotency-Key": idempotencyKey } } },
+    {
+      cache: "no-store",
+      params: { header: { "Idempotency-Key": idempotencyKey } },
+    },
   );
   if (response.status === 404) return null;
   if (error || !response.ok || !data) {

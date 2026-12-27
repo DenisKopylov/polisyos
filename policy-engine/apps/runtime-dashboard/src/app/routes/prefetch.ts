@@ -11,6 +11,7 @@ import { runNodesQueryOptions } from "@/api/hooks/useRunNodes";
 import { runTimelineQueryOptions } from "@/api/hooks/useRunTimeline";
 import { runWorkflowQueryOptions } from "@/api/hooks/useRunWorkflow";
 import { isRuntimeApiNotFound, isRuntimeApiRequestError } from "@/api/http";
+import { coreRunIdFromDetails } from "@/api/runIdentity";
 import { queryClient } from "@/api/queryClient";
 import { resolveRoutePrefetchEntry } from "@/app/routes/routeManifest";
 import {
@@ -112,24 +113,35 @@ export async function primeWorkspace(
   return null;
 }
 
-export async function ensureRunDetailReady(runId: string) {
+async function resolveRunDetail(runId: string) {
   for (let attempt = 0; attempt < RUN_DETAIL_BOOTSTRAP_ATTEMPTS; attempt += 1) {
     try {
-      await ensureQueryData(runDetailsQueryOptions(runId));
-      return true;
+      // An earlier resolution of this selector can refer to a superseded attempt.
+      const details = await queryClient.fetchQuery({
+        ...runDetailsQueryOptions(runId),
+        staleTime: 0,
+      });
+      const coreRunId = coreRunIdFromDetails(details.run);
+      if (!coreRunId)
+        throw new Error("Run details have no canonical Core identity");
+      return coreRunId;
     } catch (error) {
       const isBootstrap404 = isRuntimeApiNotFound(error);
       if (!isBootstrap404 || attempt === RUN_DETAIL_BOOTSTRAP_ATTEMPTS - 1) {
         if (!isBootstrap404) {
           throw error instanceof Error ? error : new Error(String(error));
         }
-        return false;
+        return null;
       }
       await sleep(Math.min(300 * 2 ** attempt, 2_000));
     }
   }
 
-  return false;
+  return null;
+}
+
+export async function ensureRunDetailReady(runId: string) {
+  return (await resolveRunDetail(runId)) !== null;
 }
 
 export async function primeRunDetail(runId: string) {
@@ -142,11 +154,9 @@ export async function primeRunDetail(runId: string) {
 }
 
 export async function primeRunTab(runId: string, tabKey: RunTabKey) {
-  const runReady = await ensureRunDetailReady(runId);
-  const tabQueries = createRunTabQueries(runId);
-
-  if (runReady) {
-    const queries = tabQueries[tabKey];
+  const coreRunId = await resolveRunDetail(runId);
+  if (coreRunId) {
+    const queries = createRunTabQueries(coreRunId)[tabKey];
     const optionalLineageQuery =
       tabKey === "workflow" ? queries.find(isLineageQuery) : undefined;
     const requiredQueries = optionalLineageQuery
@@ -161,7 +171,7 @@ export async function primeRunTab(runId: string, tabKey: RunTabKey) {
     ]);
   }
 
-  return { runBootstrapPending: !runReady, runId, tabKey };
+  return { runBootstrapPending: coreRunId === null, runId, tabKey };
 }
 
 type EvidenceWorkspaceRead = "navigation" | "prefetch";
@@ -221,7 +231,24 @@ export async function primeEvidenceWorkspace(
     "discovery",
   );
   if (search.runId) {
-    await readEvidenceQuery(runEvidenceContextQueryOptions(search.runId), mode);
+    // Deep links carry the stable selector. Only a fresh detail response can
+    // authorize navigation to a particular attempt's evidence context.
+    const options = runDetailsQueryOptions(search.runId);
+    const details =
+      mode === "navigation"
+        ? await queryClient.fetchQuery({
+            ...options,
+            staleTime: 0,
+            retry: false,
+          })
+        : await queryClient.ensureQueryData(options);
+    const coreRunId = coreRunIdFromDetails(details.run);
+    if (!coreRunId)
+      throw new Error("Run details have no canonical Core identity");
+    // A cached alias can have been reassigned since prefetch. Do not follow it.
+    if (mode === "navigation" || coreRunId === search.runId) {
+      await readEvidenceQuery(runEvidenceContextQueryOptions(coreRunId), mode);
+    }
   }
   return search;
 }

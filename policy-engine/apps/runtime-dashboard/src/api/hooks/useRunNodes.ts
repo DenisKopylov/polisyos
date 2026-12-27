@@ -7,6 +7,7 @@ import {
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import { readRunObservation, requireSelectedRun } from "../runIdentity";
 import { runNodesSchema } from "../validators";
 
 async function fetchRunNodes(runId: string) {
@@ -30,6 +31,7 @@ async function fetchRunNodes(runId: string) {
   }
 
   const parsed = runNodesSchema.parse(data);
+  requireSelectedRun(runId, parsed.run_id);
   return {
     ...parsed,
     nodes: parsed.nodes ?? [],
@@ -39,7 +41,8 @@ async function fetchRunNodes(runId: string) {
 export function runNodesQueryOptions(runId: string) {
   return queryOptions({
     queryKey: queryKeys.runNodes(runId),
-    queryFn: () => fetchRunNodes(runId),
+    queryFn: (context) =>
+      readRunObservation(context, () => fetchRunNodes(runId)),
   });
 }
 

@@ -8,15 +8,28 @@ import GovernanceTab from "./GovernanceTab";
 const {
   collaborationEnabledMock,
   collaborationSurfaceMock,
+  coreRunIdMock,
   governanceDebugMock,
+  publicSectorReadinessMock,
+  runBootstrapPendingMock,
 } = vi.hoisted(() => ({
   collaborationEnabledMock: vi.fn(),
   collaborationSurfaceMock: vi.fn(),
+  coreRunIdMock: vi.fn(),
   governanceDebugMock: vi.fn(),
+  publicSectorReadinessMock: vi.fn(),
+  runBootstrapPendingMock: vi.fn(),
 }));
 
 vi.mock("@/api/hooks/useGovernanceDebug", () => ({
   useSuspenseGovernanceDebug: (runId: string) => governanceDebugMock(runId),
+}));
+
+vi.mock("@/features/runs/context/RunInspectorContext", () => ({
+  useRunInspector: () => ({
+    coreRunId: coreRunIdMock(),
+    runBootstrapPending: runBootstrapPendingMock(),
+  }),
 }));
 
 vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
@@ -47,7 +60,10 @@ vi.mock("@/features/runs/components/DisputeRegistryPanel", () => ({
 }));
 
 vi.mock("@/features/runs/components/PublicSectorReadinessPanel", () => ({
-  PublicSectorReadinessPanel: () => null,
+  PublicSectorReadinessPanel: ({ runId }: { runId: string }) => {
+    publicSectorReadinessMock(runId);
+    return null;
+  },
 }));
 
 vi.mock("@/features/runs/components/GovernanceReport", () => ({
@@ -90,17 +106,20 @@ describe("GovernanceTab review resource selection", () => {
   beforeEach(() => {
     collaborationEnabledMock.mockReset().mockReturnValue(true);
     collaborationSurfaceMock.mockReset();
-    governanceDebugMock.mockReset().mockReturnValue({
+    coreRunIdMock.mockReset().mockReturnValue("run-1");
+    governanceDebugMock.mockReset().mockImplementation((runId: string) => ({
       data: {
         debug: {
           fallback_from_decision_packet: false,
           issues: [],
           notes: [],
-          run_id: "run-1",
+          run_id: runId,
           source_kind: "core_run",
         },
       },
-    });
+    }));
+    publicSectorReadinessMock.mockReset();
+    runBootstrapPendingMock.mockReset().mockReturnValue(false);
   });
 
   it("keeps an ordinary unbound review room when no selector is present", async () => {
@@ -109,6 +128,7 @@ describe("GovernanceTab review resource selection", () => {
     expect(await screen.findByTestId("governance-report")).toBeVisible();
     expectCollaborationEnabled(undefined);
     expect(governanceDebugMock).toHaveBeenCalledWith("run-1");
+    expect(publicSectorReadinessMock).toHaveBeenCalledWith("run-1");
   });
 
   it("passes the exact complete opaque selection to collaboration only", async () => {
@@ -154,5 +174,33 @@ describe("GovernanceTab review resource selection", () => {
     );
     expect(governanceDebugMock).toHaveBeenCalledWith("run-1");
     expect(screen.queryByText(/grant-one|grant-two|urn:one/u)).toBeNull();
+  });
+
+  it("uses the confirmed Core ID for producer reads while keeping the route ID for collaboration", async () => {
+    coreRunIdMock.mockReturnValue("core-run-2");
+
+    renderGovernanceTab("");
+
+    expect(await screen.findByTestId("governance-report")).toBeVisible();
+    expect(governanceDebugMock).toHaveBeenCalledWith("core-run-2");
+    expect(publicSectorReadinessMock).toHaveBeenCalledWith("core-run-2");
+    expectCollaborationEnabled(undefined);
+    expect(collaborationSurfaceMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        reviewId: "run:run-1:governance",
+        runId: "run-1",
+      }),
+    );
+  });
+
+  it("does not fall back to the route ID when no confirmed Core ID is available", () => {
+    coreRunIdMock.mockReturnValue(null);
+
+    renderGovernanceTab("");
+
+    expect(screen.getByRole("status")).toHaveTextContent("Unavailable");
+    expect(governanceDebugMock).not.toHaveBeenCalled();
+    expect(publicSectorReadinessMock).not.toHaveBeenCalled();
+    expect(collaborationSurfaceMock).not.toHaveBeenCalled();
   });
 });

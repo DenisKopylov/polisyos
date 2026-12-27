@@ -18,7 +18,11 @@ from polisyos.ir.analytics._owner_admission import (
 from polisyos.ir.analytics._owner_admission import declare_model_owner as _declare_model_owner
 from polisyos.ir.analytics._owner_admission import owner_profile_for_spec as _owner_profile_for_spec
 from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
-from polisyos.ir.analytics.partial_identification import PartialIdentificationResult
+from polisyos.ir.analytics.partial_identification import (
+    BoundMethod,
+    BoundSoundnessLevel,
+    PartialIdentificationResult,
+)
 from polisyos.ir.analytics.uncertainty import (
     DistributionFamily,
     IntervalSemantics,
@@ -1738,6 +1742,16 @@ class TransportabilityResult(BaseModel):
             return None
         lower = float(bounds.lower_bound)
         upper = float(bounds.upper_bound)
+        # A narrow interval can still rest entirely on declared population assumptions.
+        # Preserve the restriction even if a projection dropped the solver diagnostics.
+        target_population_gate_established = not (
+            "target_population_transport" in bounds.solver_metadata
+            or "target_population_transport_profile_sha256" in self.metadata
+            or (
+                bounds.method is BoundMethod.TRANSPORT_BOUNDS
+                and bounds.soundness_level is BoundSoundnessLevel.ASSUMPTION_ONLY
+            )
+        )
         return UncertaintyEnvelope(
             point_estimate=(lower + upper) / 2.0,
             confidence_interval=(lower, upper),
@@ -1746,7 +1760,7 @@ class TransportabilityResult(BaseModel):
             source=UncertaintySource.CAUSAL,
             propagation_method=PropagationMethod.NONE,
             interval_semantics=IntervalSemantics.DETERMINISTIC_BOUNDS,
-            gate_eligible=bool(bounds.is_informative),
+            gate_eligible=bool(bounds.is_informative) and target_population_gate_established,
             metadata={
                 "query": self.query,
                 "transport_status": self.status.value,
@@ -1759,6 +1773,7 @@ class TransportabilityResult(BaseModel):
                 "value_estimand_binding_producer_method_fqn": (
                     projection_binding.producer_method_fqn
                 ),
+                "target_population_transport_gate_eligible": target_population_gate_established,
             },
         )
 

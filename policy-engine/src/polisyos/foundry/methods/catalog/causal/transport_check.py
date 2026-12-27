@@ -103,6 +103,14 @@ class CheckTransportability:
         parameters=(
             ParameterSpec(name="transport_solver_mode", default="simplified"),
             ParameterSpec(
+                name="target_population_profile",
+                default=None,
+                description=(
+                    "Typed candidate profile with joint target cells, effect intervals, "
+                    "assignment-mechanism bindings, and population-weight bounds."
+                ),
+            ),
+            ParameterSpec(
                 name="surrogate_data_profile",
                 default=Y0_SURROGATE_DATA_PROFILE_ABSENT,
             ),
@@ -203,6 +211,7 @@ class CheckTransportability:
             pag_seed=int(params.get("pag_seed", 0) or 0),
             privacy_context=privacy_context,
             surrogate_data_profile=surrogate_data_profile,
+            target_population_profile=params.get("target_population_profile"),
         )
         payload: dict[str, Any] = {"transport_result": result.model_dump(mode="json")}
         refusal_proof = scalar_graph_refusal_proof_bundle(result)

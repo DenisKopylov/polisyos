@@ -8,6 +8,8 @@ import pytest
 
 from polisyos.foundry.methods.components.consensus import EstimandSpec
 from polisyos.ir.analytics.partial_identification import (
+    BoundMethod,
+    BoundSoundnessLevel,
     PartialIdentificationResult,
     compute_manski_bounds,
 )
@@ -148,3 +150,37 @@ def test_canonical_bounds_projection_keeps_typed_interval_semantics() -> None:
     assert projected.interval_semantics is IntervalSemantics.DETERMINISTIC_BOUNDS
     assert projected.gate_eligible is True
     assert _projection_binding(_estimand()).production_value_eligible is False
+
+
+def test_caller_claimed_profile_verification_cannot_open_transport_gate() -> None:
+    candidate_bounds = _bounds().model_copy(
+        update={
+            "solver_metadata": {
+                "target_population_transport": {
+                    "verification_status": "independently_reconciled",
+                    "evidence_authority": "consumer_asserted",
+                }
+            }
+        }
+    )
+
+    projected = _project(_bounded_result(candidate_bounds))
+
+    assert projected is not None
+    assert projected.gate_eligible is False
+    assert projected.metadata["target_population_transport_gate_eligible"] is False
+
+
+@pytest.mark.parametrize("payload", [{}, {"target_population_transport": None}])
+def test_stripping_profile_metadata_cannot_promote_assumption_only_transport(payload) -> None:
+    bounds = _bounds().model_copy(
+        update={
+            "method": BoundMethod.TRANSPORT_BOUNDS,
+            "soundness_level": BoundSoundnessLevel.ASSUMPTION_ONLY,
+            "solver_metadata": payload,
+        }
+    )
+    result = TransportabilityResult.model_validate_json(_bounded_result(bounds).model_dump_json())
+    projection = _project(result)
+    assert projection is not None
+    assert projection.gate_eligible is False

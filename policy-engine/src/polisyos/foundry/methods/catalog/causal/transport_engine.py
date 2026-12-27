@@ -66,7 +66,7 @@ from .pag_member_family import (
     PAGMemberFamilyStatus,
     PAGProposalDisposition,
 )
-from .transport_bounds import transport_bounds
+from .transport_bounds import TargetPopulationTransportProfile, transport_bounds
 
 _NON_ADJUDICATIVE_TRANSPORT_REFUSALS = frozenset(
     {
@@ -97,6 +97,7 @@ def solve_transportability(
     capability_contract: CausalCapabilityContract | None = None,
     privacy_context: TransportPrivacyContext | None = None,
     surrogate_data_profile: object = Y0_SURROGATE_DATA_PROFILE_ABSENT,
+    target_population_profile: TargetPopulationTransportProfile | None = None,
 ) -> TransportabilityResult:
     """Solve a scalar transportability query against a selection diagram.
 
@@ -127,6 +128,8 @@ def solve_transportability(
         privacy_context: Optional privacy constraints applied to the result.
         surrogate_data_profile: Caller-declared Y0 surrogate-data profile, or
             the typed absent sentinel.
+        target_population_profile: Optional joint-cell profile with candidate
+            per-stratum effects and target population-weight bounds.
 
     Returns:
         A typed ``TransportabilityResult`` describing the selected computation
@@ -163,6 +166,67 @@ def solve_transportability(
         f"capability_fingerprint:{contract.dependency_fingerprint}",
         f"allow_degraded_transport:{str(bool(allow_degraded_transport)).lower()}",
     ]
+    if target_population_profile is not None:
+        try:
+            profile_payload = (
+                target_population_profile.model_dump(mode="json")
+                if isinstance(target_population_profile, TargetPopulationTransportProfile)
+                else target_population_profile
+            )
+            population_profile = TargetPopulationTransportProfile.model_validate(profile_payload)
+        except (TypeError, ValueError, ValidationError) as exc:
+            return _finalize_transport_result(
+                _target_population_profile_refusal(
+                    diagram=selection_diagram,
+                    treatment=query_treatment,
+                    outcome=query_outcome,
+                    trace=[*trace, "target_population_profile:invalid"],
+                    reason=f"target_population_profile_invalid:{type(exc).__name__}",
+                ),
+                privacy_context=privacy_context,
+            )
+        profile_mismatch = (
+            population_profile.query_treatment != query_treatment
+            or population_profile.query_outcome != query_outcome
+            or population_profile.source_context_id != selection_diagram.source_context.context_id
+            or population_profile.target_context_id != selection_diagram.target_context.context_id
+            or population_profile.source_graph_sha256
+            != graph_content_sha256(selection_diagram.base_graph)
+        )
+        if profile_mismatch:
+            return _finalize_transport_result(
+                _target_population_profile_refusal(
+                    diagram=selection_diagram,
+                    treatment=query_treatment,
+                    outcome=query_outcome,
+                    trace=[*trace, "target_population_profile:binding_mismatch"],
+                    reason="target_population_profile_binding_mismatch",
+                ),
+                privacy_context=privacy_context,
+            )
+        if not set(population_profile.dimensions).issubset(selection_diagram.base_graph.nodes):
+            return _finalize_transport_result(
+                _target_population_profile_refusal(
+                    diagram=selection_diagram,
+                    treatment=query_treatment,
+                    outcome=query_outcome,
+                    trace=[*trace, "target_population_profile:effect_modifier_not_in_graph"],
+                    reason="target_population_profile_effect_modifiers_not_in_graph",
+                ),
+                privacy_context=privacy_context,
+            )
+        trace.append("target_population_profile:query_context_and_graph_bound")
+        population_result = _run_bounds_only(
+            diagram=selection_diagram,
+            treatment=query_treatment,
+            outcome=query_outcome,
+            trace=trace,
+            target_population_profile=population_profile,
+        )
+        return _finalize_transport_result(
+            population_result,
+            privacy_context=privacy_context,
+        )
     if (
         mode not in {"symbolic_y0", "full_auto"}
         and not selection_diagram.s_nodes
@@ -1634,15 +1698,51 @@ def _run_symbolic_backend(
     )
 
 
+def _target_population_profile_refusal(
+    *,
+    diagram: SelectionDiagram,
+    treatment: str,
+    outcome: str,
+    trace: list[str],
+    reason: str,
+) -> TransportabilityResult:
+    """Refuse an invalid or incorrectly bound joint-population profile."""
+    return TransportabilityResult(
+        query=f"P*({outcome}|do({treatment}))",
+        status=TransportabilityStatus.UNSUPPORTED,
+        transport_mode=TransportMode.NONE,
+        base_confidence=0.0,
+        context_distance_penalty=0.0,
+        data_availability_penalty=0.0,
+        final_confidence=0.0,
+        algorithm_version="trso_v2_target_population_profile",
+        identification_engine="bounds_only",
+        identification_trace=trace,
+        unsupported_reason=reason,
+        warnings=["The target population profile did not bind to this query, graph, or contexts."],
+        source_context_id=diagram.source_context.context_id,
+        target_context_id=diagram.target_context.context_id,
+        source_graph_type=diagram.base_graph.graph_type,
+        source_graph_sha256=graph_content_sha256(diagram.base_graph),
+        metadata={
+            "gate_predicates": {"target_population_profile": "not_established"},
+        },
+    )
+
+
 def _run_bounds_only(
     *,
     diagram: SelectionDiagram,
     treatment: str,
     outcome: str,
     trace: list[str],
+    target_population_profile: TargetPopulationTransportProfile | None = None,
 ) -> TransportabilityResult:
     try:
-        partial = transport_bounds(selection_diagram=diagram)
+        partial = transport_bounds(
+            selection_diagram=diagram,
+            target_population_profile=target_population_profile,
+        )
     except Exception as exc:
         return TransportabilityResult(
             query=f"P*({outcome}|do({treatment}))",
@@ -1666,6 +1766,25 @@ def _run_bounds_only(
             source_context_id=diagram.source_context.context_id,
             target_context_id=diagram.target_context.context_id,
         )
+    profile_bounds = (
+        partial.solver_metadata.get("target_population_transport")
+        if target_population_profile is not None
+        else None
+    )
+    warnings = [
+        "Exact transport identification unavailable; emitted transport-aware bounds fallback."
+    ]
+    if target_population_profile is not None and profile_bounds is not None:
+        coverage = profile_bounds["transport_rule_coverage_interval"]
+        warnings = [
+            (
+                "Source-to-target transport rules cover "
+                f"{float(coverage[0]):.0%}–{float(coverage[1]):.0%} of target mass; subgroup "
+                "effects and independent target evidence remain available in the machine-readable result."
+            ),
+            "The aggregate bound includes unsupported or missing joint-cell mass; "
+            "caller-asserted source effect and transfer evidence remain unverified.",
+        ]
     return TransportabilityResult(
         query=f"P*({outcome}|do({treatment}))",
         status=TransportabilityStatus.BOUNDED_NON_IDENTIFIED,
@@ -1676,14 +1795,33 @@ def _run_bounds_only(
         final_confidence=max(0.0, 0.35 - min(float(diagram.context_distance) * 0.1, 0.2)),
         algorithm_version="trso_v2_bounds",
         identification_engine="bounds_only",
-        identification_trace=[*trace, "family:transport_bounds"],
-        warnings=[
-            "Exact transport identification unavailable; emitted transport-aware bounds fallback."
+        identification_trace=[
+            *trace,
+            (
+                "family:target_population_transport_bounds"
+                if target_population_profile is not None
+                else "family:transport_bounds"
+            ),
         ],
+        warnings=warnings,
         partial_identification_result=partial,
         required_target_data=sorted({node.target_variable for node in diagram.s_nodes}),
         source_context_id=diagram.source_context.context_id,
         target_context_id=diagram.target_context.context_id,
+        metadata=(
+            {
+                "target_population_transport_profile_sha256": profile_bounds["profile_sha256"],
+                "transport_rule_coverage_interval": profile_bounds[
+                    "transport_rule_coverage_interval"
+                ],
+                "gate_predicates": {
+                    "target_population_profile": "consumer_asserted",
+                    "effect_and_transfer_evidence": "not_established",
+                },
+            }
+            if target_population_profile is not None
+            else {}
+        ),
     )
 
 

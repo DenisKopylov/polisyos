@@ -327,6 +327,137 @@ async def test_llm_formalizer_canonicalizes_common_production_metric_aliases():
 
 
 @pytest.mark.asyncio
+async def test_empty_draft_cannot_gain_a_subsidy_through_fallback_or_repair(tmp_path):
+    """Keep an empty proposal unresolved through deterministic fallback, repair and CAS."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.scientist.policy_design.schema import (
+        PolicyCandidateSchema,
+        load_policy_candidate_schema,
+        persist_policy_candidate_schema,
+    )
+
+    draft = create_mock_draft(
+        draft_id="empty_policy", narrative="Снизить расходы без субсидий", interventions=[]
+    )
+    client = _FailingLLMClient()
+    agent = LLMFormalizerAgent(client)
+    result = await agent.formalize(draft)
+    assert not result.policy_spec.interventions
+    assert "formalizer_no_interventions_proposed" in result.policy_spec.notes
+    valid, errors = await agent.validate_structure(result)
+    assert not valid and "No interventions defined" in errors
+    repaired = await agent.repair_ir(result, errors)
+    assert not repaired.policy_spec.interventions
+    assert not repaired.policy_spec.parameters
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_policy_candidate_schema(
+        store, PolicyCandidateSchema.from_trinity_bundle(repaired), return_selected_profile=True
+    )
+    reopened = load_policy_candidate_schema(FileSystemCAS(tmp_path / "cas"), ref)
+    assert reopened.trinity_bundle.problem_frame.narrative == draft.narrative
+    assert not reopened.trinity_bundle.policy_spec.interventions
+    assert not reopened.rollout_plan
+    assert await agent.validate_structure(reopened.trinity_bundle) == (False, errors)
+
+
+@pytest.mark.asyncio
+async def test_draft_with_no_mechanism_cannot_default_to_a_subsidy():
+    draft = create_mock_draft(
+        draft_id="missing_kind", interventions=[{"description": "Review options"}]
+    )
+    with pytest.raises(FormalizerSchemaValidationError, match="no declared mechanism") as error:
+        await MockFormalizerAgent().formalize(draft)
+    assert error.value.field_errors == [{"path": "interventions[0].kind", "error": "missing_kind"}]
+
+
+@pytest.mark.asyncio
+async def test_model_cannot_restore_a_removed_measure_to_an_empty_draft():
+    prior = create_mock_draft(draft_id="prior_proposal")
+    model_proposal = await MockFormalizerAgent().formalize(prior)
+    assert model_proposal.policy_spec.interventions
+    revised = create_mock_draft(
+        draft_id="removed_proposal", narrative="Proceed without subsidies", interventions=[]
+    )
+    client = _FakeJSONLLMClient(model_proposal.model_dump(mode="json"))
+    agent = LLMFormalizerAgent(client)
+    result = await agent.formalize(revised)
+    assert not result.policy_spec.interventions
+    assert not client.calls
+    assert result.problem_frame.narrative == revised.narrative
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "reason"),
+    [
+        ({}, "missing_rate"),
+        ({"rate": "NaN"}, "invalid_rate"),
+        ({"rate": False}, "invalid_rate"),
+        ({"rate": "120%"}, "invalid_rate"),
+        ({"rate": "0.2", "subsidy_rate": "30%"}, "conflicting_rates"),
+    ],
+)
+async def test_rate_bound_actions_refuse_unestablished_or_conflicting_values(params, reason):
+    draft = create_mock_draft(interventions=[{"kind": "tax_subsidy", "params": params}])
+    with pytest.raises(FormalizerSchemaValidationError, match=reason):
+        await MockFormalizerAgent().formalize(draft)
+    original = create_mock_draft()
+    response = (await MockFormalizerAgent().formalize(original)).model_dump(mode="json")
+    action = response["policy_spec"]["interventions"][0]
+    action["params"] = params
+    response["policy_spec"]["parameters"] = []
+    with pytest.raises(FormalizerSchemaValidationError, match=reason):
+        await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(original)
+
+
+@pytest.mark.asyncio
+async def test_explicit_zero_rate_survives_repair_and_has_no_estimated_rate_assumption():
+    draft = create_mock_draft(
+        interventions=[{"kind": "income_tax", "params": {"rate": "0", "coverage_rate": "0%"}}]
+    )
+    agent = MockFormalizerAgent()
+    bundle = await agent.repair_ir(await agent.formalize(draft), ["Review rate"])
+    assert bundle.policy_spec.interventions[0].params["rate"] == "0"
+    assert not any(a.assumption_type.value == "parametric" for a in bundle.model_spec.assumptions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["direct-grant", "direct_grant"])
+async def test_saved_candidate_distinguishes_proxy_rate_from_declared_rate(tmp_path, kind):
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.scientist.policy_design.schema import (
+        PolicyCandidateSchema,
+        load_policy_candidate_schema,
+        persist_policy_candidate_schema,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    for payload, assumed in (({"grant_amount": "500"}, True), ({"grant_rate": "10%"}, False)):
+        draft = create_mock_draft(
+            draft_id="grant",
+            interventions=[{"intervention_id": "support", "kind": kind, "params": payload}],
+        )
+        bundle = await MockFormalizerAgent().formalize(draft)
+        ref = persist_policy_candidate_schema(
+            store, PolicyCandidateSchema.from_trinity_bundle(bundle), return_selected_profile=True
+        )
+        saved = load_policy_candidate_schema(FileSystemCAS(tmp_path / "cas"), ref)
+        assert saved.trinity_bundle.policy_spec.interventions[0].params["rate"] == "0.1"
+        proxies = [
+            a
+            for a in saved.trinity_bundle.model_spec.assumptions
+            if a.source == "formalizer.scenario_rate"
+        ]
+        assert len(proxies) == int(assumed)
+        if assumed:
+            assert proxies[0].sensitivity_flag
+            assert any(
+                row.source_assumption_id == proxies[0].assumption_id
+                for row in saved.evidence_assumptions
+            )
+
+
+@pytest.mark.asyncio
 async def test_formalizer_falls_back_when_gateway_fails(monkeypatch):
     monkeypatch.setenv("POLISYOS_FORMALIZER_LLM_TIMEOUT_S", "1")
     draft = create_mock_draft(draft_id="draft_gateway_down")
@@ -617,6 +748,14 @@ async def test_formalizer_maps_generic_policy_support_mechanisms_to_linkable_con
         "tax_subsidy",
     ]
     assert bundle.policy_spec.interventions[0].params["rate"] == "0.1"
+    assumed = [a for a in bundle.model_spec.assumptions if a.assumption_type.value == "parametric"]
+    assert len(assumed) == 1
+    assert assumed[0].sensitivity_flag and assumed[0].source == "formalizer.scenario_rate"
+    assert "grant_window" in assumed[0].description
+    assert str(assumed[0].value) == "0.1"
+    assert (await MockFormalizerAgent().repair_ir(bundle, [])).model_spec.assumptions == (
+        bundle.model_spec.assumptions
+    )
     assert bundle.policy_spec.interventions[1].params["rate"] == "0.7"
     assert set(bundle.policy_spec.interventions[0].params) == {"rate"}
     assert set(bundle.policy_spec.interventions[1].params) == {"rate"}
@@ -645,6 +784,11 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
     ordinary = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
 
     (selected,) = candidate.policy_spec.interventions
+    assert not any(a.source == "formalizer.scenario_rate" for a in candidate.model_spec.assumptions)
+    assert any(
+        a.source == "formalizer.scenario_rate" and "candidate_budget" in a.description
+        for a in ordinary.model_spec.assumptions
+    )
     assert selected.kind == kind
     assert selected.params == {"aggregate_exposure_cap": cap, "target_world_slot": "credit_access"}
     assert not candidate.policy_spec.mechanism_bindings

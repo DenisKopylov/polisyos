@@ -175,6 +175,18 @@ class TestParseFindings:
 
 
 class TestParseConsolidatedDraft:
+    def test_omission_retains_a_proposal_but_explicit_removal_survives(self, parser):
+        original = _make_draft()
+        original.interventions = [{"kind": "tax_subsidy", "params": {"rate": "0.1"}}]
+        for delta in ({}, {"interventions": []}):
+            revised, ok = parser._parse_consolidated_draft(
+                raw_response=json.dumps({"narrative": "Revised request", **delta}),
+                original=original,
+            )
+            assert ok
+            assert revised.interventions == ([] if delta else original.interventions)
+        assert original.interventions == [{"kind": "tax_subsidy", "params": {"rate": "0.1"}}]
+
     def test_valid_consolidation(self, parser):
         original = _make_draft()
         payload = {

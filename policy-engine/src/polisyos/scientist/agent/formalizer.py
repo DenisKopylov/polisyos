@@ -933,7 +933,7 @@ def _coerce_rate(value: Any) -> str | None:
     else:
         return None
 
-    if rate < Decimal("0") or rate > Decimal("1"):
+    if not rate.is_finite() or rate < Decimal("0") or rate > Decimal("1"):
         return None
     return _plain_decimal(rate)
 
@@ -1417,18 +1417,53 @@ def _normalize_formalizer_payload_for_validation(
     return normalized, schema_healing_events
 
 
-def _normalize_mechanism_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
+def _normalize_mechanism_params(
+    kind: str,
+    params: dict[str, Any],
+    *,
+    raw_kind: str,
+    intervention_id: str,
+    assumptions: list[AssumptionSpec],
+) -> dict[str, Any]:
     normalized = dict(params)
-    if kind in {"income_tax", "tax_subsidy"} and "rate" not in normalized:
-        for alias in _RATE_PARAM_ALIASES:
-            if alias not in normalized:
-                continue
-            rate = _coerce_rate(normalized[alias])
-            if rate is not None:
-                normalized["rate"] = rate
-                break
-        else:
+    if kind in {"income_tax", "tax_subsidy"}:
+        # Legacy support instruments can be explored as a proxy subsidy.
+        # Keep the proxy parameter explicit in the candidate and its evidence.
+        if (
+            kind == "tax_subsidy"
+            and _normalize_id(raw_kind, prefix="mechanism") in _MECHANISM_KIND_ALIASES
+            and params
+            and not any(key in params for key in _RATE_PARAM_ALIASES)
+        ):
             normalized["rate"] = "0.1"
+            assumptions.append(
+                AssumptionSpec(
+                    assumption_id=f"assumed_rate_{truncated_hash(intervention_id, length=16)}",
+                    assumption_type=AssumptionType.PARAMETRIC,
+                    description=(
+                        f"Intervention {intervention_id} uses a scenario subsidy rate. "
+                        "The draft supplied no rate for this proxy."
+                    ),
+                    value=normalized["rate"],
+                    source="formalizer.scenario_rate",
+                    sensitivity_flag=True,
+                )
+            )
+        rates = {_coerce_rate(normalized[key]) for key in _RATE_PARAM_ALIASES if key in normalized}
+        reason = None
+        if not rates:
+            reason = "missing_rate"
+        elif None in rates:
+            reason = "invalid_rate"
+        elif len(rates) != 1:
+            reason = "conflicting_rates"
+        if reason is not None:
+            raise FormalizerSchemaValidationError(
+                f"{kind}: {reason}",
+                phase="intervention_parameters",
+                field_errors=[{"path": "params.rate", "error": reason}],
+            )
+        normalized["rate"] = next(iter(rates))
 
     executable_keys = _EXECUTABLE_PARAM_KEYS_BY_MECHANISM.get(kind)
     if executable_keys is not None:
@@ -1635,10 +1670,11 @@ def _normalize_trinity_bundle_for_linker(
     bundle_data = bundle.model_dump(mode="python")
     policy_data = bundle_data.get("policy_spec") or {}
     interventions = policy_data.get("interventions") or []
+    assumptions = list(bundle.model_spec.assumptions)
     for intervention in interventions:
         if not isinstance(intervention, dict):
             continue
-        raw_kind = str(intervention.get("kind") or "tax_subsidy")
+        raw_kind = intervention["kind"]
         params = intervention.get("params")
         if not isinstance(params, dict):
             params = {}
@@ -1649,7 +1685,13 @@ def _normalize_trinity_bundle_for_linker(
             kind = _normalize_mechanism_kind(raw_kind)
             kind = _normalize_mechanism_kind_for_intervention(kind, intervention)
         intervention["kind"] = kind
-        normalized_params = _normalize_mechanism_params(kind, params)
+        normalized_params = _normalize_mechanism_params(
+            kind,
+            params,
+            raw_kind=raw_kind,
+            intervention_id=intervention["intervention_id"],
+            assumptions=assumptions,
+        )
         if (
             kind == "adaptive_agent"
             and "weights_artifact" in normalized_params
@@ -1662,6 +1704,14 @@ def _normalize_trinity_bundle_for_linker(
                 f"{intervention.get('intervention_id')}:weights_artifact",
             )
         intervention["params"] = normalized_params
+    if len(assumptions) != len(bundle.model_spec.assumptions):
+        if len({item.assumption_id for item in assumptions}) != len(assumptions):
+            raise FormalizerSchemaValidationError(
+                "Duplicate assumption for a scenario rate.",
+                phase="intervention_parameters",
+                field_errors=[{"path": "model_spec.assumptions", "error": "duplicate_assumption"}],
+            )
+        bundle_data["model_spec"]["assumptions"] = assumptions
     _normalize_parameter_specs(policy_data, interventions)
     _ensure_budget_feasibility_constraint(bundle_data)
     return TrinityBundle.model_validate(bundle_data)
@@ -1727,24 +1777,13 @@ def _draft_interventions_to_policy_spec(
     *,
     policy_id: str,
     schema_version: str,
+    assumptions: list[AssumptionSpec],
 ) -> PolicySpec:
     interventions: list[TrinityInterventionSpec] = []
     params_specs: list[ParameterSpec] = []
     used_intervention_ids: set[str] = set()
 
-    if draft.interventions:
-        raw_items = draft.interventions
-    else:
-        raw_items = [
-            {
-                "kind": "tax_subsidy",
-                "target": _default_target(),
-                "schedule": _default_schedule(),
-                "params": {"rate": "0.1"},
-            }
-        ]
-
-    for idx, raw_item in enumerate(raw_items):
+    for idx, raw_item in enumerate(draft.interventions):
         item = dict(raw_item)
         raw_intervention_id = str(
             item.get("intervention_id") or item.get("name") or f"intervention_{idx + 1}"
@@ -1755,17 +1794,29 @@ def _draft_interventions_to_policy_spec(
             prefix="intervention",
             discriminator=f"{idx}:{raw_intervention_id}:{item.get('description', '')}",
         )
-        kind = _normalize_mechanism_kind(
-            str(item.get("kind") or item.get("mechanism_type") or "tax_subsidy")
-        )
+        raw_kind = item.get("kind") or item.get("mechanism_type")
+        if not isinstance(raw_kind, str) or not raw_kind.strip():
+            raise FormalizerSchemaValidationError(
+                "Draft intervention has no declared mechanism.",
+                phase="draft_interventions",
+                field_errors=[{"path": f"interventions[{idx}].kind", "error": "missing_kind"}],
+                draft_id=draft.draft_id,
+            )
+        kind = _normalize_mechanism_kind(raw_kind)
         item_for_kind = dict(item)
         item_for_kind["intervention_id"] = intervention_id
         kind = _normalize_mechanism_kind_for_intervention(kind, item_for_kind)
-        params = item.get("params") or item.get("parameters") or {"rate": "0.1"}
+        params = item.get("params", item.get("parameters", {}))
         if not isinstance(params, dict):
             params = {"value": str(params)}
         params = _canonicalize_params(params)
-        params = _normalize_mechanism_params(kind, params)
+        params = _normalize_mechanism_params(
+            kind,
+            params,
+            raw_kind=raw_kind,
+            intervention_id=intervention_id,
+            assumptions=assumptions,
+        )
 
         intervention = TrinityInterventionSpec.model_validate(
             {
@@ -1799,6 +1850,7 @@ def _draft_interventions_to_policy_spec(
         parameters=params_specs,
         labels=["scientist", "trinity"],
         description=draft.rationale or None,
+        notes=[] if interventions else ["formalizer_no_interventions_proposed"],
     )
 
 
@@ -1827,13 +1879,14 @@ def _build_trinity_bundle_from_draft(draft: DraftResult, *, schema_version: str)
         labels=["scientist", "trinity"],
     )
 
+    assumptions: list[AssumptionSpec] = []
     policy_spec = _draft_interventions_to_policy_spec(
         draft,
         policy_id=policy_id,
         schema_version=schema_version,
+        assumptions=assumptions,
     )
 
-    assumptions: list[AssumptionSpec] = []
     if draft.rationale:
         assumptions.append(
             AssumptionSpec(
@@ -1903,16 +1956,6 @@ class MockFormalizerAgent:
         bundle_data = bundle.model_dump(mode="python")
 
         lowered_errors = " ".join(error.lower() for error in errors)
-        if "intervention" in lowered_errors and not bundle_data["policy_spec"]["interventions"]:
-            bundle_data["policy_spec"]["interventions"] = [
-                {
-                    "intervention_id": "intervention_repair",
-                    "kind": "tax_subsidy",
-                    "target": _default_target(),
-                    "schedule": _default_schedule(),
-                    "params": {"rate": "0.1"},
-                }
-            ]
         if "data_snapshot_ref" in lowered_errors or not bundle_data["model_spec"].get(
             "data_snapshot_ref"
         ):
@@ -2023,6 +2066,11 @@ class LLMFormalizerAgent:
         *,
         schema_version: str = "1.0",
     ) -> TrinityBundle:
+        self._last_schema_healing_events = ()
+        if not draft.interventions:
+            # An empty proposal needs clarification. A model response cannot
+            # reintroduce actions explicitly removed during consolidation.
+            return await self._fallback.formalize(draft, schema_version=schema_version)
         prompt = get_formalizer_prompt(method_catalog_snapshot=self._method_catalog_snapshot)
 
         user_message = f"""
@@ -2040,7 +2088,6 @@ Generate a valid TrinityBundle v{schema_version} JSON.
 
         last_error: str | None = None
         last_schema_error: str | None = None
-        self._last_schema_healing_events = ()
         for attempt in range(self.MAX_RETRIES + 1):
             attempt_message = user_message
             if last_error and attempt > 0:
@@ -2165,21 +2212,33 @@ Generate a valid TrinityBundle v{schema_version} JSON.
         return await self._fallback.validate_structure(ir)
 
 
+_SAMPLE_DRAFT_NARRATIVE = "Mock policy to reduce poverty through targeted subsidies"
+
+
 def create_mock_draft(
     *,
     draft_id: str | None = None,
     problem_frame_ref: str = "pf_mock",
-    narrative: str = "Mock policy to reduce poverty through targeted subsidies",
+    narrative: str = _SAMPLE_DRAFT_NARRATIVE,
     interventions: list[dict[str, Any]] | None = None,
 ) -> DraftResult:
-    """Create mock draft."""
+    """Create a sample proposal, preserving an explicitly empty action list."""
     import uuid
 
+    if interventions is None and narrative == _SAMPLE_DRAFT_NARRATIVE:
+        interventions = [
+            {
+                "kind": "tax_subsidy",
+                "target": _default_target(),
+                "schedule": _default_schedule(),
+                "params": {"rate": "0.1"},
+            }
+        ]
     return DraftResult(
         draft_id=draft_id or f"draft_{uuid.uuid4().hex[:8]}",
         problem_frame_ref=problem_frame_ref,
         narrative=narrative,
-        interventions=interventions or [],
+        interventions=interventions if interventions is not None else [],
         rationale="Mock rationale for testing",
         confidence=0.85,
         created_at=datetime.now(UTC),

@@ -99,7 +99,11 @@ class _DrafterParsingMixin:
                 original,
                 draft_id=f"{original.draft_id}_mp",
                 narrative=payload.narrative or original.narrative,
-                interventions=payload.interventions or original.interventions,
+                interventions=(
+                    payload.interventions
+                    if "interventions" in payload.model_fields_set
+                    else original.interventions
+                ),
                 rationale=payload.rationale or original.rationale,
                 confidence=payload.confidence
                 if payload.confidence is not None

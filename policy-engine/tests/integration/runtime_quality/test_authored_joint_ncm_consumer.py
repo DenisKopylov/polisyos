@@ -77,8 +77,13 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
     )
     from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
     from polisyos.runtime.quality.generation_cycle import GenerationCycleController
+    from tests._helpers.authored_n4_candidate_source import (
+        build_original_capture_candidate_source,
+    )
     from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import (
+        _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH,
+        _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
         REPO_ROOT,
         prepare_generic_n4_served_replay,
     )
@@ -86,6 +91,9 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
     from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 
     identity = build_fixture_identity_claims()
+    source_inputs, selected_skg_source = build_original_capture_candidate_source(
+        tmp_path / "n4-candidate-source-root"
+    )
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -96,7 +104,19 @@ async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
         preapprove_compiler_scope_before_request=True,
+        source_root=source_inputs.root,
+        selected_skg_source_override=selected_skg_source,
     )
+    assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.recording["derived_from_recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.recording["derived_from_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.source_root == source_inputs.root
+    assert prepared.source_root_witness["selected_l2_skg_path"] == str(
+        selected_skg_source.db_path.resolve(strict=True)
+    )
+    assert prepared.source_root_witness["selected_l2_source_sha256"] == selected_skg_source.sha256
+    assert prepared.source_root_witness["selected_l2_version_id"] == selected_skg_source.version_id
     candidate_only_constraint = next(
         constraint
         for constraint in prepared.recorded_problem.constraints
@@ -589,6 +609,9 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     from tests._helpers.authored_joint_relationship_order import (
         verify_authored_joint_relationship_order_consumer,
     )
+    from tests._helpers.authored_n4_candidate_source import (
+        build_original_capture_candidate_source,
+    )
     from tests._helpers.candidate_cycle_source_profile import (
         candidate_cycle_catalog_source_readback,
     )
@@ -597,10 +620,22 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     writes: list[tuple[Any, Any, Any]] = []
     served: list[tuple[str, dict[str, Any]]] = []
     scoped_replays: list[generic_n4_served_replay.PreparedGenericN4ServedReplay] = []
+    source_bound_replays: list[generic_n4_served_replay.PreparedGenericN4ServedReplay] = []
     index_reads: list[tuple[Path, str, str]] = []
     original_authored = recursive_cycle.persist_authored_joint_components
     original_persist = recursive_cycle.persist_joint_simulation_result
     original_get = TestClient.get
+    original_prepare = generic_n4_served_replay.prepare_generic_n4_served_replay
+    source_inputs, selected_skg_source = build_original_capture_candidate_source(
+        tmp_path / "n4-candidate-source-root"
+    )
+
+    async def prepare_with_adjudicated_source(**kwargs: Any) -> Any:
+        kwargs["source_root"] = source_inputs.root
+        kwargs["selected_skg_source_override"] = selected_skg_source
+        prepared = await original_prepare(**kwargs)
+        source_bound_replays.append(prepared)
+        return prepared
 
     def observe_authored(**kwargs: Any) -> Any:
         result = original_authored(**kwargs)
@@ -628,14 +663,14 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     )
     index_path = generic_n4_served_replay.REPO_ROOT / GOVERNED_CAPABILITY_ROWS_PATH
     if declared_component_scope:
-        prepare = generic_n4_served_replay.prepare_generic_n4_served_replay
+        prepare = prepare_with_adjudicated_source
         load_governed = RequirementToCapabilityResolver.governed_fixture
 
         async def prepare_declared(**kwargs: Any) -> Any:
             kwargs["recording_mode"] = "scoped_second_capture"
-            # The scoped capture has its own recorded child responses and
-            # must not opt into the original capture's conditioned provider.
-            kwargs["condition_synthetic_provider_on_child_sources"] = False
+            # Reissue each child against its own scoped response and exact
+            # selected atom, never the unmodified parent capture.
+            kwargs["condition_synthetic_provider_on_child_sources"] = True
             prepared = await prepare(**kwargs)
             assert prepared.source_root is not None
             selected_index = prepared.source_root / GOVERNED_CAPABILITY_ROWS_PATH
@@ -668,10 +703,48 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
             "governed_fixture",
             classmethod(load_selected_governed_index),
         )
+    else:
+        monkeypatch.setattr(
+            generic_n4_served_replay,
+            "prepare_generic_n4_served_replay",
+            prepare_with_adjudicated_source,
+        )
     await (
         authored_witness.test_authored_joint_relation_replays_real_source_request_and_selected_cas(
             tmp_path, monkeypatch, controlled_candidate_gateway
         )
+    )
+    assert len(source_bound_replays) == 1
+    (source_bound_replay,) = source_bound_replays
+    assert source_bound_replay.source_recording_id == (
+        generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    assert source_bound_replay.source_recording_content_hash == (
+        generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    )
+    if declared_component_scope:
+        assert source_bound_replay.recording["derived_from_recording_id"] == (
+            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+        )
+        assert source_bound_replay.recording["derived_from_content_hash"] == (
+            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+        )
+    else:
+        assert source_bound_replay.recording["recording_id"] == (
+            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+        )
+        assert source_bound_replay.recording["recording_content_hash"] == (
+            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+        )
+    assert source_bound_replay.source_root == source_inputs.root
+    assert source_bound_replay.source_root_witness["selected_l2_skg_path"] == str(
+        selected_skg_source.db_path.resolve(strict=True)
+    )
+    assert source_bound_replay.source_root_witness["selected_l2_source_sha256"] == (
+        selected_skg_source.sha256
+    )
+    assert source_bound_replay.source_root_witness["selected_l2_version_id"] == (
+        selected_skg_source.version_id
     )
 
     assert len(authored_inputs) == 1

@@ -318,181 +318,6 @@ def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
         yield gateway
 
 
-def _build_original_capture_candidate_skg_source(source_root: Path) -> Any:
-    """Build two verified, synthetic-only relation claims for the N4 candidate fixture."""
-    from types import SimpleNamespace
-    from unittest.mock import patch
-
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-    import tests._helpers.academic_claim_evidence as claim_adjudication_fixture
-    from polisyos.core.artifacts import FileSystemCAS
-    from polisyos.data_forge.domains.academic.batch.admitted_claim_adjudications import (
-        load_verified_claim_adjudication_rows,
-    )
-    from polisyos.data_forge.domains.academic.batch.article_extractor import _to_work_record
-    from polisyos.data_forge.domains.academic.batch.claim_adjudication_verifier import (
-        selected_artifact_ref_for_input,
-    )
-    from polisyos.data_forge.domains.academic.batch.claim_adjudicator import (
-        materialize_claim_adjudication_result,
-        produce_claim_adjudication_input,
-    )
-    from polisyos.data_forge.domains.academic.batch.config import AcademicBatchConfig
-    from polisyos.data_forge.domains.academic.batch.graph_builder import build_graph
-    from polisyos.data_forge.domains.academic.knowledge.types import EstimateCandidate
-    from polisyos.ir.analytics.literature import (
-        ArticleExtractionResult,
-        CausalClaim,
-        CausalDirection,
-        ClaimExplicitness,
-        ClaimType,
-        DesignFamily,
-        EvidenceSpan,
-    )
-    from polisyos.scientist.methods.autotune import ChampionRegistry
-    from tests._helpers.controlled_candidate_profile import _capture_controlled_skg_source
-
-    source_root.mkdir(parents=True, exist_ok=True)
-    article = ArticleExtractionResult(
-        openalex_id="W-ORIGINAL-SECOND-CAPTURE-CANDIDATE-FIXTURE",
-        title="Synthetic N4 candidate relation fixture",
-        methodology="Synthetic, test-only relations; no external authority is asserted.",
-        causal_claims=[
-            CausalClaim(
-                claim_id="n4_tax_rate_to_public_balance",
-                source_basis="fulltext",
-                claim_extraction_confidence=0.9,
-                cause_variable="global.tax_rate",
-                effect_variable="government.balance",
-                direction=CausalDirection.POSITIVE,
-                claim_text="Synthetic fixture link from global tax rate to public balance.",
-                claim_type=ClaimType.CAUSAL_ASSERTION,
-                claim_explicitness=ClaimExplicitness.EXPLICIT,
-                design_family_hint=DesignFamily.RCT,
-                supporting_spans=[EvidenceSpan(text="Synthetic candidate-only relation fixture.")],
-                method_spans=[EvidenceSpan(text="Controlled synthetic test method.")],
-            ),
-            CausalClaim(
-                claim_id="n4_distress_to_output",
-                source_basis="fulltext",
-                claim_extraction_confidence=0.9,
-                cause_variable="cells.distress_score",
-                effect_variable="cells.output",
-                direction=CausalDirection.NEGATIVE,
-                claim_text="Synthetic fixture link from cell distress to cell output.",
-                claim_type=ClaimType.CAUSAL_ASSERTION,
-                claim_explicitness=ClaimExplicitness.EXPLICIT,
-                design_family_hint=DesignFamily.RCT,
-                supporting_spans=[EvidenceSpan(text="Synthetic candidate-only relation fixture.")],
-                method_spans=[EvidenceSpan(text="Controlled synthetic test method.")],
-            ),
-        ],
-        extraction_model="controlled-fixture-v1",
-        extraction_timestamp="2026-12-17T00:00:00+00:00",
-        extraction_confidence=0.9,
-    )
-    config = AcademicBatchConfig(snapshot_root=source_root / "claim-adjudication")
-    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
-    config.article_extraction_results_path.write_text(
-        article.model_dump_json() + "\n",
-        encoding="utf-8",
-    )
-    store = FileSystemCAS(config.claim_adjudication_cas_root)
-    raw_ref = produce_claim_adjudication_input(config, store=store)
-    registry = ChampionRegistry(root=config.claim_adjudication_registry_root, store=store)
-    # Fixed fixture key keeps the admitted synthetic source reproducible; it is not authority.
-    fixed_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex("5f" * 32))
-    with patch.object(
-        claim_adjudication_fixture,
-        "Ed25519PrivateKey",
-        SimpleNamespace(generate=lambda: fixed_key),
-    ):
-        evidence = claim_adjudication_fixture.evidence_fixture(
-            store,
-            registry,
-            config.claim_adjudication_registry_root,
-            raw_ref,
-            positive=True,
-            candidate_note="synthetic candidate-only relation evidence",
-        )
-    result_ref = claim_adjudication_fixture.persist_batch(evidence)
-    selected_inputs = {
-        edge.role: selected_artifact_ref_for_input(store, edge)
-        for edge in store.get_manifest(result_ref).inputs
-    }
-    if set(selected_inputs) != {
-        "raw_input",
-        "candidate",
-        "evaluation",
-        "evaluation_receipt",
-        "execution_receipt",
-        "benchmark_suite",
-    }:
-        raise AssertionError("original_capture_synthetic_claim_inputs_incomplete")
-    if (
-        selected_inputs["candidate"] != evidence.candidate_ref
-        or selected_inputs["evaluation"] != evidence.evaluation_ref
-        or selected_inputs["benchmark_suite"] != evidence.suite_ref
-    ):
-        raise AssertionError("original_capture_synthetic_claim_inputs_mismatch")
-    materialize_claim_adjudication_result(
-        config,
-        result_ref,
-        store=store,
-        verifier=evidence.verifier,
-    )
-    admitted_rows = load_verified_claim_adjudication_rows(
-        config,
-        verifier=evidence.verifier,
-    )
-    work_record = _to_work_record(
-        result=article,
-        raw_work={},
-        topic_ids=[],
-        topic_display_names=[],
-        run_id="original-second-capture-candidate-fixture",
-        pass_name="fulltext",  # noqa: S106 - pipeline stage name, not a credential.
-    )
-    metadata = dict(work_record.metadata)
-    metadata.update(
-        {
-            "synthetic": True,
-            "fixture_scope": "original_second_capture_candidate_relations_only",
-        }
-    )
-    selected_slots = (
-        "global.tax_rate",
-        "government.balance",
-        "cells.distress_score",
-        "cells.output",
-        "cells.employment",
-        "agents.access_to_credit",
-        "agents.income",
-        "agents.reported_income",
-    )
-    work_record = work_record.model_copy(
-        update={
-            "metadata": metadata,
-            "estimates": [
-                EstimateCandidate(
-                    value=0.0,
-                    pattern_name="controlled_candidate_variable_identity",
-                    variable_hint=slot,
-                )
-                for slot in selected_slots
-            ],
-        }
-    )
-    db_path = source_root / "academic-skg.duckdb"
-    build_graph(
-        records=(work_record,),
-        db_path=db_path,
-        admitted_claim_adjudications=admitted_rows,
-    )
-    return _capture_controlled_skg_source(db_path)
-
-
 @pytest.mark.asyncio
 async def test_recorded_n4_formalizer_uses_source_capture_retry_window(
     monkeypatch: pytest.MonkeyPatch,
@@ -956,6 +781,7 @@ async def test_original_second_capture_empty_l6_variable_only_blocks_n4_binding(
     controlled_candidate_gateway: Any,
 ) -> None:
     """The original empty-L6, variable-only source must yield no bound candidates."""
+    from polisyos.runtime.quality.design_generation import derive_n4_candidate_child_problems
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
     )
@@ -1037,6 +863,14 @@ async def test_original_second_capture_empty_l6_variable_only_blocks_n4_binding(
     assert probe.result.grounding_disposition_summary.shadow_bound == 0
     assert probe.result.grounding_disposition_summary.abstain_or_blocked == 3
     assert probe.result.candidates == ()
+    assert (
+        derive_n4_candidate_child_problems(
+            probe.recorded_problem,
+            probe.result,
+            model_id=probe.result.model_id,
+        )
+        == ()
+    )
 
 
 @pytest.mark.integration
@@ -1077,10 +911,11 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         RecursiveCycleNode,
         RecursiveGenerationCycleRun,
     )
-    from tests._helpers.candidate_cycle_source_profile import (
-        build_candidate_cycle_substrate_route_inputs,
+    from tests._helpers.authored_n4_candidate_source import (
+        build_original_capture_candidate_source,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -1091,29 +926,9 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     cell_id = "cell-a"
     served_worker_phase_probe("fixture_prepare.start")
-    source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "n4-candidate-source-root",
-        include_owner_slot_manifest=True,
-        owner_knob_dictionary={
-            "tax_relief_rate": {
-                "default": 0.1,
-                "type": "float",
-                "min": 0.0,
-                "max": 0.5,
-                "mechanism_id": "tax_relief_rate",
-                "param_path": "params.rate",
-            },
-            "procurement_shock_intensity": {
-                "default": 0.1,
-                "type": "float",
-                "min": -1.0,
-                "max": 1.0,
-                "mechanism_id": "procurement_shock_intensity",
-                "param_path": "params.intensity",
-            },
-        },
+    source_inputs, selected_skg_source = build_original_capture_candidate_source(
+        tmp_path / "n4-candidate-source-root"
     )
-    selected_skg_source = _build_original_capture_candidate_skg_source(source_inputs.root)
     prepared = await prepare_generic_n4_served_replay(
         tmp_path=tmp_path,
         controlled_candidate_gateway=controlled_candidate_gateway,
@@ -1125,10 +940,15 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
         condition_synthetic_provider_on_child_sources=True,
+        preapprove_compiler_scope_before_request=True,
         phase_callback=served_worker_phase_probe,
         source_root=source_inputs.root,
         selected_skg_source_override=selected_skg_source,
     )
+    assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.recording["recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.recording["recording_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
     prepared = replace(prepared, request_json={**prepared.request_json, "max_iterations": 1})
     source_witness = prepared.source_root_witness
     assert prepared.source_root == source_inputs.root
@@ -1432,20 +1252,39 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
     app = create_runtime_api_app(**prepared.app_kwargs)
     served_worker_phase_probe("app_create.complete")
     served_worker_phase_probe("testclient_lifespan.start")
-    with TestClient(app) as client:
+    with (
+        tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+        TestClient(app) as client,
+    ):
         served_worker_phase_probe("testclient_lifespan.ready")
-        assert app.state._control_service._repo_root == source_inputs.root
+        service = app.state._control_service
+        assert service._repo_root == source_inputs.root
+        stop_embedded_control_worker(service)
+        intent = "n4_unique_parent_source_members.v1"
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            simulation_profiles=prepared.app_kwargs["generic_cycle_simulation_profiles"],
+            simulation_candidate_intent=intent,
+        )
+        request_payload = {
+            **prepared.request_json,
+            "llm_profile_ids": [profile_id],
+            "joint_interaction_candidate_intent": intent,
+        }
         served_worker_phase_probe("control_post.start")
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": uuid.uuid4().hex},
-            json=prepared.request_json,
+            json=request_payload,
         )
         assert response.status_code == 200, response.text
         accepted = response.json()
         served_worker_phase_probe("control_post.accepted", job_id=str(accepted.get("job_id")))
         assert accepted.get("status") == "accepted"
-        service = app.state._control_service
         served_worker_phase_probe("worker_dispatch.start", job_id=str(accepted["job_id"]))
         dispatched = dispatch_one_control_job(
             store=service._control_store,
@@ -1455,7 +1294,7 @@ async def test_original_second_capture_serves_two_meaningful_children_through_fr
         served_worker_phase_probe("worker_dispatch.complete", job_id=str(accepted["job_id"]))
         assert dispatched == accepted["job_id"]
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed"
+        assert job is not None and job.state == "completed", getattr(job, "error_message", None)
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
             compiled_payload = service._load_payload_ref(
                 job.progress["compiled_recursive_generation_cycle_ref"],

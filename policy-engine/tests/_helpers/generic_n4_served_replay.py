@@ -2918,7 +2918,7 @@ async def prepare_generic_n4_served_replay(
     ):
         raise ValueError("controlled_generic_cubic_model_requires_three_materialized_children")
     child_conditioned_scope = (
-        recording_mode == "original_second_capture" and child_count == 2
+        recording_mode in {"original_second_capture", "scoped_second_capture"} and child_count == 2
     ) or (recording_mode == "controlled_overlay" and child_count == 3)
     if condition_synthetic_provider_on_child_sources and (
         not child_conditioned_scope
@@ -3826,7 +3826,7 @@ async def prepare_generic_n4_served_replay(
             raise AssertionError("child_conditioned_synthetic_provider_profile_missing")
         child_source_recording = (
             declared_recording
-            if recording_mode == "controlled_overlay" and child_count == 3
+            if recording_mode in {"controlled_overlay", "scoped_second_capture"}
             else source_recording
         )
         if child_source_recording is declared_recording and (
@@ -4044,6 +4044,8 @@ async def prepare_generic_n4_served_replay(
                 != rebound_selection.n4_child_profile_family_ref
             ):
                 raise ValueError("synthetic_provider_reissued_child_owner_result_mismatch")
+            if not condition_synthetic_provider_on_child_sources:
+                raise ValueError("synthetic_provider_reissue_requires_conditioned_child_source")
             previous_child = live_child_sources_by_problem_ref.get(
                 previous_selection.full_child_problem_ref
             )

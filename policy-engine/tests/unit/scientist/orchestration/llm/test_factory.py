@@ -298,9 +298,12 @@ async def test_simulated_llm_mode_exercises_agent_json_contracts(monkeypatch):
     adaptive = next(
         item for item in bundle.policy_spec.interventions if item.kind == "adaptive_agent"
     )
+    proposed = next(item for item in draft.interventions if item["kind"] == "adaptive_agent")
+    assert proposed["params"]["utility"] == adaptive.params["utility"] == "crra"
     assert "adjustment_trigger" not in adaptive.params
     assert {"observation_space", "action_space", "utility"}.issubset(adaptive.params)
-    assert critique.verdict == "APPROVE"
+    assert critique.report_id == "critique_simulated_wartime_msme"
+    assert critique.verdict == "APPROVE", (critique.metadata, critique.issues)
     assert call_events
     assert {event["provider"] for event in call_events} == {"simulated_gateway"}
 

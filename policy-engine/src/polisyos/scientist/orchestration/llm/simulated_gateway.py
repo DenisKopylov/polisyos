@@ -405,8 +405,16 @@ def _extract_design_problem_request(prompt: str) -> tuple[str, dict[str, object]
 
 
 def _payload_for_prompt(prompt: str) -> dict[str, object]:
-    if "TRINITY BUNDLE TO REVIEW:" in prompt:
-        return _critic_payload()
+    review = re.search(
+        r"^TRINITY BUNDLE TO REVIEW(?: \(copy ir_ref exactly: ([^()\r\n]+)\))?:",
+        prompt,
+        flags=re.MULTILINE,
+    )
+    if review:
+        payload = _critic_payload()
+        if review[1] is not None:
+            payload["ir_ref"] = review[1]
+        return payload
     if "DRAFT TO FORMALIZE:" in prompt:
         return _trinity_payload(prompt)
     if "DataNeedExtractor" in prompt or '"data_needs"' in prompt:
@@ -494,6 +502,11 @@ def _pi_payload(prompt: str) -> dict[str, object]:
     }
 
 
+# The synthetic scenario explicitly assumes constant relative risk aversion.
+# The policy's social objective cannot determine an individual agent's utility.
+_SIMULATED_AGENT_UTILITY = "crra"
+
+
 def _draft_payload(prompt: str) -> dict[str, object]:
     problem_frame_ref = _extract_json_field(prompt, "frame_id") or "pf_wartime_msme_support"
     return {
@@ -543,7 +556,7 @@ def _draft_payload(prompt: str) -> dict[str, object]:
                         "affects": ["agents.income"],
                         "n_categories": 3,
                     },
-                    "utility": "maximize(msme_resilience) - fiscal_cost",
+                    "utility": _SIMULATED_AGENT_UTILITY,
                     "learning_rate": "0.01",
                     "seed": 20260509,
                     "stochastic": True,
@@ -702,7 +715,7 @@ def _trinity_payload(prompt: str) -> dict[str, object]:
                             "affects": ["agents.income"],
                             "n_categories": 3,
                         },
-                        "utility": "maximize(msme_resilience) - fiscal_cost",
+                        "utility": _SIMULATED_AGENT_UTILITY,
                         "learning_rate": "0.01",
                         "seed": 20260509,
                         "stochastic": True,

@@ -44,6 +44,7 @@ def _method_context(
     store: Any,
     registry: Any,
     method_fqn: str,
+    one_arm_control: bool = False,
 ) -> tuple[
     MethodSelectionReceipt,
     gc.ValueArtifactBindingRefV1,
@@ -86,7 +87,7 @@ def _method_context(
 
     panel_payload = {
         "X": [[float((index // 2) % 2)] for index in range(120)],
-        "treatment": [float(index % 2) for index in range(120)],
+        "treatment": [0.0 if one_arm_control else float(index % 2) for index in range(120)],
     }
     panel_ref = _put_json(
         store,
@@ -201,6 +202,17 @@ def test_valid_alternate_method_cas_evidence_cannot_replace_selected_method_proo
         )
         assert len(aipw_resolution_refs) == len(tmle_resolution_refs) == 1
 
+        aipw_panel = gc._value_load_ref_payload(store, aipw_panel_ref)
+        assert isinstance(aipw_panel, dict)
+        assert all(
+            {
+                aipw_panel["treatment"][index]
+                for index, row in enumerate(aipw_panel["X"])
+                if row[0] == covariate
+            }
+            == {0.0, 1.0}
+            for covariate in (0.0, 1.0)
+        )
         aipw_resolution = gc._value_verify_method_precondition_resolution(
             store=store,
             resolution_ref=aipw_resolution_refs[0],
@@ -242,3 +254,46 @@ def test_valid_alternate_method_cas_evidence_cannot_replace_selected_method_proo
                 expected_method_fqn=AIPWEstimator.signature.fqn,
                 expected_spec=aipw_receipt.selected_method_preconditions[0],
             )
+
+
+def test_missing_treatment_arm_blocks_aipw_applicability_pre_screen(tmp_path: Path) -> None:
+    """The pre-screen refuses before AIPW when one treatment arm is absent."""
+    from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
+
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "one-arm-method-precondition-cas"))
+    with controlled_builtin_foundry_method_registry_scope() as (registry, report):
+        assert report.success
+        receipt, selection_ref, request_ref, panel_ref, method_parameters = _method_context(
+            store=store,
+            registry=registry,
+            method_fqn=AIPWEstimator.signature.fqn,
+            one_arm_control=True,
+        )
+        panel = gc._value_load_ref_payload(store, panel_ref)
+        assert isinstance(panel, dict)
+        assert set(panel["treatment"]) == {0.0}
+        with pytest.raises(gc._ValueMethodPreconditionBlockedError) as blocked:
+            gc._value_produce_method_precondition_resolutions(
+                store=store,
+                selection_receipt=receipt,
+                selection_receipt_ref=selection_ref,
+                runner_request_ref=request_ref,
+                panel_input_ref=panel_ref,
+                selected_method_class=registry.get(AIPWEstimator.signature.fqn),
+                registry=registry,
+                method_parameters=method_parameters,
+                seed=17,
+            )
+
+        (resolution_ref,) = blocked.value.resolution_refs
+        resolution = gc._value_verify_method_precondition_resolution(
+            store=store,
+            resolution_ref=resolution_ref,
+            expected_method_fqn=AIPWEstimator.signature.fqn,
+            expected_spec=receipt.selected_method_preconditions[0],
+        )
+        assert resolution.outcome.status == "violated"
+        assert resolution.outcome.evidence_ref is not None
+        assert resolution.outcome.verifier_provenance_ref is not None
+        assert resolution.production_value_eligible is False
+        assert resolution.pre_screen_scope == "candidate_pre_screen_only"

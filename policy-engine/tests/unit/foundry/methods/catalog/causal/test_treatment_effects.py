@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -155,6 +156,146 @@ def test_aipw_pure_step_emits_native_causal_report_from_its_result() -> None:
     assert report.confidence_interval == (native["ci_lower"], native["ci_upper"])
     assert report.sample_size == native["n_obs"]
     assert report.metadata["gate_eligible"] is False
+
+
+@pytest.mark.parametrize("outcome_bump", (0, 6))
+def test_aipw_matches_independent_stratified_oracle_on_primary_rows(
+    outcome_bump: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the AIPW statistic and its target against separate calculations.
+
+    A one-row mutation changes the exact target while leaving the method and
+    declared preconditions the same. The known-nuisance AIPW formula and a
+    stratified-mean calculation independently establish that target. A second
+    hand calculation checks the production result against its fitted nuisance
+    predictions; its confidence interval is evaluated separately against the
+    finite target. This does not establish scientific identification.
+    """
+    rows: list[tuple[int, int, int]] = []
+    for covariate in (0, 1):
+        for treatment in (0, 1):
+            for replicate in range(30):
+                outcome = 8 + 3 * covariate + treatment * (1 + 2 * covariate)
+                if outcome_bump and covariate == 0 and treatment == 1 and replicate == 0:
+                    outcome += outcome_bump
+                rows.append((covariate, treatment, outcome))
+
+    covariates = np.asarray([row[0] for row in rows], dtype=float)
+    treatment = np.asarray([row[1] for row in rows], dtype=float)
+    outcome = np.asarray([row[2] for row in rows], dtype=float)
+    declared_outcome_support = (0.0, 16.0)
+    assert np.all(
+        (outcome >= declared_outcome_support[0]) & (outcome <= declared_outcome_support[1])
+    )
+    cell_means = {
+        (arm, covariate): Fraction(
+            sum(row[2] for row in rows if row[0] == covariate and row[1] == arm),
+            sum(1 for row in rows if row[0] == covariate and row[1] == arm),
+        )
+        for covariate in (0, 1)
+        for arm in (0, 1)
+    }
+    independent_ate = (
+        sum(
+            (cell_means[(1, covariate)] - cell_means[(0, covariate)] for covariate in (0, 1)),
+            Fraction(),
+        )
+        / 2
+    )
+
+    params = {"estimation_backend": "custom", "direct_model_type": "linear"}
+    observed_fit: list[ATENuisanceBundle] = []
+    from polisyos.foundry.methods.catalog.causal import treatment_effects
+
+    fit_aipw_ate = treatment_effects.fit_aipw_ate
+
+    def capture_fitted_nuisance(
+        X: np.ndarray,
+        T: np.ndarray,
+        Y: np.ndarray,
+        fit_params: dict[str, object] | None = None,
+    ) -> tuple[ATEFitResult, ATENuisanceBundle]:
+        result, nuisance = fit_aipw_ate(X, T, Y, fit_params)
+        observed_fit.append(nuisance)
+        return result, nuisance
+
+    monkeypatch.setattr(treatment_effects, "fit_aipw_ate", capture_fitted_nuisance)
+    output = AIPWEstimator.pure_step(
+        {"X": covariates[:, None], "treatment": treatment, "outcome": outcome},
+        params,
+    )
+    native = output["result"]
+    report = output["report"]
+
+    maximum_interval_width = (declared_outcome_support[1] - declared_outcome_support[0]) / 8.0
+    expected = float(independent_ate)
+    exact_propensity = np.full_like(treatment, 0.5)
+    exact_mu0 = 8.0 + 3.0 * covariates
+    exact_mu1 = 9.0 + 5.0 * covariates
+    exact_aipw_statistic = float(
+        np.mean(
+            exact_mu1
+            - exact_mu0
+            + treatment * (outcome - exact_mu1) / exact_propensity
+            - (1.0 - treatment) * (outcome - exact_mu0) / (1.0 - exact_propensity)
+        )
+    )
+    assert exact_aipw_statistic == pytest.approx(expected, rel=0.0, abs=1e-12)
+
+    known_nuisance_params = {
+        **params,
+        "ci_mode": "wald",
+        "coverage_guard": "off",
+        "weak_overlap_mode": "diagnostic_only",
+    }
+    known_nuisance = ATENuisanceBundle(
+        propensity=exact_propensity,
+        mu1=exact_mu1,
+        mu0=exact_mu0,
+        trim_mask=np.ones_like(treatment, dtype=bool),
+        scaler=OutcomeScaler(mean=0.0, scale=1.0, applied=False),
+        contract=ATENuisanceContract.from_params(known_nuisance_params),
+        raw_propensity=exact_propensity,
+    )
+    from polisyos.foundry.methods.catalog.causal import tmle_core
+
+    with monkeypatch.context() as known_nuisance_patch:
+        known_nuisance_patch.setattr(
+            tmle_core,
+            "fit_crossfit_nuisance_bundle",
+            lambda *_args, **_kwargs: known_nuisance,
+        )
+        known_nuisance_fit, _ = tmle_core.fit_aipw_ate(
+            covariates[:, None], treatment, outcome, known_nuisance_params
+        )
+    assert known_nuisance_fit.ate == pytest.approx(exact_aipw_statistic, rel=0.0, abs=1e-12)
+
+    (nuisance,) = observed_fit
+    fitted_propensity = np.asarray(nuisance.propensity, dtype=float)
+    fitted_mu0 = np.asarray(nuisance.mu0, dtype=float)
+    fitted_mu1 = np.asarray(nuisance.mu1, dtype=float)
+    fitted_aipw_statistic = float(
+        np.mean(
+            fitted_mu1
+            - fitted_mu0
+            + treatment * (outcome - fitted_mu1) / fitted_propensity
+            - (1.0 - treatment) * (outcome - fitted_mu0) / (1.0 - fitted_propensity)
+        )
+    )
+    assert native["ate"] is not None
+    assert native["ate"] == pytest.approx(fitted_aipw_statistic, rel=0.0, abs=1e-12)
+    assert report.point_estimate == native["ate"]
+    assert report.confidence_interval == (native["ci_lower"], native["ci_upper"])
+    lower, upper = report.confidence_interval
+    assert lower <= expected <= upper
+    assert upper - lower <= maximum_interval_width
+    assert native["gate_eligible"] is False
+    assert report.metadata["gate_eligible"] is False
+
+    if outcome_bump:
+        assert expected == pytest.approx(2.1, rel=0.0, abs=1e-12)
+        assert exact_aipw_statistic != pytest.approx(2.0, rel=0.0, abs=1e-12)
 
 
 def test_raw_zero_support_is_preserved_and_aipw_withholds_point_estimate(monkeypatch) -> None:

@@ -90,6 +90,8 @@ def _batch_source_spec(source: CatalogSourceRegistryEntry) -> SourceSpec:
     payload = source.model_dump()
     payload["name"] = payload.pop("source_id")
     payload["seed_from"] = payload["seed_from"] or ""
+    # Documentation is catalog metadata and has no role in batch retrieval.
+    payload.pop("documentation_url", None)
     return SourceSpec(**payload)
 
 

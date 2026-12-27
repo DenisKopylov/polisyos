@@ -4,10 +4,14 @@ import hashlib
 import json
 from pathlib import Path
 
+from polisyos.data_forge.domains.catalog.batch.source_registry import load_source_registry
 from polisyos.data_forge.domains.catalog.registry import CatalogSourceRegistryEntry
 from polisyos.fabric.connectors.contracts import SourceContract, load_source_contracts
 from polisyos.fabric.connectors.profiles.models import SourceProfile
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+from polisyos.fabric.connectors.profiles.resolver import resolve_connection_config
+from polisyos.fabric.connectors.sources.eurostat import EurostatConnector
+from polisyos.fabric.connectors.sources.wvs import WVSConnector
 from tools.quality.validation import fabric_source_contracts
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -301,9 +305,9 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
     ]
     assert report["summary"]["shared_catalog_endpoint_binding_count"] == 7
     assert report["summary"]["exact_connector_profile_contract_match_count"] == 14
-    assert report["summary"]["profile_endpoint_compatible_entry_count"] == 33
+    assert report["summary"]["profile_endpoint_compatible_entry_count"] == 34
     assert report["summary"]["contract_replay_fixture_matches"] == 14
-    assert report["summary"]["error_count"] == 24
+    assert report["summary"]["error_count"] == 23
     assert report["summary"]["structural_binding_complete"] is False
     assert report["summary"]["supplier_identity_not_established_entry_count"] == 35
     assert report["summary"]["source_release_identity_not_established_entry_count"] == 35
@@ -316,13 +320,14 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
         assert row["binding_status"] == "profile_base_compatible"
     assert rows_by_source["ukons"]["endpoint"] == ("https://api.beta.ons.gov.uk/v1/datasets")
     wvs_row = rows_by_source["wvs"]
-    assert wvs_row["endpoint"] == ("https://www.worldvaluessurvey.org/WVSDocumentationWVL.jsp")
-    assert wvs_row["endpoint_binding_status"] == "outside_profile_base"
-    assert wvs_row["endpoint_bound_base_url"] is None
-    assert wvs_row["binding_status"] != "profile_base_compatible"
-    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
-    from polisyos.fabric.connectors.sources.eurostat import EurostatConnector
-
+    assert wvs_row["endpoint"] == "https://api.worldvaluessurvey.org/v1"
+    assert wvs_row["endpoint_binding_status"] == "within_profile_base"
+    assert wvs_row["endpoint_bound_base_url"] == "https://api.worldvaluessurvey.org/v1"
+    assert wvs_row["binding_status"] == "profile_base_compatible"
+    assert wvs_row["live_availability"] == "not_checked"
+    assert wvs_row["supplier_identity_status"] == "not_established"
+    assert wvs_row["source_release_identity_status"] == "not_established"
+    assert wvs_row["read_object_identity_status"] == "not_established"
     eurostat_profile = SourceProfileRegistry.get_instance().get("eurostat_public")
     assert eurostat_profile is not None
     assert eurostat_profile.additional_endpoint_base_urls == (
@@ -363,10 +368,41 @@ def test_catalog_reconciliation_cli_emits_full_current_denominators(capsys) -> N
         for finding in report["findings"]
         if finding["code"] == "catalog_endpoint_outside_profile_base"
     ]
-    assert [finding["source_id"] for finding in outside_profile_findings] == ["wvs"]
+    assert outside_profile_findings == []
     assert fabric_source_contracts.validate_catalog_source_contract_reconciliation(report) == [
         "catalog-to-SourceContract reconciliation has unresolved bindings"
     ]
+
+
+def test_wvs_registry_separates_retrieval_endpoint_from_documentation_url() -> None:
+    source_registry_path = fabric_source_contracts.default_catalog_source_registry_path()
+    source_registry = fabric_source_contracts.load_catalog_source_registry(source_registry_path)
+    wvs_source = next(source for source in source_registry.sources if source.source_id == "wvs")
+    wvs_profile = SourceProfileRegistry.get_instance().get("wvs_wave7")
+    assert wvs_profile is not None
+
+    expected_endpoint = "https://api.worldvaluessurvey.org/v1"
+    expected_documentation_url = "https://www.worldvaluessurvey.org/WVSDocumentationWVL.jsp"
+    assert wvs_source.endpoint == expected_endpoint
+    assert wvs_source.documentation_url == expected_documentation_url
+    assert wvs_profile.base_url == WVSConnector._BASE_URL == expected_endpoint
+    assert resolve_connection_config(wvs_profile).url == expected_endpoint
+    assert wvs_profile.source_url == "https://www.worldvaluessurvey.org"
+
+    compatibility_path = source_registry_path.parent / "batch" / "source_registry.yaml"
+    compatibility_registry = fabric_source_contracts.load_catalog_source_registry(
+        compatibility_path
+    )
+    compatibility_wvs = next(
+        source for source in compatibility_registry.sources if source.source_id == "wvs"
+    )
+    assert compatibility_wvs.endpoint == expected_endpoint
+    assert compatibility_wvs.documentation_url == expected_documentation_url
+
+    batch_registry = load_source_registry(compatibility_path)
+    batch_wvs_source = next(source for source in batch_registry.sources if source.name == "wvs")
+    assert batch_wvs_source.endpoint == expected_endpoint
+    assert not hasattr(batch_wvs_source, "documentation_url")
 
 
 def test_full_catalog_census_rejects_real_contract_and_profile_removals() -> None:

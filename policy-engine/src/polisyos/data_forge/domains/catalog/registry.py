@@ -34,6 +34,13 @@ class CatalogSourceRegistryEntry(DataForgeModel):
     family: str = Field(min_length=1)
     wave: str = Field(min_length=1, max_length=8)
     endpoint: str = Field(min_length=1)
+    documentation_url: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Optional source documentation reference, separate from the retrieval endpoint."
+        ),
+    )
     enabled: bool = True
     connector_id: str = Field(default="", min_length=0)
     profile_id: str = Field(default="", min_length=0)

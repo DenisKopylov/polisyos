@@ -84,7 +84,8 @@ sources:
   - name: wvs
     family: wvs
     wave: B
-    endpoint: https://www.worldvaluessurvey.org/WVSDocumentationWVL.jsp
+    endpoint: https://api.worldvaluessurvey.org/v1
+    documentation_url: https://www.worldvaluessurvey.org/WVSDocumentationWVL.jsp
     connector_id: wvs.wave7
     profile_id: wvs_wave7
     execution_tier: transport_ready

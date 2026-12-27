@@ -291,7 +291,7 @@ paths = ["src/polisyos/runtime"]
 coverage_mode = "split_by_subpackage"
 ratchet_state = "implemented"
 p01_chain = "implemented"
-gap = "runtime is split below into API/extensions/quality; only quality is the current PDC backbone owner."
+gap = "Only runtime quality owns the current PDC backbone. Storage, manifest, replay, extensions and API paths support its consumers."
 action = "keep runtime HTTP/API surfaces distinct from runtime quality authority and closeout surfaces."
 
 [[architecture_core.package_group]]
@@ -568,12 +568,14 @@ paths = [
   "src/polisyos/runtime/extensions",
   "src/polisyos/runtime/http",
   "src/polisyos/runtime/manifest",
+  "src/polisyos/runtime/persistence",
   "src/polisyos/runtime/quality",
+  "src/polisyos/runtime/replay",
 ]
 ratchet_state = "implemented"
 p01_chain = "implemented"
-gap = "Runtime subpackages are enumerated; HTTP is surface, extensions are boundary, quality is authority backbone."
-action = "prevent runtime HTTP/API projection from satisfying runtime-quality authority slots."
+gap = "HTTP projects results, extensions define the boundary, manifest and persistence retain evidence, and replay preserves the Scientist compatibility path."
+action = "Keep runtime quality responsible for authority. A stored artifact, replay alias or HTTP projection cannot satisfy that role."
 
 [[architecture_core.subpackage_group]]
 parent = "src/polisyos/scholar"

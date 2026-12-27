@@ -12,11 +12,8 @@ from polisyos.core.contracts import AgentPipelineCostEvent
 from polisyos.runtime.quality.design_axes.universality_assurance import (
     build_benchmark_evaluation_accounting_projection,
 )
-from polisyos.scientist.methods.autotune.models import (
+from polisyos.scientist.methods.autotune import (
     BenchmarkEvaluation,
-    BenchmarkEvaluationAttempt,
-    BenchmarkEvaluationComparisonBinding,
-    BenchmarkExecutionAccounting,
     BenchmarkSplit,
     BenchmarkSplitManifest,
     BenchmarkSuite,
@@ -25,6 +22,11 @@ from polisyos.scientist.methods.autotune.models import (
     persist_benchmark_suite,
     persist_mutation_artifact,
     persist_split_manifest,
+)
+from polisyos.scientist.methods.autotune.models import (
+    BenchmarkEvaluationAttempt,
+    BenchmarkEvaluationComparisonBinding,
+    BenchmarkExecutionAccounting,
 )
 
 
@@ -170,6 +172,303 @@ def test_cost_projection_is_candidate_only_even_for_committed_amount(tmp_path) -
     assert projection.accounting_completeness == "recorded_complete"
     assert projection.attempts[0].cost_event_origins == ("reported",)
     assert projection.hidden_access_status == "not_established"
+
+
+@pytest.mark.asyncio
+async def test_projection_reopens_local_bound_dispatch_event_and_receipt(tmp_path) -> None:
+    """A local provider event is tied to one saved attempt without promoting caller mode."""
+    import copy
+    import hashlib
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import LLMProducerOperationBinding, TracedLLMClient
+    from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+    from polisyos.scientist.orchestration.llm.gateway_client import (
+        GatewayLLMResponse,
+        GatewayUsage,
+    )
+
+    class _Span:
+        def set_attribute(self, _name: str, _value: object) -> None:
+            pass
+
+        def set_status(self, _status: object) -> None:
+            pass
+
+        def record_exception(self, _error: BaseException) -> None:
+            pass
+
+    class _Tracer:
+        @contextmanager
+        def start_as_current_span(self, *_args: object, **_kwargs: object):
+            yield _Span()
+
+    class _LocalPhysicalProvider:
+        provider = "local-controlled-adapter"
+        model = "local-controlled-model"
+
+        def __init__(self, payload_sha256: str, physical_attempt_id: str) -> None:
+            self.payload_sha256 = payload_sha256
+            self.physical_attempt_id = physical_attempt_id
+            self.calls = 0
+
+        async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
+            self.calls += 1
+            response = GatewayLLMResponse(
+                content="candidate response",
+                usage=GatewayUsage(prompt_tokens=2, completion_tokens=1, cost_usd=0.125),
+                model=self.model,
+                provider=self.provider,
+                request_id="local-physical-request-1",
+            )
+            response.physical_attempt_id = self.physical_attempt_id
+            response.physical_payload_sha256 = self.payload_sha256
+            return response
+
+    store = FileSystemCAS(tmp_path / "cas")
+    prompt_bytes = b"controlled local dispatch input"
+    physical_payload_sha256 = hashlib.sha256(prompt_bytes).hexdigest()
+    physical_attempt_id = hashlib.sha256(b"local physical attempt 1").hexdigest()[:32]
+
+    def selected_ref(label: str) -> SelectedArtifactRef:
+        artifact_ref = _put_json(
+            store,
+            {"label": label},
+            kind="tests.d48.selected_input",
+            schema_name="tests.D48SelectedInput",
+        )
+        return SelectedArtifactRef.model_validate(artifact_ref.model_dump(mode="python"))
+
+    binding = LLMProducerOperationBinding(
+        operation_ref=selected_ref("operation"),
+        input_refs=(selected_ref("input"),),
+        input_sha256=f"sha256:{physical_payload_sha256}",
+        result_schema_ref=selected_ref("result-schema"),
+        consumer_ref=selected_ref("consumer"),
+        permission_ref=selected_ref("permission"),
+        profile_id="local-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="d48-local-selection-attempt-1",
+        spend_identity="d48-local-run",
+    )
+
+    ledger_path = tmp_path / "provider-ledger.json"
+    middleware = BudgetMiddleware(
+        BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))}),
+        ledger=FileBudgetLedger(ledger_path),
+    )
+    provider = _LocalPhysicalProvider(physical_payload_sha256, physical_attempt_id)
+    client = TracedLLMClient(
+        provider,
+        model_name=provider.model,
+        tracer=_Tracer(),
+        producer_settlement_store=middleware,
+        producer_operation_binding=binding,
+    )
+    response = await client.generate(user=prompt_bytes.decode())
+    event = response.settlement.event
+    receipt = response.settlement.ack
+    ledger_snapshot = FileBudgetLedger(ledger_path).snapshot()
+    ledger_record = ledger_snapshot.producer_settlements[event.event_id]
+
+    assert provider.calls == 1
+    assert event.physical_attempt_id == physical_attempt_id
+    assert event.physical_payload_sha256 == physical_payload_sha256
+    assert event.operation_binding == binding
+    assert ledger_record.payload_digest == event.payload_digest
+    assert ledger_record.binding_digest == event.binding_digest
+    assert ledger_record.status == receipt.status == "committed"
+    assert receipt.durability == "ledger"
+    assert receipt.receipts
+
+    event_payload = {
+        "event_id": event.event_id,
+        "request_digest": event.request_digest,
+        "response_digest": event.response_digest,
+        "model": event.model,
+        "provider": event.provider,
+        "amount": str(event.amount),
+        "cost_origin": event.cost_origin,
+        "kind": event.kind,
+        "origin_event_id": event.origin_event_id,
+        "operation_binding": event.operation_binding.model_dump(mode="json"),
+        "physical_attempt_id": event.physical_attempt_id,
+        "physical_payload_sha256": event.physical_payload_sha256,
+        "structured_response_digest": event.structured_response_digest,
+    }
+    receipt_payload = {
+        "event_id": receipt.event_id,
+        "payload_digest": receipt.payload_digest,
+        "status": receipt.status,
+        "receipts": list(receipt.receipts),
+        "durability": receipt.durability,
+    }
+    loop_id = "d48-local-selection"
+    task_ref = "local-task"
+
+    def usage_payload(
+        *,
+        physical_id: str = physical_attempt_id,
+        receipt_values: list[str] | None = None,
+        claimed_mode: str = BenchmarkSplit.SELECTION.value,
+        include_dispatch: bool = True,
+    ) -> dict[str, object]:
+        dispatch_event = {**event_payload, "physical_attempt_id": physical_id}
+        dispatch_receipt = {
+            **receipt_payload,
+            "receipts": list(receipt.receipts if receipt_values is None else receipt_values),
+        }
+        result: dict[str, object] = {
+            "attempt_index": 1,
+            "task_ref": task_ref,
+            "model_invocations": 1,
+            "tool_invocations": 0,
+            "cas_reads": 0,
+            "cas_writes": 0,
+            "tool_profile_bindings": [],
+        }
+        if include_dispatch:
+            result["physical_dispatch_evidence"] = {
+                "schema_version": "policyos.benchmark_attempt_dispatch_evidence.v1",
+                "claimed_loop_id": loop_id,
+                "claimed_run_mode": claimed_mode,
+                "claimed_task_ref": task_ref,
+                "claimed_attempt_index": 1,
+                "claimed_repeat_index": 0,
+                "claimed_arm": None,
+                "settled_dispatches": [
+                    {"producer_event": dispatch_event, "receipt": dispatch_receipt}
+                ],
+            }
+        return result
+
+    suite = BenchmarkSuite(suite_id="d48-local-suite")
+    suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+    candidate_ref = persist_mutation_artifact(
+        store, MutationArtifact(loop_id=loop_id), return_selected_profile=True
+    )
+    split_ref = persist_split_manifest(
+        store,
+        BenchmarkSplitManifest(suite_id=suite.suite_id, selection_ids=[task_ref]),
+        suite_ref=suite_ref,
+    )
+    rule_ref = _put_json(
+        store, {"rule": "d48-local-r1"}, kind="benchmark.rule", schema_name="tests.BenchmarkRule"
+    )
+    attempt_cost = AgentPipelineCostEvent(
+        event_id=event.event_id,
+        cost_origin=event.cost_origin,
+        amount=event.amount,
+        settlement_status=receipt.status,
+        durability=receipt.durability,
+        receipts=receipt.receipts,
+        payload_digest=event.payload_digest,
+        model=event.model,
+        provider=event.provider,
+        control_job_attempt=1,
+    )
+
+    def persist_and_read(raw_usage: dict[str, object]):
+        usage_ref = _put_json(
+            store,
+            raw_usage,
+            kind="benchmark.usage_report",
+            schema_name="tests.BenchmarkUsageReport",
+        )
+        evaluation = BenchmarkEvaluation(
+            loop_id=loop_id,
+            suite_id=suite.suite_id,
+            candidate_ref=candidate_ref,
+            runtime_split_type=BenchmarkSplit.SELECTION,
+            sample_counts={BenchmarkSplit.SELECTION.value: 1},
+            selection_metrics={f"{task_ref}::task_quality": 0.75},
+            guardrails={f"{task_ref}::no_false_admission": True},
+            status="ok",
+            benchmark_suite_ref=suite_ref,
+            split_manifest_ref=split_ref,
+            benchmark_rule_ref=rule_ref,
+            execution_accounting=BenchmarkExecutionAccounting(
+                code_revision="d48-local-code-r1",
+                model_revision=provider.model,
+                run_mode=BenchmarkSplit.SELECTION,
+                repeat_index=0,
+                expected_attempt_count=1,
+                attempts=(
+                    BenchmarkEvaluationAttempt(
+                        attempt_index=1,
+                        task_ref=task_ref,
+                        outcome="success",
+                        model_invocations=1,
+                        tool_invocations=0,
+                        cas_reads=0,
+                        cas_writes=0,
+                        usage_source_ref=usage_ref,
+                        cost_events=(attempt_cost,),
+                        cost_events_complete=True,
+                    ),
+                ),
+            ),
+        )
+        evaluation_ref = persist_benchmark_evaluation(
+            store, evaluation, return_selected_profile=True
+        )
+        return build_benchmark_evaluation_accounting_projection(
+            store=store,
+            evaluation_ref=evaluation_ref,
+            can_read_source=lambda _ref: True,
+        )
+
+    projection = persist_and_read(usage_payload())
+    attempt = projection.attempts[0]
+    assert attempt.physical_dispatch_status == "candidate_consistent"
+    assert attempt.physical_attempt_ids == (physical_attempt_id,)
+    assert attempt.dispatch_context_status == "candidate_consistent"
+    assert attempt.benchmark_mode_binding_status == "not_established"
+    assert projection.independent_reconciliation_status == "not_established"
+    assert projection.provider_cost_usd == Decimal("0.125")
+
+    # Core rejects a stale input even before checking the settlement receipt.
+    wrong_payload = hashlib.sha256(b"another operation").hexdigest()
+    with pytest.raises(ValueError, match="physical producer payload differs from the bound input"):
+        replace(event, physical_payload_sha256=wrong_payload)
+    changed_input = copy.deepcopy(usage_payload())
+    changed_input["physical_dispatch_evidence"]["settled_dispatches"][0]["producer_event"][
+        "physical_payload_sha256"
+    ] = wrong_payload
+    wrong_input_report = persist_and_read(changed_input)
+    assert wrong_input_report.attempts[0].physical_dispatch_status == "mismatch"
+    assert wrong_input_report.provider_cost_status == "unknown"
+    assert wrong_input_report.provider_cost_usd is None
+
+    changed_attempt = copy.deepcopy(usage_payload())
+    changed_attempt["physical_dispatch_evidence"]["settled_dispatches"][0]["producer_event"][
+        "physical_attempt_id"
+    ] = "f" * 32
+    changed_attempt_projection = persist_and_read(changed_attempt)
+    assert changed_attempt_projection.attempts[0].physical_dispatch_status == "mismatch"
+    assert changed_attempt_projection.provider_cost_usd is None
+    assert changed_attempt_projection.provider_cost_status == "unknown"
+
+    changed_receipt = persist_and_read(usage_payload(receipt_values=["receipt:substituted"]))
+    assert changed_receipt.attempts[0].physical_dispatch_status == "mismatch"
+    assert changed_receipt.provider_cost_status == "unknown"
+
+    changed_mode = persist_and_read(usage_payload(claimed_mode="hidden_holdout"))
+    assert changed_mode.attempts[0].physical_dispatch_status == "candidate_consistent"
+    assert changed_mode.attempts[0].dispatch_context_status == "mismatch"
+    assert changed_mode.attempts[0].benchmark_mode_binding_status == "not_established"
+    assert changed_mode.provider_cost_status == "unknown"
+
+    legacy_usage = persist_and_read(usage_payload(include_dispatch=False))
+    assert legacy_usage.attempts[0].physical_dispatch_status == "not_established"
+    assert legacy_usage.attempts[0].dispatch_context_status == "not_established"
+    assert legacy_usage.attempts[0].benchmark_mode_binding_status == "not_established"
+    assert legacy_usage.provider_cost_usd == Decimal("0.125")
 
 
 def test_inaccessible_usage_source_returns_safe_aggregate_with_unknown_cost(tmp_path) -> None:
@@ -476,6 +775,8 @@ def test_search_comparison_separates_tool_from_added_search_and_rechecks_readbac
     )
     assert report.comparison_status == "limited"
     assert "actual_cost_not_fully_priced" in report.limitation_codes
+    assert "physical_dispatch_identity_not_established" in report.limitation_codes
+    assert "benchmark_mode_binding_not_established" in report.limitation_codes
 
     baseline_used_tool = list(evaluation_refs)
     baseline_used_tool[0] = persist_arm("baseline_no_tool", 0, tool_calls=1)

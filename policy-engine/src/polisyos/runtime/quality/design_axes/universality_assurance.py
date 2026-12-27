@@ -11,7 +11,7 @@ from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 # Pydantic resolves this model type at runtime, so it stays out of TYPE_CHECKING.
 from polisyos.core.artifacts import ArtifactRef
@@ -19,6 +19,12 @@ from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, InputRef
+    from polisyos.core.llm import LLMProducerEvent, LLMSettlementAck
+    from polisyos.scientist.methods.autotune import BenchmarkEvaluation
+    from polisyos.scientist.methods.autotune.models import (
+        BenchmarkEvaluationAttempt,
+        BenchmarkExecutionAccounting,
+    )
 
 LAYER2_S14_UNIVERSALITY_ASSURANCE_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer2_s14_universality_assurance.v1"
@@ -426,6 +432,103 @@ class SealedUniversalityBatteryRun(Layer2ReadinessModel):
         return self
 
 
+class _BenchmarkDispatchEventEvidence(Layer2ReadinessModel):
+    """The typed producer fields needed to recompute one settled dispatch digest."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(..., min_length=1)
+    request_digest: str = Field(..., min_length=1)
+    response_digest: str = Field(..., min_length=1)
+    model: str = Field(..., min_length=1)
+    provider: str = Field(..., min_length=1)
+    amount: Decimal | None = Field(default=None, ge=Decimal("0"))
+    cost_origin: Literal["reported", "estimated", "reuse", "unknown"]
+    kind: Literal["provider", "reuse"] = "provider"
+    origin_event_id: str | None = Field(default=None, min_length=1)
+    operation_binding: dict[str, Any] | None = None
+    physical_attempt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    physical_payload_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    structured_response_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+    def to_producer_event(self) -> LLMProducerEvent:
+        """Rebuild the producer contract so its canonical digest can be checked."""
+        from polisyos.core.llm import LLMProducerEvent, LLMProducerOperationBinding
+
+        binding = (
+            LLMProducerOperationBinding.model_validate_json(
+                json.dumps(self.operation_binding, allow_nan=False)
+            )
+            if self.operation_binding is not None
+            else None
+        )
+        return LLMProducerEvent(
+            event_id=self.event_id,
+            request_digest=self.request_digest,
+            response_digest=self.response_digest,
+            model=self.model,
+            provider=self.provider,
+            amount=self.amount,
+            cost_origin=self.cost_origin,
+            kind=self.kind,
+            origin_event_id=self.origin_event_id,
+            operation_binding=binding,
+            physical_attempt_id=self.physical_attempt_id,
+            physical_payload_sha256=self.physical_payload_sha256,
+            structured_response_digest=self.structured_response_digest,
+        )
+
+
+class _BenchmarkDispatchReceiptEvidence(Layer2ReadinessModel):
+    """Acknowledgment facts for one producer event."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(..., min_length=1)
+    payload_digest: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+    status: Literal["committed", "unknown", "unmanaged"]
+    receipts: tuple[str, ...] = ()
+    durability: Literal["ledger", "memory", "none"]
+
+    def to_settlement_ack(self) -> LLMSettlementAck:
+        """Build the core acknowledgment that validates event and receipt identity."""
+        from polisyos.core.llm import LLMSettlementAck
+
+        return LLMSettlementAck(
+            event_id=self.event_id,
+            payload_digest=self.payload_digest,
+            status=self.status,
+            receipts=self.receipts,
+            durability=self.durability,
+        )
+
+
+class _BenchmarkSettledDispatchEvidence(Layer2ReadinessModel):
+    """One event and its acknowledgment carried by a benchmark usage report."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    producer_event: _BenchmarkDispatchEventEvidence
+    receipt: _BenchmarkDispatchReceiptEvidence
+
+
+class _BenchmarkAttemptDispatchEvidence(Layer2ReadinessModel):
+    """Candidate dispatch links plus the usage report's declared benchmark context."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.benchmark_attempt_dispatch_evidence.v1"] = (
+        "policyos.benchmark_attempt_dispatch_evidence.v1"
+    )
+    claimed_loop_id: str = Field(..., min_length=1)
+    claimed_run_mode: str = Field(..., min_length=1)
+    claimed_task_ref: str | None = Field(default=None, min_length=1)
+    claimed_attempt_index: int = Field(..., ge=1, strict=True)
+    claimed_repeat_index: int = Field(..., ge=0, strict=True)
+    claimed_arm: str | None = Field(default=None, min_length=1)
+    settled_dispatches: tuple[_BenchmarkSettledDispatchEvidence, ...] = Field(min_length=1)
+
+
 class BenchmarkAttemptAccountingProjection(Layer2ReadinessModel):
     """Candidate-only cost and outcome view for one retained benchmark attempt."""
 
@@ -446,6 +549,14 @@ class BenchmarkAttemptAccountingProjection(Layer2ReadinessModel):
     cost_event_settlement_statuses: tuple[
         Literal["pending", "committed", "unknown", "unmanaged"], ...
     ] = ()
+    physical_dispatch_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+        "not_established"
+    )
+    physical_attempt_ids: tuple[str, ...] = ()
+    dispatch_context_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+        "not_established"
+    )
+    benchmark_mode_binding_status: Literal["not_established"] = "not_established"
     provider_cost_usd: Decimal | None = Field(default=None, ge=0)
     provider_cost_status: ProviderCostStatus
 
@@ -515,6 +626,112 @@ class BenchmarkEvaluationAccountingProjection(Layer2ReadinessModel):
         ):
             raise ValueError("hidden_holdout_requires_candidate_only_custody")
         return self
+
+
+def _reconcile_benchmark_attempt_dispatch(
+    *,
+    usage_payload: object,
+    evaluation: BenchmarkEvaluation,
+    accounting: BenchmarkExecutionAccounting,
+    attempt: BenchmarkEvaluationAttempt,
+) -> tuple[
+    Literal["candidate_consistent", "mismatch", "not_established"],
+    Literal["candidate_consistent", "mismatch", "not_established"],
+    tuple[str, ...],
+]:
+    """Recompute producer and receipt identity while keeping caller context candidate-only."""
+    if not isinstance(usage_payload, Mapping) or "physical_dispatch_evidence" not in usage_payload:
+        return "not_established", "not_established", ()
+
+    try:
+        evidence = _BenchmarkAttemptDispatchEvidence.model_validate(
+            usage_payload["physical_dispatch_evidence"]
+        )
+    except (TypeError, ValueError):
+        return "mismatch", "mismatch", ()
+
+    comparison_binding = evaluation.comparison_binding
+    expected_arm = comparison_binding.arm if comparison_binding is not None else None
+    expected_repeat = (
+        comparison_binding.repeat_index
+        if comparison_binding is not None
+        else accounting.repeat_index
+    )
+    context_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+        "candidate_consistent"
+        if (
+            evidence.claimed_loop_id == evaluation.loop_id
+            and evidence.claimed_run_mode == accounting.run_mode.value
+            and evidence.claimed_task_ref == attempt.task_ref
+            and evidence.claimed_attempt_index == attempt.attempt_index
+            and evidence.claimed_repeat_index == expected_repeat
+            and evidence.claimed_arm == expected_arm
+        )
+        else "mismatch"
+    )
+
+    from polisyos.core.llm import LLMProducerSettlement
+
+    try:
+        settlements = tuple(
+            LLMProducerSettlement(
+                item.producer_event.to_producer_event(), item.receipt.to_settlement_ack()
+            )
+            for item in evidence.settled_dispatches
+        )
+    except (TypeError, ValueError):
+        return "mismatch", context_status, ()
+
+    events = tuple(row.event for row in settlements)
+    receipts = tuple(row.ack for row in settlements)
+    expected_cost_events = tuple(attempt.cost_events)
+    if (
+        len(events) != len(expected_cost_events)
+        or tuple(event.event_id for event in events)
+        != tuple(event.event_id for event in expected_cost_events)
+        or len({event.event_id for event in events}) != len(events)
+        or (attempt.model_invocations is not None and len(events) != attempt.model_invocations)
+    ):
+        return "mismatch", context_status, ()
+
+    for event, receipt, cost_event in zip(events, receipts, expected_cost_events, strict=True):
+        if (
+            event.event_id != cost_event.event_id
+            or event.payload_digest != cost_event.payload_digest
+            or event.amount != cost_event.amount
+            or event.cost_origin != cost_event.cost_origin
+            or event.model != cost_event.model
+            or event.provider != cost_event.provider
+            or receipt.event_id != cost_event.event_id
+            or receipt.payload_digest != cost_event.payload_digest
+            or receipt.status != cost_event.settlement_status
+            or receipt.durability != cost_event.durability
+            or receipt.receipts != cost_event.receipts
+            or (
+                cost_event.control_job_attempt is not None
+                and cost_event.control_job_attempt != attempt.attempt_index
+            )
+        ):
+            return "mismatch", context_status, ()
+    provider_events = tuple(event for event in events if event.kind == "provider")
+
+    physical_attempt_ids = tuple(
+        event.physical_attempt_id
+        for event in provider_events
+        if event.physical_attempt_id is not None
+    )
+    physical_identity_established = (
+        attempt.cost_events_complete
+        and bool(provider_events)
+        and len(physical_attempt_ids) == len(provider_events)
+        and all(event.operation_binding is not None for event in provider_events)
+    )
+    dispatch_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
+        "candidate_consistent" if physical_identity_established else "not_established"
+    )
+    if len(physical_attempt_ids) != len(set(physical_attempt_ids)):
+        return "mismatch", context_status, ()
+    return dispatch_status, context_status, tuple(physical_attempt_ids)
 
 
 class BenchmarkSearchTaskScope(Layer2ReadinessModel):
@@ -1849,6 +2066,7 @@ def build_benchmark_evaluation_accounting_projection(
     }
     for attempt in accounting.attempts:
         outcome_counts[attempt.outcome] += 1
+        usage_payload: object = None
         tool_usage_status: Literal["candidate_consistent", "mismatch", "not_established"] = (
             "not_established"
         )
@@ -1905,9 +2123,19 @@ def build_benchmark_evaluation_accounting_projection(
                         )
                         else "mismatch"
                     )
+        physical_dispatch_status, dispatch_context_status, physical_attempt_ids = (
+            _reconcile_benchmark_attempt_dispatch(
+                usage_payload=usage_payload,
+                evaluation=evaluation,
+                accounting=accounting,
+                attempt=attempt,
+            )
+        )
         provider_cost: Decimal | None = None
         provider_cost_status: ProviderCostStatus = "unknown"
-        if (
+        if physical_dispatch_status == "mismatch" or dispatch_context_status == "mismatch":
+            pass
+        elif (
             attempt.cost_events_complete
             and attempt.model_invocations == 0
             and not attempt.cost_events
@@ -1948,6 +2176,9 @@ def build_benchmark_evaluation_accounting_projection(
                 cost_event_settlement_statuses=tuple(
                     event.settlement_status for event in attempt.cost_events
                 ),
+                physical_dispatch_status=physical_dispatch_status,
+                physical_attempt_ids=physical_attempt_ids,
+                dispatch_context_status=dispatch_context_status,
                 provider_cost_usd=provider_cost,
                 provider_cost_status=provider_cost_status,
             )
@@ -2158,6 +2389,7 @@ def build_benchmark_search_comparison(
     ] = {}
     usage_source_ids: list[str] = []
     cost_event_ids: list[str] = []
+    physical_attempt_ids: set[str] = set()
     limitations: set[str] = set()
     arm_budget_totals: dict[str, dict[str, Any]] = {
         arm: {
@@ -2222,6 +2454,19 @@ def build_benchmark_search_comparison(
         )
         if projection.details_visibility != "complete":
             raise ValueError("benchmark_search_attempt_details_not_readable")
+        if any(
+            row.physical_dispatch_status != "candidate_consistent" for row in projection.attempts
+        ):
+            limitations.add("physical_dispatch_identity_not_established")
+        if any(
+            row.dispatch_context_status != "candidate_consistent" for row in projection.attempts
+        ):
+            limitations.add("benchmark_dispatch_context_not_established")
+        if any(
+            row.benchmark_mode_binding_status != "candidate_consistent"
+            for row in projection.attempts
+        ):
+            limitations.add("benchmark_mode_binding_not_established")
         by_arm_repeat[key] = (evaluation_ref, evaluation, projection)
         arm_totals = arm_budget_totals[binding.arm]
         expected_task_refs = {task.task_ref for task in protocol.tasks}
@@ -2243,6 +2488,10 @@ def build_benchmark_search_comparison(
             if row.usage_source_ref is not None:
                 usage_source_ids.append(str(row.usage_source_ref.artifact_id))
             cost_event_ids.extend(row.cost_event_ids)
+            for physical_attempt_id in row.physical_attempt_ids:
+                if physical_attempt_id in physical_attempt_ids:
+                    raise ValueError("benchmark_search_physical_attempt_reused")
+                physical_attempt_ids.add(physical_attempt_id)
             for name, count in (
                 ("model_invocations", row.model_invocations),
                 ("tool_invocations", row.tool_invocations),

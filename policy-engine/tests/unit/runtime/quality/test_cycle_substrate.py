@@ -1086,27 +1086,12 @@ def _world_record_with_selected_views(
             ),
         ),
     )
-    fields = base.model_dump(mode="python")
-    fields.update(
-        {
-            "schema_version": WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
-            "simulation_model_ref": simulation,
-            "substrate_registry_ref": substrate_ref,
-            "artifact_views": views,
-            "world_model_record_id": "world_model_record_0000000000000000",
-            "content_hash": _hash("pending WMRv2 hash"),
-        }
-    )
-    draft = WorldModelRecord.model_construct(**fields)
-    content_hash = world_model_record_content_hash(draft)
-    return WorldModelRecord.model_validate(
-        {
-            **fields,
-            "world_model_record_id": (
-                f"world_model_record_{content_hash.removeprefix('sha256:')[:16]}"
-            ),
-            "content_hash": content_hash,
-        }
+    return _rehash_world_record_fixture(
+        base,
+        schema_version=WORLD_MODEL_RECORD_SCHEMA_V2_VERSION,
+        simulation_model_ref=simulation,
+        substrate_registry_ref=substrate_ref,
+        artifact_views=views,
     )
 
 
@@ -2065,6 +2050,7 @@ def test_configured_candidate_owner_persists_declared_model_in_exact_context(
     )
 
 
+@pytest.mark.filterwarnings("error:Pydantic serializer warnings:UserWarning")
 def test_configured_candidate_owner_preserves_profiled_registry_sibling_view(
     tmp_path: Any,
 ) -> None:
@@ -2588,9 +2574,11 @@ def test_acquired_world_admission_reads_the_selected_state_snapshot_view(
 ) -> None:
     """The N5 owner resolves a WMRv2 state view and keeps the WMRv1 default."""
 
+    from enum import Enum, IntEnum
     from functools import wraps
 
     import jax.numpy as jnp
+    import numpy as np
 
     from polisyos.core.artifacts import ProducerInfo, PutOptions
     from polisyos.core.artifacts._manifest_lifecycle import ManifestLifecycle
@@ -2834,6 +2822,99 @@ def test_acquired_world_admission_reads_the_selected_state_snapshot_view(
     with monkeypatch.context() as patch:
         patch.setattr(store, "put_json", refuse_preparation_write)
         patch.setattr(store, "put_bytes", refuse_preparation_write)
+
+        class FloatableBaseline(Enum):
+            VALUE = 37.0
+
+            def __float__(self) -> float:
+                return self.value
+
+        class IntegerBaseline(IntEnum):
+            VALUE = 37
+
+        invalid_baselines = (
+            ("bool", True, "candidate_simulation_acquisition_baseline_not_scalar"),
+            (
+                "bool-array-scalar",
+                jnp.asarray(True),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "int-enum",
+                IntegerBaseline.VALUE,
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "floatable-enum",
+                FloatableBaseline.VALUE,
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            ("numeric-string", "37.0", "candidate_simulation_acquisition_baseline_not_scalar"),
+            (
+                "object-scalar",
+                np.asarray(37.0, dtype=object),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "masked-scalar",
+                np.ma.array(37.0, mask=True),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "complex-scalar",
+                jnp.asarray(37.0 + 0.0j),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "empty-axis",
+                jnp.asarray([], dtype=jnp.float32),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "singleton-axis",
+                jnp.asarray([37.0]),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "multiple-axis",
+                jnp.asarray([37.0, 38.0]),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            ("integer-loss", 2**53 + 1, "candidate_simulation_acquisition_baseline_not_scalar"),
+            (
+                "array-integer-loss",
+                np.asarray(2**53 + 1, dtype=np.int64),
+                "candidate_simulation_acquisition_baseline_not_scalar",
+            ),
+            (
+                "nan",
+                np.asarray(float("nan")),
+                "candidate_simulation_acquisition_baseline_non_finite",
+            ),
+            ("integer-overflow", 10**400, "candidate_simulation_acquisition_baseline_not_scalar"),
+            (
+                "infinite-scalar",
+                float("inf"),
+                "candidate_simulation_acquisition_baseline_non_finite",
+            ),
+        )
+        for _case, invalid_baseline, expected_code in invalid_baselines:
+            with pytest.raises(CycleSubstrateContextOwnerError) as refusal:
+                owner.prepare_model_values_for_acquired_state(
+                    problem=problem,
+                    profile_selection_ref=profile.profile_selection_ref,
+                    source_world_model=acquired_world,
+                    state=state.replace(government_balance=invalid_baseline),
+                )
+            assert refusal.value.code == expected_code
+
+        exact_integer_values = owner.prepare_model_values_for_acquired_state(
+            problem=problem,
+            profile_selection_ref=profile.profile_selection_ref,
+            source_world_model=acquired_world,
+            state=state.replace(government_balance=37),
+        )
+        assert exact_integer_values.declared_model_values.target_baseline == 37.0
         model_values = owner.prepare_model_values_for_acquired_state(
             problem=problem,
             profile_selection_ref=profile.profile_selection_ref,
@@ -3012,7 +3093,7 @@ def _fixture_world_with_persisted_substrate_registry(
 def _rehash_world_record_fixture(world: WorldModelRecord, **updates: object) -> WorldModelRecord:
     """Recompute the fixture WMR identity after a test-only view mutation."""
 
-    values = world.model_dump(mode="python")
+    values = {name: getattr(world, name) for name in WorldModelRecord.model_fields}
     values.update(updates)
     values.update(
         {
@@ -3744,6 +3825,7 @@ def test_candidate_source_database_path_requires_canonical_descendant(
         )
 
 
+@pytest.mark.filterwarnings("error:Pydantic serializer warnings:UserWarning")
 def test_candidate_source_profile_n5_owner_v5_rederivation(tmp_path: Path) -> None:
     from polisyos.runtime.quality.cycle_substrate import (
         CANDIDATE_CYCLE_SUBSTRATE_CONTEXT_SCHEMA_VERSION,

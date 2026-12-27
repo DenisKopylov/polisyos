@@ -3582,6 +3582,40 @@ class AcquiredCandidateContextPreparation:
     source_context_inputs: CandidateSimulationContextInputs
 
 
+def _acquired_candidate_state_real_scalar(value: object) -> float:
+    """Convert one exact real scalar from Foundry state to the N5 float basis."""
+
+    import jax
+    import numpy as np
+
+    if type(value) is int:
+        scalar = float(value)
+        if int(scalar) != value:
+            raise TypeError("candidate_simulation_acquisition_baseline_integer_loss")
+        return scalar
+    if type(value) is float:
+        return value
+    if type(value) is not np.ndarray and not isinstance(value, (np.generic, jax.Array)):
+        raise TypeError("candidate_simulation_acquisition_baseline_type_unsupported")
+
+    shape = getattr(value, "shape", None)
+    dtype = getattr(value, "dtype", None)
+    if shape != () or dtype is None:
+        raise TypeError("candidate_simulation_acquisition_baseline_shape_unsupported")
+    resolved_dtype = np.dtype(dtype)
+    if resolved_dtype.kind not in {"i", "u", "f"} or resolved_dtype.itemsize > 8:
+        raise TypeError("candidate_simulation_acquisition_baseline_dtype_unsupported")
+    array = np.asarray(value)
+    if array.shape != () or array.dtype != resolved_dtype:
+        raise TypeError("candidate_simulation_acquisition_baseline_shape_unsupported")
+
+    item = array.item()
+    scalar = float(item)
+    if resolved_dtype.kind in {"i", "u"} and int(scalar) != int(item):
+        raise TypeError("candidate_simulation_acquisition_baseline_integer_loss")
+    return scalar
+
+
 class ConfiguredCandidateSimulationContextAdmissionOwner:
     """Compose a candidate context only for an exact server-configured problem."""
 
@@ -3865,8 +3899,8 @@ class ConfiguredCandidateSimulationContextAdmissionOwner:
                 )
             try:
                 value = get_state_path(state, binding.state_path)
-                scalar = float(value)
-            except (AttributeError, TypeError, ValueError) as exc:
+                scalar = _acquired_candidate_state_real_scalar(value)
+            except (AttributeError, OverflowError, TypeError, ValueError) as exc:
                 raise CycleSubstrateContextOwnerError(
                     "candidate_simulation_acquisition_baseline_not_scalar",
                     slot_id,
@@ -4558,12 +4592,17 @@ def _candidate_cycle_bind_current_skg_snapshot(
     prior_payload["skg_snapshot_ref"] = snapshot_ref
     prior_payload["skg_version_id"] = str(version_id)
     rebound_prior = SkgCausalPriorRef.model_validate(prior_payload)
-    payload = world_model_record.model_dump(mode="python")
-    payload["skg_causal_prior_ref"] = rebound_prior
-    payload["world_model_record_id"] = "world_model_record_0000000000000000"
-    payload["content_hash"] = gy_content_hash({"candidate_source_profile": "pending"})
-    draft = WorldModelRecord.model_construct(**payload)
+    # Keep typed nested records until the owner has projected their identity.
+    # Constructing from a dumped dict skips nested serializers on the draft.
+    draft = world_model_record.model_copy(
+        update={
+            "skg_causal_prior_ref": rebound_prior,
+            "world_model_record_id": "world_model_record_0000000000000000",
+            "content_hash": gy_content_hash({"candidate_source_profile": "pending"}),
+        }
+    )
     content_hash = world_model_record_content_hash(draft)
+    payload = draft.model_dump(mode="python")
     payload["content_hash"] = content_hash
     payload["world_model_record_id"] = (
         "world_model_record_" + content_hash.removeprefix("sha256:")[:16]

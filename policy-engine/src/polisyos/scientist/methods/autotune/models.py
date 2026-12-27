@@ -86,19 +86,42 @@ class MutationArtifact(_PydanticBaseModel):
 
 
 class BenchmarkSplitManifest(_PydanticBaseModel):
-    """Assignment manifest for benchmark split ids."""
+    """Assign benchmark cases and optionally check their declared source families.
+
+    Disjoint family labels establish consistency with the supplied partition.
+    The provenance of those labels and independent custody require separate evidence.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     suite_id: str = Field(..., min_length=1, max_length=128)
     suite_version: str = Field(default="1.0", pattern=r"^\d+\.\d+$")
     id_field: str = Field(default="id", min_length=1, max_length=128)
+    family_field: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        exclude_if=lambda value: value is None,
+    )
     selection_ids: list[str] = Field(default_factory=list)
     holdout_ids: list[str] = Field(default_factory=list)
     hidden_holdout_ids: list[str] = Field(default_factory=list)
     rotating_challenge_ids: list[str] = Field(default_factory=list)
     adversarial_ids: list[str] = Field(default_factory=list)
     sentinel_ids: list[str] = Field(default_factory=list)
+    family_assignments: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda assignments: not assignments
+    )
+
+    @field_validator("family_assignments", mode="before")
+    @classmethod
+    def _normalize_family_assignments(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        return {
+            item_id: family_id.strip() if isinstance(family_id, str) else family_id
+            for item_id, family_id in value.items()
+        }
 
     @model_validator(mode="after")
     def _validate_unique_assignments(self) -> BenchmarkSplitManifest:
@@ -110,12 +133,31 @@ class BenchmarkSplitManifest(_PydanticBaseModel):
                 existing = assignments.get(item_id)
                 if existing is not None:
                     if existing is split:
-                        raise ValueError("benchmark_split_duplicate_item_id")
+                        raise ValueError("benchmark_split_duplicate_assignment:duplicate_item_id")
                     raise ValueError(
                         f"Benchmark item '{item_id}' is assigned to both "
                         f"'{existing.value}' and '{split.value}'."
                     )
                 assignments[item_id] = split
+        if self.family_field is None:
+            if self.family_assignments:
+                raise ValueError("benchmark_split_family_field_required")
+            return self
+        if self.family_field != self.family_field.strip():
+            raise ValueError("benchmark_split_family_field_not_canonical")
+        if self.family_field == self.id_field:
+            raise ValueError("benchmark_split_family_field_matches_id_field")
+        if set(self.family_assignments) != set(assignments):
+            raise ValueError("benchmark_split_family_assignments_incomplete")
+        family_splits: dict[str, BenchmarkSplit] = {}
+        for item_id, family_id in self.family_assignments.items():
+            if not family_id:
+                raise ValueError("benchmark_split_family_invalid")
+            split = assignments[item_id]
+            previous_split = family_splits.get(family_id)
+            if previous_split is not None and previous_split is not split:
+                raise ValueError("benchmark_split_family_crosses_splits")
+            family_splits[family_id] = split
         return self
 
     def ids_for_split(self, split: BenchmarkSplit) -> list[str]:
@@ -157,29 +199,35 @@ class BenchmarkSplitManifest(_PydanticBaseModel):
         Raises:
             ValueError: The suite, row identities, or complete assignment basis differs.
         """
-        if self.suite_id != suite.suite_id:
+        # Nested Pydantic collections remain mutable after construction. Re-run the same
+        # manifest validator at the routing boundary so those mutations cannot bypass it.
+        manifest = type(self).model_validate(self.model_dump(mode="python"))
+        if manifest.suite_id != suite.suite_id:
             raise ValueError("benchmark_split_suite_id_mismatch")
-        if self.suite_version != suite.suite_version:
+        if manifest.suite_version != suite.suite_version:
             raise ValueError("benchmark_split_suite_version_mismatch")
-        assignments: dict[str, BenchmarkSplit] = {}
-        for split in BenchmarkSplit:
-            for item_id in self.ids_for_split(split):
-                if item_id in assignments:
-                    raise ValueError("benchmark_split_duplicate_assignment")
-                assignments[item_id] = split
+        assignments = {
+            item_id: split for split in BenchmarkSplit for item_id in manifest.ids_for_split(split)
+        }
         partitions: dict[BenchmarkSplit, list[dict[str, Any]]] = {
             split: [] for split in BenchmarkSplit
         }
         seen: set[str] = set()
         for row in rows:
-            if self.id_field not in row:
+            if manifest.id_field not in row:
                 raise ValueError("benchmark_split_row_id_missing")
-            item_id = row[self.id_field]
+            item_id = row[manifest.id_field]
             if not isinstance(item_id, str) or not item_id:
                 raise ValueError("benchmark_split_row_id_invalid")
             if item_id in seen:
                 raise ValueError("benchmark_split_duplicate_row_id")
             seen.add(item_id)
+            if manifest.family_field is not None:
+                family_id = row.get(manifest.family_field)
+                if not isinstance(family_id, str) or not family_id.strip():
+                    raise ValueError("benchmark_split_row_family_missing")
+                if family_id.strip() != manifest.family_assignments.get(item_id):
+                    raise ValueError("benchmark_split_family_binding_mismatch")
             split = assignments.get(item_id)
             if split is None:
                 raise ValueError("benchmark_split_dataset_ids_mismatch")

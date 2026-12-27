@@ -426,6 +426,77 @@ def test_calibration_split_follows_declared_row_ids_and_materialized_holdout(
         assert registry.get("calibration_meta") is None
 
 
+def test_calibration_evaluator_consumes_persisted_family_partition(tmp_path) -> None:
+    """The real local evaluator scores only the persisted independent synthetic split."""
+    suite = _calibration_suite(tmp_path)
+    dataset_path = Path(suite.dataset_path)
+    rows = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines()]
+    rows[0]["source_family"] = "family-selection"
+    rows[1]["source_family"] = "family-holdout"
+    dataset_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    split_path = Path(suite.split_manifest_path)
+    split = json.loads(split_path.read_text(encoding="utf-8"))
+    split.update(
+        {
+            "family_field": "source_family",
+            "family_assignments": {
+                "sel": "family-selection",
+                "hold": "family-holdout",
+            },
+        }
+    )
+    split_path.write_text(json.dumps(split), encoding="utf-8")
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+    candidate_ref = persist_mutation_artifact(store, CalibrationMetaSearchConfig())
+    observed: list[str] = []
+
+    evaluation = CalibrationMetaEvaluator(store=store).evaluate(
+        candidate_ref,
+        suite_ref,
+        {
+            "calibration_runner": lambda row, *_args: (
+                observed.append(row["case_id"]) or _report(rmse=0.1, runtime_seconds=2.0)
+            )
+        },
+    )
+
+    assert observed == ["sel", "hold"]
+    assert evaluation.sample_counts["selection"] == 1
+    assert evaluation.sample_counts["holdout"] == 1
+
+
+def test_calibration_evaluator_blocks_related_family_before_running(tmp_path) -> None:
+    """A cross-split synthetic family stops the real evaluator before any scoring call."""
+    suite = _calibration_suite(tmp_path)
+    split_path = Path(suite.split_manifest_path)
+    split = json.loads(split_path.read_text(encoding="utf-8"))
+    split.update(
+        {
+            "family_field": "source_family",
+            "family_assignments": {"sel": "same-family", "hold": "same-family"},
+        }
+    )
+    split_path.write_text(json.dumps(split), encoding="utf-8")
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+    candidate_ref = persist_mutation_artifact(store, CalibrationMetaSearchConfig())
+    calls: list[str] = []
+
+    with pytest.raises(ValueError, match="family_crosses_splits"):
+        CalibrationMetaEvaluator(store=store).evaluate(
+            candidate_ref,
+            suite_ref,
+            {
+                "calibration_runner": lambda row, *_args: (
+                    calls.append(row["case_id"]) or _report(rmse=0.1, runtime_seconds=2.0)
+                )
+            },
+        )
+
+    assert calls == []
+
+
 def test_unselected_new_batch_report_is_explicitly_limited_without_scoring(tmp_path) -> None:
     from polisyos.foundry.calibration.report import CalibrationOrderedBatchReport
 

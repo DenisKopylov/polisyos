@@ -18,6 +18,7 @@ from polisyos.scientist.methods.autotune.models import (
     BenchmarkSplitManifest,
     BenchmarkSuite,
     MutationArtifact,
+    load_model_artifact,
     persist_benchmark_evaluation,
     persist_benchmark_suite,
     persist_mutation_artifact,
@@ -288,6 +289,157 @@ def test_split_manifest_rejects_duplicate_ids_within_one_partition() -> None:
         BenchmarkSplitManifest(
             suite_id="synthetic",
             selection_ids=["case-a", "case-a"],
+        )
+
+
+def test_split_manifest_preserves_independent_families_for_the_consumer(tmp_path) -> None:
+    """The selected split cannot place related synthetic cases on opposite sides."""
+    store = FileSystemCAS(tmp_path / "cas")
+    suite = BenchmarkSuite(suite_id="independent_family_suite")
+    suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+    manifest = BenchmarkSplitManifest(
+        suite_id=suite.suite_id,
+        id_field="case_id",
+        family_field="source_family",
+        selection_ids=["selection-a", "selection-b"],
+        holdout_ids=["holdout-a"],
+        family_assignments={
+            "selection-a": " family-public-a ",
+            "selection-b": "family-public-a",
+            "holdout-a": "family-public-b",
+        },
+    )
+
+    split_ref = persist_split_manifest(store, manifest, suite_ref=suite_ref)
+    replayed = load_model_artifact(store, split_ref, BenchmarkSplitManifest)
+    partitions = replayed.partition_rows(
+        [
+            {"case_id": "selection-b", "source_family": "family-public-a"},
+            {"case_id": "holdout-a", "source_family": "family-public-b"},
+            {"case_id": "selection-a", "source_family": " family-public-a "},
+        ],
+        suite=suite,
+    )
+
+    assert [row["case_id"] for row in partitions[BenchmarkSplit.SELECTION]] == [
+        "selection-b",
+        "selection-a",
+    ]
+    assert [row["case_id"] for row in partitions[BenchmarkSplit.HOLDOUT]] == ["holdout-a"]
+    assert replayed.family_assignments["selection-a"] == "family-public-a"
+
+
+def test_split_manifest_without_family_data_keeps_legacy_serialization() -> None:
+    """Existing manifests do not claim independence when no family evidence exists."""
+    payload = BenchmarkSplitManifest(
+        suite_id="legacy_split_suite",
+        selection_ids=["selection-a"],
+        holdout_ids=["holdout-a"],
+    ).model_dump()
+
+    assert "family_field" not in payload
+    assert "family_assignments" not in payload
+
+
+def test_split_manifest_rejects_a_related_family_across_selection_and_holdout() -> None:
+    """A shared synthetic source family invalidates an independent comparison."""
+    with pytest.raises(ValidationError, match="family_crosses_splits"):
+        BenchmarkSplitManifest(
+            suite_id="independent_family_suite",
+            selection_ids=["selection-a"],
+            holdout_ids=["holdout-a"],
+            family_field="source_family",
+            family_assignments={
+                "selection-a": "same-family",
+                "holdout-a": "same-family",
+            },
+        )
+
+
+def test_split_manifest_rejects_family_content_drift_before_evaluation() -> None:
+    """A changed family binding cannot silently reuse the original split assignment."""
+    suite = BenchmarkSuite(suite_id="independent_family_suite")
+    manifest = BenchmarkSplitManifest(
+        suite_id=suite.suite_id,
+        id_field="case_id",
+        family_field="source_family",
+        selection_ids=["selection-a"],
+        holdout_ids=["holdout-a"],
+        family_assignments={
+            "selection-a": "family-public-a",
+            "holdout-a": "family-public-b",
+        },
+    )
+
+    with pytest.raises(ValueError, match="family_binding_mismatch"):
+        manifest.partition_rows(
+            [
+                {"case_id": "selection-a", "source_family": "family-public-a"},
+                {"case_id": "holdout-a", "source_family": "family-public-a"},
+            ],
+            suite=suite,
+        )
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        ("append_item", "assignments_incomplete"),
+        ("remove_family", "assignments_incomplete"),
+        ("merge_families", "family_crosses_splits"),
+    ],
+)
+def test_partition_rows_revalidates_nested_manifest_mutations(mutation, reason) -> None:
+    """A mutable list or mapping cannot bypass split checks after construction."""
+    suite = BenchmarkSuite(suite_id="independent_family_suite")
+    manifest = BenchmarkSplitManifest(
+        suite_id=suite.suite_id,
+        id_field="case_id",
+        family_field="source_family",
+        selection_ids=["selection-a"],
+        holdout_ids=["holdout-a"],
+        family_assignments={
+            "selection-a": "family-public-a",
+            "holdout-a": "family-public-b",
+        },
+    )
+    if mutation == "append_item":
+        manifest.selection_ids.append("selection-b")
+    elif mutation == "remove_family":
+        manifest.family_assignments.pop("holdout-a")
+    else:
+        manifest.family_assignments["holdout-a"] = "family-public-a"
+
+    with pytest.raises(ValidationError, match=reason):
+        manifest.partition_rows(
+            [
+                {"case_id": "selection-a", "source_family": "family-public-a"},
+                {"case_id": "holdout-a", "source_family": "family-public-b"},
+            ],
+            suite=suite,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "expected_reason"),
+    [
+        (" source_family", "field_not_canonical"),
+        ("case_id", "field_matches_id_field"),
+    ],
+)
+def test_split_manifest_requires_a_distinct_canonical_family_field(field, expected_reason) -> None:
+    """A padded or ID-identical field does not establish source-family separation."""
+    with pytest.raises(ValidationError, match=expected_reason):
+        BenchmarkSplitManifest(
+            suite_id="independent_family_suite",
+            id_field="case_id",
+            family_field=field,
+            selection_ids=["selection-a"],
+            holdout_ids=["holdout-a"],
+            family_assignments={
+                "selection-a": "family-public-a",
+                "holdout-a": "family-public-b",
+            },
         )
 
 

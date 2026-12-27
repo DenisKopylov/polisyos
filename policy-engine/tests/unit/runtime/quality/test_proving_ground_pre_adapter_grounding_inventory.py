@@ -889,6 +889,13 @@ def test_g0_builds_source_readiness_from_native_content_verified_contract(tmp_pa
     assert port.owner_ref and port.owner_ref.endswith("/owner")
     assert port.rights_ref and port.rights_ref.endswith("/terms")
     inventory = g0.DataAssetInventory(
+        required_roots=[
+            g0.RequiredDataAssetRoot(
+                root_id="production_data",
+                path="production_data",
+                discovered_assets=[asset.path],
+            )
+        ],
         data_assets=[
             asset.model_copy(
                 update={
@@ -896,7 +903,7 @@ def test_g0_builds_source_readiness_from_native_content_verified_contract(tmp_pa
                     "rights_evidence_ref": port.rights_ref,
                 }
             )
-        ]
+        ],
     )
 
     report = g0.validate_data_asset_inventory_payload(inventory, data_asset_ports=[port])
@@ -1031,6 +1038,110 @@ def test_g0_data_asset_inventory_requires_one_port_for_every_discovered_asset() 
 
     assert report.status == "fail"
     assert "layer3_g0_data_asset_port_asset_mismatch" in _issue_codes(report)
+
+
+def test_g0_inventory_rejects_same_count_asset_replacement_across_root_census() -> None:
+    g0 = _g0()
+    root_path = "tests/fixtures"
+    expected_path = f"{root_path}/expected.json"
+    replacement_path = f"{root_path}/replacement.json"
+    inventory = g0.DataAssetInventory(
+        required_roots=[
+            g0.RequiredDataAssetRoot(
+                root_id="fixture-root",
+                path=root_path,
+                discovered_assets=[expected_path],
+            )
+        ],
+        data_assets=[
+            g0.DataAssetInventoryEntry(
+                asset_id="replacement-asset",
+                data_kind="data_asset",
+                path=replacement_path,
+                owning_root=root_path,
+                lineage_evidence_ref=f"repo://{root_path}/README.md",
+                freshness_evidence_ref=f"repo://{root_path}/README.md",
+                fitness_evidence_ref=f"repo://{root_path}/README.md",
+                contamination_check_ref=f"repo://{root_path}/README.md",
+            )
+        ],
+    )
+    port = g0.DataAssetPort(
+        asset_id="replacement-asset",
+        data_kind="data_asset",
+        path=replacement_path,
+        lineage_ref=f"repo://{root_path}/README.md",
+        freshness_ref=f"repo://{root_path}/README.md",
+        fitness_ref=f"repo://{root_path}/README.md",
+        contamination_check_ref=f"repo://{root_path}/README.md",
+        source_contract_readiness={"status": "not_required"},
+        index_refs=["fixture-index"],
+        port_ids=["fixture.consumer"],
+    )
+
+    report = g0.validate_data_asset_inventory_payload(inventory, data_asset_ports=[port])
+
+    census_issues = [
+        issue for issue in report.issues if issue.code == "layer3_g0_data_asset_unclassified"
+    ]
+    assert report.status == "fail"
+    assert {issue.path for issue in census_issues} == {
+        "$.data_asset_inventory.data_assets[0].path",
+        "$.data_asset_inventory.required_roots[0].discovered_assets",
+    }
+
+
+def test_g0_inventory_rejects_duplicate_root_and_asset_identities() -> None:
+    g0 = _g0()
+    asset_rows = []
+    roots = []
+    ports = []
+    for index in range(2):
+        root_path = f"tests/fixtures/root-{index}"
+        asset_path = f"{root_path}/asset.json"
+        roots.append(
+            g0.RequiredDataAssetRoot(
+                root_id="duplicate-root",
+                path=root_path,
+                discovered_assets=[asset_path],
+            )
+        )
+        asset_rows.append(
+            g0.DataAssetInventoryEntry(
+                asset_id="duplicate-asset",
+                data_kind="data_asset",
+                path=asset_path,
+                owning_root=root_path,
+                lineage_evidence_ref=f"repo://{root_path}/README.md",
+                freshness_evidence_ref=f"repo://{root_path}/README.md",
+                fitness_evidence_ref=f"repo://{root_path}/README.md",
+                contamination_check_ref=f"repo://{root_path}/README.md",
+            )
+        )
+        ports.append(
+            g0.DataAssetPort(
+                asset_id="duplicate-asset",
+                data_kind="data_asset",
+                path=asset_path,
+                lineage_ref=f"repo://{root_path}/README.md",
+                freshness_ref=f"repo://{root_path}/README.md",
+                fitness_ref=f"repo://{root_path}/README.md",
+                contamination_check_ref=f"repo://{root_path}/README.md",
+                source_contract_readiness={"status": "not_required"},
+                index_refs=["fixture-index"],
+                port_ids=[f"fixture.consumer.{index}"],
+            )
+        )
+    inventory = g0.DataAssetInventory(required_roots=roots, data_assets=asset_rows)
+
+    report = g0.validate_data_asset_inventory_payload(inventory, data_asset_ports=ports)
+
+    unclassified_paths = {
+        issue.path for issue in report.issues if issue.code == "layer3_g0_data_asset_unclassified"
+    }
+    assert report.status == "fail"
+    assert "$.data_asset_inventory.required_roots[1]" in unclassified_paths
+    assert "$.data_asset_inventory.data_assets[1]" in unclassified_paths
 
 
 def test_g0_bundle_rejects_declared_readiness_from_a_manifest_path() -> None:

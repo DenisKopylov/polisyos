@@ -2350,7 +2350,13 @@ def validate_data_asset_inventory_payload(
     *,
     data_asset_ports: Sequence[DataAssetPort | Mapping[str, Any]] | None = None,
 ) -> ValidationReport:
-    """Validate asset evidence and source-contract readiness classifications."""
+    """Validate asset evidence and both sides of the declared root census.
+
+    This payload-only check cannot identify inputs omitted from both the root
+    declarations and the asset rows. Persisted repository bundles must also pass
+    ``validate_layer3_g0_bundle``, which rebuilds the manifest-backed inventory
+    from the repository before comparing it with the supplied bundle.
+    """
 
     raw = (
         payload.model_dump(mode="json")
@@ -2364,6 +2370,34 @@ def validate_data_asset_inventory_payload(
         else _sequence(raw.get("data_asset_ports"))
     )
     issues: list[ValidationIssue] = []
+    required_roots = [_mapping(root) for root in _sequence(inventory.get("required_roots"))]
+    discovered_pairs: set[tuple[str, str]] = set()
+    root_ids: set[str] = set()
+    root_paths: set[str] = set()
+    for root_index, root in enumerate(required_roots):
+        root_id = str(root.get("root_id", ""))
+        root_path = str(root.get("path", ""))
+        if root_id in root_ids or root_path in root_paths:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_unclassified",
+                    f"$.data_asset_inventory.required_roots[{root_index}]",
+                    "required root IDs and paths must each identify exactly one root census",
+                )
+            )
+        root_ids.add(root_id)
+        root_paths.add(root_path)
+        for discovered_path in _sequence(root.get("discovered_assets")):
+            pair = (root_path, str(discovered_path))
+            if pair in discovered_pairs:
+                issues.append(
+                    _issue(
+                        "layer3_g0_data_asset_unclassified",
+                        f"$.data_asset_inventory.required_roots[{root_index}].discovered_assets",
+                        "a root census must not count the same asset path more than once",
+                    )
+                )
+            discovered_pairs.add(pair)
 
     if inventory.get("scan_mode", "manifest_backed_lightweight") != "manifest_backed_lightweight":
         issues.append(
@@ -2375,10 +2409,34 @@ def validate_data_asset_inventory_payload(
         )
     assets = [_mapping(asset) for asset in _sequence(inventory.get("data_assets"))]
     assets_by_id = {str(asset.get("asset_id", "")): asset for asset in assets}
+    inventory_pairs: set[tuple[str, str]] = set()
+    asset_ids: set[str] = set()
     transforms = [
         _mapping(transform) for transform in _sequence(inventory.get("processing_transforms"))
     ]
     for index, asset in enumerate(assets):
+        asset_path = str(asset.get("path", ""))
+        owning_root = str(asset.get("owning_root", ""))
+        asset_id = str(asset.get("asset_id", ""))
+        pair = (owning_root, asset_path)
+        if asset_id in asset_ids or pair in inventory_pairs:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_unclassified",
+                    f"$.data_asset_inventory.data_assets[{index}]",
+                    "asset IDs and owning-root/path pairs must each identify one inventory row",
+                )
+            )
+        asset_ids.add(asset_id)
+        inventory_pairs.add(pair)
+        if pair not in discovered_pairs:
+            issues.append(
+                _issue(
+                    "layer3_g0_data_asset_unclassified",
+                    f"$.data_asset_inventory.data_assets[{index}].path",
+                    "each inventory asset must occur in the discovery census for its owning root",
+                )
+            )
         required_asset_evidence_fields = [
             "lineage_evidence_ref",
             "freshness_evidence_ref",
@@ -2635,21 +2693,21 @@ def validate_data_asset_inventory_payload(
                 )
             )
 
-    covered_assets = {str(asset.get("path")) for asset in assets}
     covered_transforms = {
         str(script)
         for transform in transforms
         for script in _sequence(transform.get("transform_script_refs"))
     }
-    for root_index, root in enumerate(_sequence(inventory.get("required_roots"))):
-        root_map = _mapping(root)
+    for root_index, root_map in enumerate(required_roots):
+        owning_root = str(root_map.get("path", ""))
         for asset_path in _sequence(root_map.get("discovered_assets")):
-            if str(asset_path) not in covered_assets:
+            if (owning_root, str(asset_path)) not in inventory_pairs:
                 issues.append(
                     _issue(
                         "layer3_g0_data_asset_unclassified",
                         f"$.data_asset_inventory.required_roots[{root_index}].discovered_assets",
-                        "discovered data assets must have asset-level inventory entries",
+                        "each discovered asset must have an inventory entry "
+                        "under the same owning root",
                     )
                 )
         for script_path in _sequence(root_map.get("discovered_transforms")):

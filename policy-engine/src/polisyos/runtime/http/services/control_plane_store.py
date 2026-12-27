@@ -14337,6 +14337,94 @@ class ControlPlaneStore:
                 raise RuntimeError("completed runtime operation intent did not read back")
             return self._runtime_operation_intent_record(final_row)
 
+    def complete_runtime_operation_intent_with_outbox(
+        self,
+        *,
+        key: RuntimeOperationIntentKey,
+        owner_token: str,
+        result_ref_json: str,
+        topic: str,
+        event_key: str,
+        payload: dict[str, Any],
+    ) -> RuntimeOperationIntentRecord:
+        """Commit one exact keyed outbox event and its owning operation intent.
+
+        The event insert and the pending-to-completed transition use the same
+        SQLite or PostgreSQL transaction. A completed retry must reopen the
+        exact prior event and association. An unowned pending event is never
+        adopted as evidence for this operation.
+        """
+
+        if type(key) is not RuntimeOperationIntentKey:
+            raise TypeError("key must be a RuntimeOperationIntentKey")
+        if not isinstance(owner_token, str) or not owner_token:
+            raise ValueError("owner_token is required")
+        if not isinstance(result_ref_json, str) or not result_ref_json:
+            raise ValueError("result_ref_json is required")
+        if not isinstance(topic, str) or not topic:
+            raise ValueError("topic is required")
+        if not isinstance(event_key, str) or not event_key:
+            raise ValueError("event_key is required")
+        if not isinstance(payload, dict):
+            raise TypeError("payload must be a dict")
+        try:
+            encoded_payload = json.dumps(payload, sort_keys=True, allow_nan=False)
+            decoded_payload = json.loads(encoded_payload)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("runtime operation outbox payload is not strict JSON") from exc
+        if not _json_values_equal_strict(payload, decoded_payload):
+            raise ValueError("runtime operation outbox payload changes during JSON storage")
+
+        with self._job_transaction():
+            row = self._fetchone(
+                self._runtime_operation_intent_select()
+                + self._runtime_operation_intent_where()
+                + self._runtime_operation_intent_lock_suffix(),
+                key.scope_identity,
+            )
+            if row is None:
+                raise RuntimeError("runtime operation intent is absent during outbox completion")
+            record = self._runtime_operation_intent_record(row)
+            if record.body_sha256 != key.body_sha256 or record.run_id != key.run_id:
+                raise RuntimeError("runtime operation request binding changed during completion")
+
+            prior_event = self._get_outbox_event_by_key(topic=topic, event_key=event_key)
+            if record.status == "completed":
+                if (
+                    record.result_ref_json != result_ref_json
+                    or prior_event is None
+                    or record.event_id != prior_event.event_id
+                    or prior_event.topic != topic
+                    or prior_event.event_key != event_key
+                    or prior_event.job_id is not None
+                    or prior_event.run_id != key.run_id
+                    or not _json_values_equal_strict(prior_event.payload, payload)
+                ):
+                    raise RuntimeError("completed runtime operation outbox association changed")
+                return record
+
+            if record.status != "pending" or str(row["owner_token"]) != owner_token:
+                raise RuntimeError("runtime operation intent is not owned by this outbox producer")
+            if prior_event is not None:
+                raise RuntimeError(
+                    "runtime operation outbox event already exists without its owner"
+                )
+
+            event = self.enqueue_outbox_event(
+                topic=topic,
+                event_key=event_key,
+                run_id=key.run_id,
+                payload=payload,
+                require_new=True,
+                require_matching_payload=True,
+            )
+            return self.complete_runtime_operation_intent_with_observation(
+                key=key,
+                owner_token=owner_token,
+                result_ref_json=result_ref_json,
+                event_id=event.event_id,
+            )
+
     def refuse_runtime_operation_intent(
         self,
         *,

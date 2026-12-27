@@ -327,10 +327,11 @@ class MultiPassLLMDrafter(
                 problem_frame=problem_frame,
                 draft=current_draft,
                 previous_findings=(),
+                remaining_calls=self._config.max_extra_llm_calls - extra_llm_calls,
             )
             pass_results.append(pass2)
+            extra_llm_calls += pass2.request_attempts
             if pass2.executed:
-                extra_llm_calls += 1
                 cumulative_cost_usd += pass2.cost_usd
                 all_findings.extend(pass2.findings)
                 current_draft = self._update_confidence(
@@ -421,10 +422,11 @@ class MultiPassLLMDrafter(
                 problem_frame=problem_frame,
                 draft=current_draft,
                 previous_findings=all_findings,
+                remaining_calls=self._config.max_extra_llm_calls - extra_llm_calls,
             )
             pass_results.append(pass3)
+            extra_llm_calls += pass3.request_attempts
             if pass3.executed:
-                extra_llm_calls += 1
                 cumulative_cost_usd += pass3.cost_usd
                 if self._config.code_verification_enabled:
                     pass3 = self._augment_pass3_with_code_verification(
@@ -513,10 +515,11 @@ class MultiPassLLMDrafter(
                 problem_frame=problem_frame,
                 draft=current_draft,
                 all_findings=all_findings,
+                remaining_calls=self._config.max_extra_llm_calls - extra_llm_calls,
             )
             pass_results.append(pass4)
+            extra_llm_calls += pass4.request_attempts
             if pass4.executed and pass4.draft is not None:
-                extra_llm_calls += 1
                 cumulative_cost_usd += pass4.cost_usd
                 current_draft = pass4.draft
 
@@ -651,6 +654,7 @@ class MultiPassLLMDrafter(
         problem_frame: ProblemFrame,
         draft: DraftResult,
         previous_findings: Iterable[PassFinding],
+        remaining_calls: int,
     ) -> PassExecution:
         if self._llm is None:
             return self._skipped_pass(pass_name, pass_number, "missing_llm_client")
@@ -665,7 +669,7 @@ class MultiPassLLMDrafter(
             previous_pass_findings=self._format_findings(previous_findings),
         )
 
-        attempts = self._config.pass_retry_count + 1
+        attempts = min(remaining_calls, self._config.pass_retry_count + 1)
         user_message = (
             "Review the draft and return strict JSON with findings. Do not include markdown."
         )
@@ -747,6 +751,7 @@ class MultiPassLLMDrafter(
                         pass_name=pass_name,
                         pass_number=pass_number,
                         executed=True,
+                        request_attempts=request_attempt,
                         findings=findings,
                         raw_llm_response=content,
                         prompt_tokens=prompt_tokens,
@@ -793,7 +798,10 @@ class MultiPassLLMDrafter(
 
             span.set_attribute("polisyos.drafter.pass_error", True)
             logger.warning("%s failed after retries: %s", pass_name, last_error)
-            return self._skipped_pass(pass_name, pass_number, "pass_error")
+            return replace(
+                self._skipped_pass(pass_name, pass_number, "pass_error"),
+                request_attempts=request_attempt,
+            )
 
     # ------------------------------------------------------------------
     # Pass 4: consolidation
@@ -805,6 +813,7 @@ class MultiPassLLMDrafter(
         problem_frame: ProblemFrame,
         draft: DraftResult,
         all_findings: Iterable[PassFinding],
+        remaining_calls: int,
     ) -> PassExecution:
         if self._llm is None:
             return self._skipped_pass("consolidation", 4, "missing_llm_client")
@@ -818,7 +827,7 @@ class MultiPassLLMDrafter(
             constraints_list=self._format_constraints(problem_frame),
             previous_pass_findings=self._format_findings(all_findings),
         )
-        attempts = self._config.pass_retry_count + 1
+        attempts = min(remaining_calls, self._config.pass_retry_count + 1)
         user_message = (
             "Integrate findings and return strict JSON of the full revised draft. "
             "Do not include markdown."
@@ -879,6 +888,7 @@ class MultiPassLLMDrafter(
                         pass_name="consolidation",
                         pass_number=4,
                         executed=True,
+                        request_attempts=request_attempt,
                         draft=updated_draft,
                         findings=[],
                         raw_llm_response=content,
@@ -922,7 +932,10 @@ class MultiPassLLMDrafter(
 
             span.set_attribute("polisyos.drafter.pass_error", True)
             logger.warning("consolidation failed after retries: %s", last_error)
-            return self._skipped_pass("consolidation", 4, "pass_error")
+            return replace(
+                self._skipped_pass("consolidation", 4, "pass_error"),
+                request_attempts=request_attempt,
+            )
 
     # ------------------------------------------------------------------
     # Confidence / early-exit / budget helpers

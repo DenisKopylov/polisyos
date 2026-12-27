@@ -472,6 +472,34 @@ def test_unmanaged_drafter_pass_keeps_timeout_retry() -> None:
     assert llm.call_count == 2
 
 
+@pytest.mark.parametrize(
+    ("limit", "failures", "expected_calls"),
+    [(0, set(), 0), (1, {1}, 1), (2, {1, 2}, 2), (3, {2}, 3), (3, {3}, 3), (4, {3}, 4)],
+)
+def test_multipass_limits_include_failed_attempts_and_consolidation(
+    limit: int,
+    failures: set[int],
+    expected_calls: int,
+) -> None:
+    finding = (
+        '{"findings":[{"category":"side_effect","severity":"high","description":"Risk",'
+        '"suggested_fix":"Review","anchor":"none"}]}'
+    )
+    llm = SequenceLLM(
+        [finding] * 2 + ['{"narrative":"Consolidated draft"}'] * 2, fail_calls=failures
+    )
+    agent = MultiPassLLMDrafter(
+        MockDrafterAgent(),
+        config=MultiPassConfig(
+            max_passes=4, early_exit_confidence=1.0, pass_retry_count=2, max_extra_llm_calls=limit
+        ),
+        llm_client=llm,
+    )
+    result = run(agent.draft_policy(_problem_frame()))
+    assert llm.call_count == expected_calls
+    assert (result.narrative == "Consolidated draft") is (limit == 4)
+
+
 def test_multipass_drafter_accepts_injected_observability(monkeypatch) -> None:
     class _Span:
         def __enter__(self):

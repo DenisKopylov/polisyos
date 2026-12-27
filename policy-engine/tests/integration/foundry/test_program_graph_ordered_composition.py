@@ -8,6 +8,7 @@ import sys
 from collections.abc import Mapping
 from decimal import Decimal
 from fractions import Fraction
+from itertools import permutations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -49,7 +50,7 @@ from polisyos.ir.governance.policy_spec import (
     PolicySpec,
 )
 from polisyos.ir.governance.schedule import ScheduleSpec
-from polisyos.ir.governance.selector_expr import SelectorPredicate
+from polisyos.ir.governance.selector_expr import SelectorAll, SelectorPredicate
 from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
 from polisyos.scientist.policy_design.schema import (
@@ -73,9 +74,34 @@ def _compile_arm(
     *,
     prerequisite: bool = False,
     branch: bool = False,
+    ordered_three: bool = False,
+    wide_population: bool = False,
     a_start: int = 0,
 ) -> tuple[ArtifactRef, CompileResult]:
     source = validate_core_model_json_artifact(TrinityBundle, case.store, case.trinity_ref)
+    action_target = (
+        SelectorPredicate(field="id", operator=SelectorOperator.IN, value=list(range(9)))
+        if wide_population
+        else SelectorPredicate(field="id", operator=SelectorOperator.EQUALS, value=0)
+    )
+    income_target = SelectorPredicate(
+        field="income", operator=SelectorOperator.GREATER_EQUAL, value=110
+    )
+    b_target = (
+        SelectorAll(clauses=[action_target, income_target]) if wide_population else income_target
+    )
+    c_target = (
+        SelectorAll(
+            clauses=[
+                action_target,
+                SelectorPredicate(
+                    field="income", operator=SelectorOperator.GREATER_EQUAL, value=180
+                ),
+            ]
+        )
+        if ordered_three
+        else SelectorPredicate(field="id", operator=SelectorOperator.EQUALS, value=1)
+    )
     spec = PolicySpec(
         schema_version=ORDERED_POLICY_SPEC_SCHEMA_VERSION,
         policy_id=label,
@@ -84,7 +110,7 @@ def _compile_arm(
                 intervention_id="a",
                 kind="tax_subsidy",
                 priority=None if branch else order.index("a"),
-                target=SelectorPredicate(field="id", operator=SelectorOperator.EQUALS, value=0),
+                target=action_target,
                 schedule=ScheduleSpec(start_step=a_start, duration_steps=1),
                 params={"rate": Decimal("0.125")},
             ),
@@ -92,9 +118,7 @@ def _compile_arm(
                 intervention_id="b",
                 kind="tax_subsidy",
                 priority=None if branch else order.index("b"),
-                target=SelectorPredicate(
-                    field="income", operator=SelectorOperator.GREATER_EQUAL, value=110
-                ),
+                target=b_target,
                 schedule=ScheduleSpec(start_step=0, duration_steps=1),
                 params={"rate": Decimal("0.25")},
                 execution_prerequisites=["a"] if prerequisite or branch else [],
@@ -104,15 +128,14 @@ def _compile_arm(
                     InterventionSpec(
                         intervention_id="c",
                         kind="tax_subsidy",
-                        target=SelectorPredicate(
-                            field="id", operator=SelectorOperator.EQUALS, value=1
-                        ),
+                        priority=order.index("c") if ordered_three else None,
+                        target=c_target,
                         schedule=ScheduleSpec(start_step=0, duration_steps=1),
-                        params={"rate": Decimal("0.025")},
-                        execution_prerequisites=["a"],
+                        params={"rate": Decimal("0.125") if ordered_three else Decimal("0.025")},
+                        execution_prerequisites=["a"] if branch else [],
                     )
                 ]
-                if branch
+                if branch or ordered_three
                 else []
             ),
         ],
@@ -122,7 +145,7 @@ def _compile_arm(
                 mechanism_id="tax_subsidy",
                 intervention_ids=[action],
             )
-            for action in (("a", "b", "c") if branch else ("a", "b"))
+            for action in (("a", "b", "c") if branch or ordered_three else ("a", "b"))
         ],
     )
     asset = source.model_copy(update={"policy_spec": spec})
@@ -239,6 +262,29 @@ def _oracle(
             selected, rate = [False, True], Fraction(1, 40)
         else:
             selected, rate = [value >= 110 for value in incomes], Fraction(1, 4)
+        calls.append(([float(value) for value in incomes], selected, float(balance)))
+        for index, applies in enumerate(selected):
+            if applies:
+                amount = incomes[index] * rate
+                incomes[index] += amount
+                balance -= amount
+    return calls, [float(value) for value in incomes], float(balance)
+
+
+def _three_action_oracle(
+    order: tuple[str, ...],
+) -> tuple[list[tuple[list[float], list[bool], float]], list[float], float]:
+    """Compute every person's exact fiscal state after one of the six real action orders."""
+    incomes = [Fraction(value) for value in (100, 105, 110, 115, 120, 125, 130, 135, 140)]
+    balance = Fraction(2000)
+    calls = []
+    for action in order:
+        if action == "a":
+            selected, rate = [True] * len(incomes), Fraction(1, 8)
+        elif action == "b":
+            selected, rate = [value >= 110 for value in incomes], Fraction(1, 4)
+        else:
+            selected, rate = [value >= 180 for value in incomes], Fraction(1, 8)
         calls.append(([float(value) for value in incomes], selected, float(balance)))
         for index, applies in enumerate(selected):
             if applies:
@@ -427,6 +473,99 @@ def test_ordered_program_reads_the_first_action_in_second_actual_call(tmp_path: 
     finally:
         case.close()
     (tmp_path / "ordered-proof.json").write_text(json.dumps(receipts, indent=2), encoding="utf-8")
+
+
+@pytest.mark.integration
+def test_all_six_registered_action_orders_match_nine_person_oracle_and_shared_reserve(
+    tmp_path: Path,
+) -> None:
+    """Replay every order through native Foundry execution for a varied nine-person cohort."""
+    case = prepare_program_graph_tax_subsidy_input_case(
+        tmp_path,
+        opening_balance_usd=2000,
+        minimum_balance_usd=1400,
+        income_values=(100, 105, 110, 115, 120, 125, 130, 135, 140),
+    )
+    try:
+        for order in permutations(("a", "b", "c")):
+            label = "six_order_" + "_then_".join(order)
+            trinity_ref, compiled = _compile_arm(
+                case,
+                label,
+                order,
+                ordered_three=True,
+                wide_population=True,
+            )
+            assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+            graph_ref = _graph_ref(compiled)
+            graph = validate_core_model_json_artifact(ProgramGraph, case.store, graph_ref)
+            assert graph.ir_ref == trinity_ref
+            assert graph.lowered_ir_ref is not None
+            lowering = validate_core_model_json_artifact(
+                LoweredIR, case.store, graph.lowered_ir_ref
+            )
+            assert lowering.composition_rule == "priority_and_preconditions.v1"
+            assert not any(edge.relation == "execution_precondition" for edge in graph.edges)
+
+            applies = {
+                node.node_id: node.op.params["binding_id"]
+                for node in graph.nodes
+                if node.op is not None and node.op.op_kind == "apply_mechanism"
+            }
+            observer = _Observer()
+            executed = execute_foundry(
+                case.store,
+                _request(case, compiled.exec_plan_ref, graph_ref, None),
+                observer=observer,
+            )
+            assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+            assert executed.method_execution_bundle_ref is not None
+            capture = validate_core_model_json_artifact(
+                MethodExecutionBundle, case.store, executed.method_execution_bundle_ref
+            )
+            expected_calls, expected_income, expected_balance = _three_action_oracle(order)
+            assert len(observer.calls) == len(order)
+            for observed, expected in zip(observer.calls, expected_calls, strict=True):
+                np.testing.assert_allclose(observed[0], expected[0], rtol=0, atol=1e-9)
+                assert observed[1] == expected[1]
+                np.testing.assert_allclose(observed[2], expected[2], rtol=0, atol=1e-9)
+            assert observer.outcomes == ["returned"] * len(order)
+            assert [applies[node] for node, _, _ in observer.positions] == [
+                f"binding_{action}" for action in order
+            ]
+            assert [
+                (row.node_id, row.plan_index)
+                for row in capture.occurrences
+                if row.node_id in applies and row.status == "succeeded"
+            ] == [(node, position) for node, _, position in observer.positions]
+
+            (constraint_ref,) = [
+                item.ref for item in executed.derived_refs if item.role == "constraint_report"
+            ]
+            report = validate_core_model_json_artifact(ConstraintReport, case.store, constraint_ref)
+            assert report.ok and report.total_constraints == 1
+            (reserve,) = report.violations
+            assert reserve.slot_id == "government.balance" and not reserve.violated
+            assert Decimal(reserve.expected) == 1400
+            assert Decimal(reserve.actual) == Decimal(str(expected_balance))
+
+            independent_reader = FileSystemCAS(case.store_root)
+            admitted = admit_execution_source(independent_reader, executed.simulation_result_ref)
+            assert admitted.basis is not None
+            assert admitted.basis.exec_plan_ref == compiled.exec_plan_ref
+            assert admitted.basis.program_graph_ref == graph_ref
+            from polisyos.foundry.execute.executor import load_state_snapshot
+
+            state = load_state_snapshot(
+                independent_reader,
+                snapshot_ref=admitted.simulation_result.state_snapshot_ref,
+            )
+            np.testing.assert_allclose(state.agents.income, expected_income, rtol=0, atol=1e-9)
+            np.testing.assert_allclose(
+                float(state.government_balance), expected_balance, rtol=0, atol=1e-9
+            )
+    finally:
+        case.close()
 
 
 def _replace_selected_artifact(

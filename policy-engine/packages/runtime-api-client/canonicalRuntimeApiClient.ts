@@ -441,6 +441,12 @@ export type CapacityFramingProfileInput =
 export type CapacityFramingProfileOutput =
   RuntimeApiComponents["schemas"]["CapacityFramingProfile-Output"];
 
+export type CapacityInputPortsSelectionInput =
+  RuntimeApiComponents["schemas"]["CapacityInputPortsSelection-Input"];
+
+export type CapacityInputPortsSelectionOutput =
+  RuntimeApiComponents["schemas"]["CapacityInputPortsSelection-Output"];
+
 export type CapacityMeasurementSelectionInput =
   RuntimeApiComponents["schemas"]["CapacityMeasurementSelection-Input"];
 

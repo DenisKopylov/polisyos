@@ -175,6 +175,8 @@ def _capacity_frame_for_model(
     tenant_id: str,
     cell_id: str,
 ) -> ProblemFramingDraft:
+    from polisyos.core.contracts import ModelInputPortDeclaration
+
     _require_exact(model_ref, "ir.ncm_spec")
     _require_exact(snapshot_ref, "fabric.data_snapshot")
     frames = ProblemFramingRepository(store)
@@ -194,6 +196,7 @@ def _capacity_frame_for_model(
     roots: dict[_FramingView, ArtifactRef] = {}
     selected_root = _framing_root(selected, read_framing, roots)
     snapshots = []
+    port_edges = []
     frame_edges = []
     for edge in model_inputs:
         if edge.manifest_profile_sha256 is None:
@@ -209,6 +212,12 @@ def _capacity_frame_for_model(
         )
         if manifest.kind == snapshot_ref.kind:
             snapshots.append(identity)
+        elif manifest.kind == ModelInputPortDeclaration.ARTIFACT_KIND:
+            # The scale owner resolves the selected profile and reconciles
+            # the complete contract on both execution and replay.
+            if edge.role != "model_input_ports" or not declared.observed_inputs:
+                raise ValueError("capacity_candidate_model_input_outside_source_basis")
+            port_edges.append(identity)
         elif manifest.kind == framing.revision_ref.kind:
             relative = read_framing(
                 ArtifactRef(
@@ -223,6 +232,13 @@ def _capacity_frame_for_model(
             frame_edges.append(identity)
         else:
             raise ValueError("capacity_candidate_model_input_outside_source_basis")
+    expected_ports = (
+        []
+        if declared.input_ports_ref is None
+        else [artifacts.artifact_ref_identity_key(declared.input_ports_ref)]
+    )
+    if port_edges != expected_ports:
+        raise ValueError("capacity_candidate_input_ports_changed")
     if snapshots != [artifacts.artifact_ref_identity_key(snapshot_ref)]:
         raise ValueError("capacity_candidate_snapshot_binding_changed")
     frame_identity = artifacts.artifact_ref_identity_key(framing.revision_ref)

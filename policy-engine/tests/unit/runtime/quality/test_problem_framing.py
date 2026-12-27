@@ -58,6 +58,51 @@ def _single_frame_payload(
     return payload
 
 
+def test_capacity_frame_keeps_the_selected_input_contract_in_scope() -> None:
+    """Equal model bytes do not license another model-input interpretation."""
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["capacity_parameters"] = {"resources": "50"}
+    selection = {
+        "artifact_id": "sha256:" + "2" * 64,
+        "kind": "ir.model_input_port_declaration",
+        "media_type": "application/json",
+        "manifest_profile_sha256": "sha256:" + "3" * 64,
+    }
+    profile = frame["capacity_profile"] = {
+        "model_artifact_id": "sha256:" + "1" * 64,
+        "world_scope": "Controlled district",
+        "known_at": "2026-01-01T00:00:00Z",
+        "protected_minimum": "5",
+        "evidence": {"resources": "0"},
+        "outcome_path": [[1, "capacity", "capacity"]],
+        "observed_inputs": {
+            "capacity": {
+                **selection,
+                "kind": "catalog.scoped_measurement_occurrence",
+                "artifact_id": "sha256:" + "4" * 64,
+            }
+        },
+    }
+    legacy = ProblemFramingSubmission.model_validate(payload).frames[0]
+    assert "input_ports_ref" not in legacy.capacity_profile.model_dump(mode="json")
+    profile["input_ports_ref"] = selection
+    selected = ProblemFramingSubmission.model_validate(payload).frames[0]
+    selection["manifest_profile_sha256"] = "sha256:" + "5" * 64
+    changed = ProblemFramingSubmission.model_validate(payload).frames[0]
+    assert len({draft.scope_ref() for draft in (legacy, selected, changed)}) == 3
+    del profile["observed_inputs"]
+    with pytest.raises(ValidationError, match="pdc_framing_input_ports_without_observations"):
+        ProblemFramingSubmission.model_validate(payload)
+    profile["observed_inputs"] = legacy.capacity_profile.observed_inputs
+    for missing in ("manifest_profile_sha256", "kind", "media_type"):
+        profile["input_ports_ref"] = {
+            key: value for key, value in selection.items() if key != missing
+        }
+        with pytest.raises(ValidationError, match="input_ports_ref"):
+            ProblemFramingSubmission.model_validate(payload)
+
+
 def test_capacity_scope_ignores_decimal_context_and_retains_amounts() -> None:
     """Small caller precision must not collapse different operational limits."""
     payload = _single_frame_payload()

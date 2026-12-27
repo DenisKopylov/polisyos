@@ -447,12 +447,73 @@ class _Generated(_ScaleModel):
     rows: tuple[ScaleGeneratorRow, ...]
 
 
-def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> tuple[ArtifactRef, ...]:
+def _check_declared_observation_ports(
+    store: ArtifactStore,
+    declaration_ref: ArtifactRef,
+    observations: tuple[ScaleObservation, ...],
+) -> None:
+    """Reconcile the complete measured-input set against the model's own ports.
+
+    The scalar NCM path has an identity mapping, not an entity or period
+    aggregation. Matching two declarations does not ground the equations.
+    """
+    from polisyos.core.contracts import (
+        MeasurementBindingProfile,
+        compare_measurement_representation_axes,
+        load_model_input_port_declaration,
+        load_variable_representation,
+        verify_model_input_port_semantics,
+    )
+
+    declaration = load_model_input_port_declaration(store, declaration_ref)
+    by_slot = {row.variable: row for row in observations}
+    _refuse(
+        len(declaration.ports) == len(observations) == len(by_slot)
+        and {port.slot_id for port in declaration.ports} == by_slot.keys(),
+        "scale_observation_port_set_mismatch",
+    )
+    for port in declaration.ports:
+        row = by_slot[port.slot_id]
+        _refuse(
+            port.purpose == "simulation_input"
+            and port.carrier == "method_input"
+            and port.entity_axis_ref is None
+            and port.period_step_profile is None
+            and port.physical_encoding is not None
+            and port.physical_encoding.shape == ()
+            and port.physical_encoding.dtype == "float64",
+            "scale_observation_port_carrier_unsupported",
+        )
+        _refuse(
+            row.semantic_definition_ref == port.semantic_definition_ref
+            and row.representation_ref == port.representation_ref
+            and row.scope == port.scope
+            and row.unit_id == port.unit_id,
+            "scale_observation_port_semantics_mismatch",
+        )
+        target = verify_model_input_port_semantics(store, port)
+        source = load_variable_representation(store, row.representation_ref)
+        rules = validate_core_model_json_artifact(
+            MeasurementBindingProfile, store, port.binding_profile_ref
+        )
+        compared, _optional, refused = compare_measurement_representation_axes(
+            source, target, rules
+        )
+        _refuse(
+            not refused and set(rules.required_axes).issubset(compared),
+            "scale_observation_port_axes_mismatch",
+        )
+
+
+def _verify_model_inputs(
+    store: ArtifactStore, model_ref: ArtifactRef, observations: tuple[ScaleObservation, ...]
+) -> tuple[ArtifactRef, ...]:
     """Reopen declared model inputs and their Fabric data-owner bindings."""
-    from polisyos.core.contracts import DataSnapshot
+    from polisyos.core.contracts import DataSnapshot, ModelInputPortDeclaration
     from polisyos.runtime.quality.data_snapshot_lineage import validate_data_snapshot_owner_lineage
 
     snapshots: list[ArtifactRef] = []
+    ports_ref: ArtifactRef | None = None
     for edge in store.get_manifest(model_ref).inputs:
         profile = edge.manifest_profile_sha256
         manifest = (
@@ -460,6 +521,25 @@ def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> tuple[
             if profile is None
             else resolve_manifest_by_profile(store, edge.artifact_id, profile)
         )
+        if (
+            manifest.kind == ModelInputPortDeclaration.ARTIFACT_KIND
+            or edge.role == "model_input_ports"
+        ):
+            _refuse(
+                ports_ref is None
+                and profile is not None
+                and edge.role == "model_input_ports"
+                and manifest.kind == ModelInputPortDeclaration.ARTIFACT_KIND
+                and manifest.media_type == ModelInputPortDeclaration.ARTIFACT_MEDIA_TYPE,
+                "scale_observation_port_selection_invalid",
+            )
+            ports_ref = ArtifactRef(
+                artifact_id=edge.artifact_id,
+                kind=manifest.kind,
+                media_type=manifest.media_type,
+                manifest_profile_sha256=profile,
+            )
+            continue
         if manifest.kind != DataSnapshot.ARTIFACT_KIND:
             continue
         snapshot_ref = ArtifactRef(
@@ -471,6 +551,8 @@ def _verify_model_inputs(store: ArtifactStore, model_ref: ArtifactRef) -> tuple[
         snapshot = validate_core_model_json_artifact(DataSnapshot, store, snapshot_ref)
         validate_data_snapshot_owner_lineage(store, snapshot_ref, snapshot)
         snapshots.append(snapshot_ref)
+    if ports_ref is not None:
+        _check_declared_observation_ports(store, ports_ref, observations)
     return tuple(snapshots)
 
 
@@ -583,7 +665,7 @@ def bind_scale_observations(
         and profile.model_ref.manifest_profile_sha256 is not None,
         "scale_model_not_selected",
     )
-    snapshots = _verify_model_inputs(store, profile.model_ref)
+    snapshots = _verify_model_inputs(store, profile.model_ref, ordered)
     observed = _observed_evidence(store, profile, ordered, snapshots)
     selected = ScaleProfile.model_validate(
         {
@@ -607,7 +689,7 @@ def _graph(
     selected = NCMSpecRef.model_validate(ref.model_dump(mode="python"))
     model = load_ncm_spec_default_view(ensure_ir_artifact_store(store), selected)
     try:
-        snapshots = _verify_model_inputs(store, ref)
+        snapshots = _verify_model_inputs(store, ref, profile.observations)
         if profile.observations:
             observed = _observed_evidence(store, profile, profile.observations, snapshots)
             _refuse(

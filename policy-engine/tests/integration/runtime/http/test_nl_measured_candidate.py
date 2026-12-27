@@ -76,7 +76,9 @@ _EXCERPT = (
 )
 
 
-def _frame_payload(model_id: str, occurrence_ref: ArtifactRef) -> dict[str, object]:
+def _frame_payload(
+    model_id: str, occurrence_ref: ArtifactRef, ports_ref: ArtifactRef | None = None
+) -> dict[str, object]:
     """Declare a single explicit balance frame and its selected historical cell."""
     return {
         "question": _QUESTION,
@@ -135,6 +137,11 @@ def _frame_payload(model_id: str, occurrence_ref: ArtifactRef) -> dict[str, obje
                     "protected_minimum": "9",
                     "evidence": {"transfer": "0"},
                     "observed_inputs": {"balance": occurrence_ref.model_dump(mode="json")},
+                    **(
+                        {"input_ports_ref": ports_ref.model_dump(mode="json")}
+                        if ports_ref is not None
+                        else {}
+                    ),
                     "outcome_path": [[1, "balance", "balance"]],
                 },
             }
@@ -213,7 +220,7 @@ def _launch(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("source_use", ["derived", "derive_only", "private_original"])
+@pytest.mark.parametrize("source_use", ["derived", "port_bound", "derive_only", "private_original"])
 def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source_bindings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_use: str
 ) -> None:
@@ -322,11 +329,15 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                 source_use == "private_original"
             )
             base_model_ref = measured_fixture._ncm(store, snapshot_ref)
+            ports_ref = (
+                measured_fixture._scale_ports(store, port) if source_use == "port_bound" else None
+            )
 
+        payload = _frame_payload(str(base_model_ref.artifact_id), occurrence_ref, ports_ref)
         frame_response = client.post(
             _INTAKE,
             headers=_headers(signing_key, cell),
-            json=_frame_payload(str(base_model_ref.artifact_id), occurrence_ref),
+            json=payload,
         )
         assert frame_response.status_code == 200, frame_response.text
         frame = ProblemFramingReadback.model_validate(frame_response.json())
@@ -336,13 +347,20 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
             frame_scope_ref=frame.frame_scope_refs["treasury_balance"],
         )
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):
-            model_ref = measured_fixture._ncm(store, snapshot_ref, framing_ref=frame.revision_ref)
+            model_ref = measured_fixture._ncm(
+                store, snapshot_ref, framing_ref=frame.revision_ref, ports_ref=ports_ref
+            )
             model_manifest = store.get_manifest(model_ref)
             assert model_ref.artifact_id == base_model_ref.artifact_id
             assert model_ref.manifest_profile_sha256 != base_model_ref.manifest_profile_sha256
             assert model_manifest.inputs == [
                 input_ref_from_artifact_ref(snapshot_ref, role="fabric_stock_snapshot"),
                 input_ref_from_artifact_ref(frame.revision_ref, role="frame_0"),
+                *(
+                    [input_ref_from_artifact_ref(ports_ref, role="model_input_ports")]
+                    if ports_ref is not None
+                    else []
+                ),
             ]
             baseline_searches = _search_selection_ids(store)
             assert baseline_searches == set()
@@ -373,7 +391,7 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
         )
 
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):
-            if source_use != "derived":
+            if source_use not in {"derived", "port_bound"}:
                 refused = _launch(
                     client,
                     service,
@@ -428,6 +446,33 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
             assert _search_selection_ids(store) == baseline_searches
             assert compiler_contexts == []
             assert searches == []
+
+            if ports_ref is not None:
+                for other in (
+                    None,
+                    measured_fixture._scale_ports(store, port, variable="transfer"),
+                ):
+                    wrong_model = measured_fixture._ncm(
+                        store, snapshot_ref, framing_ref=frame.revision_ref, ports_ref=other
+                    )
+                    assert wrong_model.artifact_id == model_ref.artifact_id
+                    assert wrong_model.manifest_profile_sha256 != model_ref.manifest_profile_sha256
+                    refused = _launch(
+                        client,
+                        service,
+                        headers=_headers(signing_key, cell),
+                        question=_QUESTION,
+                        snapshot_ref=snapshot_ref,
+                        framing=framing,
+                        model_ref=wrong_model,
+                    )
+                    assert refused.state == "failed", refused.error_message
+                    assert (refused.error_message or "").startswith(
+                        "nl_capacity_candidate_not_admitted:"
+                    )
+                    assert "capacity_candidate_handoff_ref" not in refused.progress
+                    assert not searches and not compiler_contexts
+                    assert _search_selection_ids(store) == baseline_searches
 
             completed = _launch(
                 client,

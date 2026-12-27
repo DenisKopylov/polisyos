@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.contracts import ScopedMeasurementOccurrenceRef
+from polisyos.core.contracts.variable_binding import SelectedVariableBindingRef
 from polisyos.core.security import tenant_scope
 from polisyos.runtime.quality.design_problem import (
     DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
@@ -175,6 +176,13 @@ class CapacityMeasurementSelection(ScopedMeasurementOccurrenceRef):
     media_type: Literal["application/json"] = Field(...)
 
 
+class CapacityInputPortsSelection(SelectedVariableBindingRef):
+    """Pin model-side input requirements independently of a source measurement."""
+
+    kind: Literal["ir.model_input_port_declaration"] = Field(...)
+    media_type: Literal["application/json"] = Field(...)
+
+
 class CapacityFramingProfile(_Model):
     """Declare the bounded model assumptions selected with a capacity frame."""
 
@@ -183,6 +191,11 @@ class CapacityFramingProfile(_Model):
     known_at: AwareDatetime
     protected_minimum: _CapacityParameter
     evidence: dict[_ID, _CapacityParameter]
+    input_ports_ref: CapacityInputPortsSelection | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Exact model input declaration for the selected historical measurements.",
+    )
     observed_inputs: dict[_ID, CapacityMeasurementSelection] = Field(
         default_factory=dict,
         max_length=24,
@@ -193,6 +206,8 @@ class CapacityFramingProfile(_Model):
 
     @model_validator(mode="after")
     def _separate_observations(self) -> Self:
+        if self.input_ports_ref is not None and not self.observed_inputs:
+            raise ValueError("pdc_framing_input_ports_without_observations")
         if self.evidence.keys() & self.observed_inputs.keys():
             raise ValueError("pdc_framing_observation_assumption_collision")
         if len({str(ref.artifact_id) for ref in self.observed_inputs.values()}) != len(
@@ -650,7 +665,8 @@ class ProblemFramingRevision(_Model):
             for frame in self.submission.frames:
                 if (
                     frame.capacity_profile is not None
-                    and "observed_inputs" in frame.capacity_profile.model_fields_set
+                    and {"observed_inputs", "input_ports_ref"}
+                    & frame.capacity_profile.model_fields_set
                 ):
                     raise ValueError("pdc_framing_legacy_observations_forbidden")
                 if frame.constraints or "constraints" in frame.model_fields_set:

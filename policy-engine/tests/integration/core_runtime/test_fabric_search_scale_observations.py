@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -10,11 +11,24 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactRef,
     FileSystemCAS,
+    PutOptions,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
-from polisyos.core.contracts.model_input_requirements import load_model_input_port_declaration
+from polisyos.core.contracts.entity_axis import (
+    EntityAxisMemberId,
+    SelectedEntityAxis,
+    entity_axis_digest,
+    entity_axis_membership_digest,
+)
+from polisyos.core.contracts.model_input_requirements import (
+    ModelInputPhysicalEncoding,
+    ModelInputPort,
+    ModelInputPortDeclaration,
+    load_model_input_port_declaration,
+    persist_model_input_port_declaration,
+)
 from polisyos.core.contracts.variable_binding import (
     FabricMeasurementOccurrence,
     ScopedMeasurementOccurrenceRef,
@@ -51,6 +65,7 @@ def _ncm(
     *,
     separate_report: bool = False,
     framing_ref: ArtifactRef | None = None,
+    ports_ref: ArtifactRef | None = None,
 ) -> ArtifactRef:
     """Declare how the transfer changes the balance relative to its observed level."""
     node = _FIXED_REPORT if separate_report else _STOCK
@@ -105,8 +120,46 @@ def _ncm(
                 if framing_ref is not None
                 else ()
             ),
+            *(
+                (input_ref_from_artifact_ref(ports_ref, role="model_input_ports"),)
+                if ports_ref is not None
+                else ()
+            ),
         ),
     )
+    return ArtifactRef.model_validate(selected.model_dump(mode="python"))
+
+
+def _scale_ports(
+    store: FileSystemCAS,
+    port: ModelInputPort,
+    *,
+    variable: str = _STOCK,
+) -> ArtifactRef:
+    """Persist the exact model-owned scalar input contract used by a search."""
+    declaration = ModelInputPortDeclaration(
+        schema_version="1.2",
+        ports=(
+            ModelInputPort(
+                port_id=port.port_id,
+                slot_id=variable,
+                carrier="method_input",
+                state_path=None,
+                unit_id=port.unit_id,
+                purpose="simulation_input",
+                semantic_definition_ref=port.semantic_definition_ref,
+                representation_ref=port.representation_ref,
+                binding_profile_ref=port.binding_profile_ref,
+                scope=port.scope,
+                physical_encoding=ModelInputPhysicalEncoding(
+                    shape=(),
+                    dtype="float64",
+                    max_absolute_error=Decimal("0"),
+                ),
+            ),
+        ),
+    )
+    selected = persist_model_input_port_declaration(store, declaration)
     return ArtifactRef.model_validate(selected.model_dump(mode="python"))
 
 
@@ -211,6 +264,217 @@ def _traces(store: FileSystemCAS, result_ref: ArtifactRef) -> dict[float, tuple[
         payload = load_core_json_artifact(store, ref)
         traces[payload["do"][_LEVER]] = tuple(tuple(row) for row in payload["values"])
     return traces
+
+
+def _scale_observation(
+    port: ModelInputPort, occurrence_ref: ScopedMeasurementOccurrenceRef
+) -> ScaleObservation:
+    return ScaleObservation(
+        variable=_STOCK,
+        occurrence_ref=occurrence_ref,
+        semantic_definition_ref=port.semantic_definition_ref,
+        representation_ref=port.representation_ref,
+        scope=port.scope,
+        unit_id=port.unit_id,
+    )
+
+
+def _persist_scale_port(store: FileSystemCAS, port: ModelInputPort) -> ArtifactRef:
+    selected = persist_model_input_port_declaration(
+        store,
+        ModelInputPortDeclaration(schema_version="1.2", ports=(port,)),
+    )
+    return ArtifactRef.model_validate(selected.model_dump(mode="python"))
+
+
+def _two_member_axis(store: FileSystemCAS) -> ArtifactRef:
+    members = (
+        EntityAxisMemberId(kind="string", value="cell-a"),
+        EntityAxisMemberId(kind="string", value="cell-b"),
+    )
+    axis_values: dict[str, object] = {
+        "identity_basis": "caller_declared_model_axis",
+        "namespace": "tests.scale.entity",
+        "source_view_ref": None,
+        "model_revision": "fixture-v1",
+        "member_values_pointer": None,
+        "membership_provenance": "consumer_asserted",
+        "model_selection_status": "not_established",
+        "members": members,
+        "cardinality": len(members),
+    }
+    axis = SelectedEntityAxis.model_validate(
+        {
+            "schema_version": "polisyos.core.selected_entity_axis.v2",
+            **axis_values,
+            "membership_sha256": entity_axis_membership_digest(members),
+            "axis_sha256": entity_axis_digest(**axis_values),
+        }
+    )
+    selected = store.put_json(
+        axis,
+        PutOptions(
+            kind=SelectedEntityAxis.ARTIFACT_KIND,
+            media_type=SelectedEntityAxis.ARTIFACT_MEDIA_TYPE,
+            schema=SelectedEntityAxis.ARTIFACT_SCHEMA,
+        ),
+        return_selected_profile=True,
+    )
+    return ArtifactRef.model_validate(selected.model_dump(mode="python"))
+
+
+def test_search_scale_consumes_and_replays_selected_model_input_ports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    with fabric_fixture.tenant_scope(
+        None, tenant_id=fabric_fixture.TENANT, cell_id=fabric_fixture.CELL
+    ):
+        snapshot_ref, port, occurrence_ref, _occurrence, _registry = _capture(
+            tmp_path, store, monkeypatch, opening_balance=7.0
+        )
+        ports_ref = _scale_ports(store, port)
+        model_ref = _ncm(store, snapshot_ref, ports_ref=ports_ref)
+        model_inputs = store.get_manifest(model_ref).inputs
+        port_inputs = tuple(row for row in model_inputs if row.role == "model_input_ports")
+        assert port_inputs == (input_ref_from_artifact_ref(ports_ref, role="model_input_ports"),)
+        assert ports_ref.manifest_profile_sha256 is not None
+
+        profile = bind_scale_observations(
+            store,
+            _unbound_profile(model_ref),
+            observations=(_scale_observation(port, occurrence_ref),),
+        )
+        result_ref = execute_search_scale(
+            store, SearchScaleRequest(profile=profile, proposals=_PROPOSALS)
+        )
+        fresh = FileSystemCAS.open_existing_read_only(store.root)
+        result = read_search_scale(fresh, result_ref)
+        assert result.status == "complete"
+        assert result.authority == "candidate_only"
+        assert result.profile is not None
+        assert result.profile.model_ref == model_ref
+        assert result.profile.evidence[_STOCK] == 7.0
+        assert _traces(fresh, result_ref) == {1.0: ((8.0, 8.0),), 2.0: ((9.0, 9.0),)}
+
+        store._paths(ports_ref.artifact_id)[0].unlink()
+        refused = read_search_scale(fresh, result_ref)
+        assert refused.status == "unreconciled"
+        assert refused.authority == "candidate_only"
+        assert refused.counts is None
+        assert refused.terminal_results == {}
+        assert refused.frontier == ()
+
+
+def test_search_scale_rejects_a_model_input_port_relabelled_as_the_intervention(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    with fabric_fixture.tenant_scope(
+        None, tenant_id=fabric_fixture.TENANT, cell_id=fabric_fixture.CELL
+    ):
+        snapshot_ref, port, occurrence_ref, _occurrence, _registry = _capture(
+            tmp_path, store, monkeypatch, opening_balance=7.0
+        )
+        expected_model = _ncm(store, snapshot_ref, ports_ref=_scale_ports(store, port))
+        relabelled_model = _ncm(
+            store, snapshot_ref, ports_ref=_scale_ports(store, port, variable=_LEVER)
+        )
+        assert relabelled_model.artifact_id == expected_model.artifact_id
+        assert relabelled_model.manifest_profile_sha256 != expected_model.manifest_profile_sha256
+
+        with pytest.raises(ValueError, match=r"^scale_observation_port_set_mismatch$"):
+            bind_scale_observations(
+                store,
+                _unbound_profile(relabelled_model),
+                observations=(_scale_observation(port, occurrence_ref),),
+            )
+
+
+def test_search_scale_rejects_model_input_port_scope_and_unit_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    with fabric_fixture.tenant_scope(
+        None, tenant_id=fabric_fixture.TENANT, cell_id=fabric_fixture.CELL
+    ):
+        snapshot_ref, port, occurrence_ref, _occurrence, _registry = _capture(
+            tmp_path, store, monkeypatch, opening_balance=7.0
+        )
+        changed_ports = (
+            port.model_copy(update={"unit_id": "usd_cents"}),
+            port.model_copy(
+                update={
+                    "scope": port.scope.model_copy(
+                        update={"period_end": port.scope.period_end.replace(year=2023)}
+                    )
+                }
+            ),
+        )
+        for changed_port in changed_ports:
+            model_ref = _ncm(
+                store,
+                snapshot_ref,
+                ports_ref=_scale_ports(store, changed_port),
+            )
+            with pytest.raises(ValueError, match=r"^scale_observation_port_semantics_mismatch$"):
+                bind_scale_observations(
+                    store,
+                    _unbound_profile(model_ref),
+                    observations=(_scale_observation(port, occurrence_ref),),
+                )
+
+
+@pytest.mark.parametrize("unsupported_shape", [False, True])
+def test_search_scale_refuses_unsupported_model_input_port_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unsupported_shape: bool,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    with fabric_fixture.tenant_scope(
+        None, tenant_id=fabric_fixture.TENANT, cell_id=fabric_fixture.CELL
+    ):
+        snapshot_ref, port, occurrence_ref, _occurrence, _registry = _capture(
+            tmp_path, store, monkeypatch, opening_balance=7.0
+        )
+        if unsupported_shape:
+            declared_port = ModelInputPort.model_validate(
+                {
+                    **port.model_dump(mode="python"),
+                    "slot_id": _STOCK,
+                    "carrier": "method_input",
+                    "state_path": None,
+                    "purpose": "simulation_input",
+                    "physical_encoding": ModelInputPhysicalEncoding(
+                        shape=(2,), dtype="float64", max_absolute_error=Decimal("0")
+                    ),
+                    "entity_axis_ref": _two_member_axis(store),
+                }
+            )
+        else:
+            declared_port = ModelInputPort.model_validate(
+                {
+                    **port.model_dump(mode="python"),
+                    "slot_id": _STOCK,
+                    "carrier": "state_path",
+                    "state_path": "government_balance",
+                    "purpose": "initial_state",
+                    "physical_encoding": ModelInputPhysicalEncoding(
+                        shape=(), dtype="float64", max_absolute_error=Decimal("0")
+                    ),
+                    "entity_axis_ref": None,
+                }
+            )
+        ports_ref = _persist_scale_port(store, declared_port)
+        model_ref = _ncm(store, snapshot_ref, ports_ref=ports_ref)
+
+        with pytest.raises(ValueError, match=r"^scale_observation_port_carrier_unsupported$"):
+            bind_scale_observations(
+                store,
+                _unbound_profile(model_ref),
+                observations=(_scale_observation(port, occurrence_ref),),
+            )
 
 
 def test_fabric_stock_observation_changes_scale_search_and_withholds_lost_source(

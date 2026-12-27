@@ -7605,6 +7605,10 @@ export interface components {
       evidence: {
         [key: string]: number | string;
       };
+      /** @description Exact model input declaration for the selected historical measurements. */
+      input_ports_ref?:
+        | components["schemas"]["CapacityInputPortsSelection-Input"]
+        | null;
       /**
        * Known At
        * Format: date-time
@@ -7637,6 +7641,10 @@ export interface components {
       evidence: {
         [key: string]: string;
       };
+      /** @description Exact model input declaration for the selected historical measurements. */
+      input_ports_ref?:
+        | components["schemas"]["CapacityInputPortsSelection-Output"]
+        | null;
       /**
        * Known At
        * Format: date-time
@@ -7659,6 +7667,44 @@ export interface components {
       protected_minimum: string;
       /** World Scope */
       world_scope: string;
+    };
+    /**
+     * CapacityInputPortsSelection
+     * @description Pin model-side input requirements independently of a source measurement.
+     */
+    "CapacityInputPortsSelection-Input": {
+      artifact_id: components["schemas"]["ArtifactID-Input"];
+      /**
+       * Kind
+       * @constant
+       */
+      kind: "ir.model_input_port_declaration";
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /**
+       * Media Type
+       * @constant
+       */
+      media_type: "application/json";
+    };
+    /**
+     * CapacityInputPortsSelection
+     * @description Pin model-side input requirements independently of a source measurement.
+     */
+    "CapacityInputPortsSelection-Output": {
+      artifact_id: string;
+      /**
+       * Kind
+       * @constant
+       */
+      kind: "ir.model_input_port_declaration";
+      /** Manifest Profile Sha256 */
+      manifest_profile_sha256: string;
+      /**
+       * Media Type
+       * @constant
+       */
+      media_type: "application/json";
     };
     /**
      * CapacityMeasurementSelection

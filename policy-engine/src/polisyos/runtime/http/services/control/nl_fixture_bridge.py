@@ -48,6 +48,12 @@ class LocalNLFixtureIssuer:
     # Never populated from a request or inferred from a model response.
     simulation_profile_hashes: tuple[str, ...] | None = None
     simulation_candidate_intent: str | None = None
+    # An app-configured candidate scenario profile is a separate root-only lane.
+    # It grants no generic N4 profile family or child simulation permission.
+    candidate_simulation_profile_config_ref: str | None = None
+    candidate_simulation_profile_content_hash: str | None = None
+    candidate_simulation_profile_selection_ref: str | None = None
+    candidate_simulation_profile_is_current: Callable[[], bool] | None = None
     verify_complete: Callable[[LocalNLAuthenticatedJob], None] | None = None
 
 
@@ -79,8 +85,33 @@ def local_fixture_issuer(
     """Require explicit on-server registration at both launch and worker admission."""
     issuer = getattr(service, "_local_nl_fixture", None)
     config = getattr(issuer, "config", None)
+    candidate_profile_binding = (
+        getattr(issuer, "candidate_simulation_profile_config_ref", None),
+        getattr(issuer, "candidate_simulation_profile_content_hash", None),
+        getattr(issuer, "candidate_simulation_profile_selection_ref", None),
+    )
+    candidate_profile_is_current = getattr(issuer, "candidate_simulation_profile_is_current", None)
+    candidate_profile_fields_present = tuple(
+        value is not None for value in candidate_profile_binding
+    )
+    candidate_profile_binding_valid = (
+        not any(candidate_profile_fields_present) and candidate_profile_is_current is None
+    ) or (
+        all(candidate_profile_fields_present)
+        and callable(candidate_profile_is_current)
+        and getattr(issuer, "simulation_profile_hashes", None) is None
+        and getattr(issuer, "simulation_candidate_intent", None) is None
+    )
+    candidate_profile_current = not all(candidate_profile_fields_present)
+    if candidate_profile_binding_valid and all(candidate_profile_fields_present):
+        try:
+            candidate_profile_current = candidate_profile_is_current() is True
+        except (OSError, RuntimeError, TypeError, ValueError):
+            candidate_profile_current = False
     if (
         type(issuer) is not LocalNLFixtureIssuer
+        or not candidate_profile_binding_valid
+        or not candidate_profile_current
         or config is None
         or profile != "dev"
         or selected.provider != "controlled_local_gateway"
@@ -189,12 +220,37 @@ class LocalNLFixtureClient:
             n4_binding=binding,
         )
         recheck = None
-        if issuer.simulation_profile_hashes is not None and not self.compiler:
+        has_candidate_root_profile = issuer.candidate_simulation_profile_config_ref is not None
+        requires_simulation_recheck = not self.compiler and (
+            has_candidate_root_profile or issuer.simulation_profile_hashes is not None
+        )
+        if requires_simulation_recheck:
+            candidate_profile_current = True
+            if has_candidate_root_profile:
+                try:
+                    candidate_profile_current = (
+                        issuer.candidate_simulation_profile_is_current is not None
+                        and issuer.candidate_simulation_profile_is_current() is True
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    candidate_profile_current = False
             if (
                 self.n4_subject_ref is None
                 or self.require_current_simulation is None
                 or self.simulation_profile_content_hash is None
-                or self.simulation_candidate_intent != issuer.simulation_candidate_intent
+                or (
+                    has_candidate_root_profile
+                    and (
+                        self.simulation_profile_content_hash
+                        != issuer.candidate_simulation_profile_content_hash
+                        or self.simulation_candidate_intent is not None
+                        or not candidate_profile_current
+                    )
+                )
+                or (
+                    not has_candidate_root_profile
+                    and self.simulation_candidate_intent != issuer.simulation_candidate_intent
+                )
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_simulation_unbound")
             recheck = self.require_current_simulation

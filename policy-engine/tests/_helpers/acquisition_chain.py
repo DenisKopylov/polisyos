@@ -399,6 +399,7 @@ def controlled_served_wdi_generation_recording(
     *,
     outcome_variable: str,
     labor_problem: Any | None = None,
+    single_fiscal_action: bool = False,
     preserve_captured_actions: bool = False,
 ) -> dict[str, Any]:
     """Build a derived candidate recording, optionally preserving captured action semantics."""
@@ -410,6 +411,15 @@ def controlled_served_wdi_generation_recording(
     )
 
     controlled = copy.deepcopy(recording)
+    if type(single_fiscal_action) is not bool or (
+        single_fiscal_action
+        and (
+            labor_problem is not None
+            or preserve_captured_actions
+            or outcome_variable != "global.tax_rate"
+        )
+    ):
+        raise ValueError("controlled_candidate_single_fiscal_scope_invalid")
     if type(preserve_captured_actions) is not bool:
         raise TypeError("controlled_candidate_preserve_actions_selector_invalid")
     if preserve_captured_actions and labor_problem is not None:
@@ -446,7 +456,10 @@ def controlled_served_wdi_generation_recording(
         if response.get("status") != "success" or response.get("role") != "formalizer":
             raise ValueError("controlled_candidate_recording_parent_contract_mismatch")
         response["raw_response"] = _controlled_wdi_trinity_response(
-            response["raw_response"], outcome_variable=outcome_variable, labor_problem=labor_problem
+            response["raw_response"],
+            outcome_variable=outcome_variable,
+            labor_problem=labor_problem,
+            single_fiscal_action=single_fiscal_action,
         )
         response["raw_response_hash"] = gy_content_hash(response["raw_response"])
 
@@ -493,7 +506,11 @@ def controlled_served_wdi_generation_recording(
 
 
 def _controlled_wdi_trinity_response(
-    raw: str, *, outcome_variable: str, labor_problem: Any | None = None
+    raw: str,
+    *,
+    outcome_variable: str,
+    labor_problem: Any | None = None,
+    single_fiscal_action: bool = False,
 ) -> str:
     """Rebind the retained actions to the exact candidate-only lever contract."""
     from polisyos.common.serialization import extract_llm_json_object
@@ -524,7 +541,7 @@ def _controlled_wdi_trinity_response(
     ):
         raise ValueError("controlled_candidate_recording_action_roster_mismatch")
 
-    if labor_problem is None:
+    if labor_problem is None and not single_fiscal_action:
         source_actions = interventions
         multiplier_values = ("1", "1.5", "2")
         action_ids = tuple(f"fiscal_budget_multiplier_{index}" for index in range(1, 4))
@@ -556,6 +573,10 @@ def _controlled_wdi_trinity_response(
             "effect_path": ["government.balance", outcome_variable],
             "estimand": "average_treatment_effect",
         }
+        if single_fiscal_action:
+            # The single-root set-to contract accepts one integer and no
+            # auxiliary keys. Keep the explanatory path in the original notes.
+            action["params"] = {"multiplier": multiplier}
         action["notes"] = [
             "do.target=government.balance sign=increase "
             f"outcome={outcome_variable} "
@@ -709,6 +730,7 @@ def synthetic_served_wdi_provider_profile(
     problem: Any,
     evidence_root: Path,
     labor_scope: bool = False,
+    single_fiscal_action: bool = False,
     preserve_captured_actions: bool = False,
 ):
     """Declare an error-free synthetic software-property profile from retained inputs.
@@ -726,6 +748,7 @@ def synthetic_served_wdi_provider_profile(
         outcome_variable=problem.outcome_of_interest.target_variable,
         labor_problem=problem if labor_scope else None,
         preserve_captured_actions=preserve_captured_actions,
+        single_fiscal_action=single_fiscal_action,
     )
     parent_keys = {
         "draft": _SERVED_WDI_STAGE_PARENTS["draft"],
@@ -766,6 +789,7 @@ def synthetic_served_wdi_provider_profile(
         if stage == "formalizer" and not preserve_captured_actions:
             body = _controlled_wdi_trinity_response(
                 body,
+                single_fiscal_action=single_fiscal_action,
                 outcome_variable=problem.outcome_of_interest.target_variable,
                 labor_problem=problem if labor_scope else None,
             )
@@ -866,17 +890,14 @@ def controlled_served_wdi_problem(problem: Any, *, raw_request: str) -> Any:
     payload["constraints"] = [
         {
             "constraint_id": "fiscal_request_scope",
-            "description": (
-                "Keep the candidate within the requested Ukraine 2024 fiscal, "
-                "government-balance, and global-tax-rate scope."
-            ),
+            "description": SERVED_WDI_FISCAL_SCOPE_SOURCE,
             "hard": True,
             "admissibility_basis": "request_text",
             "source_text": SERVED_WDI_FISCAL_SCOPE_SOURCE,
         },
         {
             "constraint_id": "no_authority_without_a",
-            "description": "N4 cannot promote or certify generated policy candidates.",
+            "description": SERVED_WDI_CANDIDATE_ONLY_SOURCE,
             "hard": True,
             "admissibility_basis": "request_text",
             "source_text": SERVED_WDI_CANDIDATE_ONLY_SOURCE,

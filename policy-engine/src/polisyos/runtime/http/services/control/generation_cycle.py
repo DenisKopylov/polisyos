@@ -2181,7 +2181,11 @@ def _local_fixture_simulation_pair(
         or len(set(profile_hashes)) != len(profile_hashes)
         or configured_intent != candidate_intent
         or (len(profile_hashes) == 2 and configured_intent is not None)
-        or (len(profile_hashes) > 2 and configured_intent != "authored_joint_components.v1")
+        or (
+            len(profile_hashes) > 2
+            and configured_intent
+            not in {"n4_unique_parent_source_members.v1", "authored_joint_components.v1"}
+        )
     ):
         raise DesignProblemAuthorityError("nl_fixture_simulation_handoff_not_established")
     family = generic_owner.resolve_child_profile_family(
@@ -2279,6 +2283,106 @@ def _require_local_fixture_simulation_binding(
             "nl_fixture_simulation_budget_not_current",
             "The simulation budget could not be replayed for this job.",
         ) from exc
+
+
+def _require_local_fixture_candidate_root_binding(
+    *,
+    fixture: object,
+    problem: DesignProblem,
+    raw_request: str,
+    producer_run_id: str | None,
+    verified_nl_job_scope: VerifiedNLJobScope | None,
+    physical_n5_budget_scope: VerifiedNLJobBudgetScope | None,
+    handoff: object,
+    currentness_resolver: Callable[[], bool] | None,
+) -> Callable[[], bool]:
+    """Bind one local N4 root proposal to the exact configured candidate N5 job."""
+    from polisyos.runtime.quality.candidate_simulation import (
+        CandidateSimulationContextHandoff,
+        CandidateSimulationScenarioProfile,
+        candidate_simulation_profile_ref,
+    )
+    from polisyos.runtime.quality.cycle_substrate import (
+        VerifiedNLJobBudgetScope,
+        VerifiedNLJobScope,
+        cycle_job_profile_selection_ref,
+    )
+
+    from .nl_fixture_bridge import LocalNLFixtureJob
+
+    scope = verified_nl_job_scope
+    budget = physical_n5_budget_scope
+    issuer = getattr(fixture, "issuer", None)
+    profile_is_current = getattr(issuer, "candidate_simulation_profile_is_current", None)
+    profile_config_ref = getattr(issuer, "candidate_simulation_profile_config_ref", None)
+    profile_content_hash = getattr(issuer, "candidate_simulation_profile_content_hash", None)
+    profile_selection_ref = getattr(issuer, "candidate_simulation_profile_selection_ref", None)
+    if (
+        type(fixture) is not LocalNLFixtureJob
+        or fixture.question != raw_request
+        or type(problem) is not DesignProblem
+        or type(handoff) is not CandidateSimulationContextHandoff
+        or handoff.profile.profile_selection_ref != cycle_job_profile_selection_ref(problem)
+        or handoff.profile_config_ref != candidate_simulation_profile_ref(handoff.profile)
+        or type(handoff.profile) is not CandidateSimulationScenarioProfile
+        or type(scope) is not VerifiedNLJobScope
+        or not scope._was_issued_by_verified_nl_execution_owner
+        or type(budget) is not VerifiedNLJobBudgetScope
+        or not budget._was_issued_by_verified_nl_budget_owner
+        or not callable(currentness_resolver)
+        or not callable(profile_is_current)
+        or issuer.simulation_profile_hashes is not None
+        or issuer.simulation_candidate_intent is not None
+        or profile_config_ref != handoff.profile_config_ref
+        or profile_content_hash != handoff.profile.content_hash
+        or profile_selection_ref != handoff.profile.profile_selection_ref
+        or budget.effective_execution_profile != "dev"
+        or producer_run_id != scope.run_id
+        or (
+            fixture.authenticated.job_id,
+            fixture.authenticated.run_id,
+            fixture.authenticated.tenant_id,
+            fixture.authenticated.cell_id,
+            fixture.authenticated.actor_id,
+        )
+        != (scope.job_id, scope.run_id, scope.tenant_id, scope.cell_id, scope.actor_subject)
+        or (handoff.job_id, handoff.run_id, handoff.tenant_id, handoff.cell_id)
+        != (scope.job_id, scope.run_id, scope.tenant_id, scope.cell_id)
+        or any(
+            getattr(scope, key) != getattr(budget, key)
+            for key in (
+                "job_id",
+                "run_id",
+                "tenant_id",
+                "cell_id",
+                "worker_id",
+                "attempt",
+                "actor_subject",
+                "intent_digest",
+            )
+        )
+    ):
+        raise DesignProblemAuthorityError(
+            "nl_fixture_candidate_root_binding_not_established",
+            "The local candidate proposal needs the exact app profile, worker lease and budget.",
+        )
+
+    def current_candidate_root_binding() -> bool:
+        """Revalidate the owner, handoff and physical budget at each protected boundary."""
+        try:
+            if profile_is_current() is not True or currentness_resolver() is not True:
+                return False
+            budget.require_current_physical_budget_scope()
+            return True
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+    if current_candidate_root_binding() is not True:
+        raise DesignProblemAuthorityError(
+            "nl_fixture_candidate_root_binding_not_current",
+            "The configured profile, worker lease or physical budget is no longer current.",
+        )
+    return current_candidate_root_binding
 
 
 async def compile_and_run_recursive_generation_cycle(
@@ -2576,6 +2680,7 @@ async def compile_and_run_recursive_generation_cycle(
     from .nl_fixture_bridge import LOCAL_FIXTURE_CONTEXT
 
     local_simulation_pair: tuple[str, ...] | None = None
+    local_candidate_root_currentness: Callable[[], bool] | None = None
     fixture_simulation = LOCAL_FIXTURE_CONTEXT in context and execution_intent == "simulate_only"
     if LOCAL_FIXTURE_CONTEXT in context:
         from .nl_pipeline import _nl_gateway_client
@@ -2590,30 +2695,55 @@ async def compile_and_run_recursive_generation_cycle(
                 "nl_fixture_owner_conflict", "The local job must own every candidate call."
             )
         if fixture_simulation:
+            fixture = context[LOCAL_FIXTURE_CONTEXT]
+            issuer = getattr(fixture, "issuer", None)
+            candidate_root_profile = (
+                getattr(issuer, "candidate_simulation_profile_config_ref", None) is not None
+            )
+            # The worker derives a temporary N4-only default before compiling the
+            # candidate source profile. Only that exact root route may resolve
+            # the default below. An explicit proposal-only request stays closed.
             if (
-                n4_proposal_only
+                (
+                    n4_proposal_only
+                    and (
+                        not candidate_root_profile
+                        or n4_proposal_only_origin != "derived_legacy_default"
+                    )
+                )
                 or n4_recursive_source is not None
                 or controller is not None
                 or root_evaluation_context is not None
-                or getattr(
-                    getattr(context[LOCAL_FIXTURE_CONTEXT], "issuer", None),
-                    "simulation_candidate_intent",
-                    None,
+                or (candidate_root_profile and joint_interaction_candidate_intent is not None)
+                or (
+                    not candidate_root_profile
+                    and getattr(issuer, "simulation_candidate_intent", None)
+                    != joint_interaction_candidate_intent
                 )
-                != joint_interaction_candidate_intent
+                or (
+                    candidate_root_profile
+                    and (
+                        getattr(issuer, "simulation_profile_hashes", None) is not None
+                        or not callable(
+                            getattr(issuer, "candidate_simulation_profile_is_current", None)
+                        )
+                        or issuer.candidate_simulation_profile_is_current() is not True
+                    )
+                )
             ):
                 raise DesignProblemAuthorityError("nl_fixture_simulation_route_not_established")
-            _require_local_fixture_simulation_binding(
-                fixture=context[LOCAL_FIXTURE_CONTEXT],
-                raw_request=raw_request,
-                producer_run_id=producer_run_id,
-                verified_nl_job_scope=verified_nl_job_scope,
-                physical_n5_budget_scope=physical_n5_budget_scope,
-                generic_owner=generic_cycle_simulation_admission_owner,
-                leaf_owner=recursive_leaf_context_owner,
-                generic_resolver=generic_cycle_simulation_handoff_resolver,
-                currentness_resolver=generic_cycle_simulation_currentness_resolver,
-            )
+            if not candidate_root_profile:
+                _require_local_fixture_simulation_binding(
+                    fixture=fixture,
+                    raw_request=raw_request,
+                    producer_run_id=producer_run_id,
+                    verified_nl_job_scope=verified_nl_job_scope,
+                    physical_n5_budget_scope=physical_n5_budget_scope,
+                    generic_owner=generic_cycle_simulation_admission_owner,
+                    leaf_owner=recursive_leaf_context_owner,
+                    generic_resolver=generic_cycle_simulation_handoff_resolver,
+                    currentness_resolver=generic_cycle_simulation_currentness_resolver,
+                )
         root_n4_generation_client = _nl_gateway_client(
             context=context,
             model_name=model_name,
@@ -2895,26 +3025,59 @@ async def compile_and_run_recursive_generation_cycle(
         _resolve_candidate_context()
     if LOCAL_FIXTURE_CONTEXT in context:
         if fixture_simulation:
-            # An ordinary grant is root-only. A separate server-side pair
-            # must name the complete pre-N4 family for child simulation.
-            if (
-                generic_cycle_simulation_handoff is None
-                or candidate_simulation_handoff is not None
-                or n4_recursive_source is not None
-                or generic_cycle_simulation_currentness_resolver is None
-                or generic_cycle_simulation_currentness_resolver() is not True
-            ):
-                raise DesignProblemAuthorityError("nl_fixture_simulation_handoff_not_established")
-            local_simulation_pair = _local_fixture_simulation_pair(
-                fixture=context[LOCAL_FIXTURE_CONTEXT],
-                handoff=generic_cycle_simulation_handoff,
-                problem=problem,
-                generic_owner=generic_cycle_simulation_admission_owner,
-                leaf_owner=recursive_leaf_context_owner,
-                scope=verified_nl_job_scope,
-                repo_root=repo_root,
-                candidate_intent=joint_interaction_candidate_intent,
-            )
+            fixture = context[LOCAL_FIXTURE_CONTEXT]
+            issuer = getattr(fixture, "issuer", None)
+            if getattr(issuer, "candidate_simulation_profile_config_ref", None) is not None:
+                if (
+                    generic_cycle_simulation_handoff is not None
+                    or candidate_simulation_handoff is None
+                    or n4_recursive_source is not None
+                    or (n4_proposal_only and n4_proposal_only_origin != "derived_legacy_default")
+                    or recursive_leaf_context_owner is None
+                    or recursive_leaf_context_owner._verified_nl_job_scope
+                    is not verified_nl_job_scope
+                ):
+                    raise DesignProblemAuthorityError(
+                        "nl_fixture_candidate_root_handoff_not_established"
+                    )
+                local_candidate_root_currentness = _require_local_fixture_candidate_root_binding(
+                    fixture=fixture,
+                    problem=problem,
+                    raw_request=raw_request,
+                    producer_run_id=producer_run_id,
+                    verified_nl_job_scope=verified_nl_job_scope,
+                    physical_n5_budget_scope=physical_n5_budget_scope,
+                    handoff=candidate_simulation_handoff,
+                    currentness_resolver=candidate_simulation_currentness_resolver,
+                )
+                candidate_simulation_currentness_resolver = local_candidate_root_currentness
+                # A configured, independently resolved scenario owner authorizes
+                # only its own root. The derived fallback would instead try to
+                # issue a separate simulation profile for each N4 child.
+                n4_proposal_only = False
+            else:
+                # An ordinary grant is root-only. A separate server-side pair
+                # must name the complete pre-N4 family for child simulation.
+                if (
+                    generic_cycle_simulation_handoff is None
+                    or candidate_simulation_handoff is not None
+                    or n4_recursive_source is not None
+                    or generic_cycle_simulation_currentness_resolver is None
+                    or generic_cycle_simulation_currentness_resolver() is not True
+                ):
+                    raise DesignProblemAuthorityError(
+                        "nl_fixture_simulation_handoff_not_established"
+                    )
+                local_simulation_pair = _local_fixture_simulation_pair(
+                    fixture=fixture,
+                    handoff=generic_cycle_simulation_handoff,
+                    problem=problem,
+                    generic_owner=generic_cycle_simulation_admission_owner,
+                    leaf_owner=recursive_leaf_context_owner,
+                    scope=verified_nl_job_scope,
+                    repo_root=repo_root,
+                    candidate_intent=joint_interaction_candidate_intent,
+                )
             if local_simulation_pair is not None:
                 from .nl_fixture_bridge import LocalNLFixtureClient
 
@@ -2939,6 +3102,28 @@ async def compile_and_run_recursive_generation_cycle(
                         generic_cycle_simulation_handoff.profile.content_hash
                     ),
                     simulation_candidate_intent=joint_interaction_candidate_intent,
+                )
+            elif local_candidate_root_currentness is not None:
+                from .nl_fixture_bridge import LocalNLFixtureClient
+
+                if type(root_n4_generation_client) is not LocalNLFixtureClient:
+                    raise DesignProblemAuthorityError("nl_fixture_simulation_client_missing")
+
+                def require_current_candidate_root() -> None:
+                    """Recheck the root, worker lease and budget before dispatch."""
+                    if local_candidate_root_currentness() is not True:
+                        raise DesignProblemAuthorityError(
+                            "nl_fixture_candidate_root_lease_or_budget_expired"
+                        )
+
+                root_n4_generation_client = replace(
+                    root_n4_generation_client,
+                    n4_subject_ref=producer_problem_ref,
+                    require_current_simulation=require_current_candidate_root,
+                    simulation_profile_content_hash=(
+                        candidate_simulation_handoff.profile.content_hash
+                    ),
+                    simulation_candidate_intent=None,
                 )
         elif cycle_substrate_context is not None or n4_recursive_source is not None:
             raise DesignProblemAuthorityError(
@@ -3517,6 +3702,8 @@ async def compile_and_run_recursive_generation_cycle(
     handoffs_by_node = None
     generation_ports_by_node = None
     generic_handoffs_by_node: dict[str, GenericCycleSimulationContextHandoffV1] | None = None
+    if local_candidate_root_currentness is not None and n4_recursive_source is not None:
+        raise DesignProblemAuthorityError("nl_fixture_candidate_root_handoff_not_established")
     if n4_recursive_source is not None and (
         n4_child_profile_status == "resolved"
         or generic_n4_child_profile_status == "resolved"
@@ -3729,6 +3916,11 @@ async def compile_and_run_recursive_generation_cycle(
         generation_ports_by_node = {
             root_ref: N4GenerationPort(
                 model_id=model_name,
+                llm_client=(
+                    root_n4_generation_client
+                    if local_candidate_root_currentness is not None
+                    else None
+                ),
                 repo_root=repo_root,
                 cycle_substrate_context=cycle_substrate_context,
                 candidate_simulation_handoff=candidate_simulation_handoff,
@@ -4214,7 +4406,7 @@ async def compile_and_run_recursive_generation_cycle(
             child_profile_family_ref=n4_recursive_source_child_profile_family_ref,
             repo_root=repo_root or Path.cwd(),
         )
-    if local_simulation_pair is not None:
+    if local_simulation_pair is not None or local_candidate_root_currentness is not None:
         from .nl_fixture_bridge import LocalNLFixtureJob
 
         fixture = context.get(LOCAL_FIXTURE_CONTEXT)

@@ -200,6 +200,7 @@ def test_served_actual_v5_n5_witness_reconciles_owner_quantities(
             served_recorded_candidate_gateway,
             source_owner_root=source.root,
             sequential_oracle=oracle,
+            local_candidate_root_fixture="single_fiscal",
             provider_mode="synthetic_settled_candidate",
         )
     assert produced is not None and produced["run_id"] and produced["candidate_id"]
@@ -385,6 +386,7 @@ def test_served_actual_v5_n5_initial_a_capture_is_live_before_b(
             source_owner_root=source.root,
             provider_mode="synthetic_settled_candidate",
             seed_only_observer=observe_initial_a,
+            local_candidate_root_fixture="single_fiscal",
         )
         monitor.assert_slots_unchanged()
         counts = monitor.snapshot()
@@ -393,3 +395,70 @@ def test_served_actual_v5_n5_initial_a_capture_is_live_before_b(
     assert len(observed) == 1 and observed[0][0] == produced["run_id"]
     assert observed[0][1]
     assert counts["n4"] >= 1 and counts["n5"] == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("revocation_probe", ["owner", "budget"])
+def test_served_local_candidate_root_fails_closed_after_owner_or_budget_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    served_recorded_candidate_gateway: Any,
+    revocation_probe: str,
+) -> None:
+    """A started local root cannot continue after its owner or current budget changes."""
+    source = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "candidate-source",
+        include_owner_slot_manifest=True,
+    )
+    produced = fixture._produce_served_acquisition_history(
+        tmp_path,
+        monkeypatch,
+        served_recorded_candidate_gateway,
+        source_owner_root=source.root,
+        provider_mode="synthetic_settled_candidate",
+        local_candidate_root_fixture="single_fiscal",
+        local_candidate_root_revocation_probe=revocation_probe,
+    )
+
+    assert produced is not None
+    assert produced["job_state"] == "failed"
+    assert produced["provider_completion_count"] == "1"
+
+
+@pytest.mark.integration
+def test_served_multi_action_proposal_cannot_fill_a_single_set_to_slot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    served_recorded_candidate_gateway: Any,
+) -> None:
+    """Keep the original three-action variant limited under a one-action profile."""
+    source = build_candidate_cycle_substrate_route_inputs(
+        tmp_path / "candidate-source",
+        include_owner_slot_manifest=True,
+    )
+    observed = []
+
+    def inspect_limited_proposal(**values: Any) -> None:
+        progress = values["job"].progress
+        assert progress["candidate_proposal_limitation_code"] == (
+            "candidate_scenario_profile_action_not_matched"
+        )
+        assert progress["proposal_persistence_status"] == "persisted"
+        assert progress["n5_status"] == "not_run"
+        assert "compiled_recursive_generation_cycle_artifact_ref" not in progress
+        observed.append(values["job"].job_id)
+
+    with _OwnerCallMonitor() as monitor:
+        produced = fixture._produce_served_acquisition_history(
+            tmp_path,
+            monkeypatch,
+            served_recorded_candidate_gateway,
+            source_owner_root=source.root,
+            provider_mode="synthetic_settled_candidate",
+            seed_only_observer=inspect_limited_proposal,
+            local_candidate_root_fixture="multiple_fiscal",
+        )
+        monitor.assert_slots_unchanged()
+        counts = monitor.snapshot()
+    assert produced is not None and observed == [produced["job_id"]]
+    assert counts["n4"] >= 1 and counts["n5"] == 0

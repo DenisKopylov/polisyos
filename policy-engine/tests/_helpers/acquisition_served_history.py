@@ -1355,6 +1355,8 @@ def _produce_served_acquisition_history(
         ..., tuple[dict[str, Any], SyntheticCandidateProviderProfile]
     ]
     | None = None,
+    local_candidate_root_fixture: Literal["single_fiscal", "multiple_fiscal"] | None = None,
+    local_candidate_root_revocation_probe: Literal["owner", "budget"] | None = None,
     candidate_refresh_profile: CandidateWDIProfile | None = None,
     prepared_catalog: tuple[
         substrate_registry.CatalogServingSourceSelection,
@@ -1410,6 +1412,26 @@ def _produce_served_acquisition_history(
 
     if provider_mode not in {"recorded_capture", "synthetic_settled_candidate"}:
         raise ValueError("served_acquisition_provider_mode_unknown")
+    if local_candidate_root_fixture not in {None, "single_fiscal", "multiple_fiscal"}:
+        raise TypeError("served_acquisition_local_candidate_fixture_selector_invalid")
+    if local_candidate_root_revocation_probe not in {None, "owner", "budget"}:
+        raise ValueError("served_acquisition_local_candidate_fixture_probe_invalid")
+    local_root = local_candidate_root_fixture is not None
+    if local_candidate_root_revocation_probe is not None and not local_root:
+        raise ValueError("served_acquisition_local_candidate_fixture_probe_unbound")
+    if local_root and (
+        labor_seed
+        or seed_problem is not None
+        or provider_mode != "synthetic_settled_candidate"
+        or (
+            seed_only_observer is None
+            and local_candidate_root_revocation_probe is None
+            and not (
+                local_candidate_root_fixture == "single_fiscal" and sequential_oracle is not None
+            )
+        )
+    ):
+        raise ValueError("served_acquisition_local_candidate_fixture_scope_invalid")
     seed_observer_mode = _seed_observer_mode(
         seed_only=seed_only_observer is not None,
         seed_only_context=seed_only_context_observer is not None,
@@ -1617,11 +1639,13 @@ def _produce_served_acquisition_history(
         recorded_problem, owner_scope_profile=owner_scope_profile
     )
     compiler_reply_factory = acquisition_chain.served_wdi_compiler_reply_factory(compiler_problem)
+    single_fiscal_action = local_candidate_root_fixture == "single_fiscal"
     if seed_problem is None:
         controlled_recording = acquisition_chain.controlled_served_wdi_generation_recording(
             served_n4_recording,
             outcome_variable=recorded_problem.outcome_of_interest.target_variable,
             labor_problem=compiler_problem if labor_seed else None,
+            single_fiscal_action=single_fiscal_action,
         )
         provider_profile = (
             acquisition_chain.synthetic_served_wdi_provider_profile(
@@ -1629,6 +1653,7 @@ def _produce_served_acquisition_history(
                 problem=compiler_problem,
                 evidence_root=tmp_path / "synthetic-provider-exchanges",
                 labor_scope=labor_seed,
+                single_fiscal_action=single_fiscal_action,
             )
             if provider_mode == "synthetic_settled_candidate"
             else None
@@ -2089,6 +2114,73 @@ def _produce_served_acquisition_history(
                 assert control._repo_root == selected_source_root
             assert control._cycle_substrate_context_admission_owner is not None
             assert control._cycle_substrate_context_admission_owner.store is control._artifact_store
+            local_fixture_profile_id = None
+            if local_root:
+                from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+                local_fixture_profile_id = install_local_nl_fixture(
+                    control,
+                    served_recorded_candidate_gateway,
+                    tmp_path,
+                    model_id=served_n4_model_id,
+                    questions=(fiscal_nl_request,),
+                    candidate_simulation_profile=profile,
+                )
+            provider_completion_count = 0
+            if local_candidate_root_revocation_probe is not None:
+                from polisyos.runtime.http.services.control.nl_fixture_bridge import (
+                    LocalNLFixtureClient,
+                )
+                from tests._helpers.controlled_candidate_profile import (
+                    SyntheticCandidateProviderProfile,
+                )
+
+                original_completion = SyntheticCandidateProviderProfile.completion
+                original_generate = LocalNLFixtureClient.generate
+                refusals: list[str] = []
+
+                async def observe_refusal(
+                    client_port: LocalNLFixtureClient, **request: object
+                ) -> object:
+                    try:
+                        return await original_generate(client_port, **request)
+                    except Exception as exc:
+                        refusals.append(str(getattr(exc, "code", None) or str(exc)))
+                        raise
+
+                monkeypatch.setattr(LocalNLFixtureClient, "generate", observe_refusal)
+
+                def revoke_candidate_root_binding_after_first_call(
+                    provider: SyntheticCandidateProviderProfile,
+                    request: dict[str, Any],
+                    *,
+                    raw_request: bytes,
+                    compiled_problem_ref: str | None,
+                ) -> dict[str, Any]:
+                    nonlocal provider_completion_count
+                    completion = original_completion(
+                        provider,
+                        request,
+                        raw_request=raw_request,
+                        compiled_problem_ref=compiled_problem_ref,
+                    )
+                    provider_completion_count += 1
+                    if provider_completion_count == 1:
+                        if local_candidate_root_revocation_probe == "owner":
+                            control._cycle_substrate_context_admission_owner = object()
+                        else:
+
+                            def reject_current_budget(_verified_scope: object) -> str:
+                                raise ValueError("local_fixture_budget_negative_control")
+
+                            control.revalidate_verified_nl_budget_scope = reject_current_budget
+                    return completion
+
+                monkeypatch.setattr(
+                    SyntheticCandidateProviderProfile,
+                    "completion",
+                    revoke_candidate_root_binding_after_first_call,
+                )
             launch_response = client.post(
                 "/api/v1/control/runs/nl",
                 json={
@@ -2100,6 +2192,11 @@ def _produce_served_acquisition_history(
                         ).model_dump(mode="json")
                     },
                     "execution_profile": "dev",
+                    **(
+                        {"llm_profile_ids": [local_fixture_profile_id]}
+                        if local_fixture_profile_id is not None
+                        else {}
+                    ),
                     **({"run_budget_usd": run_budget_usd} if run_budget_usd is not None else {}),
                     **(
                         {"run_budget_scope": run_budget_scope}
@@ -2137,7 +2234,31 @@ def _produce_served_acquisition_history(
                 == seed_job_id
             )
             job = control._control_store.get_job(seed_job_id)
-            assert job is not None and job.state == "completed"
+            if local_candidate_root_revocation_probe is not None:
+                assert job is not None and job.state == "failed", job
+                assert "compiled_recursive_generation_cycle_artifact_ref" not in job.progress
+                refusal = (
+                    "nl_local_fixture_simulation_unbound"
+                    if local_candidate_root_revocation_probe == "owner"
+                    else "nl_fixture_candidate_root_lease_or_budget_expired"
+                )
+                assert job.error_message == "nl_local_fixture_simulation_incomplete"
+                assert refusals and set(refusals) == {refusal}, refusals
+                assert provider_completion_count == 1, (
+                    job.error_message,
+                    provider_completion_count,
+                )
+                return {
+                    "run_id": run_id,
+                    "job_id": seed_job_id,
+                    "job_state": str(job.state),
+                    "provider_completion_count": str(provider_completion_count),
+                }
+            assert job is not None and job.state == "completed", getattr(job, "error_message", None)
+            if local_root:
+                from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run
+
+                assert_local_nl_fixture_run(tmp_path, run_id, seed_job_id)
             assert compiled_problems
             for compiled in compiled_problems:
                 assert compiled.nl_provenance.raw_request == fiscal_nl_request

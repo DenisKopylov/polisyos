@@ -38,6 +38,7 @@ from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelPro
 from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
 
 if TYPE_CHECKING:
+    from polisyos.runtime.quality.candidate_simulation import CandidateSimulationScenarioProfile
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationProfileV1,
     )
@@ -51,6 +52,7 @@ _REQUEST_CAP_USD = Decimal("0.05")
 _PAIR_REQUEST_CAP_USD = Decimal("0.03")
 _JOINT_REQUEST_CAP_USD = Decimal("0.50")
 _AUTHORED_JOINT_INTENT = "authored_joint_components.v1"
+_UNIQUE_PARENT_SOURCE_MEMBERS_INTENT = "n4_unique_parent_source_members.v1"
 _MAX_COMPLETION_TOKENS = 8192
 _MAX_TIMEOUT_S = 120
 _SCOPE_TTL = timedelta(minutes=5)
@@ -103,7 +105,11 @@ def install_local_nl_fixture(
     preselected_frame: bool = False,
     include_consolidation: bool = False,
     simulation_profiles: tuple[GenericCycleSimulationProfileV1, ...] | None = None,
-    simulation_candidate_intent: Literal["authored_joint_components.v1"] | None = None,
+    simulation_candidate_intent: Literal[
+        "n4_unique_parent_source_members.v1", "authored_joint_components.v1"
+    ]
+    | None = None,
+    candidate_simulation_profile: CandidateSimulationScenarioProfile | None = None,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
@@ -131,6 +137,71 @@ def install_local_nl_fixture(
         raise ValueError("local_nl_fixture_configuration_invalid")
 
     profile_hashes = None
+    candidate_profile_config_ref = None
+    candidate_profile_content_hash = None
+    candidate_profile_selection_ref = None
+    candidate_profile_is_current = None
+    if candidate_simulation_profile is not None:
+        from polisyos.runtime.quality.candidate_simulation import (
+            CandidateSimulationScenarioProfile,
+            candidate_simulation_profile_ref,
+        )
+        from polisyos.runtime.quality.cycle_substrate import (
+            ConfiguredCandidateSimulationContextAdmissionOwner,
+        )
+
+        candidate_owner = getattr(service, "_cycle_substrate_context_admission_owner", None)
+        if (
+            type(candidate_simulation_profile) is not CandidateSimulationScenarioProfile
+            or simulation_profiles is not None
+            or simulation_candidate_intent is not None
+            or preselected_frame
+            or len(questions) != 1
+            or type(candidate_owner) is not ConfiguredCandidateSimulationContextAdmissionOwner
+        ):
+            raise ValueError("nl_local_fixture_candidate_root_profile_invalid")
+        candidate_configured_profile = candidate_owner.configured_profile_for_selection_ref(
+            candidate_simulation_profile.profile_selection_ref
+        )
+        candidate_profile_config_ref = candidate_simulation_profile_ref(
+            candidate_simulation_profile
+        )
+        candidate_profile_content_hash = candidate_simulation_profile.content_hash
+        candidate_profile_selection_ref = candidate_simulation_profile.profile_selection_ref
+        if (
+            type(candidate_configured_profile) is not CandidateSimulationScenarioProfile
+            or candidate_simulation_profile_ref(candidate_configured_profile)
+            != candidate_profile_config_ref
+            or candidate_configured_profile.content_hash != candidate_profile_content_hash
+            or candidate_configured_profile.profile_selection_ref != candidate_profile_selection_ref
+            or candidate_configured_profile.model_dump(mode="json")
+            != candidate_simulation_profile.model_dump(mode="json")
+        ):
+            raise ValueError("nl_local_fixture_candidate_root_profile_not_configured")
+
+        def candidate_owner_is_current() -> bool:
+            """Reopen the exact app owner and root profile before each fixture use."""
+            current_owner = getattr(service, "_cycle_substrate_context_admission_owner", None)
+            if current_owner is not candidate_owner or type(current_owner) is not (
+                ConfiguredCandidateSimulationContextAdmissionOwner
+            ):
+                return False
+            try:
+                configured = current_owner.configured_profile_for_selection_ref(
+                    candidate_profile_selection_ref
+                )
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return False
+            return (
+                type(configured) is CandidateSimulationScenarioProfile
+                and candidate_simulation_profile_ref(configured) == candidate_profile_config_ref
+                and configured.content_hash == candidate_profile_content_hash
+                and configured.profile_selection_ref == candidate_profile_selection_ref
+                and configured.model_dump(mode="json")
+                == candidate_simulation_profile.model_dump(mode="json")
+            )
+
+        candidate_profile_is_current = candidate_owner_is_current
     if simulation_profiles is not None:
         from polisyos.runtime.quality.generic_simulation_admission import (
             GenericCycleSimulationProfileV1,
@@ -147,7 +218,8 @@ def install_local_nl_fixture(
             or (len(simulation_profiles) == 2 and simulation_candidate_intent is not None)
             or (
                 len(simulation_profiles) > 2
-                and simulation_candidate_intent != _AUTHORED_JOINT_INTENT
+                and simulation_candidate_intent
+                not in {_UNIQUE_PARENT_SOURCE_MEMBERS_INTENT, _AUTHORED_JOINT_INTENT}
             )
             or tuple(p.profile_id for p in simulation_profiles[1:])
             != tuple(sorted({p.profile_id for p in simulation_profiles[1:]}))
@@ -328,7 +400,15 @@ def install_local_nl_fixture(
                 raise LLMSettlementOwnershipError("nl_local_fixture_operation_sequence_refused")
 
             simulation_index: int | None = None
-            if n4_context is not None and profile_hashes is not None:
+            if n4_context is not None and candidate_profile_is_current is not None:
+                if (
+                    candidate_profile_is_current() is not True
+                    or simulation_profile_content_hash != candidate_profile_content_hash
+                    or operation_candidate_intent is not None
+                ):
+                    raise LLMSettlementOwnershipError("nl_local_fixture_candidate_profile_mismatch")
+                simulation_index = 0
+            elif n4_context is not None and profile_hashes is not None:
                 subject = str(n4_context["subject_ref"])
                 if sequence_index < child_offset:
                     simulation_index = 0
@@ -342,6 +422,8 @@ def install_local_nl_fixture(
                     raise LLMSettlementOwnershipError(
                         "nl_local_fixture_simulation_profile_mismatch"
                     )
+            if n4_context is not None and simulation_index is not None:
+                subject = str(n4_context["subject_ref"])
                 if current.subjects.get(simulation_index, subject) != subject or any(
                     existing == subject and index != simulation_index
                     for index, existing in current.subjects.items()
@@ -446,9 +528,14 @@ def install_local_nl_fixture(
                 or current.question not in questions
                 or current.next_index != len(sequence)
                 or (
+                    candidate_profile_is_current is not None
+                    and candidate_profile_is_current() is not True
+                )
+                or (
                     profile_hashes is not None
                     and set(current.subjects) != set(range(len(profile_hashes)))
                 )
+                or (candidate_profile_is_current is not None and set(current.subjects) != {0})
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_simulation_incomplete")
 
@@ -461,6 +548,10 @@ def install_local_nl_fixture(
         issue=issue,
         simulation_profile_hashes=profile_hashes,
         simulation_candidate_intent=simulation_candidate_intent,
+        candidate_simulation_profile_config_ref=candidate_profile_config_ref,
+        candidate_simulation_profile_content_hash=candidate_profile_content_hash,
+        candidate_simulation_profile_selection_ref=candidate_profile_selection_ref,
+        candidate_simulation_profile_is_current=candidate_profile_is_current,
         verify_complete=verify_complete,
     )
     service._local_nl_fixture = issuer

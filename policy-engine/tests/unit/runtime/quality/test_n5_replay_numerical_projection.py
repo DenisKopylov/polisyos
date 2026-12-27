@@ -332,6 +332,30 @@ def test_partial_and_non_numerical_effects_do_not_become_projection(
         _project_fields(changed)
 
 
+def test_schedule_replay_distinguishes_active_members_even_with_equal_outcomes() -> None:
+    """An active set is part of a replay, including idle and replicated steps."""
+    active = {"active_intervention_ids": ["a", "b"]}
+    idle = {"active_intervention_ids": []}
+    for reader in (projection._diagnostic_state, projection._state):
+        base = (
+            {"simulation_result_ref": {"artifact_id": "scheduled"}}
+            if reader is projection._state
+            else {}
+        )
+        assert reader({**base, **active}, "program_graph") != reader(
+            {**base, **idle}, "program_graph"
+        )
+        for invalid in (["b", "a"], ["a", "a"], [None], "a"):
+            with pytest.raises(ValueError, match="schedule_not_established"):
+                reader({"active_intervention_ids": invalid}, "program_graph")
+    transition = {**active, "transition_from_step": 0, "stock_values": [1.0]}
+    assert projection._diagnostic_state(transition, "system_dynamics") == transition
+    with pytest.raises(ValueError, match="schedule_not_established"):
+        projection._diagnostic_state({"transition_from_step": 0}, "system_dynamics")
+    with pytest.raises(ValueError, match="state_not_established"):
+        projection._diagnostic_state(active, "ncm_parallel_worlds")
+
+
 def test_semantic_program_state_strips_locators_recursively_preserves_aggregation() -> None:
     state = {
         "simulation_result_ref": {"artifact_id": "run-one"},
@@ -379,6 +403,7 @@ def test_public_projection_requires_actual_content_completion_and_persists(
     tmp_path: Path,
 ) -> None:
     """Exercise real candidate capture; run only against a frozen native profile."""
+    from polisyos.core.canon import CanonSpec
     from polisyos.runtime.quality import n5_candidate_content as content
     from tests.unit.runtime.quality.test_joint_simulation_horizon import _request
 
@@ -387,6 +412,7 @@ def test_public_projection_requires_actual_content_completion_and_persists(
     input_ref = store.put_json(
         json.loads(request.model_dump_json()),
         artifacts.ArtifactWriteOptions(kind="test.n5.source_input", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True),
         return_selected_profile=True,
     )
     controller = horizon.JointSimulationHorizonController()
@@ -410,7 +436,7 @@ def test_public_projection_requires_actual_content_completion_and_persists(
     assert observed.protected_use_allowed is False
     persisted = store.put_bytes(
         observed.model_dump_json().encode(),
-        artifacts.ArtifactWriteOptions(kind="test.n5.projection"),
+        artifacts.ArtifactWriteOptions(kind="test.n5.projection", media_type="application/json"),
         return_selected_profile=True,
     )
     fresh_store = artifacts.FileSystemCAS(tmp_path / "public-cas")

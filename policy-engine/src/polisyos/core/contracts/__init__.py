@@ -290,6 +290,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "WorkflowRunRequest",
         "WorkflowStressObjectiveAdmission",
         "WorkflowStressObjectiveIntent",
+        "WorldModelCorrectionRequest",
         "require_production_approval_currentness_receipt",
     ),
     ".control_admission_attempt": (
@@ -1366,6 +1367,7 @@ if TYPE_CHECKING:
         WorkflowRunRequest,
         WorkflowStressObjectiveAdmission,
         WorkflowStressObjectiveIntent,
+        WorldModelCorrectionRequest,
         require_production_approval_currentness_receipt,
     )
     from .control_admission_attempt import (
@@ -2810,6 +2812,7 @@ __all__ = [
     "WorkflowRunRequest",
     "WorkflowStressObjectiveAdmission",
     "WorkflowStressObjectiveIntent",
+    "WorldModelCorrectionRequest",
     "acquisition_artifact_canon_info",
     "acquisition_artifact_codec",
     "acquisition_native_coordinate_role",

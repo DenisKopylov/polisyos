@@ -2554,6 +2554,9 @@ def test_generic_numerical_roles_separate_labels_and_refuse_unknown_fields(
     source = owner._generic_numerical_fields(
         request, owner._GENERIC_REQUEST_FIELD_ROLES, scope="request"
     )
+    assert "observed_world_slot_inputs" not in source
+    assert "observed_world_slot_inputs" not in owner._generic_request_numerical_values(request)
+    assert "observed_world_slot_inputs" not in request.model_dump(mode="json")
     relabelled = request.model_copy(
         update={
             "world_model_record_ref": request.world_model_record.content_hash,

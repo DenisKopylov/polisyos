@@ -2975,6 +2975,7 @@ __all__ = [
     "WorkflowRunRequest",
     "WorkflowStressObjectiveAdmission",
     "WorkflowStressObjectiveIntent",
+    "WorldModelCorrectionRequest",
     "policy_authority_profile_mapping",
     "require_production_approval_currentness_receipt",
 ]

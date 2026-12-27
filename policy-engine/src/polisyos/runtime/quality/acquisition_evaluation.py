@@ -1180,6 +1180,7 @@ _GENERIC_REQUEST_FIELD_ROLES = (
     ("engine_plan", "resolved"),
     ("baseline_state", "numerical"),
     ("evidence_state", "numerical"),
+    ("observed_world_slot_inputs", "resolved"),
     ("comparator_refs", "output_label"),
     ("comparator_profile", "numerical"),
     ("program_graph_comparator_profile", "not_consumed"),
@@ -1600,6 +1601,10 @@ def _generic_request_numerical_values(request: JointSimulationRequest) -> dict[s
         for name, role in _GENERIC_REQUEST_FIELD_ROLES
     )
     values = _generic_numerical_fields(request, roles, scope="request")
+    # An equal scalar from a corrected snapshot is a different effective input.
+    # Preserve the wire identity of requests predating explicit slot bindings.
+    if request.observed_world_slot_inputs:
+        values["observed_world_slot_inputs"] = request.observed_world_slot_inputs
     if not paired:
         return values
     _generic_numerical_fields(

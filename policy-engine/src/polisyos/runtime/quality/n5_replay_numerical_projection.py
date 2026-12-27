@@ -101,7 +101,8 @@ N5_ROOT_DIAGNOSTIC_ROLES = _roles(
     "replication_seeds checked_interaction_orders engine_run_claimed "
     "interaction_numerical_tolerance intervention_numeric_limitations "
     "intervention_semantics_limitation interaction_sampling_issues "
-    "interaction_evidence_issues ncm_conditional_comparator",
+    "interaction_evidence_issues ncm_conditional_comparator "
+    "world_model_observed_input_bindings world_model_observed_input_authority_purpose",
     "world_model_record_id world_model_record_content_hash world_input_ref unsupported_objectives "
     "unsupported_reasons controller_authority_scope comparator_refs invocation_quota_capacity "
     "invocation_quota_verification physical_work_capture_status physical_work_observations "
@@ -122,12 +123,13 @@ _VALUE_PACKET_ROLES = _roles(
 )
 _NCM_COMPARATOR_REQUEST_ROLES = _roles(
     "engine_plan method_fqn horizon intervention_atoms selected_outcomes outcome_units "
-    "outcome_units_status evidence_state replication_seeds",
+    "outcome_units_status evidence_state replication_seeds observed_world_slot_inputs",
     "world_model_record_ref world_model_record_content_hash",
 )
 _NCM_STATE_ROLES = _roles("intervention")
 _SEMANTIC_PROGRAM_STATE_ROLES = _roles(
-    "outcome_aggregation_basis", "simulation_result_ref semantic_input_notes"
+    "outcome_aggregation_basis active_intervention_ids",
+    "simulation_result_ref semantic_input_notes",
 )
 _REPLICATION_STATE_ROLES = _roles("replication_count replication_seeds replication_engine_states")
 
@@ -279,6 +281,22 @@ def _mapping(
     return {name: _json(item) for name, item in value.items() if roles[name] == "numerical"}
 
 
+def _check_active_schedule(value: dict[str, object]) -> None:
+    """Validate the producer's ordered set of actions without guessing a missing step."""
+    if "active_intervention_ids" in value:
+        active = value["active_intervention_ids"]
+        if (
+            type(active) is not list
+            or any(type(item) is not str or not item.strip() for item in active)
+            or active != sorted(set(active))
+        ):
+            raise ValueError("n5_diagnostic_schedule_not_established")
+    if "transition_from_step" in value and (
+        type(value["transition_from_step"]) is not int or "active_intervention_ids" not in value
+    ):
+        raise ValueError("n5_diagnostic_schedule_not_established")
+
+
 def _state(value: object, engine: str, *, derived: bool = False) -> dict[str, JsonValue]:
     if engine not in {"ncm_parallel_worlds", "program_graph"}:
         raise ValueError("n5_projection_engine_variant_not_established")
@@ -299,6 +317,7 @@ def _state(value: object, engine: str, *, derived: bool = False) -> dict[str, Js
         _NCM_STATE_ROLES if engine == "ncm_parallel_worlds" else _SEMANTIC_PROGRAM_STATE_ROLES
     )
     roles.update(_REPLICATION_STATE_ROLES)
+    _check_active_schedule(value)
     required = frozenset(
         {"intervention" if engine == "ncm_parallel_worlds" else "simulation_result_ref"}
     )
@@ -377,7 +396,7 @@ def _root_diagnostics(value: object) -> dict[str, JsonValue]:
             "request": _mapping(
                 comparator["request"],
                 _NCM_COMPARATOR_REQUEST_ROLES,
-                required=frozenset(_NCM_COMPARATOR_REQUEST_ROLES),
+                required=frozenset(_NCM_COMPARATOR_REQUEST_ROLES) - {"observed_world_slot_inputs"},
             ),
             "input": _json(comparator["input"]),
             "samples": [
@@ -518,12 +537,21 @@ _DIAGNOSTIC_TRAJECTORY_FIELDS = frozenset(N5_TRAJECTORY_DIAGNOSTIC_ROLES) | froz
 )
 _DIAGNOSTIC_STATE_FIELDS = {
     "ncm_parallel_worlds": frozenset(["intervention"]),
-    "system_dynamics": frozenset(["stock_values", "row_role", "source_coordinate"]),
+    "system_dynamics": frozenset(
+        [
+            "stock_values",
+            "row_role",
+            "source_coordinate",
+            "transition_from_step",
+            "active_intervention_ids",
+        ]
+    ),
     "method_registry_estimator": frozenset(["stock_values", "row_role", "source_coordinate"]),
     "coupled_des_abm": frozenset(["coupled_summary", "queue_length"]),
     "program_graph": frozenset(
         [
             "simulation_result_ref",
+            "active_intervention_ids",
             "semantic_input_notes",
             "outcome_aggregation_basis",
             "state_delta_ref",
@@ -804,6 +832,7 @@ def _diagnostic_state(
     allowed = _DIAGNOSTIC_STATE_FIELDS[engine] | frozenset(_REPLICATION_STATE_ROLES)
     if set(value) - allowed:
         raise ValueError("n5_diagnostic_state_not_established")
+    _check_active_schedule(value)
     output = {key: _json(item) for key, item in value.items() if key != "replication_engine_states"}
     for field in ("simulation_result_ref", "state_delta_artifact_ref", "metrics_artifact_ref"):
         if field in value:

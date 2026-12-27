@@ -1954,6 +1954,7 @@ def persist_joint_simulation_result(
 ) -> CASArtifactRef:
     """Persist one complete N5 result through the runtime-supplied store."""
     from polisyos.runtime.quality.joint_simulation_horizon import (
+        observed_world_slot_result_inputs,
         semantic_program_graph_result_inputs,
     )
 
@@ -1987,6 +1988,7 @@ def persist_joint_simulation_result(
         selected_inputs = [
             *(comparator_inputs or ()),
             *semantic_program_graph_result_inputs(result),
+            *observed_world_slot_result_inputs(result),
         ]
         artifact_ref = store.put_json(
             payload,
@@ -2480,8 +2482,10 @@ def _decode_joint_simulation_result(
     from polisyos.common.canonical_profile import CanonicalProfileRefusalError
     from polisyos.core.artifacts import artifact_manifest_profile_sha256
     from polisyos.runtime.quality.joint_simulation_horizon import (
+        OBSERVED_WORLD_SLOT_ROLE_PREFIX,
         SEMANTIC_PROGRAM_GRAPH_STEP_ROLE_PREFIX,
         _cas_receipt_verification_binding,
+        observed_world_slot_result_inputs,
         semantic_program_graph_result_inputs,
     )
 
@@ -2602,6 +2606,18 @@ def _decode_joint_simulation_result(
             expected_selected_outcomes=expected_selected_outcomes,
             expected_candidate_interruption=expected_candidate_interruption,
         )
+        try:
+            observed_edges = [
+                edge
+                for edge in manifest.inputs
+                if edge.role.startswith(OBSERVED_WORLD_SLOT_ROLE_PREFIX)
+            ]
+            if observed_edges != observed_world_slot_result_inputs(
+                result, expected_request=expected_request
+            ):
+                raise ValueError("ncm_observed_world_slot_result_input_closure_mismatch")
+        except (TypeError, ValueError) as exc:
+            _joint_simulation_result_integrity_error("ncm_observed_world_slot_sources_invalid", exc)
         try:
             semantic_edges = [
                 edge

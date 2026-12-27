@@ -633,6 +633,11 @@ def _numerical_intent(
         "selected_outcomes": request.selected_outcomes,
         "baseline_state": request.baseline_state,
         "evidence_state": request.evidence_state,
+        **(
+            {"observed_world_slot_inputs": request.observed_world_slot_inputs}
+            if request.observed_world_slot_inputs
+            else {}
+        ),
         "seed": request.seed,
         "replications": request.replications,
         "comparator_profile": request.comparator_profile,

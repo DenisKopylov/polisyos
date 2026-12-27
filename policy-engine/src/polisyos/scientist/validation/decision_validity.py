@@ -350,6 +350,90 @@ class _DecisionPacketState(BaseModel):
     )
 
 
+def _world_model_correction_event_basis(
+    event: DecisionDependencyEvent,
+) -> tuple[ArtifactRef, ArtifactRef]:
+    """Validate a persisted correction event's references without verifying its worlds.
+
+    Returns the request's selected predecessor packet and the selected previous
+    data snapshot. Runtime remains responsible for replaying the world-model
+    correction against its typed source artifacts.
+    """
+    from polisyos.core.contracts import WorldModelCorrectionRequest
+
+    payload = event.payload
+    expected_keys = {
+        "world_model_correction",
+        "previous_snapshot_ref",
+        "corrected_snapshot_ref",
+        "previous_certificate_ref",
+        "corrected_certificate_ref",
+        "slot_id",
+        "previous_value",
+        "corrected_value",
+        "source_known_at",
+        "world_retained_at",
+    }
+    if (
+        event.schema_version != "1.0"
+        or not event.event_id
+        or not event.dedupe_key
+        or event.event_id != f"decision_world_correction_{event.dedupe_key}"
+        or event.trigger_type is not DecisionTriggerType.DATA_INVALIDATION
+        or event.status is not DecisionValidityStatus.STALE
+        or not event.reason
+        or not event.source_ref
+        or set(payload) != expected_keys
+    ):
+        raise ValueError("world_model_correction_event_not_established")
+    try:
+        correction = WorldModelCorrectionRequest.model_validate(payload["world_model_correction"])
+        previous_snapshot_ref = ArtifactRef.model_validate(payload["previous_snapshot_ref"])
+        corrected_snapshot_ref = ArtifactRef.model_validate(payload["corrected_snapshot_ref"])
+        previous_certificate_ref = ArtifactRef.model_validate(payload["previous_certificate_ref"])
+        corrected_certificate_ref = ArtifactRef.model_validate(payload["corrected_certificate_ref"])
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("world_model_correction_event_references_not_established") from exc
+
+    selected_refs = (
+        correction.predecessor_packet_ref,
+        correction.previous_world_ref,
+        correction.corrected_world_ref,
+        previous_snapshot_ref,
+        corrected_snapshot_ref,
+        previous_certificate_ref,
+        corrected_certificate_ref,
+    )
+    if (
+        correction.predecessor_packet_ref.kind != "scientist.decision_packet"
+        or correction.predecessor_packet_ref.media_type != "application/json"
+        or any(ref.manifest_profile_sha256 is None for ref in selected_refs)
+        or previous_snapshot_ref.kind != "fabric.data_snapshot"
+        or previous_snapshot_ref.media_type != "application/json"
+        or corrected_snapshot_ref.kind != "fabric.data_snapshot"
+        or corrected_snapshot_ref.media_type != "application/json"
+        or previous_snapshot_ref == corrected_snapshot_ref
+        or correction.previous_world_ref == correction.corrected_world_ref
+        or previous_certificate_ref == corrected_certificate_ref
+        or event.source_ref != str(correction.corrected_world_ref.artifact_id)
+        or type(payload["slot_id"]) is not str
+        or not payload["slot_id"].strip()
+        or any(
+            type(payload[key]) is not str or not payload[key].strip()
+            for key in ("previous_value", "corrected_value", "source_known_at", "world_retained_at")
+        )
+    ):
+        raise ValueError("world_model_correction_event_references_not_established")
+    try:
+        for key in ("source_known_at", "world_retained_at"):
+            timestamp = datetime.fromisoformat(payload[key].replace("Z", "+00:00"))
+            if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+                raise ValueError
+    except (TypeError, ValueError) as exc:
+        raise ValueError("world_model_correction_event_references_not_established") from exc
+    return correction.predecessor_packet_ref, previous_snapshot_ref
+
+
 @dataclass(frozen=True)
 class _CompletedHteTarget:
     """Carry the original packet status and its staged event into the evaluation write."""
@@ -3551,6 +3635,191 @@ class DecisionValidityService:
         ):
             return None
         return evaluation
+
+    @_owner_transactional
+    def read_current_world_model_correction_event(
+        self,
+        *,
+        predecessor_packet_ref: ArtifactRef,
+        event_id: str,
+    ) -> DecisionDependencyEvent:
+        """Read the exact current correction event under the packet's authenticated owner.
+
+        This establishes custody and selection of the pending invalidation event. It
+        does not establish that the referenced world correction is true; Runtime must
+        replay that claim against its typed source artifacts.
+        """
+        if (
+            predecessor_packet_ref.kind != "scientist.decision_packet"
+            or predecessor_packet_ref.media_type != "application/json"
+            or predecessor_packet_ref.manifest_profile_sha256 is None
+            or not isinstance(event_id, str)
+            or not event_id
+        ):
+            raise ValueError("world_model_correction_event_not_established")
+        owner_scope = self._state.artifact_owner_scope()
+        if owner_scope is None or not self._store.verify(predecessor_packet_ref).ok:
+            raise ValueError("world_model_correction_predecessor_unestablished")
+
+        packet_id = str(predecessor_packet_ref.artifact_id)
+        state = self._state.load_packet(packet_id)
+        if (
+            state is None
+            or state.owner is None
+            or state.owner.scope != owner_scope
+            or state.owner.selected_packet_ref != predecessor_packet_ref
+        ):
+            raise ValueError("world_model_correction_predecessor_unestablished")
+        if state.superseded_by_ref is not None:
+            raise ValueError("world_model_correction_predecessor_changed")
+        head = self._state.load_lineage(state.decision_lineage_key, owner_scope=owner_scope)
+        if (
+            head is None
+            or head.head_packet_ref != packet_id
+            or head.selected_head_packet_ref != predecessor_packet_ref
+        ):
+            raise ValueError("world_model_correction_predecessor_changed")
+        if state.current_status is not DecisionValidityStatus.STALE or state.evaluation_ref is None:
+            raise ValueError("world_model_correction_event_not_current")
+
+        packet_manifest = self._store.get_manifest(predecessor_packet_ref)
+        if (
+            packet_manifest.artifact_id != predecessor_packet_ref.artifact_id
+            or packet_manifest.kind != "scientist.decision_packet"
+            or packet_manifest.media_type != "application/json"
+        ):
+            raise ValueError("world_model_correction_predecessor_unestablished")
+        packet_envelope = _load_envelope(self._load_packet_payload(packet_id))
+
+        evaluation_id = ArtifactID.model_validate(state.evaluation_ref)
+        evaluation_manifest = self._store.get_manifest(evaluation_id)
+        evaluation = self._load_evaluation(state.evaluation_ref)
+        if (
+            evaluation is None
+            or evaluation_manifest.kind != "scientist.decision_validity_evaluation"
+            or evaluation_manifest.media_type != "application/json"
+            or evaluation_manifest.artifact_schema
+            != SchemaInfo(
+                name=_DECISION_VALIDITY_EVALUATION_SCHEMA,
+                version=_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION,
+            )
+            or evaluation_manifest.inputs
+            != [InputRef(artifact_id=predecessor_packet_ref.artifact_id, role="decision_packet")]
+            or evaluation.schema_version != _DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION
+            or evaluation.decision_packet_ref != packet_id
+            or evaluation.decision_lineage_key != state.decision_lineage_key
+            or evaluation.status is not DecisionValidityStatus.STALE
+            or evaluation.superseded_by_ref is not None
+        ):
+            raise ValueError("world_model_correction_event_not_current")
+
+        requested = [row for row in state.lifecycle_events if row.event_id == event_id]
+        if len(requested) != 1:
+            raise ValueError("world_model_correction_event_not_established")
+        event = requested[0]
+        predecessor, previous_snapshot_ref = _world_model_correction_event_basis(event)
+        if predecessor != predecessor_packet_ref:
+            raise ValueError("world_model_correction_event_owner_mismatch")
+        dependency_key = f"data_snapshot:{previous_snapshot_ref.artifact_id}"
+        if event.dependency_keys != [dependency_key]:
+            raise ValueError("world_model_correction_event_references_not_established")
+
+        snapshot_edges = [
+            edge for edge in packet_manifest.inputs if edge.role == "input.data_snapshot_ref"
+        ]
+        expected_snapshot_edge = input_ref_from_artifact_ref(
+            previous_snapshot_ref,
+            role="input.data_snapshot_ref",
+        )
+        dependency = self._state.load_dependency_index(
+            dependency_key,
+            owner_scope=owner_scope,
+        )
+        if (
+            packet_envelope is None
+            or dependency_key not in packet_envelope.dependency_keys()
+            or dependency_key not in state.dependency_keys
+            or len(snapshot_edges) != 1
+            or snapshot_edges[0] != expected_snapshot_edge
+            or dependency is None
+            or dependency.dependency_key != dependency_key
+            or dependency.dependency_kind is not DecisionDependencyKind.DATA_SNAPSHOT
+            or dependency.artifact_id != str(previous_snapshot_ref.artifact_id)
+            or packet_id not in dependency.packet_refs
+            or state.decision_lineage_key not in dependency.lineage_keys
+        ):
+            raise ValueError("world_model_correction_snapshot_not_bound")
+
+        dedupe_event_id = self._state.load_dedupe_event_id(event.dedupe_key)
+        if dedupe_event_id != event.event_id:
+            raise ValueError("world_model_correction_event_identity_conflict")
+
+        transitions = [
+            row for row in state.transition_history if row.triggered_by_event_id == event.event_id
+        ]
+        if (
+            len(transitions) != 1
+            or transitions[0].packet_ref != packet_id
+            or transitions[0].decision_lineage_key != state.decision_lineage_key
+            or transitions[0].reason != event.reason
+            or transitions[0].current_status is not DecisionValidityStatus.STALE
+            or transitions[0].evaluation_ref is None
+            or transitions[0].review_required != evaluation.review_required
+        ):
+            raise ValueError("world_model_correction_event_not_current")
+        transition_evaluation_id = ArtifactID.model_validate(transitions[0].evaluation_ref)
+        transition_evaluation_manifest = self._store.get_manifest(transition_evaluation_id)
+        transition_evaluation = self._load_evaluation(transitions[0].evaluation_ref)
+        if (
+            transition_evaluation is None
+            or transition_evaluation_manifest.kind != "scientist.decision_validity_evaluation"
+            or transition_evaluation_manifest.media_type != "application/json"
+            or transition_evaluation_manifest.artifact_schema
+            != SchemaInfo(
+                name=_DECISION_VALIDITY_EVALUATION_SCHEMA,
+                version=_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION,
+            )
+            or transition_evaluation_manifest.inputs
+            != [InputRef(artifact_id=predecessor_packet_ref.artifact_id, role="decision_packet")]
+            or transition_evaluation.schema_version != _DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION
+            or transition_evaluation.decision_packet_ref != packet_id
+            or transition_evaluation.decision_lineage_key != state.decision_lineage_key
+            or transition_evaluation.status is not transitions[0].current_status
+            or transition_evaluation.review_required != transitions[0].review_required
+            or any(
+                trigger not in transition_evaluation.triggers
+                for trigger in _trigger_records_from_event(event)
+            )
+        ):
+            raise ValueError("world_model_correction_event_not_current")
+
+        applicable: list[DecisionDependencyEvent] = []
+        correction_prefix = "decision_world_correction_"
+        for retained in state.lifecycle_events:
+            if not (
+                retained.event_id.startswith(correction_prefix)
+                or "world_model_correction" in retained.payload
+            ):
+                continue
+            retained_predecessor, retained_snapshot_ref = _world_model_correction_event_basis(
+                retained
+            )
+            if retained_predecessor != predecessor_packet_ref:
+                continue
+            if retained_snapshot_ref != previous_snapshot_ref:
+                continue
+            if retained.recorded_at.tzinfo is None or retained.recorded_at.utcoffset() is None:
+                raise ValueError("world_model_correction_event_not_current")
+            retained_dedupe_id = self._state.load_dedupe_event_id(retained.dedupe_key)
+            if retained_dedupe_id != retained.event_id:
+                raise ValueError("world_model_correction_event_identity_conflict")
+            applicable.append(retained)
+
+        if not applicable or event not in applicable:
+            raise ValueError("world_model_correction_event_not_current")
+        if len({row.event_id for row in applicable}) != 1:
+            raise ValueError("world_model_correction_event_ambiguous")
+        return event
 
     def read_run_index_projection(
         self, selected_ref: ArtifactRef

@@ -20840,6 +20840,26 @@ class ControlPlaneService(
             return None
         return result
 
+    def process_observed_candidate_correction(
+        self,
+        *,
+        predecessor_packet_ref: ArtifactRef,
+        delivery_id: str,
+    ) -> ArtifactRef:
+        """Consume one retained delivery on a scoped local candidate worker."""
+        from polisyos.runtime.http.services.control.observed_candidate import (
+            consume_observed_correction,
+        )
+
+        if not isinstance(self._artifact_store, artifacts.FileSystemCAS):
+            raise ValueError("observed_candidate_local_store_required")
+        return consume_observed_correction(
+            self._artifact_store,
+            self._control_store,
+            predecessor_packet_ref=predecessor_packet_ref,
+            delivery_id=delivery_id,
+        )
+
     def publish_decision_validity_event(
         self,
         request: DecisionValidityEventRequest,

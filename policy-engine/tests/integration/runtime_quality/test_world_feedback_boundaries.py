@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -19,6 +20,14 @@ from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import DataSnapshot
+from polisyos.core.contracts.decision_validity import (
+    DecisionBasisSection,
+    DecisionDependencyKind,
+    DecisionDependencyRef,
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
 from polisyos.core.contracts.runtime import RunCandidateSimulationN5ResultBody
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.fabric import SimulationDB
@@ -56,8 +65,13 @@ from polisyos.runtime.quality.generation_cycle import (
     persist_joint_simulation_result,
 )
 from polisyos.runtime.quality.joint_simulation_horizon import (
+    OBSERVED_WORLD_SLOT_ROLE_PREFIX,
     HorizonSpec,
     JointSimulationHorizonController,
+    JointSimulationRequest,
+    NCMObservedWorldSlotInput,
+    bind_world_model_observation_to_ncm_evidence,
+    observed_world_slot_result_inputs,
 )
 from polisyos.runtime.quality.world_model_record import (
     BranchMode,
@@ -69,6 +83,7 @@ from polisyos.runtime.quality.world_model_record import (
     verify_observed_world_model_correction,
     world_model_artifact_views,
 )
+from polisyos.scientist.validation.decision_validity import DecisionValidityService
 from tests._helpers.world_model_record import (
     FABRIC_PAYLOAD,
     SNAPSHOT_ID,
@@ -144,6 +159,7 @@ def _write_observed_correction(
     recorded_at: datetime,
     revenue_share: str,
     predecessor: ArtifactRef | None = None,
+    select_foundry_input_profiles: bool = False,
 ) -> WorldModelBuildResult:
     """Persist one derived fiscal observation and its selected observed WMR."""
     from polisyos.core.derivations import materialize_derivation_dag
@@ -271,6 +287,7 @@ def _write_observed_correction(
         required_substrate_families=("firm_fundamentals",),
         limitations=WorldModelLimitations(admissibility_blockers=("local_evidence_only",)),
         candidate_only=True,
+        select_foundry_input_profiles=select_foundry_input_profiles,
         return_selected_profile=True,
     )
 
@@ -678,3 +695,610 @@ def test_observed_correction_keeps_historical_n5_result_and_selects_current_bind
         ).world_model_record_content_hash
         == historical.world_model_record_content_hash
     )
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("interrupt_completion", [False, True])
+def test_verified_world_correction_rebinds_ncm_candidate_and_invalidates_old_consumer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interrupt_completion: bool,
+) -> None:
+    """A selected corrected state reaches NCM evidence and stales its prior consumer."""
+    tenant, cell = "world-feedback-tenant", "world-feedback-cell"
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant, cell)
+    now = datetime.now(UTC).replace(microsecond=0)
+    valid_at = datetime(2024, 12, 31, tzinfo=UTC)
+    previous = _write_observed_correction(
+        tmp_path / "corrected-world",
+        store,
+        snapshot_id="ncm-correction-initial",
+        valid_at=valid_at,
+        recorded_at=now - timedelta(minutes=6),
+        revenue_share="0.150000000505",
+        select_foundry_input_profiles=True,
+    )
+    corrected = _write_observed_correction(
+        tmp_path / "corrected-world",
+        store,
+        snapshot_id="ncm-correction-current",
+        valid_at=valid_at,
+        recorded_at=now - timedelta(minutes=2),
+        revenue_share="0.150000000590",
+        predecessor=previous.record_ref,
+        select_foundry_input_profiles=True,
+    )
+    correction = verify_observed_world_model_correction(
+        store,
+        previous_world_ref=previous.record_ref,
+        corrected_world_ref=corrected.record_ref,
+    )
+    assert correction.previous_snapshot_ref == previous.data_snapshot_ref
+    assert correction.corrected_snapshot_ref == corrected.data_snapshot_ref
+    assert correction.previous_value != correction.corrected_value
+
+    fresh = FileSystemCAS(store.root).for_tenant(tenant, cell)
+    previous_record = load_world_model_record(fresh, previous.record_ref)
+    corrected_record = load_world_model_record(fresh, corrected.record_ref)
+    selected_views = world_model_artifact_views(corrected_record)
+    assert selected_views.data_snapshot_ref == corrected.data_snapshot_ref
+    assert all(
+        ref.manifest_profile_sha256 is not None
+        for ref in (
+            selected_views.data_snapshot_ref,
+            selected_views.input_bindings_ref,
+            selected_views.bound_state_snapshot_ref,
+            selected_views.input_binding_report_ref,
+        )
+    )
+    ncm = _ncm_with_cross_term()
+    horizon = HorizonSpec(start=0, end=0, step=1)
+    previous_request = _request(record=previous_record, ncm=ncm).model_copy(
+        update={
+            "horizon": horizon,
+            "evidence_state": {
+                "income_delta": 0.25,
+                "balance_delta": -1.0,
+                "labor_count_delta": 0.0,
+                "firm_survival": 1.0,
+            },
+        }
+    )
+    corrected_request = _request(record=corrected_record, ncm=ncm).model_copy(
+        update={
+            "horizon": horizon,
+            "evidence_state": {
+                "income_delta": 0.25,
+                "balance_delta": -1.0,
+                "labor_count_delta": 0.0,
+                "firm_survival": 1.0,
+            },
+        }
+    )
+    previous_request = JointSimulationRequest.model_validate(
+        previous_request.model_dump(mode="python")
+    )
+    corrected_request = JointSimulationRequest.model_validate(
+        corrected_request.model_dump(mode="python")
+    )
+    assert "observed_world_slot_inputs" not in previous_request.model_dump(mode="json")
+    with pytest.raises(ValueError, match="ncm_observed_world_slot_input_unit_mismatch"):
+        bind_world_model_observation_to_ncm_evidence(
+            fresh,
+            corrected_request,
+            target_slot_id="government.balance",
+            source_unit="usd_per_firm_month",
+        )
+
+    previous_bound = bind_world_model_observation_to_ncm_evidence(
+        fresh,
+        previous_request,
+        target_slot_id="government.balance",
+        source_unit="usd",
+    )
+    corrected_bound = bind_world_model_observation_to_ncm_evidence(
+        fresh,
+        corrected_request,
+        target_slot_id="government.balance",
+        source_unit="usd",
+    )
+    assert previous_bound.evidence_state is not None
+    assert corrected_bound.evidence_state is not None
+    assert previous_bound.evidence_state["income_delta"] == 0.25
+    assert corrected_bound.evidence_state["income_delta"] == 0.25
+    assert previous_bound.evidence_state["government.balance"] == correction.previous_value
+    assert corrected_bound.evidence_state["government.balance"] == correction.corrected_value
+    assert "balance_delta" not in previous_bound.evidence_state
+    assert "balance_delta" not in corrected_bound.evidence_state
+    observed_input = corrected_bound.observed_world_slot_inputs[0]
+    from polisyos.runtime.quality.acquisition_evaluation import _generic_request_numerical_values
+
+    numerical = _generic_request_numerical_values(corrected_bound)
+    assert numerical["observed_world_slot_inputs"] == (observed_input,)
+    assert observed_input.data_snapshot_ref == corrected.data_snapshot_ref
+    assert (
+        observed_input.bound_state_snapshot_ref
+        == world_model_artifact_views(corrected_record).bound_state_snapshot_ref
+    )
+    assert observed_input.unit_relation_status == "consumer_asserted"
+    assert observed_input.authority_purpose == "candidate_simulation_input"
+
+    with pytest.raises(ValidationError):
+        NCMObservedWorldSlotInput.model_validate(
+            observed_input.model_dump(mode="python") | {"value": True}
+        )
+    conflicting_binding = observed_input.model_copy(update={"target_unit": "cad"})
+    with pytest.raises(ValidationError, match="ncm_observed_world_slot_input_unit_mismatch"):
+        NCMObservedWorldSlotInput.model_validate(conflicting_binding.model_dump(mode="python"))
+
+    controller = JointSimulationHorizonController()
+    previous_ref = persist_joint_simulation_result(controller.run(previous_bound), store=fresh)
+    corrected_ref = persist_joint_simulation_result(controller.run(corrected_bound), store=fresh)
+    reopened = FileSystemCAS(fresh.root).for_tenant(tenant, cell)
+    previous_result = load_joint_simulation_result(
+        previous_ref, store=reopened, expected_request=previous_bound
+    )
+    corrected_result = load_joint_simulation_result(
+        corrected_ref, store=reopened, expected_request=corrected_bound
+    )
+    corrected_manifest = reopened.get_manifest(corrected_ref)
+    expected_observed_edges = observed_world_slot_result_inputs(
+        corrected_result,
+        expected_request=corrected_bound,
+    )
+    observed_edges = [
+        edge
+        for edge in corrected_manifest.inputs
+        if edge.role.startswith(OBSERVED_WORLD_SLOT_ROLE_PREFIX)
+    ]
+    assert observed_edges == expected_observed_edges
+    assert len(observed_edges) == 3 * len(corrected_bound.observed_world_slot_inputs)
+    with pytest.raises(ValueError, match="ncm_observed_world_slot_result_request_binding_mismatch"):
+        observed_world_slot_result_inputs(corrected_result, expected_request=previous_bound)
+    duplicate_result = corrected_result.model_copy(
+        update={
+            "diagnostics": {
+                **corrected_result.diagnostics,
+                "world_model_observed_input_bindings": [
+                    *corrected_result.diagnostics["world_model_observed_input_bindings"],
+                    *corrected_result.diagnostics["world_model_observed_input_bindings"],
+                ],
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="ncm_observed_world_slot_result_binding_mismatch"):
+        observed_world_slot_result_inputs(duplicate_result)
+
+    # A second selected manifest for the same payload must fail when one of
+    # the exact observed source edges is absent.
+    assert corrected_manifest.artifact_schema is not None
+    omitted_role = observed_edges[-1].role
+    incomplete_ref = reopened.put_json(
+        {
+            **corrected_result.content_bound_payload(),
+            "receipt": corrected_result.receipt.model_dump(mode="json"),
+        },
+        PutOptions(
+            kind=corrected_manifest.kind,
+            media_type=corrected_manifest.media_type,
+            schema=corrected_manifest.artifact_schema,
+            inputs=[edge for edge in corrected_manifest.inputs if edge.role != omitted_role],
+            tenant_context=corrected_manifest.tenant_context,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True),
+        return_selected_profile=True,
+    )
+    assert incomplete_ref.artifact_id == corrected_ref.artifact_id
+    assert incomplete_ref.manifest_profile_sha256 != corrected_ref.manifest_profile_sha256
+    with pytest.raises(GenerationCycleError):
+        load_joint_simulation_result(
+            incomplete_ref,
+            store=reopened,
+            expected_request=corrected_bound,
+        )
+    previous_outcome = (
+        previous_result.trajectory_for("individual", ("income_subsidy",))
+        .points[0]
+        .outcomes["firm_survival"]
+    )
+    corrected_outcome = (
+        corrected_result.trajectory_for("individual", ("income_subsidy",))
+        .points[0]
+        .outcomes["firm_survival"]
+    )
+    assert previous_outcome != corrected_outcome
+    assert corrected_result.diagnostics["world_model_observed_input_authority_purpose"] == (
+        "candidate_simulation_input"
+    )
+    assert (
+        corrected_result.diagnostics["world_model_observed_input_bindings"][0][
+            "world_model_record_content_hash"
+        ]
+        == corrected_record.content_hash
+    )
+    assert (
+        corrected_result.diagnostics["world_model_observed_input_bindings"][0][
+            "target_applicability_status"
+        ]
+        == "not_established"
+    )
+    assert corrected_result.diagnostics["world_model_observed_input_bindings"][0][
+        "target_applicability_limitations"
+    ] == [
+        "ncm_target_population_not_declared",
+        "ncm_target_variable_unit_not_declared",
+        "ncm_target_time_scope_not_declared",
+    ]
+
+    from polisyos.runtime.quality.world_feedback import (
+        persist_observed_candidate,
+        prepare_observed_candidate_recalculation,
+        read_observed_candidate_comparison,
+    )
+
+    retained = persist_observed_candidate(
+        reopened, world_ref=previous.record_ref, request=previous_bound, result_ref=previous_ref
+    )
+    independent = persist_observed_candidate(
+        reopened, world_ref=corrected.record_ref, request=corrected_bound, result_ref=corrected_ref
+    )
+    with pytest.raises(GenerationCycleError):
+        persist_observed_candidate(
+            reopened,
+            world_ref=previous.record_ref,
+            request=previous_bound,
+            result_ref=corrected_ref,
+        )
+    service = DecisionValidityService(reopened)
+
+    def register_candidate(
+        *,
+        run_id: str,
+        snapshot_ref: ArtifactRef,
+        result_ref: ArtifactRef,
+        candidate_ref: ArtifactRef,
+        lineage_key: str,
+    ) -> ArtifactRef:
+        dependency_key = f"data_snapshot:{snapshot_ref.artifact_id}"
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key=lineage_key,
+            policy_fingerprint="candidate-ncm-sensitivity-v1",
+            data_basis=DecisionBasisSection(
+                dependencies=[
+                    DecisionDependencyRef(
+                        kind=DecisionDependencyKind.DATA_SNAPSHOT,
+                        key=dependency_key,
+                        artifact_id=str(snapshot_ref.artifact_id),
+                    )
+                ]
+            ),
+        )
+        baseline = DecisionValidityEvaluation(
+            decision_lineage_key=lineage_key,
+            status=DecisionValidityStatus.ACTIVE,
+            dependency_keys=[dependency_key],
+        )
+        packet_ref = reopened.put_json(
+            {
+                "schema_version": "3.4",
+                "run_id": run_id,
+                "candidate_simulation_result_ref": result_ref.model_dump(mode="json"),
+                "observed_candidate_ref": candidate_ref.model_dump(mode="json"),
+                "candidate_explanation": "NCM sensitivity remains candidate-only.",
+                "decision_validity_envelope": envelope.model_dump(mode="json"),
+                "decision_validity_baseline": baseline.model_dump(mode="json"),
+            },
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.scientist.DecisionPacket", version="3.4"),
+                inputs=[
+                    input_ref_from_artifact_ref(snapshot_ref, role="input.data_snapshot_ref"),
+                    input_ref_from_artifact_ref(
+                        result_ref, role="input.candidate_simulation_result_ref"
+                    ),
+                    input_ref_from_artifact_ref(candidate_ref, role="input.observed_candidate_ref"),
+                ],
+            ),
+            return_selected_profile=True,
+        )
+        service.register_decision_packet(
+            packet_ref=str(packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=baseline,
+            selected_packet_ref=packet_ref,
+        )
+        return packet_ref
+
+    lineage_key = "world-feedback-correction-candidate"
+    old_consumer_ref = register_candidate(
+        run_id="candidate-before-world-correction",
+        snapshot_ref=previous.data_snapshot_ref,
+        result_ref=previous_ref,
+        candidate_ref=retained,
+        lineage_key=lineage_key,
+    )
+    independent_ref = register_candidate(
+        run_id="candidate-with-corrected-world-input",
+        snapshot_ref=corrected.data_snapshot_ref,
+        result_ref=corrected_ref,
+        candidate_ref=independent,
+        lineage_key="world-feedback-correction-independent",
+    )
+    from polisyos.core.contracts import (
+        DecisionValidityEventRequest,
+        WorldModelCorrectionRequest,
+    )
+    from polisyos.fabric.connectors.bindings.registry import BindingProfileRegistry
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+    from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
+    from polisyos.runtime.http.services.control import ControlPlaneService
+    from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
+    from polisyos.runtime.http.services.control_registry_providers import ControlRegistryProviders
+    from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+
+    class _NoOpRetrievalService:
+        def list_promotion_candidates(self) -> list[object]:
+            return []
+
+    control_store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+
+    def new_control(local_store: FileSystemCAS, database: ControlPlaneStore) -> ControlPlaneService:
+        return ControlPlaneService(
+            cas_root=tmp_path / "cas",
+            core_runs_root=tmp_path / "runs",
+            artifact_store=local_store,
+            control_store=database,
+            decision_validity_service=DecisionValidityService(local_store),
+            retrieval_service=_NoOpRetrievalService(),
+            policy_resolver=RuntimeExecutionPolicyResolver(
+                default_profile="dev",
+                worker_backend="external",
+                state_store_backend="sqlite",
+                sqlite_path=str(tmp_path / "control.sqlite3"),
+                postgres_dsn=None,
+            ),
+            registry_providers=ControlRegistryProviders(
+                connectors=ConnectorRegistry(),
+                source_profiles=SourceProfileRegistry(),
+                binding_profiles=BindingProfileRegistry(),
+                model_profiles=ModelProfileRegistry(),
+            ),
+        )
+
+    control = new_control(reopened, control_store)
+    from polisyos.runtime.http.errors import RuntimeHTTPError
+
+    with pytest.raises(RuntimeHTTPError) as wrong_packet:
+        control.publish_decision_validity_event(
+            DecisionValidityEventRequest(
+                world_model_correction=WorldModelCorrectionRequest(
+                    predecessor_packet_ref=independent_ref,
+                    previous_world_ref=previous.record_ref,
+                    corrected_world_ref=corrected.record_ref,
+                )
+            )
+        )
+    assert wrong_packet.value.code == "world_model_correction_decision_basis_unverified"
+    assert control_store.list_outbox_events(state=None, limit=20) == []
+    assert (
+        service.read_current_projection(str(old_consumer_ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+    )
+
+    response = control.publish_decision_validity_event(
+        DecisionValidityEventRequest(
+            world_model_correction=WorldModelCorrectionRequest(
+                predecessor_packet_ref=old_consumer_ref,
+                previous_world_ref=previous.record_ref,
+                corrected_world_ref=corrected.record_ref,
+            )
+        )
+    )
+    assert response.affected_packets == [str(old_consumer_ref.artifact_id)]
+    assert response.affected_statuses == {DecisionValidityStatus.STALE.value: 1}
+    latest = DecisionValidityService(FileSystemCAS(reopened.root).for_tenant(tenant, cell))
+    assert (
+        latest.read_current_projection(str(old_consumer_ref.artifact_id)).status
+        is DecisionValidityStatus.STALE
+    )
+    assert (
+        latest.read_current_projection(str(independent_ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+    )
+    outbox_events = control_store.list_outbox_events(state=None, limit=20)
+    published = [row for row in outbox_events if row.event_key == response.dedupe_key]
+    assert len(published) == 1
+    assert published[0].topic == "control.decision_validity.event_published"
+    assert published[0].payload["event_id"] == response.event_id
+    assert published[0].payload["dedupe_key"] == response.dedupe_key
+    assert published[0].payload["affected_packets"] == [str(old_consumer_ref.artifact_id)]
+
+    # The correction worker sees only the retained packet and event identities.
+    # It must restore the selected scenario without a caller-supplied value.
+    actual_event = published[0].payload["event_id"]
+    worker = FileSystemCAS(reopened.root).for_tenant(tenant, cell)
+    for packet, identifier in (
+        (old_consumer_ref, "unknown-event"),
+        (independent_ref, actual_event),
+    ):
+        with pytest.raises(ValueError):
+            prepare_observed_candidate_recalculation(
+                worker, predecessor_packet_ref=packet, event_id=identifier
+            )
+    with pytest.raises(ValueError, match="observed_candidate_delivery_mismatch"):
+        control.process_observed_candidate_correction(
+            predecessor_packet_ref=independent_ref, delivery_id=published[0].event_id
+        )
+    # A read failure before admission is safe to retry. An interrupted write
+    # after execution is not. Both use the same persisted source delivery.
+    from polisyos.runtime.quality import world_feedback
+
+    def unavailable_world(*args: object, **kwargs: object) -> None:
+        raise OSError("fixture_world_temporarily_unavailable")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(world_feedback, "load_world_model_record", unavailable_world)
+        with pytest.raises(OSError, match="fixture_world_temporarily_unavailable"):
+            control.process_observed_candidate_correction(
+                predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+            )
+    if interrupt_completion:
+        uncommitted = []
+
+        def lose_completion(**kwargs: object) -> None:
+            uncommitted.append(ArtifactRef.model_validate_json(str(kwargs["result_ref_json"])))
+            raise OSError("fixture_completion_interrupted")
+
+        with monkeypatch.context() as faults:
+            faults.setattr(
+                control_store, "complete_runtime_operation_intent_with_outbox", lose_completion
+            )
+            with pytest.raises(OSError, match="fixture_completion_interrupted"):
+                control.process_observed_candidate_correction(
+                    predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+                )
+        assert len(uncommitted) == 1 and worker.verify(uncommitted[0]).ok
+        interrupted = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+        resumed = new_control(FileSystemCAS(worker.root).for_tenant(tenant, cell), interrupted)
+        with pytest.raises(ValueError, match="observed_candidate_delivery_recovery_required"):
+            resumed.process_observed_candidate_correction(
+                predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+            )
+        assert not any(
+            item.topic == "control.observed_candidate.compared"
+            for item in interrupted.list_outbox_events(state=None, limit=20)
+        )
+        return
+
+    report_ref = control.process_observed_candidate_correction(
+        predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+    )
+    # Reopen the control database and CAS after a lost reply. A new execution
+    # would mint distinct physical work identifiers and a different comparison.
+    recovery_store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+    recovery = new_control(FileSystemCAS(worker.root).for_tenant(tenant, cell), recovery_store)
+    assert (
+        recovery.process_observed_candidate_correction(
+            predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+        )
+        == report_ref
+    )
+    completions = [
+        row
+        for row in recovery_store.list_outbox_events(state=None, limit=20)
+        if row.topic == "control.observed_candidate.compared"
+    ]
+    assert len(completions) == 1
+    assert completions[0].payload["comparison_ref"] == report_ref.model_dump(mode="json")
+    assert completions[0].payload["delivery_id"] == published[0].event_id
+    assert completions[0].payload["purpose"] == "candidate_comparison_only"
+    with pytest.raises(ValueError, match="observed_candidate_delivery_mismatch"):
+        recovery.process_observed_candidate_correction(
+            predecessor_packet_ref=old_consumer_ref, delivery_id=completions[0].event_id
+        )
+    review = read_observed_candidate_comparison(
+        FileSystemCAS(worker.root).for_tenant(tenant, cell),
+        report_ref,
+        predecessor_packet_ref=old_consumer_ref,
+        event_id=actual_event,
+    )
+    assert review.comparison.purpose == "candidate_comparison_only"
+    assert review.comparison.target_applicability == "not_established"
+    assert review.comparison.previous_result_ref == previous_ref
+    assert review.previous.trajectories == previous_result.trajectories
+    for actual, expected in zip(
+        review.corrected.trajectories, corrected_result.trajectories, strict=True
+    ):
+        # Independent physical executions must agree numerically, while keeping
+        # their own work records (including the identities of reused work).
+        actual_ids = actual.diagnostics["physical_work_event_ids"]
+        expected_ids = expected.diagnostics["physical_work_event_ids"]
+        assert actual_ids and len(actual_ids) == len(expected_ids)
+        assert set(actual_ids).isdisjoint(expected_ids)
+        assert actual == expected.model_copy(
+            update={"diagnostics": {**expected.diagnostics, "physical_work_event_ids": actual_ids}}
+        )
+    assert review.comparison.corrected_result_ref != corrected_ref
+    assert (
+        review.corrected.trajectory_for("individual", ("income_subsidy",))
+        .points[0]
+        .outcomes["firm_survival"]
+        == corrected_outcome
+        != previous_outcome
+    )
+    assert (
+        latest.read_current_projection(str(old_consumer_ref.artifact_id)).status
+        is DecisionValidityStatus.STALE
+    )
+    assert (
+        latest.read_current_projection(str(independent_ref.artifact_id)).status
+        is DecisionValidityStatus.ACTIVE
+    )
+    with pytest.raises(ValueError, match="comparison_binding_mismatch"):
+        read_observed_candidate_comparison(
+            worker, report_ref, predecessor_packet_ref=independent_ref, event_id=actual_event
+        )
+    report_manifest = worker.get_manifest(report_ref)
+    missing_edge = worker.put_json(
+        review.comparison.model_dump(mode="json"),
+        PutOptions(
+            kind=report_manifest.kind,
+            media_type=report_manifest.media_type,
+            producer=report_manifest.producer,
+            schema=report_manifest.artifact_schema,
+            inputs=[edge for edge in report_manifest.inputs if edge.role != "corrected_world"],
+            tenant_context=report_manifest.tenant_context,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True),
+        return_selected_profile=True,
+    )
+    assert missing_edge.artifact_id == report_ref.artifact_id
+    assert missing_edge.manifest_profile_sha256 != report_ref.manifest_profile_sha256
+    with pytest.raises(ValueError, match="comparison_binding_mismatch"):
+        read_observed_candidate_comparison(
+            worker, missing_edge, predecessor_packet_ref=old_consumer_ref, event_id=actual_event
+        )
+    with pytest.raises(ValueError, match="owner_scope_required"):
+        prepare_observed_candidate_recalculation(
+            FileSystemCAS(worker.root),
+            predecessor_packet_ref=old_consumer_ref,
+            event_id=actual_event,
+        )
+
+    # Arrival order is not a resolution rule for sibling corrections.
+    competing = _write_observed_correction(
+        tmp_path / "corrected-world",
+        store,
+        snapshot_id="ncm-correction-competing",
+        valid_at=valid_at,
+        recorded_at=now - timedelta(minutes=1),
+        revenue_share="0.150000000620",
+        predecessor=previous.record_ref,
+        select_foundry_input_profiles=True,
+    )
+    conflict = control.publish_decision_validity_event(
+        DecisionValidityEventRequest(
+            world_model_correction=WorldModelCorrectionRequest(
+                predecessor_packet_ref=old_consumer_ref,
+                previous_world_ref=previous.record_ref,
+                corrected_world_ref=competing.record_ref,
+            )
+        )
+    )
+    assert conflict.event_id != actual_event
+    fresh_worker = FileSystemCAS(worker.root).for_tenant(tenant, cell)
+    with pytest.raises(ValueError, match="world_model_correction_event_ambiguous"):
+        read_observed_candidate_comparison(
+            fresh_worker, report_ref, predecessor_packet_ref=old_consumer_ref, event_id=actual_event
+        )
+    for event in (actual_event, conflict.event_id):
+        with pytest.raises(ValueError, match="world_model_correction_event_ambiguous"):
+            prepare_observed_candidate_recalculation(
+                fresh_worker, predecessor_packet_ref=old_consumer_ref, event_id=event
+            )
+    with pytest.raises(ValueError, match="world_model_correction_event_ambiguous"):
+        recovery.process_observed_candidate_correction(
+            predecessor_packet_ref=old_consumer_ref, delivery_id=published[0].event_id
+        )

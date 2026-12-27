@@ -2613,8 +2613,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 1040,
-          "known_export_count": 1040,
+          "export_count": 1041,
+          "known_export_count": 1041,
           "exports": [
             "MIGRATION_RECEIPT_KIND",
             "MIGRATION_RECEIPT_SCHEMA",
@@ -3478,6 +3478,7 @@
             "WorkflowRunRequest",
             "WorkflowStressObjectiveAdmission",
             "WorkflowStressObjectiveIntent",
+            "WorldModelCorrectionRequest",
             "acquisition_artifact_canon_info",
             "acquisition_artifact_codec",
             "acquisition_native_coordinate_role",
@@ -3681,8 +3682,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 113707,
-                "sha256": "d169ab323c19a60409a5da73a9049b7002f0f383e58b687eb5982a478e33a4c3"
+                "bytes": 113818,
+                "sha256": "e90c863954a984867bc9609d36796c9a56312b0678fadd7ea4edb84cc4563a16"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -15912,8 +15913,8 @@
         "polisyos.scientist.publishing"
       ],
       "major_subsystem": true,
-      "export_count": 83,
-      "known_export_count": 83,
+      "export_count": 86,
+      "known_export_count": 86,
       "exports": [
         "ModelProfile",
         "ModelProfileRegistry",
@@ -15942,6 +15943,9 @@
         "BudgetState",
         "CritiqueReport",
         "DraftResult",
+        "formalize_draft_composition",
+        "persist_program_review",
+        "read_program_review",
         "DistributionalIncomeUnit",
         "DistributionalMeasurementBasis",
         "ClaimLedgerCurrentHeadProjection",
@@ -16008,8 +16012,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 83,
-          "known_export_count": 83,
+          "export_count": 86,
+          "known_export_count": 86,
           "exports": [
             "ModelProfile",
             "ModelProfileRegistry",
@@ -16038,6 +16042,9 @@
             "BudgetState",
             "CritiqueReport",
             "DraftResult",
+            "formalize_draft_composition",
+            "persist_program_review",
+            "read_program_review",
             "DistributionalIncomeUnit",
             "DistributionalMeasurementBasis",
             "ClaimLedgerCurrentHeadProjection",
@@ -16119,8 +16126,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 20785,
-                "sha256": "0bfb11123c518b81696c808b408bf0ce43d1d565c8ec85522160188d29e5023e"
+                "bytes": 21277,
+                "sha256": "2e1e04b8c7785751a9364d600aaff1dd8ef438d0758ed3ab5738b50914cf3557"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -19280,8 +19287,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 158,
-          "known_export_count": 158,
+          "export_count": 164,
+          "known_export_count": 164,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -19376,9 +19383,11 @@
             "PolicyTranslatorConfig",
             "PolicyTranslatorWorker",
             "ProgramOption",
+            "ProgramReview",
             "RecommendedAction",
             "RejectedAlternativesSummary",
             "ReplayableAuditBundle",
+            "ReviewedProgramSelection",
             "RolloutStep",
             "ScenarioAdversaryConfig",
             "ScenarioAdversaryWorker",
@@ -19399,6 +19408,7 @@
             "TransportabilityReport",
             "UncertaintyReport",
             "baseline_comparison_audit_surface",
+            "bind_reviewed_program_group",
             "build_critic_candidate",
             "check_measured_hard_bound",
             "compare_current_policy",
@@ -19430,10 +19440,13 @@
             "persist_policy_candidate_schema",
             "persist_policy_candidate_trinity_bundle",
             "persist_program_group",
+            "persist_program_review",
+            "prepare_reviewed_program_for_analysis",
             "project_critic_consensus",
             "read_current_policy_comparison",
             "read_measured_decision",
             "read_program_options",
+            "read_program_review",
             "resolve_measurement_source_ancestry",
             "run_finite_program_search",
             "select_current_policy_rule",
@@ -19466,8 +19479,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13457,
-                "sha256": "1a3d66acfa53a5377c5f2a38fd01915719967c4238349037c5e88fc66e1fd6db"
+                "bytes": 13953,
+                "sha256": "248bf74979571af352ac8c3296e4d1072b21dbc864e0589a43e6cbc866167f39"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -23518,6 +23531,12 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/world_branch_comparison.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/world_feedback.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

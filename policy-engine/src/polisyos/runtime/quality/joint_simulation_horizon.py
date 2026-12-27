@@ -46,11 +46,15 @@ from polisyos.core.artifacts import (
     ArtifactReader,
     ArtifactRef,
     InputRef,
+    artifact_ref_for_manifest,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
+    load_core_json_artifact,
     raise_artifact_read_access_error,
 )
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.contracts import (
+    DataSnapshot,
     ExecuteRequest,
     FoundryInputBindingsRef,
     ProgramGraphInputInvocation,
@@ -59,6 +63,7 @@ from polisyos.core.contracts import (
     SimulationResultRef,
     StateSnapshotRef,
 )
+from polisyos.foundry.data_plane import load_input_bindings
 from polisyos.foundry.execute import (
     apply_state_delta,
     execute_program_graph,
@@ -91,6 +96,7 @@ from polisyos.runtime.quality.world_model_record import (
     WorldModelRecord,
     consume_world_model_record_for_simulation,
     resolve_intervention_atom_world_binding,
+    world_model_artifact_views,
 )
 from polisyos.scientist.orchestration.engine import (
     BudgetExhaustedError,
@@ -544,6 +550,67 @@ class ProgramGraphPairedComparatorProfileV4(_StrictModel):
     input_basis: Literal["same_selected_semantic_inputs"] = "same_selected_semantic_inputs"
 
 
+class NCMObservedWorldSlotInput(_StrictModel):
+    """Candidate NCM evidence read from one selected world's bound state slot.
+
+    The WMR supplies the selected data and state views, slot path, declared
+    target unit, and world scope. The caller explicitly supplies the source
+    unit because the selected state snapshot does not carry a source-unit
+    assertion for every scalar. The equality remains consumer-asserted.
+    """
+
+    schema_version: Literal["policyos.runtime.ncm_observed_world_slot_input.v1"] = (
+        "policyos.runtime.ncm_observed_world_slot_input.v1"
+    )
+    world_model_record_id: str = Field(..., min_length=1, strict=True)
+    world_model_record_content_hash: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
+    data_snapshot_ref: ArtifactRef
+    input_bindings_ref: ArtifactRef
+    bound_state_snapshot_ref: ArtifactRef
+    target_slot_id: str = Field(..., min_length=1, strict=True)
+    state_path: str = Field(..., min_length=1, strict=True)
+    value: float = Field(..., strict=True, allow_inf_nan=False)
+    source_unit: str = Field(..., min_length=1, strict=True)
+    target_unit: str = Field(..., min_length=1, strict=True)
+    unit_relation_status: Literal["consumer_asserted"] = "consumer_asserted"
+    entity_scope: str = Field(..., min_length=1, strict=True)
+    temporal_granularity: str = Field(..., min_length=1, strict=True)
+    region_or_jurisdiction: str = Field(..., min_length=1, strict=True)
+    population_scope: str = Field(..., min_length=1, strict=True)
+    valid_time_scope: str = Field(..., min_length=1, strict=True)
+    tx_time_scope: str = Field(..., min_length=1, strict=True)
+    resolution: str = Field(..., min_length=1, strict=True)
+    authority_purpose: Literal["candidate_simulation_input"] = "candidate_simulation_input"
+    target_applicability_status: Literal["not_established"] = "not_established"
+    target_applicability_limitations: tuple[
+        Literal["ncm_target_population_not_declared"],
+        Literal["ncm_target_variable_unit_not_declared"],
+        Literal["ncm_target_time_scope_not_declared"],
+    ] = (
+        "ncm_target_population_not_declared",
+        "ncm_target_variable_unit_not_declared",
+        "ncm_target_time_scope_not_declared",
+    )
+
+    @model_validator(mode="after")
+    def _selected_refs_and_units(self) -> NCMObservedWorldSlotInput:
+        if (
+            self.data_snapshot_ref.kind != "fabric.data_snapshot"
+            or self.data_snapshot_ref.media_type != "application/json"
+            or self.data_snapshot_ref.manifest_profile_sha256 is None
+            or self.input_bindings_ref.kind != "foundry.input_bindings"
+            or self.input_bindings_ref.media_type != "application/json"
+            or self.input_bindings_ref.manifest_profile_sha256 is None
+            or self.bound_state_snapshot_ref.kind != "foundry.state_snapshot"
+            or self.bound_state_snapshot_ref.media_type != "application/json"
+            or self.bound_state_snapshot_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("ncm_observed_world_slot_input_selected_refs_required")
+        if self.source_unit != self.target_unit:
+            raise ValueError("ncm_observed_world_slot_input_unit_mismatch")
+        return self
+
+
 class JointSimulationRequest(_StrictModel):
     """Controller input matching the GY-N0 seam contract."""
 
@@ -555,6 +622,9 @@ class JointSimulationRequest(_StrictModel):
     engine_plan: tuple[EnginePlan, ...] = Field(min_length=1)
     baseline_state: dict[str, float] = Field(default_factory=dict)
     evidence_state: dict[str, float] | None = None
+    observed_world_slot_inputs: tuple[NCMObservedWorldSlotInput, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     comparator_refs: tuple[str, ...] = ()
     comparator_profile: NCMConditionalComparatorProfile | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -642,6 +712,236 @@ class JointSimulationRequest(_StrictModel):
         ):
             raise ValueError("program_graph_paired_comparator_scope_invalid")
         return self
+
+    @model_validator(mode="after")
+    def _observed_world_slot_input_scope(self) -> JointSimulationRequest:
+        if not self.observed_world_slot_inputs:
+            return self
+        if self.evidence_state is None:
+            raise ValueError("ncm_observed_world_slot_input_evidence_missing")
+        try:
+            views = world_model_artifact_views(self.world_model_record)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("ncm_observed_world_slot_input_world_unresolved") from exc
+        seen_slots: set[str] = set()
+        for binding in self.observed_world_slot_inputs:
+            slot = self.world_model_record.slot_binding(binding.target_slot_id)
+            matching_plans = [
+                plan
+                for plan in self.engine_plan
+                if plan.engine_kind == "ncm_parallel_worlds"
+                and binding.target_slot_id in plan.variable_map
+            ]
+            if binding.target_slot_id in seen_slots:
+                raise ValueError("ncm_observed_world_slot_input_duplicate_target")
+            seen_slots.add(binding.target_slot_id)
+            if (
+                binding.world_model_record_id != self.world_model_record.world_model_record_id
+                or binding.world_model_record_content_hash != self.world_model_record.content_hash
+                or artifact_ref_identity_key(binding.data_snapshot_ref)
+                != artifact_ref_identity_key(views.data_snapshot_ref)
+                or artifact_ref_identity_key(binding.input_bindings_ref)
+                != artifact_ref_identity_key(views.input_bindings_ref)
+                or artifact_ref_identity_key(binding.bound_state_snapshot_ref)
+                != artifact_ref_identity_key(views.bound_state_snapshot_ref)
+                or slot is None
+                or binding.state_path != slot.state_path
+                or binding.target_unit != slot.unit
+                or binding.entity_scope != slot.entity_scope
+                or binding.temporal_granularity != slot.temporal_granularity
+                or binding.region_or_jurisdiction != self.world_model_record.region_or_jurisdiction
+                or binding.population_scope != self.world_model_record.population_scope
+                or binding.valid_time_scope != self.world_model_record.valid_time_scope
+                or binding.tx_time_scope != self.world_model_record.tx_time_scope
+                or binding.resolution != self.world_model_record.resolution
+                or self.evidence_state.get(binding.target_slot_id) != binding.value
+                or len(matching_plans) != 1
+                or matching_plans[0].ncm_spec is None
+            ):
+                raise ValueError("ncm_observed_world_slot_input_binding_mismatch")
+            target_variable = matching_plans[0].variable_map[binding.target_slot_id]
+            ncm = matching_plans[0].ncm_spec
+            if ncm is None or target_variable not in ncm.endogenous_vars:
+                raise ValueError("ncm_observed_world_slot_input_target_unresolved")
+        return self
+
+
+def bind_world_model_observation_to_ncm_evidence(
+    store: ArtifactReader,
+    request: JointSimulationRequest,
+    *,
+    target_slot_id: str,
+    source_unit: str,
+) -> JointSimulationRequest:
+    """Bind one selected WMR state scalar to an explicitly named NCM evidence slot.
+
+    This opt-in candidate path reads the selected DataSnapshot and Foundry
+    bindings named by the WMR, then obtains the slot value from that exact
+    bound state snapshot. It never converts units or chooses a target slot.
+    The caller supplies the source unit, which remains consumer-asserted
+    because DataSnapshot does not declare a unit on every stored scalar.
+
+    Args:
+        store: Reader for the CAS containing the selected WMR inputs.
+        request: NCM request that names the same composed world.
+        target_slot_id: Exact WMR policy slot to read into NCM evidence.
+        source_unit: Caller-declared unit for the selected numeric state value.
+
+    Returns:
+        A strictly revalidated request containing the selected value and its
+        source views, WMR scope, and explicit unit assertion.
+
+    Raises:
+        ValueError: If any selected view, scope, unit, target, or value is not
+            established by the request and its WMR.
+    """
+    if type(target_slot_id) is not str or not target_slot_id.strip():
+        raise ValueError("ncm_observed_world_slot_input_target_invalid")
+    if type(source_unit) is not str or not source_unit.strip():
+        raise ValueError("ncm_observed_world_slot_input_source_unit_invalid")
+    try:
+        selected_request = JointSimulationRequest.model_validate(request.model_dump(mode="python"))
+        record = WorldModelRecord.model_validate(
+            selected_request.world_model_record.model_dump(mode="json")
+        )
+        if selected_request.world_model_record_ref not in {
+            record.world_model_record_id,
+            record.content_hash,
+        }:
+            raise ValueError("ncm_observed_world_slot_input_world_ref_mismatch")
+        views = world_model_artifact_views(record)
+    except (TypeError, ValueError) as exc:
+        if str(exc).startswith("ncm_observed_world_slot_input_"):
+            raise
+        raise ValueError("ncm_observed_world_slot_input_world_unresolved") from exc
+
+    selected_refs = (
+        (views.data_snapshot_ref, "fabric.data_snapshot"),
+        (views.input_bindings_ref, "foundry.input_bindings"),
+        (views.bound_state_snapshot_ref, "foundry.state_snapshot"),
+        (views.input_binding_report_ref, "foundry.input_binding_report"),
+    )
+    for ref, expected_kind in selected_refs:
+        if (
+            ref.kind != expected_kind
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("ncm_observed_world_slot_input_selected_views_required")
+        try:
+            manifest = store.get_manifest(ref)
+            if artifact_ref_for_manifest(manifest) != ref or not store.verify(ref).ok:
+                raise ValueError("ncm_observed_world_slot_input_selected_view_unverified")
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise ValueError("ncm_observed_world_slot_input_selected_view_unverified") from exc
+
+    try:
+        snapshot = DataSnapshot.model_validate(
+            load_core_json_artifact(store, views.data_snapshot_ref)
+        )
+        snapshot_manifest = store.get_manifest(views.data_snapshot_ref)
+        data_edges = [edge for edge in snapshot_manifest.inputs if edge.role == "data_ref"]
+        if data_edges != [input_ref_from_artifact_ref(snapshot.data_ref, role="data_ref")]:
+            raise ValueError("ncm_observed_world_slot_input_snapshot_lineage_mismatch")
+        input_bindings = load_input_bindings(store, views.input_bindings_ref)
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise ValueError("ncm_observed_world_slot_input_snapshot_unresolved") from exc
+    if (
+        artifact_ref_identity_key(input_bindings.data_snapshot_ref)
+        != artifact_ref_identity_key(views.data_snapshot_ref)
+        or artifact_ref_identity_key(input_bindings.registry_bundle_ref)
+        != artifact_ref_identity_key(views.registry_bundle_ref)
+        or artifact_ref_identity_key(input_bindings.bound_state_snapshot_ref)
+        != artifact_ref_identity_key(views.bound_state_snapshot_ref)
+    ):
+        raise ValueError("ncm_observed_world_slot_input_binding_lineage_mismatch")
+
+    slot = record.slot_binding(target_slot_id)
+    if slot is None or not slot.state_path or not slot.unit:
+        raise ValueError("ncm_observed_world_slot_input_slot_unresolved")
+    if source_unit != slot.unit:
+        raise ValueError("ncm_observed_world_slot_input_unit_mismatch")
+    matching_plans = [
+        plan
+        for plan in selected_request.engine_plan
+        if plan.engine_kind == "ncm_parallel_worlds"
+        and target_slot_id in plan.variable_map
+        and plan.ncm_spec is not None
+        and plan.variable_map[target_slot_id] in plan.ncm_spec.endogenous_vars
+    ]
+    if len(matching_plans) != 1:
+        raise ValueError("ncm_observed_world_slot_input_target_unresolved")
+    target_plan = matching_plans[0]
+    target_variable = target_plan.variable_map[target_slot_id]
+    if sum(variable == target_variable for variable in target_plan.variable_map.values()) != 1:
+        raise ValueError("ncm_observed_world_slot_input_target_ambiguous")
+
+    try:
+        state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
+        value: object = state
+        for part in slot.state_path.split("."):
+            if not part:
+                raise ValueError("ncm_observed_world_slot_input_state_path_invalid")
+            value = value[part] if isinstance(value, Mapping) else getattr(value, part)
+        scalar = np.asarray(value)
+        if scalar.ndim != 0 or scalar.dtype.kind not in {"i", "u", "f"}:
+            raise ValueError("ncm_observed_world_slot_input_value_invalid")
+        numeric_value = float(scalar.item())
+        if not math.isfinite(numeric_value):
+            raise ValueError("ncm_observed_world_slot_input_value_invalid")
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        if str(exc).startswith("ncm_observed_world_slot_input_"):
+            raise
+        raise ValueError("ncm_observed_world_slot_input_value_unresolved") from exc
+
+    current_evidence = (
+        selected_request.evidence_state
+        if selected_request.evidence_state is not None
+        else selected_request.baseline_state
+    )
+    existing_evidence = dict(current_evidence)
+    world_slot_ids = {row.slot_id for row in record.policy_slot_map}
+    for variable in tuple(existing_evidence):
+        if _engine_variable(variable, target_plan) != target_variable:
+            continue
+        if variable in world_slot_ids and variable != target_slot_id:
+            raise ValueError("ncm_observed_world_slot_input_evidence_alias_conflict")
+        del existing_evidence[variable]
+    if any(
+        row.target_slot_id == target_slot_id for row in selected_request.observed_world_slot_inputs
+    ):
+        raise ValueError("ncm_observed_world_slot_input_duplicate_target")
+
+    binding = NCMObservedWorldSlotInput(
+        world_model_record_id=record.world_model_record_id,
+        world_model_record_content_hash=record.content_hash,
+        data_snapshot_ref=views.data_snapshot_ref,
+        input_bindings_ref=views.input_bindings_ref,
+        bound_state_snapshot_ref=views.bound_state_snapshot_ref,
+        target_slot_id=target_slot_id,
+        state_path=slot.state_path,
+        value=numeric_value,
+        source_unit=source_unit,
+        target_unit=slot.unit,
+        entity_scope=slot.entity_scope,
+        temporal_granularity=slot.temporal_granularity,
+        region_or_jurisdiction=record.region_or_jurisdiction,
+        population_scope=record.population_scope,
+        valid_time_scope=record.valid_time_scope,
+        tx_time_scope=record.tx_time_scope,
+        resolution=record.resolution,
+    )
+    existing_evidence[target_slot_id] = numeric_value
+    prepared = selected_request.model_copy(
+        update={
+            "evidence_state": existing_evidence,
+            "observed_world_slot_inputs": (*selected_request.observed_world_slot_inputs, binding),
+        }
+    )
+    try:
+        return JointSimulationRequest.model_validate(prepared.model_dump(mode="python"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ncm_observed_world_slot_input_request_binding_mismatch") from exc
 
 
 class EngineDecision(_StrictModel):
@@ -1289,7 +1589,7 @@ def _ncm_comparator_request_projection(
     profile = request.comparator_profile
     if profile is None or decision.method_fqn is None:
         raise JointSimulationControllerError("ncm_comparator_request_binding_invalid")
-    return {
+    projection = {
         "world_model_record_ref": request.world_model_record_ref,
         "world_model_record_content_hash": request.world_model_record.content_hash,
         "engine_plan": plan.model_dump(mode="json"),
@@ -1302,6 +1602,11 @@ def _ncm_comparator_request_projection(
         "evidence_state": dict(request.evidence_state or {}),
         "replication_seeds": list(_replication_seeds(request)),
     }
+    if request.observed_world_slot_inputs:
+        projection["observed_world_slot_inputs"] = [
+            item.model_dump(mode="json") for item in request.observed_world_slot_inputs
+        ]
+    return projection
 
 
 def _ncm_numeric_contract_from_binding(binding: Mapping[str, Any]) -> dict[str, Any]:
@@ -1510,6 +1815,10 @@ def _physical_run_ref(
         "runtime_refs": runtime_refs,
         "atoms": [atom.model_dump(mode="json") for atom in subset],
     }
+    if request.observed_world_slot_inputs:
+        payload["observed_world_slot_inputs"] = [
+            item.model_dump(mode="json") for item in request.observed_world_slot_inputs
+        ]
     if request.program_graph_comparator_profile is not None:
         payload["program_graph_comparator_profile"] = (
             request.program_graph_comparator_profile.model_dump(mode="json")
@@ -3964,6 +4273,13 @@ class JointSimulationHorizonController:
             ),
             "invocation_quota_verification": "fresh_ledger_read_required",
         }
+        if request.observed_world_slot_inputs:
+            diagnostics["world_model_observed_input_bindings"] = [
+                item.model_dump(mode="json") for item in request.observed_world_slot_inputs
+            ]
+            diagnostics["world_model_observed_input_authority_purpose"] = (
+                "candidate_simulation_input"
+            )
         if decision.decision == "selected":
             numeric_limitations = _assignment_numeric_limitations(
                 request.intervention_atoms, decision.engine_kind
@@ -7478,6 +7794,7 @@ def _require_program_graph_input_preflight(
 
 
 SEMANTIC_PROGRAM_GRAPH_STEP_ROLE_PREFIX = "semantic_program_graph_step."
+OBSERVED_WORLD_SLOT_ROLE_PREFIX = "world_model_observed_slot."
 
 
 def _read_program_graph_paired_comparator(
@@ -7617,6 +7934,83 @@ def semantic_program_graph_result_inputs(result: JointSimulationResult) -> list[
             for step, item in enumerate(observation.steps)
             for index, call in enumerate((*item.calls, *getattr(item, "mechanism_calls", ())))
             if getattr(call, "state_ref", None) is not None
+        )
+    return selected
+
+
+def observed_world_slot_result_inputs(
+    result: JointSimulationResult,
+    *,
+    expected_request: JointSimulationRequest | None = None,
+) -> list[InputRef]:
+    """Select the exact WMR artifacts consumed for each observed NCM input.
+
+    The result's content-bound diagnostics carry the typed binding for every
+    observation. When the originating request is available, reopen its public
+    contract and require the same binding set before producing CAS edges.
+    Historical results without observed world inputs keep their existing edge
+    shape.
+    """
+    bindings_value = result.diagnostics.get("world_model_observed_input_bindings")
+    purpose = result.diagnostics.get("world_model_observed_input_authority_purpose")
+    if bindings_value is None and purpose is None:
+        if expected_request is not None and expected_request.observed_world_slot_inputs:
+            raise ValueError("ncm_observed_world_slot_result_request_binding_mismatch")
+        return []
+    if purpose != "candidate_simulation_input" or type(bindings_value) is not list:
+        raise ValueError("ncm_observed_world_slot_result_binding_diagnostics_invalid")
+    if not bindings_value or result.receipt.engine_kind != "ncm_parallel_worlds":
+        raise ValueError("ncm_observed_world_slot_result_engine_or_binding_invalid")
+    try:
+        bindings = tuple(
+            NCMObservedWorldSlotInput.model_validate(value) for value in bindings_value
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("ncm_observed_world_slot_result_binding_diagnostics_invalid") from exc
+
+    target_slot_ids = tuple(binding.target_slot_id for binding in bindings)
+    first = bindings[0]
+    if (
+        len(set(target_slot_ids)) != len(target_slot_ids)
+        or result.world_model_record_content_hash != first.world_model_record_content_hash
+        or result.world_model_record_ref
+        not in {first.world_model_record_id, first.world_model_record_content_hash}
+        or result.diagnostics.get("world_model_record_id") != first.world_model_record_id
+        or any(
+            binding.world_model_record_id != first.world_model_record_id
+            or binding.world_model_record_content_hash != first.world_model_record_content_hash
+            for binding in bindings
+        )
+    ):
+        raise ValueError("ncm_observed_world_slot_result_binding_mismatch")
+
+    if expected_request is not None:
+        try:
+            selected_request = JointSimulationRequest.model_validate(
+                expected_request.model_dump(mode="python")
+            )
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("ncm_observed_world_slot_result_request_binding_mismatch") from exc
+        if (
+            selected_request.world_model_record.world_model_record_id != first.world_model_record_id
+            or selected_request.world_model_record.content_hash
+            != result.world_model_record_content_hash
+            or selected_request.world_model_record_ref
+            not in {first.world_model_record_id, first.world_model_record_content_hash}
+            or selected_request.observed_world_slot_inputs != bindings
+        ):
+            raise ValueError("ncm_observed_world_slot_result_request_binding_mismatch")
+
+    selected: list[InputRef] = []
+    for index, binding in enumerate(sorted(bindings, key=lambda item: item.target_slot_id)):
+        prefix = f"{OBSERVED_WORLD_SLOT_ROLE_PREFIX}{index:04d}."
+        selected.extend(
+            input_ref_from_artifact_ref(ref, role=f"{prefix}{role}")
+            for role, ref in (
+                ("data_snapshot", binding.data_snapshot_ref),
+                ("input_bindings", binding.input_bindings_ref),
+                ("bound_state_snapshot", binding.bound_state_snapshot_ref),
+            )
         )
     return selected
 
@@ -8805,6 +9199,7 @@ __all__ = [
     "JOINT_SIMULATION_HORIZON_SCHEMA_VERSION",
     "JOINT_SIMULATION_HORIZON_STATE_CONSUMPTION_SCHEMA_VERSION",
     "JOINT_SIMULATION_HORIZON_V1_SCHEMA_VERSION",
+    "OBSERVED_WORLD_SLOT_ROLE_PREFIX",
     "EngineDecision",
     "EnginePlan",
     "FeedbackClassification",
@@ -8816,6 +9211,7 @@ __all__ = [
     "JointSimulationRequest",
     "JointSimulationResult",
     "NCMConditionalComparatorProfile",
+    "NCMObservedWorldSlotInput",
     "OutcomeAggregation",
     "ProofReceiptError",
     "ReplicationSample",
@@ -8823,6 +9219,8 @@ __all__ = [
     "SimulationProofReceipt",
     "SimulationTrajectory",
     "TrajectoryPoint",
+    "bind_world_model_observation_to_ncm_evidence",
     "build_content_bound_simulation_receipt",
+    "observed_world_slot_result_inputs",
     "verify_simulation_receipt",
 ]

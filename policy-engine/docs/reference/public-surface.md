@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 74 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 83 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 86 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 21 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 980 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -395,7 +395,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 13 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1040 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1041 |
 | `polisyos.core.contracts.bureaucratic` | `src/polisyos/core/contracts/bureaucratic.py` | `eager_exports` | 24 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
@@ -852,7 +852,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (1040)</summary>
+<details><summary>Entrypoint exports (1041)</summary>
 
 ```text
 MIGRATION_RECEIPT_KIND
@@ -1717,6 +1717,7 @@ WarningsRef
 WorkflowRunRequest
 WorkflowStressObjectiveAdmission
 WorkflowStressObjectiveIntent
+WorldModelCorrectionRequest
 acquisition_artifact_canon_info
 acquisition_artifact_codec
 acquisition_native_coordinate_role
@@ -7328,7 +7329,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 83 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 86 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 99 |
@@ -7342,7 +7343,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 158 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 164 |
 | `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 16 |
 
 #### `polisyos.scientist`
@@ -7351,7 +7352,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (83)</summary>
+<details><summary>Entrypoint exports (86)</summary>
 
 ```text
 ModelProfile
@@ -7381,6 +7382,9 @@ BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
+formalize_draft_composition
+persist_program_review
+read_program_review
 DistributionalIncomeUnit
 DistributionalMeasurementBasis
 ClaimLedgerCurrentHeadProjection
@@ -8571,7 +8575,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (158)</summary>
+<details><summary>Entrypoint exports (164)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -8667,9 +8671,11 @@ PolicySlice
 PolicyTranslatorConfig
 PolicyTranslatorWorker
 ProgramOption
+ProgramReview
 RecommendedAction
 RejectedAlternativesSummary
 ReplayableAuditBundle
+ReviewedProgramSelection
 RolloutStep
 ScenarioAdversaryConfig
 ScenarioAdversaryWorker
@@ -8690,6 +8696,7 @@ TransportAssumptionSpec
 TransportabilityReport
 UncertaintyReport
 baseline_comparison_audit_surface
+bind_reviewed_program_group
 build_critic_candidate
 check_measured_hard_bound
 compare_current_policy
@@ -8721,10 +8728,13 @@ persist_policy_brief
 persist_policy_candidate_schema
 persist_policy_candidate_trinity_bundle
 persist_program_group
+persist_program_review
+prepare_reviewed_program_for_analysis
 project_critic_consensus
 read_current_policy_comparison
 read_measured_decision
 read_program_options
+read_program_review
 resolve_measurement_source_ancestry
 run_finite_program_search
 select_current_policy_rule
@@ -8765,7 +8775,7 @@ publish_decision
 
 </details>
 
-<details><summary>Supported exports (83)</summary>
+<details><summary>Supported exports (86)</summary>
 
 ```text
 ModelProfile
@@ -8795,6 +8805,9 @@ BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
+formalize_draft_composition
+persist_program_review
+read_program_review
 DistributionalIncomeUnit
 DistributionalMeasurementBasis
 ClaimLedgerCurrentHeadProjection

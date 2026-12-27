@@ -239,7 +239,7 @@ class SyntheticHoldoutScreen(BaseModel):
 
     evaluation_ref: ArtifactRef
     authority_purpose: Literal["synthetic_diagnostic_only"] = "synthetic_diagnostic_only"
-    rule_version: Literal["synthetic.group_screen.v1"] = "synthetic.group_screen.v1"
+    rule_version: Literal["synthetic.group_screen.v2"] = "synthetic.group_screen.v2"
     limits_source: Literal["world_design", "consumer_asserted"]
     group_column: str
     group_values: tuple[int, ...]
@@ -248,7 +248,9 @@ class SyntheticHoldoutScreen(BaseModel):
     max_group_mae: float
     min_group_coverage: float
     row_count: int
-    group_count: int
+    distinct_group_count: int
+    group_row_count: int
+    covered_row_count: int
     overall_mae: float
     group_mae: float
     group_coverage: float

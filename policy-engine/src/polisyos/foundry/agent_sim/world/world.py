@@ -1093,9 +1093,17 @@ class SyntheticWorld:
             return total / count, count
 
         mae, count = summarize("outcome", "mae")
-        coverage, coverage_count = summarize(interval_target, "coverage")
-        if count != coverage_count:
+        # Count hits in the reopened rows. Weighted, rounded subgroup rates
+        # need not reproduce an exact integer numerator at the decision boundary.
+        selected = np.isin(test.columns[group_column], group_values)
+        interval = binding.predictions[interval_target]
+        actual = np.asarray(test.columns["outcome"], dtype=float)
+        lower = np.asarray(interval["lower"], dtype=float)
+        upper = np.asarray(interval["upper"], dtype=float)
+        if count != int(np.count_nonzero(selected)):
             raise ValueError("synthetic_holdout_screen_denominator_mismatch")
+        covered = int(np.count_nonzero(selected & (lower <= actual) & (actual <= upper)))
+        coverage = covered / count
         overall = run.metrics["outcome.mae"]
         failed = tuple(
             name
@@ -1116,7 +1124,9 @@ class SyntheticWorld:
             max_group_mae=max_group_mae,
             min_group_coverage=min_group_coverage,
             row_count=run.diagnostics["outcome"]["denominator"],
-            group_count=count,
+            distinct_group_count=len(group_values),
+            group_row_count=count,
+            covered_row_count=covered,
             overall_mae=overall,
             group_mae=mae,
             group_coverage=coverage,

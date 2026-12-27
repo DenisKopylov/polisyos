@@ -402,7 +402,9 @@ def test_future_regime_shift_is_visible_to_fresh_holdout_consumer(tmp_path: Path
             min_group_coverage=0.9,
         )
         assert screen.limits_source == "consumer_asserted"
-        assert screen.group_count == 20
+        assert screen.distinct_group_count == 10
+        assert screen.group_row_count == 20
+        assert screen.covered_row_count == hits
         assert screen.group_coverage == hits / 20 < screen.min_group_coverage
         assert screen.requires_reassessment
         assert screen.failed_limits == ("group_coverage",)
@@ -513,13 +515,16 @@ def test_reserved_regions_and_future_periods_distinguish_a_minor_group_failure(
     beta = np.linalg.lstsq(features(training), training.columns["outcome"], rcond=None)[0]
     residuals = np.abs(calibration.columns["outcome"] - features(calibration) @ beta)
     radius = float(np.sort(residuals)[ceil((calibration.row_count + 1) * 0.95) - 1])
-    forecasts, refs = [], []
+    forecasts, refs, hit_counts = [], [], []
     for world in (baseline, shifted):
         test = world.sample(split="test")
         assert set(test.columns["time"]) == set(range(16, 20))
         assert set(test.columns["region_id"]) == set(reserved)
         predictions = features(test) @ beta
         forecasts.append(predictions)
+        selected = np.isin(test.columns["region_id"], minority)
+        errors = np.abs(test.columns["outcome"] - predictions)
+        hit_counts.append(int(np.count_nonzero(errors[selected] <= radius)))
         interval = _interval_prediction(predictions, radius=radius)
         run = world.evaluate_holdout(
             store,
@@ -557,7 +562,10 @@ def test_reserved_regions_and_future_periods_distinguish_a_minor_group_failure(
             max_group_mae=20,
             min_group_coverage=0.0,
         )
-    assert stable.group_count == changed.group_count == 100
+    assert stable.distinct_group_count == changed.distinct_group_count == len(minority)
+    assert stable.group_row_count == changed.group_row_count == 100
+    assert [stable.covered_row_count, changed.covered_row_count] == hit_counts
+    assert [stable.group_coverage, changed.group_coverage] == [hits / 100 for hits in hit_counts]
     assert stable.row_count == changed.row_count == 1000
     assert not stable.requires_reassessment
     assert stable.group_coverage >= 0.9

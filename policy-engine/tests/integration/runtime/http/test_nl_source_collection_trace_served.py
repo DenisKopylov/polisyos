@@ -65,6 +65,7 @@ def test_served_snapshot_reopens_collection_without_implying_new_retrieval(
     controlled_recording = _controlled_procurement_recording(
         recording,
         outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     provider_profile = synthetic_controlled_candidate_provider_profile(
         recording,

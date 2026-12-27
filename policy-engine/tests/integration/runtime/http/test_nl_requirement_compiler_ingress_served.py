@@ -207,6 +207,7 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                 controlled_recording = _controlled_procurement_recording(
                     recording,
                     outcome_variable=target_variable,
+                    new_scope_review=True,
                 )
                 provider_profile = synthetic_controlled_candidate_provider_profile(
                     recording,

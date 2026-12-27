@@ -444,7 +444,9 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
     )
     base = _current_compiler_problem(recording)
     provider_responses = _controlled_procurement_recording(
-        recording, outcome_variable=base.outcome_of_interest.target_variable
+        recording,
+        outcome_variable=base.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     source_file = tmp_path / "source.csv"
     altered_file = tmp_path / "altered.csv"

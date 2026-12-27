@@ -180,6 +180,7 @@ def test_ordinary_nl_ingress_persists_provider_returned_coordinate_variants(
                 controlled_recording = _controlled_procurement_recording(
                     recording,
                     outcome_variable=expected_problem.outcome_of_interest.target_variable,
+                    new_scope_review=True,
                 )
                 provider_profile = synthetic_controlled_candidate_provider_profile(
                     recording,

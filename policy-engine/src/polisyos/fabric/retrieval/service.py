@@ -2054,7 +2054,7 @@ class RetrievalService:
                 )
             resolver = cast(
                 "Callable[..., dict[str, object]]",
-                catalog_read_api._current_catalog_publish_receipt,
+                catalog_read_api.current_catalog_publish_receipt,
             )
             receipt = resolver(path, run_profile=run_profile)
         except Exception as exc:

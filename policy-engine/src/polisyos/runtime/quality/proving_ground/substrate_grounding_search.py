@@ -22,10 +22,10 @@ import duckdb
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.core.contracts import SearchCandidate, SearchLedger
-from polisyos.data_forge import read_api as data_forge_read_api
+from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.data_forge.read_api.catalog import (
     GENERATION_SELECTOR_FILENAME,
-    _embedding_generation_input_paths,
+    embedding_generation_input_paths,
     embedding_generation_manifest,
     resolve_embedding_generation,
 )
@@ -2076,7 +2076,7 @@ def _source_file_revision(path: Path) -> _SourceFileRevision:
 
 
 def _embedding_paths(index_dir: Path) -> tuple[Path, ...]:
-    return _embedding_generation_input_paths(
+    return embedding_generation_input_paths(
         index_dir,
         legacy_embeddings_path=index_dir / "ds_dataset_embeddings.npz",
         legacy_index_path=index_dir / "ds_dataset_index.hnsw",
@@ -2284,7 +2284,7 @@ def _query_expansion_for_construct(repo_root: Path, construct: str) -> _G1QueryE
 
 def _search_input_revisions(root: Path) -> tuple[_SourceFileRevision, ...]:
     catalog = root / L1_DCAT_PATH
-    overlay = data_forge_read_api.catalog.default_acquisition_overlay_path(root)
+    overlay = catalog_read_api.default_acquisition_overlay_path(root)
     selected = selected_layer3_gx_data_home_artifact_paths(root)
     paths = (
         catalog,
@@ -2329,7 +2329,6 @@ def _search_l1_dcat_cached(
         return unavailable
     store = None
     try:
-        catalog_read_api = data_forge_read_api.catalog
         overlay_path = catalog_read_api.default_acquisition_overlay_path(root)
         store = catalog_read_api.DatasetCatalogStore(
             catalog_path, root / L1_DCAT_INDEX_DIR, overlay_path=overlay_path

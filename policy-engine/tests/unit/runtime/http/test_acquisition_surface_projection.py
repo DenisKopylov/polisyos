@@ -14,6 +14,7 @@ from polisyos.runtime.http.services.acquisition_surface_contracts import (
 from polisyos.runtime.http.services.acquisition_surface_projection import (
     build_acquisition_growth_projection,
     build_acquisition_growth_projection_v2,
+    select_acquisition_evidence_edition,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -37,6 +38,51 @@ def _sources() -> dict[str, dict[str, object]]:
         "lifecycle_manifest": _json("layer3_gy_n13b_lifecycle_manifest.json"),
         "reentry_trace": _json("layer3_gy_n13b_reentry_trace.json"),
     }
+
+
+def test_selected_publication_does_not_use_the_historical_writer_pair() -> None:
+    registry = (REPO_ROOT / "architecture/generated_artifacts.toml").read_bytes()
+    selected = select_acquisition_evidence_edition(registry)
+    assert selected.ordinal == 2
+    historical = _sources()
+    current = {
+        **historical,
+        "executor_contract": _json(Path(selected.executor_path).name),
+        "lifecycle_manifest": _json(Path(selected.lifecycle_path).name),
+        "reentry_trace": _json(Path(selected.reentry_path).name),
+    }
+    first = build_acquisition_growth_projection(**historical).n13b_history
+    second = build_acquisition_growth_projection(**current).n13b_history
+    assert (first.attempt_count, first.raw_response_count) == (5, 2)
+    assert (second.attempt_count, second.raw_response_count) == (6, 3)
+    assert first.response_admitted_count == second.response_admitted_count == 0
+    assert first.world_growth == second.world_growth == "no_growth"
+
+
+def test_edition_selection_rejects_partial_mixed_unknown_or_duplicate_writers() -> None:
+    registry = (REPO_ROOT / "architecture/generated_artifacts.toml").read_bytes()
+    selected = select_acquisition_evidence_edition(registry)
+    executor, lifecycle = selected.executor_path, selected.lifecycle_path
+    legacy = [key.replace(".attempt-002", "") for key in (executor, lifecycle)]
+
+    def declared(paths: list[str]) -> bytes:
+        return (
+            '[[family]]\nid = "policy-design-case-layer3-gy-n13b-acquisition-executor"\n'
+            f"outputs = {json.dumps(paths)}\n"
+        ).encode()
+
+    assert select_acquisition_evidence_edition(declared(legacy)).ordinal == 1
+    for paths in (
+        [executor],
+        [executor, legacy[1]],
+        [executor, executor, lifecycle],
+        [executor, lifecycle, *legacy],
+        [key.replace(".attempt-002", ".attempt-003") for key in (executor, lifecycle)],
+    ):
+        with pytest.raises(ValueError, match="registry_edition_mismatch"):
+            select_acquisition_evidence_edition(declared(paths))
+    with pytest.raises(ValueError, match="registry_owner_ambiguous"):
+        select_acquisition_evidence_edition(declared(legacy) + declared([executor, lifecycle]))
 
 
 def test_acquisition_growth_admits_the_current_governed_epoch() -> None:

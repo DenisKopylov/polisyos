@@ -1202,24 +1202,26 @@ __all__ = sorted(
         *_EXPORTS,
         "build_production_data_contract_catalog_graph",
         "build_slice0_fixture_catalog_graph",
+        "current_catalog_publish_receipt",
+        "embedding_generation_input_paths",
         "read_wvs_indicator_registry",
         "WVSIndicatorRegistryReadError",
     ]
 )
 
 
-def _current_catalog_publish_receipt(
+def current_catalog_publish_receipt(
     database_path: Path, *, run_profile: str | None = None
 ) -> dict[str, object]:
-    """Return local publish currentness without widening the public API."""
+    """Read the catalog owner's publication status for the selected database and profile."""
     from polisyos.data_forge.domains.catalog.batch.pipeline import (
-        current_catalog_publish_receipt,
+        current_catalog_publish_receipt as read_receipt,
     )
 
-    return current_catalog_publish_receipt(database_path, run_profile=run_profile)
+    return read_receipt(database_path, run_profile=run_profile)
 
 
-def _embedding_generation_input_paths(
+def embedding_generation_input_paths(
     index_dir: Path, *, legacy_embeddings_path: Path, legacy_index_path: Path
 ) -> tuple[Path, ...]:
     """Return the kernel's selected index input locators for read-side invalidation."""

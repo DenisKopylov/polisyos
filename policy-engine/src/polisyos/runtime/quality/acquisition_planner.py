@@ -5984,14 +5984,14 @@ def verify_ordinary_acquisition_offers(
         AcquisitionAuthorityError: The selected supplier cannot be reopened.
         LiveAcquisitionExecutionError: The request exceeds the supplier's authority.
     """
-    from polisyos.data_forge.read_api import catalog
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
     from polisyos.runtime.quality.acquisition_executor import (
         require_live_catalog_constraints_within_authority_scope,
     )
 
     if not offers:
         return ()
-    if not isinstance(authority, catalog.CanonicalAcquisitionAuthority):
+    if not isinstance(authority, catalog_read_api.CanonicalAcquisitionAuthority):
         raise ValueError("ordinary_acquisition_offer_authority_unestablished")
     if now.utcoffset() is None:
         raise ValueError("ordinary_acquisition_offer_current_time_not_aware")
@@ -6043,7 +6043,7 @@ def verify_ordinary_acquisition_offers(
     if canonical_cost is None or canonical_cost != cost_basis or now < canonical_cost.effective_at:
         raise ValueError("ordinary_acquisition_offer_cost_not_revalidated")
 
-    target_unit = catalog.normalize_acquisition_unit(scope.canonical_unit)
+    target_unit = catalog_read_api.normalize_acquisition_unit(scope.canonical_unit)
     used_sources: set[tuple[str, str]] = set()
     verified: list[VerifiedOrdinaryAcquisitionOffer] = []
     for offer in offers:
@@ -6051,7 +6051,9 @@ def verify_ordinary_acquisition_offers(
             raise ValueError("ordinary_acquisition_offer_not_current")
         if offer.cost_basis_hash != canonical_cost.record_content_hash:
             raise ValueError("ordinary_acquisition_offer_cost_mismatch")
-        declaration = catalog.load_acquisition_supplier_declaration(store, offer.supplier_ref)
+        declaration = catalog_read_api.load_acquisition_supplier_declaration(
+            store, offer.supplier_ref
+        )
         source = authority.resolve(declaration.entry.entry_id)
         registration = source.registration
         if (
@@ -6078,7 +6080,8 @@ def verify_ordinary_acquisition_offers(
             source.entry.source_lane != "live_fetch"
             or source.entry.target_variable != scope.canonical_variable_id
             or not target_unit
-            or catalog.normalize_acquisition_unit(source.entry.canonical_unit) != target_unit
+            or catalog_read_api.normalize_acquisition_unit(source.entry.canonical_unit)
+            != target_unit
         ):
             raise ValueError("ordinary_acquisition_offer_supplier_scope_mismatch")
         require_live_catalog_constraints_within_authority_scope(source.entry, constraints)

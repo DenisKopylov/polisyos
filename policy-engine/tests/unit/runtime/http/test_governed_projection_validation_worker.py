@@ -117,7 +117,9 @@ def _acquisition_growth_request(
         "architecture/policy_design_case/"
         "layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json",
     )
-    lifecycle_path = "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+    lifecycle_path = (
+        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.attempt-002.json"
+    )
     lifecycle = json.loads((root / lifecycle_path).read_text(encoding="utf-8"))
     registered_paths = tuple(row["path"] for row in lifecycle["registrations"])
     paths = tuple(dict.fromkeys((*n13a_paths, *registered_paths)))
@@ -138,10 +140,12 @@ def _acquisition_growth_request(
         journal=load(n13a_paths[1]),
         carrier_liveness=load(n13a_paths[2]),
         executor_contract=load(
-            "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json"
+            "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.attempt-002.json"
         ),
         lifecycle_manifest=lifecycle,
-        reentry_trace=load("architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json"),
+        reentry_trace=load(
+            "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.attempt-002.json"
+        ),
     ).model_dump(mode="json")
     return bindings, payload
 
@@ -330,11 +334,11 @@ def test_acquisition_growth_current_epoch_reaches_content_validation() -> None:
     ("filename", "previous_schema"),
     [
         (
-            "layer3_gy_n13b_acquisition_executor_contract.json",
+            "layer3_gy_n13b_acquisition_executor_contract.attempt-002.json",
             "policyos.layer3.gy.n13b.acquisition_executor_contract.v4",
         ),
         (
-            "layer3_gy_n13b_lifecycle_manifest.json",
+            "layer3_gy_n13b_lifecycle_manifest.attempt-002.json",
             "policyos.layer3.gy.n13b.lifecycle_manifest.v2",
         ),
     ],
@@ -365,8 +369,21 @@ def test_acquisition_growth_has_genuine_recomputing_owner_validator() -> None:
         projection_payload=payload,
     )
 
-    assert result["status"] == "passed"
+    assert result["status"] == "passed", result["issue_codes"]
     assert result["issue_codes"] == []
+    assert "architecture/generated_artifacts.toml" in result["dependency_bindings"]
+
+
+def test_acquisition_growth_rejects_executor_from_the_preceding_edition(tmp_path: Path) -> None:
+    """A current writer name cannot turn a historical executor into current evidence."""
+    _copy_acquisition_growth_inputs(tmp_path)
+    base = Path("architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract")
+    previous = REPO_ROOT / base.with_suffix(".json")
+    selected = tmp_path / base.with_suffix(".attempt-002.json")
+    assert previous.read_bytes() != selected.read_bytes()
+    shutil.copyfile(previous, selected)
+    issues = worker_module.validate_acquisition_growth(tmp_path)
+    assert issues == ["acquisition_growth_current_pair_mismatch"]
 
 
 def test_acquisition_growth_v2_requires_profile_before_n13a_recompute(
@@ -414,7 +431,7 @@ def test_acquisition_growth_publishes_the_registered_executed_validator() -> Non
         component_bindings=bindings,
         projection_payload=payload,
     )
-    assert result["status"] == "passed"
+    assert result["status"] == "passed", result["issue_codes"]
     assert (
         "tools/quality/validation/layer3_gy_n13b_acquisition_contract.py"
         in result["dependency_bindings"]
@@ -445,7 +462,10 @@ def test_acquisition_growth_rejects_owner_contract_drift(
     canonical_bindings, payload = _acquisition_growth_request()
     _copy_acquisition_growth_inputs(tmp_path)
     if mutation == "lifecycle_hash":
-        target = tmp_path / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+        target = (
+            tmp_path
+            / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.attempt-002.json"
+        )
         source = json.loads(target.read_text(encoding="utf-8"))
         row = next(
             item
@@ -483,7 +503,8 @@ def test_acquisition_growth_rejects_replaced_owner_registration(
     original_bindings, _ = _acquisition_growth_request()
     _copy_acquisition_growth_inputs(tmp_path)
     lifecycle_path = (
-        tmp_path / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+        tmp_path
+        / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.attempt-002.json"
     )
     lifecycle = json.loads(lifecycle_path.read_text(encoding="utf-8"))
     replacement_path = "architecture/policy_design_case/layer3_gy_n13a_acquisition_census.json"
@@ -551,20 +572,31 @@ def test_acquisition_growth_requires_complete_declared_lifecycle(
     omit_output: bool,
     issue_code: str,
 ) -> None:
+    from tools.quality.validation.evidence_journal_custody import (
+        derive_n13b_generated_registry_update,
+    )
     from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
         N13bLifecycleManifest,
         derive_lifecycle_manifest,
     )
 
-    output = "architecture/policy_design_case/layer3_gy_n13b_derivation_universality.json"
+    # Remove the active generated receipt. The frozen predecessor must stay intact.
+    output = "architecture/policy_design_case/layer3_gy_n13b_derivation_universality_v2.json"
     lifecycle_path = (
-        tmp_path / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+        tmp_path
+        / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.attempt-002.json"
     )
     original_bindings, _ = _acquisition_growth_request()
     assert output in original_bindings
     _copy_acquisition_growth_inputs(tmp_path, omit=output if omit_output else None)
     expected_paths = set(original_bindings)
-    owner = derive_lifecycle_manifest(tmp_path)
+    selection = derive_n13b_generated_registry_update(tmp_path, metadata_lineage_ordinal=2)
+    owner = derive_lifecycle_manifest(
+        tmp_path,
+        required_cas_artifact_roots=selection.required_cas_artifact_roots,
+        required_cas_artifact_ids=selection.required_cas_artifact_ids,
+        metadata_lineage_ordinal=2,
+    )
     if omit_output:
         assert not (tmp_path / output).exists()
         assert owner.phantom_output_count == 1
@@ -632,7 +664,7 @@ def test_owner_receipt_binds_canonical_semantic_hasher_source() -> None:
         component_bindings={relative_path: _sha256(REPO_ROOT / relative_path)},
     )
 
-    assert result["status"] == "passed"
+    assert result["status"] == "passed", result["issue_codes"]
     assert "src/polisyos/pdc/_impl/gy_waist.py" in result["dependency_bindings"]
 
 
@@ -891,7 +923,7 @@ def test_owner_receipt_binds_cluster_validator_transitive_dependencies() -> None
         component_bindings={relative_path: _sha256(REPO_ROOT / relative_path)},
     )
 
-    assert result["status"] == "passed"
+    assert result["status"] == "passed", result["issue_codes"]
     assert relative_path in result["dependency_bindings"]
     assert (
         "architecture/policy_design_case/capability_reality_report.json"
@@ -1020,7 +1052,7 @@ def test_canonical_confidence_ledger_binds_owner_payload_and_arithmetic() -> Non
         projection_payload=artifact["real_ledger_projection"],
     )
 
-    assert result["status"] == "passed"
+    assert result["status"] == "passed", result["issue_codes"]
     assert result["issue_codes"] == []
     assert result["source_payload_equal"] is True
     assert (

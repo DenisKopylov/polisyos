@@ -132,3 +132,13 @@ remain consumer-asserted, source currentness remains `not_established`, and the
 artifact grants no external SQL rights or publication permission. The existing
 `ScopedMeasurementOccurrence` schema 1.0 remains a separate read shape and is
 not rewritten or promoted by this path.
+
+### Catalog publication and index inputs
+
+Runtime and Fabric read the existing catalog owner's publication state through
+`catalog.current_catalog_publish_receipt`. A missing or stale receipt cannot
+establish currentness. The caller keeps the selected database and run profile.
+`catalog.embedding_generation_input_paths` delegates the choice of generation
+or legacy paths to the index owner so cache invalidation follows the same
+files as lookup. A path alone establishes no data validity. Both readers
+load their implementation only when called.

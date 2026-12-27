@@ -26138,8 +26138,8 @@
         {
           "module": "polisyos.data_forge.read_api.catalog",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 180,
-          "known_export_count": 180,
+          "export_count": 182,
+          "known_export_count": 182,
           "exports": [
             "AcquisitionAuthorityEntry",
             "AcquisitionAuthorityError",
@@ -26271,12 +26271,14 @@
             "compose_confidence_chain",
             "compose_confidence_harmonic",
             "confidence_layer_vintage_for_snapshot_digest",
+            "current_catalog_publish_receipt",
             "default_acquisition_overlay_path",
             "default_catalog_source_registry_path",
             "default_seed_alignments_path",
             "derive_canonical_observations",
             "derive_catalog_unit_from_text",
             "derive_license_disposition",
+            "embedding_generation_input_paths",
             "embedding_generation_manifest",
             "embedding_generation_matches_encoder",
             "evaluate_catalog_selection_candidate",
@@ -26346,8 +26348,8 @@
                 "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 54570,
-                "sha256": "57b9a95e69a8e47ff3f479716a8fbb8955e45a0c496459ab409cf04a4fb3e82b"
+                "bytes": 54669,
+                "sha256": "6e8fa8f52c2c3411f009c93b048a9d41fe15a7f3e893815deb6f09214c719e06"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",

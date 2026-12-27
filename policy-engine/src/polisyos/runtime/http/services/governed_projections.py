@@ -28,6 +28,7 @@ from polisyos.runtime.http.services.acquisition_surface_contracts import (
 from polisyos.runtime.http.services.acquisition_surface_projection import (
     build_acquisition_growth_projection,
     build_acquisition_growth_projection_v2,
+    select_acquisition_evidence_edition,
 )
 from polisyos.runtime.http.services.channel_contracts import (
     RUNS_CHANNEL_DATA_EVENT_CONTRACT,
@@ -1859,9 +1860,9 @@ class GovernedProjectionService:
             census = self._parse(observations[n13a_paths[0]], "json")
             journal = self._parse(observations[n13a_paths[1]], "json")
             carrier = self._parse(observations[n13a_paths[2]], "json")
-            lifecycle_path = (
-                "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
-            )
+            registry = self._read_file("architecture/generated_artifacts.toml")
+            edition = select_acquisition_evidence_edition(registry.raw)
+            lifecycle_path = edition.lifecycle_path
             lifecycle_observation = self._read_file(lifecycle_path)
             lifecycle = self._parse(lifecycle_observation, "json")
             registrations = _required_list(lifecycle, "registrations")
@@ -1884,10 +1885,16 @@ class GovernedProjectionService:
                         f"registered acquisition status invalid: {path}"
                     )
                 component_observations[path] = observed
-            executor_path = (
-                "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json"
-            )
-            reentry_path = "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json"
+            writers = {
+                _required_string(record, "path")
+                for entry in registrations
+                if (record := _mapping(entry, "registrations[]")).get("registration_status")
+                == "writer_managed"
+            }
+            if writers != edition.writer_paths:
+                raise InvalidProjectionSourceError("acquisition_growth_registry_edition_mismatch")
+            executor_path = edition.executor_path
+            reentry_path = edition.reentry_path
             executor = self._parse(component_observations[executor_path], "json")
             reentry = self._parse(component_observations[reentry_path], "json")
             try:

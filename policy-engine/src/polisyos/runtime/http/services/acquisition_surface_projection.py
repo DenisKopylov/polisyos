@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
 from polisyos.runtime.http.services.acquisition_surface_contracts import (
@@ -31,12 +33,69 @@ _QUALIFICATION_NON_EFFECTS = (
     "re-entry",
 )
 
-_LIFECYCLE_WRITER_MANAGED_PATHS = frozenset(
-    {
-        "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json",
-        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json",
-    }
+
+@dataclass(frozen=True, slots=True)
+class AcquisitionEvidenceEdition:
+    """One supported N13b publication, with its inseparable writer-owned files."""
+
+    ordinal: int
+    executor_path: str
+    lifecycle_path: str
+    reentry_path: str
+
+    @property
+    def writer_paths(self) -> frozenset[str]:
+        """Return the only two self-referential records for this edition."""
+        return frozenset((self.executor_path, self.lifecycle_path))
+
+
+# A later edition must have a verified receipt reader before it can be selected.
+_N13B_BASE = "architecture/policy_design_case/layer3_gy_n13b_"
+_EDITIONS = tuple(
+    AcquisitionEvidenceEdition(
+        ordinal=ordinal,
+        executor_path=f"{_N13B_BASE}acquisition_executor_contract{suffix}.json",
+        lifecycle_path=f"{_N13B_BASE}lifecycle_manifest{suffix}.json",
+        reentry_path=f"{_N13B_BASE}reentry_trace{suffix}.json",
+    )
+    for ordinal, suffix in ((1, ""), (2, ".attempt-002"))
 )
+
+
+def select_acquisition_evidence_edition(registry_bytes: bytes) -> AcquisitionEvidenceEdition:
+    """Resolve the declared writer pair without probing for a newer file on disk.
+
+    Other attempts may still exist as frozen inputs. Only the selected generated
+    family can nominate a pair. Its owner separately checks contents and lineage.
+    """
+    families = tomllib.loads(registry_bytes.decode("utf-8")).get("family")
+    if not isinstance(families, list):
+        raise ValueError("acquisition_growth_registry_invalid")
+    active = [
+        row
+        for row in families
+        if isinstance(row, dict)
+        and row.get("id") == "policy-design-case-layer3-gy-n13b-acquisition-executor"
+    ]
+    if len(active) != 1:
+        raise ValueError("acquisition_growth_registry_owner_ambiguous")
+    outputs = active[0].get("outputs")
+    if not isinstance(outputs, list) or not all(isinstance(path, str) for path in outputs):
+        raise ValueError("acquisition_growth_registry_invalid")
+    selected = [
+        path
+        for path in outputs
+        if path.startswith(
+            (
+                "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.",
+                "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.",
+            )
+        )
+    ]
+    for edition in _EDITIONS:
+        if len(selected) == 2 and set(selected) == edition.writer_paths:
+            return edition
+    raise ValueError("acquisition_growth_registry_edition_mismatch")
 
 
 def build_acquisition_growth_projection(
@@ -291,9 +350,9 @@ def find_raw_acquisition_sibling_consumers(
         "layer3_gy_n13a_acquisition_census.json",
         "layer3_gy_n13a_live_probe_journal.json",
         "layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json",
-        "layer3_gy_n13b_acquisition_executor_contract.json",
-        "layer3_gy_n13b_lifecycle_manifest.json",
-        "layer3_gy_n13b_reentry_trace.json",
+        "layer3_gy_n13b_acquisition_executor_contract.",
+        "layer3_gy_n13b_lifecycle_manifest.",
+        "layer3_gy_n13b_reentry_trace.",
         "layer3_gy_acquisition_raw_journal.jsonl",
     )
     read_markers = (".read_text(", ".read_bytes(", "_load_json(", "json.load(", "open(")
@@ -406,7 +465,7 @@ def _require_lifecycle(source: Mapping[str, object]) -> None:
         len(statuses_by_path) != len(registrations)
         or content_bound == 0
         or content_bound != _integer(source, "content_bound_output_count")
-        or writer_managed_paths != _LIFECYCLE_WRITER_MANAGED_PATHS
+        or not any(writer_managed_paths == edition.writer_paths for edition in _EDITIONS)
         or content_bound + len(writer_managed_paths) != len(registrations)
     ):
         raise ValueError("n13b_lifecycle_registration_partition_mismatch")

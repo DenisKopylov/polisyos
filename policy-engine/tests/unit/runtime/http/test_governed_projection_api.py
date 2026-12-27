@@ -383,8 +383,10 @@ def test_acquisition_growth_endpoint_exposes_owner_negative_truth(runtime_api_en
         "backlog_count": 15,
         "structural_route_count": 3,
     }
-    assert packet["payload"]["n13b_history"]["attempt_count"] == 5
-    assert packet["payload"]["n13b_history"]["raw_response_count"] == 2
+    # The registered second edition adds a terminal request and one raw response.
+    # The unchanged historical 5 / 2 edition is covered by the projection test.
+    assert packet["payload"]["n13b_history"]["attempt_count"] == 6
+    assert packet["payload"]["n13b_history"]["raw_response_count"] == 3
     assert packet["payload"]["n13b_history"]["response_admitted_count"] == 0
     assert packet["payload"]["n13b_history"]["overlay_epoch_count"] == 0
 
@@ -442,7 +444,7 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         census_directory = fixture_root / "architecture/policy_design_case"
         census_directory.mkdir(parents=True)
         lifecycle_relative = (
-            "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+            "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.attempt-002.json"
         )
         lifecycle_source = product_root / lifecycle_relative
         lifecycle = json.loads(lifecycle_source.read_text(encoding="utf-8"))
@@ -453,8 +455,8 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
             "architecture/policy_design_case/layer3_gy_value_gate_contract.json",
             "architecture/policy_design_case/layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json",
             lifecycle_relative,
-            "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json",
-            "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json",
+            "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.attempt-002.json",
+            "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.attempt-002.json",
             *(str(row["path"]) for row in lifecycle["registrations"]),
         }
         for relative_path in sorted(copied_paths):
@@ -548,7 +550,9 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         assert v1_response.status_code == 200, v1_response.text
         v2_packet = v2_response.json()
         v1_packet = v1_response.json()
-        assert v2_packet["availability"] == "available"
+        assert v2_packet["availability"] == "available", v2_packet["source"]["validation"][
+            "issue_codes"
+        ]
         assert v2_packet["source"]["validation"]["status"] == "passed"
         assert v2_packet["source"]["validation"]["bound_dependency_count"] > 0
         assert v2_packet["payload"]["schema_version"] == (

@@ -1321,6 +1321,14 @@ class CompiledRecursiveGenerationCycleRun(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class ProgramCompositionReviewExecution:
+    """Stop before atom generation until program membership is resolved."""
+
+    design_problem: DesignProblem
+    nl_preflight_cost_events: tuple[AgentPipelineCostEvent, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class N4CandidateProposalExecution:
     """Proposal-only N4 result stopped before recursive execution when scope is unknown."""
 
@@ -2454,6 +2462,7 @@ async def compile_and_run_recursive_generation_cycle(
     CompiledRecursiveGenerationCycleRun
     | N4CandidateProposalExecution
     | N4CandidateScenarioProposalOnlyExecution
+    | ProgramCompositionReviewExecution
 ):
     """Compile natural language and run the appropriate candidate or authority path.
 
@@ -2841,6 +2850,21 @@ async def compile_and_run_recursive_generation_cycle(
             "cycle_plain_language_content_mismatch",
             "compiled DesignProblem does not preserve the caller's raw request",
         )
+    from polisyos.runtime.quality.program_composition import candidate_program_review
+
+    try:
+        review = candidate_program_review(problem)
+    except ValueError as exc:
+        raise DesignProblemAuthorityError("program_composition_invalid", str(exc)) from exc
+    # The lever space lists possible actions. An omitted relation permits
+    # exploratory atom generation and separately admitted joint diagnostics,
+    # but cannot establish membership of an authored program.
+    if review is not None and review.status != "not_established":
+        return ProgramCompositionReviewExecution(
+            design_problem=problem,
+            nl_preflight_cost_events=tuple(nl_preflight_cost_events),
+        )
+
     from polisyos.runtime.quality.cycle_substrate import (
         CycleSubstrateContextArtifactOwner,
         CycleSubstrateContextOwnerError,
@@ -4801,5 +4825,6 @@ __all__ = [
     "N4AdvisoryMemoryRetentionDeliveryV1",
     "N4AdvisoryMemoryRetentionProfileSelectionV1",
     "N4CandidateProposalExecution",
+    "ProgramCompositionReviewExecution",
     "compile_and_run_recursive_generation_cycle",
 ]

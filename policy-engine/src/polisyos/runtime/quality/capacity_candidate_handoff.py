@@ -272,6 +272,10 @@ def _selected_proposal_frame(
         or proposal.control_job_attempt != owner.control_job_attempt
     ):
         raise ValueError("capacity_candidate_proposal_owner_changed")
+    from polisyos.runtime.quality.program_composition import candidate_program_review
+
+    if candidate_program_review(proposal.problem) is not None:
+        raise ValueError("capacity_candidate_program_review_required")
     frame_ref = problem_framing_selection_ref(proposal.problem)
     if frame_ref is None:
         raise ValueError("capacity_candidate_proposal_framing_missing")
@@ -282,6 +286,11 @@ def _selected_proposal_frame(
         job_id=owner.control_job_id,
         run_id=owner.control_run_id,
     )
+    if (
+        problem.candidate_lever_space != proposal.problem.candidate_lever_space
+        or candidate_program_review(problem) is not None
+    ):
+        raise ValueError("capacity_candidate_program_frame_changed")
     current_frame = problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
     if (
         framing.frame_id != problem.design_problem_id

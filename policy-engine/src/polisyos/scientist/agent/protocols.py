@@ -209,6 +209,25 @@ class DraftCompositionProposal(BaseModel):
             raise ValueError("draft_composition_limitation_required")
         return self
 
+    def bind_source_quote(self, raw_request: str) -> tuple[int, int]:
+        """Locate the exact unique quote, counting overlapping matches."""
+        if not isinstance(raw_request, str) or not raw_request:
+            raise ValueError("candidate_group_original_source_required")
+        start = raw_request.find(self.source_quote)
+        if start < 0:
+            raise ValueError("candidate_group_source_span_mismatch")
+        if raw_request.find(self.source_quote, start + 1) >= 0:
+            raise ValueError("candidate_group_source_span_ambiguous")
+        return start, start + len(self.source_quote)
+
+    def complete_options(self) -> tuple[tuple[str, ...], ...]:
+        """List candidate member sets without endorsing or selecting one."""
+        if self.status != "candidate_relation":
+            return ()
+        if self.relation == "one_of":
+            return tuple((member,) for member in self.member_ids)
+        return (self.member_ids,)
+
 
 @dataclass(slots=True)
 class DraftResult:

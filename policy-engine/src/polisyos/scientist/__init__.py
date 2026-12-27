@@ -118,6 +118,7 @@ __all__ = [
     "BlueprintHTEProfile",
     "BudgetState",
     "CritiqueReport",
+    "DraftCompositionProposal",
     "DraftResult",
     "formalize_draft_composition",
     "persist_program_review",
@@ -322,6 +323,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "SchedulingDecision",
     ),
     "CritiqueReport": ("polisyos.scientist.agent.protocols", "CritiqueReport"),
+    "DraftCompositionProposal": ("polisyos.scientist.agent.protocols", "DraftCompositionProposal"),
     "DraftResult": ("polisyos.scientist.agent.protocols", "DraftResult"),
     "formalize_draft_composition": (
         "polisyos.scientist.agent.formalizer_composition",

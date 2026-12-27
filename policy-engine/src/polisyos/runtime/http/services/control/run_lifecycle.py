@@ -2220,6 +2220,7 @@ if TYPE_CHECKING:
         NormativeEvidenceSubmissionResponse,
         NormativeRunDisposition,
         NormativeRunEvidenceRefs,
+        ProgramCompositionReviewExecution,
         RecursiveBudgetResolution,
         _NLCandidateN5PauseCallback,
         _NLCandidateN5Resume,
@@ -9640,6 +9641,7 @@ class ControlPlaneService(
         CompiledRecursiveGenerationCycleRun
         | N4CandidateProposalExecution
         | N4CandidateScenarioProposalOnlyExecution
+        | ProgramCompositionReviewExecution
     ):
         """Run the HTTP composition through its container-owned epoch strangle."""
 
@@ -16177,7 +16179,11 @@ class ControlPlaneService(
         """Read current proposal costs through the canonical durable event join."""
         if record.kind != "natural_language_run":
             return record
-        if not record.progress.get("candidate_proposal_ref"):
+        program_terminal = (
+            record.progress.get("stage") == "program_composition_review"
+            or record.progress.get("program_review_ref") is not None
+        )
+        if not program_terminal and not record.progress.get("candidate_proposal_ref"):
             if self._local_paid_methodjob_profile is not None and record.progress.get(
                 "compiled_recursive_generation_cycle_artifact_ref"
             ):
@@ -16197,6 +16203,15 @@ class ControlPlaneService(
         )
 
         progress = dict(record.progress)
+        for key in tuple(progress):
+            if key.startswith("program_review_"):
+                progress.pop(key)
+        if program_terminal:
+            progress.update(
+                program_review_status="not_established",
+                program_review_limitation_code="program_review_source_unavailable",
+                program_review_option_count=0,
+            )
         for field in (
             "cost_events",
             "nl_preflight_cost_events",
@@ -16241,37 +16256,89 @@ class ControlPlaneService(
             payload = self._load_control_nl_job_payload(record)
             if terminal.manifest.execution_profile != record.effective_execution_profile:
                 raise ValueError("producer_cost_core_execution_profile_mismatch")
-            locator = N4CandidateProposalLocator.model_validate(progress["candidate_proposal_ref"])
-            capacity_ref = progress.get("capacity_candidate_handoff_ref")
-            if capacity_ref is not None:
-                from polisyos.runtime.quality.capacity_candidate_handoff import (
-                    read_capacity_candidate_binding,
+            from polisyos.runtime.quality.program_composition import candidate_program_review
+
+            if program_terminal:
+                from polisyos.runtime.quality.program_review_source import (
+                    read_program_review_source,
                 )
 
-                capacity = read_capacity_candidate_binding(
-                    self._artifact_store, terminal, ArtifactRef.model_validate(capacity_ref)
+                selected = ArtifactRef.model_validate(record.progress.get("program_review_ref"))
+                if (
+                    record.progress.get("stage") != "program_composition_review"
+                    or terminal.manifest.outputs != [selected]
+                    or record.progress.get("candidate_proposal_ref") is not None
+                    or record.progress.get("capacity_candidate_handoff_ref") is not None
+                ):
+                    raise ValueError("program_review_terminal_mismatch")
+                source = read_program_review_source(
+                    self._artifact_store,
+                    selected,
+                    job_id=record.job_id,
+                    run_id=str(record.run_id),
+                    core_run_id=terminal.run_id,
+                    attempt=record.attempt,
+                    tenant_id=scope.tenant_id,
+                    cell_id=scope.cell_id,
+                    raw_request=str(payload.get("request") or ""),
                 )
-                if capacity.proposal_ref != locator.artifact_ref:
+                review = source.review
+                if review.status == "not_established":
+                    raise ValueError("program_review_terminal_missing_proposal")
+                progress.pop("program_review_limitation_code", None)
+                progress.update(
+                    program_review_ref=selected.model_dump(mode="json"),
+                    program_review_status=review.status,
+                    program_review_relation=review.relation,
+                    program_review_option_count=len(review.complete_options()),
+                    program_review_options=[list(option) for option in review.complete_options()],
+                    program_review_authority_purpose=review.authority_purpose,
+                )
+                selected_events = source.nl_preflight_cost_events
+            else:
+                locator = N4CandidateProposalLocator.model_validate(
+                    progress["candidate_proposal_ref"]
+                )
+                capacity_ref = progress.get("capacity_candidate_handoff_ref")
+                if capacity_ref is not None:
+                    from polisyos.runtime.quality.capacity_candidate_handoff import (
+                        read_capacity_candidate_binding,
+                    )
+
+                    capacity = read_capacity_candidate_binding(
+                        self._artifact_store, terminal, ArtifactRef.model_validate(capacity_ref)
+                    )
+                    if capacity.proposal_ref != locator.artifact_ref:
+                        raise ValueError("producer_cost_proposal_not_terminal_output")
+                elif terminal.manifest.outputs != [locator.artifact_ref]:
                     raise ValueError("producer_cost_proposal_not_terminal_output")
-            elif terminal.manifest.outputs != [locator.artifact_ref]:
-                raise ValueError("producer_cost_proposal_not_terminal_output")
-            proposal = GenerationSourceRepository(
-                self._artifact_store
-            ).load_candidate_proposal_for_served_job(
-                locator,
-                job_id=record.job_id,
-                run_id=str(record.run_id),
-                tenant_id=scope.tenant_id,
-                cell_id=scope.cell_id,
-                raw_request=str(payload.get("request") or ""),
-            )
-            if (
-                type(proposal) is not N4CandidateProposalRecordV3
-                or proposal.core_run_id != terminal.run_id
-                or type(proposal.control_job_attempt) is not int
-                or proposal.control_job_attempt != record.attempt
-            ):
-                raise ValueError("producer_cost_current_source_not_established")
+                proposal = GenerationSourceRepository(
+                    self._artifact_store
+                ).load_candidate_proposal_for_served_job(
+                    locator,
+                    job_id=record.job_id,
+                    run_id=str(record.run_id),
+                    tenant_id=scope.tenant_id,
+                    cell_id=scope.cell_id,
+                    raw_request=str(payload.get("request") or ""),
+                )
+                if (
+                    type(proposal) is not N4CandidateProposalRecordV3
+                    or proposal.core_run_id != terminal.run_id
+                    or type(proposal.control_job_attempt) is not int
+                    or proposal.control_job_attempt != record.attempt
+                ):
+                    raise ValueError("producer_cost_current_source_not_established")
+                missing = candidate_program_review(proposal.problem)
+                if missing is not None:
+                    if missing.status != "not_established":
+                        raise ValueError("program_review_required_before_atom_generation")
+                    progress.update(
+                        program_review_status="not_established",
+                        program_review_option_count=0,
+                        program_review_limitation_code="program_membership_not_established",
+                    )
+                selected_events = proposal.producer_cost_events
             if self._llm_producer_settlement_store is None:
                 raise ValueError("producer_cost_ledger_unavailable")
             records = self._llm_producer_settlement_store.list_producer_events_for_run_safe(binding)
@@ -16308,7 +16375,7 @@ class ControlPlaneService(
                 ):
                     raise ValueError("producer_cost_dispatch_basis_identity_mismatch")
             canonical = {row.event_id: _producer_record_cost_event(row) for row in records}
-            for event in proposal.producer_cost_events:
+            for event in selected_events:
                 reconciled, excluded = _reconcile_producer_cost_event(
                     event, canonical.get(event.event_id), owner_attempt=record.attempt
                 )

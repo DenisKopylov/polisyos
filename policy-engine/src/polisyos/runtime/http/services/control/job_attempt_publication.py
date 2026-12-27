@@ -1270,7 +1270,9 @@ class ControlJobAttemptPublicationMixin:
             # Never append another RUN_STARTED to a previous attempt's trace.
             raise ValueError("control_job_core_run_attempt_already_exists")
         tenant_artifact_store = self._artifact_store.for_tenant(tenant_id, cell_id)
-        registry_bundle = registry.build_default_registry_bundle(tenant_artifact_store).bundle_ref
+        registry_bundle = registry.build_default_registry_bundle(
+            tenant_artifact_store, return_selected_profile=True
+        ).bundle_ref
         audit_observer = _ControlJobAuditSinkAttemptObserver(
             job_id=job.job_id,
             control_run_id=control_run_id,

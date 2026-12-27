@@ -6,7 +6,7 @@ import hashlib
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +14,7 @@ from polisyos.core.artifacts import ArtifactRef, ArtifactTenantContextInfo
 from polisyos.runtime.http.services.control.generation_cycle import (
     N4CandidateProposalExecution,
     N4CandidateScenarioProposalOnlyExecution,
+    ProgramCompositionReviewExecution,
     _CandidateN5Composition,
     _NLCandidateN5Resume,
 )
@@ -137,6 +138,16 @@ class _PauseAfterCandidateN5(BaseException):
         super().__init__("nl_candidate_paused_after_n5")
         self.ref = ref
         self.operation_sha256 = operation_sha256
+
+
+class _ProgramReviewOwner(TypedDict):
+    job_id: str
+    run_id: str
+    core_run_id: str
+    attempt: int
+    tenant_id: str
+    cell_id: str
+    raw_request: str
 
 
 class ControlNLJobExecutionMixin:
@@ -873,6 +884,9 @@ class ControlNLJobExecutionMixin:
             if capacity_candidate is not None
             else (),
         ):
+            if isinstance(compiled, ProgramCompositionReviewExecution):
+                self._complete_nl_program_review(context, compiled)
+                return None
             if isinstance(compiled, N4CandidateScenarioProposalOnlyExecution):
                 self._complete_nl_scenario_proposal_only(context, compiled)
                 return None
@@ -1634,6 +1648,7 @@ class ControlNLJobExecutionMixin:
         CompiledRecursiveGenerationCycleRun
         | N4CandidateProposalExecution
         | N4CandidateScenarioProposalOnlyExecution
+        | ProgramCompositionReviewExecution
     ):
         """Run the already-admitted compiler inside its producer binding scope."""
         from polisyos.common import async_tools
@@ -1918,6 +1933,101 @@ class ControlNLJobExecutionMixin:
                 timeout_seconds=max(120.0, 120.0 * max_cycles),
             )
         return compiled
+
+    def _complete_nl_program_review(
+        self,
+        context: _ControlNLJobContext,
+        compiled: ProgramCompositionReviewExecution,
+    ) -> None:
+        """Publish a request-bound review without executing any component in isolation."""
+        from polisyos.runtime.quality.program_review_source import (
+            read_program_review_source,
+            write_program_review_source,
+        )
+
+        job = context.job
+        scope = context.execution_scope
+        raw_request = context.payload.get("request")
+        if (
+            not job.run_id
+            or not context.core_run_id
+            or context.recursive_budget_resolution is None
+            or not scope.tenant_id
+            or not scope.cell_id
+            or not isinstance(raw_request, str)
+            or not raw_request.strip()
+        ):
+            raise ValueError("program_review_job_binding_unavailable")
+        self._require_current_generation_job_attempt(job)
+        owner: _ProgramReviewOwner = {
+            "job_id": job.job_id,
+            "run_id": job.run_id,
+            "core_run_id": context.core_run_id,
+            "attempt": job.attempt,
+            "tenant_id": scope.tenant_id,
+            "cell_id": scope.cell_id,
+            "raw_request": raw_request,
+        }
+        ref = write_program_review_source(
+            self._artifact_store,
+            problem=compiled.design_problem,
+            nl_preflight_cost_events=compiled.nl_preflight_cost_events,
+            **owner,
+        )
+        source = read_program_review_source(self._artifact_store, ref, **owner)
+        if (
+            source.problem != compiled.design_problem
+            or source.nl_preflight_cost_events != compiled.nl_preflight_cost_events
+        ):
+            raise ValueError("program_review_source_selection_changed")
+        manifest = self._publish_generation_run(
+            job=job,
+            payload=context.payload,
+            execution_scope=scope,
+            core_run_id=context.core_run_id,
+            run_context=context.core_run_context,
+            proposal_ref=ref,
+        )
+        review = source.review
+        progress = {
+            "state": "completed",
+            "phase": "natural_language_run",
+            "status": "not_established",
+            "execution_band": "candidate",
+            "execution_intent_band": context.intent_band.value,
+            "execution_intent_limitation_code": context.execution_intent_limitation,
+            "candidate_computation_status": "not_established",
+            "limitation_code": "program_composition_review_required",
+            "stage": "program_composition_review",
+            "run_id": job.run_id,
+            "program_review_ref": ref.model_dump(mode="json"),
+            "program_review_status": review.status,
+            "program_review_relation": review.relation,
+            "program_review_option_count": len(review.complete_options()),
+            "candidate_proposal_ref": None,
+            "n4_status": "not_run",
+            "n5_status": "not_run",
+            "n8_status": "not_run",
+            "n9_status": "not_run",
+            "s8_status": "not_run",
+            "simulation_status": "not_run",
+            "publication_status": "not_run",
+            **self._core_run_progress_fields(
+                job=job, core_run_id=context.core_run_id, manifest_ref=manifest
+            ),
+        }
+        self._control_store.complete_job(
+            job_id=job.job_id,
+            run_id=job.run_id,
+            capability_manifest_ref=str(context.capability_manifest_ref),
+            progress={
+                **progress,
+                "recursive_budget_resolution": context.recursive_budget_resolution.model_dump(
+                    mode="json"
+                ),
+                "recursive_budget_application_status": "not_applied_program_review",
+            },
+        )
 
     def _complete_nl_scenario_proposal_only(
         self,
@@ -2447,6 +2557,14 @@ class ControlNLJobExecutionMixin:
             **core_progress,
             **target_scope_progress,
         }
+        from polisyos.runtime.quality.program_composition import candidate_program_review
+
+        if candidate_program_review(proposal_record.problem) is not None:
+            progress.update(
+                program_review_status="not_established",
+                program_review_option_count=0,
+                program_review_limitation_code="program_membership_not_established",
+            )
         if simulation_disposition_record is not None:
             progress["simulation_status"] = simulation_disposition_record.status
             progress["simulation_limitation_code"] = simulation_disposition_record.reason_code

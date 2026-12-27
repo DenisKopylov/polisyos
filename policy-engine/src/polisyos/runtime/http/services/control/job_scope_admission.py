@@ -1115,7 +1115,7 @@ class ControlJobScopeAdmissionMixin:
                 raise ValueError("evaluation_safety_execution_scope_not_established")
             tenant_artifact_store = self._artifact_store.for_tenant(tenant_id, cell_id)
             registry_bundle = registry.build_default_registry_bundle(
-                tenant_artifact_store
+                tenant_artifact_store, return_selected_profile=True
             ).bundle_ref
             run_context = run.RunContext.start(
                 self._artifact_store,

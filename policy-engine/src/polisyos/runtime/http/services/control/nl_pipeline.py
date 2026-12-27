@@ -96,6 +96,11 @@ from polisyos.runtime.quality.evidence_spine import (
     EvidenceSpineCarrier,
     EvidenceSpineValidationError,
 )
+from polisyos.runtime.quality.program_composition import (
+    PROGRAM_COMPOSITION_FIELD,
+    PROGRAM_COMPOSITION_HINT,
+    candidate_program_review,
+)
 from polisyos.runtime.quality.report_registry import (
     QUALITY_REPORT_RUNTIME_REFS,
     RUNTIME_QUALITY_OWNER_MARKER_SCHEMA,
@@ -1132,6 +1137,12 @@ def prepare_design_problem_compiler_request(
             "conditioning_variables and measurement_unit; omit them when not declared. "
             "Conditioning is a candidate query, not proof of a causal adjustment set. "
             "Do not infer a unit or add covariates from a catalog or method preference. "
+            "Preserve distinct requested actions as separate levers. If the request describes "
+            "a program, emit candidate_program_composition with the exact unique source_quote "
+            "and all member_ids in candidate lever order. Propose candidate_relation all_of "
+            "for a joint package or one_of for alternatives. For a conditional or ambiguous "
+            "relationship, emit that status, no relation, and its limitation. Do not flatten "
+            "a package into a single lever or assume separability when a relation is missing. "
             "Emit candidate_acquisition_intent only for existing required evidence needs; "
             "include an entry keyed by each need_id, preserving each occurrence as its "
             "own scope even when constructs repeat. Each supplied coordinate needs a "
@@ -1237,6 +1248,7 @@ def read_design_problem_compiler_response(
     )
     try:
         problem = DesignProblem.model_validate(payload)
+        candidate_program_review(problem)
     except ValueError as exc:
         raise DesignProblemAuthorityError("design_problem_validation_failed", str(exc)) from exc
     _assert_design_problem_admissibility_grounded(
@@ -1430,6 +1442,11 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
         "const": DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
         "type": "string",
     }
+    from polisyos.scientist import DraftCompositionProposal
+
+    schema_properties[PROGRAM_COMPOSITION_FIELD] = _inline_json_schema_refs(
+        DraftCompositionProposal.model_json_schema()
+    )
     schema_properties[NL_COMPILER_CANDIDATE_ACQUISITION_FIELD] = {
         **_inline_json_schema_refs(CandidateAcquisitionIntentEnvelopeV1.model_json_schema()),
         "description": (
@@ -1622,6 +1639,24 @@ def _merge_design_problem_runtime_context(
     if not isinstance(raw_runtime_hints, Mapping):
         raise DesignProblemAuthorityError("design_problem_runtime_hints_invalid")
     runtime_hints = dict(raw_runtime_hints)
+    if (
+        PROGRAM_COMPOSITION_HINT in runtime_hints
+        or PROGRAM_COMPOSITION_FIELD in runtime_hints
+        or PROGRAM_COMPOSITION_HINT in merged
+    ):
+        raise DesignProblemAuthorityError("program_composition_not_compiler_owned")
+    if PROGRAM_COMPOSITION_FIELD in merged:
+        from polisyos.scientist import DraftCompositionProposal
+
+        try:
+            composition = DraftCompositionProposal.model_validate(
+                merged.pop(PROGRAM_COMPOSITION_FIELD)
+            )
+            composition.bind_source_quote(nl_request)
+        except (TypeError, ValueError) as exc:
+            raise DesignProblemAuthorityError("program_composition_invalid", str(exc)) from exc
+        runtime_hints[PROGRAM_COMPOSITION_HINT] = composition.model_dump(mode="json")
+        merged["runtime_hints"] = runtime_hints
     if DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY in runtime_hints:
         raise DesignProblemAuthorityError(
             "candidate_acquisition_intent_not_compiler_owned",
@@ -1763,6 +1798,10 @@ def _reject_unowned_candidate_acquisition_inputs(context: Mapping[str, Any]) -> 
             return False
         if isinstance(value, Mapping):
             seen.add(identity)
+            if PROGRAM_COMPOSITION_FIELD in value or PROGRAM_COMPOSITION_HINT in value:
+                raise DesignProblemAuthorityError(
+                    "program_composition_request_context_input_refused"
+                )
             if forbidden.intersection(value):
                 return True
             return any(visit(item) for item in value.values())

@@ -1,0 +1,331 @@
+"""Ordinary NL jobs preserve source-bound program composition before N4."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+from polisyos.core.security import tenant_scope
+from polisyos.runtime.http import dev_identity_middleware
+from polisyos.runtime.http.security import build_fixture_identity_claims
+from polisyos.runtime.http.services.adapters.core_run import (
+    load_completed_control_job_core_run_source,
+)
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+from tests.integration.runtime.http.test_nl_district_recovery import (
+    _LAUNCH,
+    _PROJECT_ROOT,
+    _ordinary_request,
+    _persist_two_district_snapshot,
+)
+
+_CASES = (
+    {
+        "case_id": "all-of",
+        "request": (
+            "For the fictional north and south districts, apply home repair and cash support "
+            "together. Keep the options candidate-only."
+        ),
+        "proposal": {
+            "status": "candidate_relation",
+            "relation": "all_of",
+            "source_quote": "home repair and cash support together",
+            "member_ids": ["home_repair", "cash_support"],
+        },
+        "review_status": "candidate_relation",
+        "relation": "all_of",
+        "complete_options": (("home_repair", "cash_support"),),
+    },
+    {
+        "case_id": "one-of",
+        "request": (
+            "For the fictional north and south districts, choose either home repair or cash "
+            "support, but never both. Keep the options candidate-only."
+        ),
+        "proposal": {
+            "status": "candidate_relation",
+            "relation": "one_of",
+            "source_quote": "either home repair or cash support",
+            "member_ids": ["home_repair", "cash_support"],
+        },
+        "review_status": "candidate_relation",
+        "relation": "one_of",
+        "complete_options": (("home_repair",), ("cash_support",)),
+    },
+    {
+        "case_id": "missing-sidecar",
+        "request": (
+            "For the fictional north and south districts, compare home repair and cash support. "
+            "Keep the options candidate-only."
+        ),
+        "proposal": None,
+        "review_status": "not_established",
+        "relation": None,
+        "complete_options": (),
+    },
+    {
+        "case_id": "conditional",
+        "request": (
+            "For the fictional north and south districts, consider home repair and cash support if a household "
+            "reports structural damage. Keep the options candidate-only."
+        ),
+        "proposal": {
+            "status": "conditional",
+            "source_quote": "home repair and cash support if a household reports structural damage",
+            "member_ids": ["home_repair", "cash_support"],
+            "limitation": "The condition needs review against the current household record.",
+        },
+        "review_status": "conditional",
+        "relation": None,
+        "complete_options": (),
+    },
+)
+
+
+def _two_lever_problem_payload(payload: dict[str, object]) -> dict[str, object]:
+    """Expose two distinct candidate actions to the served compiler response."""
+    payload["candidate_lever_space"] = {
+        "allowed_operator_kinds": ["targeted_support"],
+        "candidate_levers": [
+            {
+                "lever_id": "home_repair",
+                "operator_kind": "targeted_support",
+                "instrument": "home repair support",
+                "target_slot": "target_population",
+            },
+            {
+                "lever_id": "cash_support",
+                "operator_kind": "targeted_support",
+                "instrument": "cash support",
+                "target_slot": "target_population",
+            },
+        ],
+    }
+    return payload
+
+
+def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The durable worker keeps whole-program relations attached to the exact request."""
+    from polisyos.runtime.quality import program_review_source
+    from polisyos.scientist.orchestration.llm import simulated_gateway
+
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_API_KEY", "local-simulated-only")
+    monkeypatch.setenv("POLISYOS_LLM_GATEWAY_MAX_RETRIES", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
+    monkeypatch.setenv("POLISYOS_CACHE_HOME", str(tmp_path / "cache"))
+
+    principal = build_fixture_identity_claims().model_copy(update={"cell_id": "cell-a"})
+    monkeypatch.setattr(
+        dev_identity_middleware,
+        "build_fixture_identity_claims",
+        lambda: principal,
+    )
+    cases_by_request = {str(case["request"]): case for case in _CASES}
+    compiler_requests: list[str] = []
+    original_problem_payload = simulated_gateway._design_problem_payload
+
+    def controlled_problem_payload(
+        prompt: str,
+        *,
+        schema_version: str | None = None,
+    ) -> dict[str, object]:
+        payload = original_problem_payload(prompt, schema_version=schema_version)
+        provenance = payload.get("nl_provenance")
+        assert isinstance(provenance, dict)
+        raw_request = provenance.get("raw_request")
+        assert isinstance(raw_request, str)
+        case = cases_by_request[raw_request]
+        compiler_requests.append(raw_request)
+        _two_lever_problem_payload(payload)
+        proposal = case["proposal"]
+        if proposal is not None:
+            assert isinstance(proposal, dict)
+            source_quote = proposal.get("source_quote")
+            assert isinstance(source_quote, str)
+            assert raw_request.count(source_quote) == 1
+            member_ids = proposal.get("member_ids")
+            if member_ids:
+                assert member_ids == ["home_repair", "cash_support"]
+            payload["candidate_program_composition"] = proposal
+        return payload
+
+    monkeypatch.setattr(simulated_gateway, "_design_problem_payload", controlled_problem_payload)
+    env: dict[str, object] | None = None
+    try:
+        app_env = build_runtime_api_env(
+            tmp_path,
+            app_kwargs={"repo_root": _PROJECT_ROOT},
+            cell_id=principal.cell_id,
+        )
+        env = app_env
+        service = app_env["app"].state._control_service
+        stop_embedded_control_worker(service)
+        cas_root = Path(app_env["cas_root"])
+        selected_snapshot = _persist_two_district_snapshot(
+            root=cas_root,
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+        )
+        client = app_env["client"]
+        queue = service._control_store
+        store = FileSystemCAS(cas_root).for_tenant(principal.tenant_id, principal.cell_id)
+
+        with client:
+            for case in _CASES:
+                raw_request = str(case["request"])
+                response = client.post(
+                    _LAUNCH,
+                    headers={"Idempotency-Key": f"d15-program-review-{case['case_id']}"},
+                    json={
+                        **_ordinary_request(selected_snapshot),
+                        "request": raw_request,
+                    },
+                )
+                assert response.status_code == 200, response.text
+                job_id = response.json()["job_id"]
+                assert (
+                    dispatch_one_control_job(
+                        store=queue,
+                        handler=service._process_control_job,
+                        expected_job_id=job_id,
+                    )
+                    == job_id
+                )
+
+                job = queue.get_job(job_id)
+                assert job is not None and job.state == "completed", (
+                    None if job is None else job.error_message,
+                    None if job is None else job.progress,
+                )
+                progress = dict(job.progress)
+                if case["proposal"] is None:
+                    # Absence permits atom exploration, never an inferred package.
+                    assert progress["stage"] == "n4_proposal_only"
+                    assert progress["program_review_status"] == "not_established"
+                    assert progress["program_review_option_count"] == 0
+                    assert progress.get("program_review_ref") is None
+                    assert progress.get("capacity_candidate_handoff_ref") is None
+                    assert progress["n5_status"] == "not_run"
+                    response = client.get(f"/api/v1/control/jobs/{job_id}")
+                    assert response.status_code == 200, response.text
+                    limited = response.json()["progress"]
+                    assert (
+                        limited["program_review_limitation_code"]
+                        == "program_membership_not_established"
+                    )
+                    assert limited["program_review_option_count"] == 0
+                    continue
+                assert progress["stage"] == "program_composition_review"
+                assert progress["status"] == "not_established"
+                assert progress["n4_status"] == "not_run"
+                assert progress.get("capacity_candidate_handoff_ref") is None
+                review_ref = ArtifactRef.model_validate(progress["program_review_ref"])
+                assert review_ref.kind == "runtime.quality.program_composition_review"
+                assert review_ref.manifest_profile_sha256
+
+                status = client.get(f"/api/v1/control/jobs/{job_id}")
+                assert status.status_code == 200, status.text
+                assert (
+                    status.json()["progress"]["program_review_ref"]
+                    == progress["program_review_ref"]
+                )
+                assert status.json()["progress"]["n4_status"] == "not_run"
+
+                terminal = load_completed_control_job_core_run_source(
+                    store=store,
+                    core_runs_root=cas_root / "runs",
+                    job=job,
+                    expected_control_run_id=str(job.run_id),
+                    tenant_id=principal.tenant_id,
+                    cell_id=principal.cell_id,
+                )
+                assert terminal.manifest.outputs == [review_ref]
+
+                with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+                    reviewed = program_review_source.read_program_review_source(
+                        store,
+                        review_ref,
+                        job_id=job_id,
+                        run_id=str(job.run_id),
+                        core_run_id=terminal.run_id,
+                        attempt=job.attempt,
+                        tenant_id=principal.tenant_id,
+                        cell_id=principal.cell_id,
+                        raw_request=raw_request,
+                    )
+                    assert reviewed.review.authority_purpose == "candidate_review_only"
+                    assert len(reviewed.nl_preflight_cost_events) == 1
+                    assert reviewed.nl_preflight_cost_events[0].amount == 0
+                    assert reviewed.review.status == case["review_status"]
+                    assert reviewed.review.relation == case["relation"]
+                    assert reviewed.review.complete_options() == case["complete_options"]
+                    for override in (
+                        {"attempt": job.attempt + 1},
+                        {"raw_request": raw_request + " Changed after persistence."},
+                    ):
+                        binding = {
+                            "job_id": job_id,
+                            "run_id": str(job.run_id),
+                            "core_run_id": terminal.run_id,
+                            "attempt": job.attempt,
+                            "tenant_id": principal.tenant_id,
+                            "cell_id": principal.cell_id,
+                            "raw_request": raw_request,
+                        }
+                        with pytest.raises(ValueError):
+                            program_review_source.read_program_review_source(
+                                store, review_ref, **(binding | override)
+                            )
+                    projected = status.json()["progress"]
+                    assert projected["program_review_status"] == reviewed.review.status
+                    assert projected["program_review_authority_purpose"] == "candidate_review_only"
+                    assert projected["program_review_options"] == [
+                        list(option) for option in reviewed.review.complete_options()
+                    ]
+                    assert projected["program_review_option_count"] == len(
+                        reviewed.review.complete_options()
+                    )
+                    assert projected["producer_cost_projection_status"] == "reconciled"
+                    assert {row["event_id"] for row in projected["cost_events"]} == {
+                        event.event_id for event in reviewed.nl_preflight_cost_events
+                    }
+                    if case["case_id"] == "all-of":
+                        # The durable job row still exists after losing this test's CAS bytes.
+                        body_path = store._paths(review_ref.artifact_id)[0]
+                        held = body_path.with_name(body_path.name + ".held")
+                        body_path.rename(held)
+                        try:
+                            stale = client.get(f"/api/v1/control/jobs/{job_id}")
+                            assert stale.status_code == 200, stale.text
+                            withdrawn = stale.json()["progress"]
+                            assert withdrawn["program_review_status"] == "not_established"
+                            assert withdrawn["program_review_option_count"] == 0
+                            assert "program_review_ref" not in withdrawn
+                            assert "program_review_options" not in withdrawn
+                            assert "cost_events" not in withdrawn
+                        finally:
+                            held.rename(body_path)
+                        restored = client.get(f"/api/v1/control/jobs/{job_id}")
+                        assert (
+                            restored.json()["progress"]["program_review_ref"]
+                            == projected["program_review_ref"]
+                        )
+
+        assert compiler_requests == [str(case["request"]) for case in _CASES]
+    finally:
+        if env is not None:
+            close_runtime_api_env(env)

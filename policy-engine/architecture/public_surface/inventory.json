@@ -15913,8 +15913,8 @@
         "polisyos.scientist.publishing"
       ],
       "major_subsystem": true,
-      "export_count": 86,
-      "known_export_count": 86,
+      "export_count": 87,
+      "known_export_count": 87,
       "exports": [
         "ModelProfile",
         "ModelProfileRegistry",
@@ -15942,6 +15942,7 @@
         "BlueprintHTEProfile",
         "BudgetState",
         "CritiqueReport",
+        "DraftCompositionProposal",
         "DraftResult",
         "formalize_draft_composition",
         "persist_program_review",
@@ -16012,8 +16013,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 86,
-          "known_export_count": 86,
+          "export_count": 87,
+          "known_export_count": 87,
           "exports": [
             "ModelProfile",
             "ModelProfileRegistry",
@@ -16041,6 +16042,7 @@
             "BlueprintHTEProfile",
             "BudgetState",
             "CritiqueReport",
+            "DraftCompositionProposal",
             "DraftResult",
             "formalize_draft_composition",
             "persist_program_review",
@@ -16126,8 +16128,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 21277,
-                "sha256": "2e1e04b8c7785751a9364d600aaff1dd8ef438d0758ed3ab5738b50914cf3557"
+                "bytes": 21409,
+                "sha256": "82eb477d0449475390c5c1c8781966797a024e34c6859de4b0bdb8d9c41f0687"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -23273,6 +23275,18 @@
               },
               {
                 "path": "src/polisyos/runtime/quality/production_invocation.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/program_composition.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/runtime/quality/program_review_source.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

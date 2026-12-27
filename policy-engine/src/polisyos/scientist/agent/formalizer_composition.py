@@ -391,12 +391,8 @@ def resolve_composition_source(
     ]
     if any(identifiers.count(member) != 1 for member in proposal.member_ids):
         raise ValueError("candidate_group_proposed_member_unresolved")
-    quote = proposal.source_quote
-    start = original_source.find(quote)
-    if start < 0:
-        raise ValueError("candidate_group_source_span_mismatch")
-    span = ExactSourceSpan(start=start, end=start + len(quote), text=quote)
-    _verify_source_span(original_source, span)
+    start, end = proposal.bind_source_quote(original_source)
+    span = ExactSourceSpan(start=start, end=end, text=proposal.source_quote)
     return proposal, span
 
 

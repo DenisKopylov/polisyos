@@ -244,6 +244,15 @@ def test_ordinary_nl_recovery_replays_only_exact_persisted_request(
                     terminal.manifest_ref.model_dump(mode="json")
                     == delivered.progress["core_manifest_artifact_ref"]
                 )
+                registry = terminal.manifest.registry_bundle
+                assert registry.manifest_profile_sha256
+                registry_view = selected_store.get_manifest(registry)
+                assert registry_view.inputs
+                assert all(member.manifest_profile_sha256 for member in registry_view.inputs)
+                manifest_view = selected_store.get_manifest(terminal.manifest_ref)
+                assert manifest_view.inputs == [
+                    input_ref_from_artifact_ref(registry, role="registry_bundle")
+                ]
                 evidence = reopened_client.get(f"/api/v1/runs/{terminal.run_id}/evidence-context")
                 assert evidence.status_code == 200, evidence.text
                 assert evidence.json()["context"][

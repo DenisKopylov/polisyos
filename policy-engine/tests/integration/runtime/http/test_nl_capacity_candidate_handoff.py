@@ -151,6 +151,9 @@ def _frame(
     frames = payload["frames"]
     assert isinstance(frames, list)
     measurement = deepcopy(frames[0])
+    # Future completions are a hard unknown for the measurement question.
+    # The allocation question asks only how many places can be offered.
+    frames[0]["unknowns"] = []
     measurement.pop("capacity_parameters")
     measurement.pop("capacity_profile")
     measurement.update(
@@ -442,6 +445,27 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             )
             return service._control_store.get_job(job_id)
 
+        blocked = client.post(
+            _LAUNCH,
+            headers={"Idempotency-Key": uuid4().hex},
+            json={
+                "request": second.revision.submission.question,
+                "execution_profile": "dev",
+                "llm_model": "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+                "max_iterations": 1,
+                "data_source": {"data_snapshot_ref": snapshot.model_dump(mode="json")},
+                "context": {
+                    FRAMING_CONTEXT_KEY: {
+                        "revision_ref": second.revision_ref.model_dump(mode="json"),
+                        "frame_id": "measurement",
+                        "frame_scope_ref": second.frame_scope_refs["measurement"],
+                    },
+                },
+            },
+        )
+        assert blocked.status_code == 422, blocked.text
+        assert blocked.json()["code"] == "nl_framing_selection_not_current"
+        assert blocked.headers["X-Control-Pre-Admission-Outcome"] == "not_created"
         wrong_arm = dispatch(second, 50)
         assert wrong_arm.state == "failed", wrong_arm
         assert (wrong_arm.error_message or "").startswith("nl_capacity_candidate_not_admitted:")
@@ -521,6 +545,28 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             assert old.authority_purpose == new.authority_purpose == "candidate_only"
             assert old.frame_scope_ref != new.frame_scope_ref
             assert old.data_snapshot_ref == new.data_snapshot_ref == snapshot
+            from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+
+            load_selected = GenerationSourceRepository.load_candidate_proposal_for_served_job
+
+            def with_unresolved_group(
+                repository: GenerationSourceRepository, *args: Any, **kwargs: Any
+            ) -> Any:
+                proposal = load_selected(repository, *args, **kwargs)
+                copied = proposal.model_copy(deep=True)
+                levers = copied.problem.candidate_lever_space.candidate_levers
+                levers.append(levers[0].model_copy(update={"lever_id": "shared_staff"}))
+                return copied
+
+            with monkeypatch.context() as changed_group:
+                changed_group.setattr(
+                    GenerationSourceRepository,
+                    "load_candidate_proposal_for_served_job",
+                    with_unresolved_group,
+                )
+                with pytest.raises(ValueError, match="capacity_candidate_program_review_required"):
+                    read_capacity_candidate_handoff(fresh, terminals[0], refs[0])
+            assert read_capacity_candidate_handoff(fresh, terminals[0], refs[0]) == old
             source_data = validate_core_model_json_artifact(DataSnapshot, fresh, snapshot)
             fresh._paths(source_data.data_ref.artifact_id)[0].unlink()
             assert read_capacity_candidate_binding(fresh, terminals[0], refs[0]) == old

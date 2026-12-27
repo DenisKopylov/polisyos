@@ -25,11 +25,12 @@ from polisyos.core.contracts.foundry import (
     SimulationResult,
     StateSnapshotRef,
 )
-from polisyos.core.registry import build_default_registry_bundle
+from polisyos.core.registry import build_default_registry_bundle, load_registry_bundle_content
 from polisyos.foundry._internal.quickstart import prepare_trivial_input_bindings
 from polisyos.foundry.compile.api import compile as compile_foundry
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.data_plane.bindings import load_input_bindings
+from polisyos.foundry.execute.api import admit_execution_source
 from polisyos.foundry.execute.api import execute as execute_foundry
 from polisyos.foundry.execute.executor import load_state_snapshot, put_state_snapshot
 from polisyos.ir.linker import LinkIssueCode, LinkReport
@@ -127,6 +128,12 @@ def _prepare_asymmetric_input_bindings(
     state = GlobalState.empty(n_agents=2, n_firms=1)
     income = jnp.asarray([60.0, 140.0], dtype=jnp.float32)
     state = state.replace(agents=state.agents.replace(income=income, reported_income=income))
+    return _persist_pair_inputs(store, registry_ref, state)
+
+
+def _persist_pair_inputs(
+    store: FileSystemCAS, registry_ref: ArtifactRef, state: GlobalState
+) -> FoundryInputBindingsRef:
     state_ref = put_state_snapshot(store, state=state, step=0, return_selected_profile=True)
     state_snapshot_ref = StateSnapshotRef.model_validate(state_ref.model_dump(mode="python"))
     data_snapshot_ref = store.put_json(
@@ -905,3 +912,74 @@ async def test_closed_program_group_reopens_selects_and_executes_exact_members(
     assert final_state.agents.income.tolist() == pytest.approx(
         [120 if member in selected else 100 for member in members]
     )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["structured", "fixed_response"])
+async def test_registered_tax_target_follows_status_at_equal_income(
+    tmp_path: Path, path: str
+) -> None:
+    """Only the controlled employment flag changes between these two input states."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    content = load_registry_bundle_content(store, registry.bundle_ref)
+    assert content.selector_field_registry is not None
+    field = content.selector_field_registry.fields["employment_status"]
+    assert field.state_path == "agents.is_employed"
+    policy = await _formalize(
+        path=path,
+        kind="income_tax",
+        intervention_id="tax_employed",
+        notes=[],
+        target={
+            "kind": "predicate",
+            "field": "employment_status",
+            "operator": "==",
+            "value": True,
+        },
+    )
+    (action,) = policy.policy_spec.interventions
+    assert action.target.field == "employment_status" and action.target.value is True
+    income = jnp.asarray([100.0, 100.0])
+    for flags, expected in (((True, False), [80.0, 100.0]), ((False, True), [100.0, 80.0])):
+        initial = GlobalState.empty(n_agents=2, n_firms=1)
+        state = initial.replace(
+            agents=initial.agents.replace(
+                active=jnp.asarray([True, True]),
+                income=income,
+                reported_income=income,
+                is_employed=jnp.asarray(flags),
+            )
+        )
+        inputs = _persist_pair_inputs(store, registry.bundle_ref, state)
+        bindings = load_input_bindings(store, inputs)
+        fresh, _, _, compiled = _compile_candidate(
+            store=store,
+            registry_ref=registry.bundle_ref,
+            input_bindings_ref=inputs,
+            data_snapshot_ref=bindings.data_snapshot_ref,
+            bundle=policy,
+            candidate_id=f"candidate_{path}_employment",
+        )
+        assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+        executed = execute_foundry(
+            fresh,
+            ExecuteRequest(
+                exec_plan_ref=compiled.exec_plan_ref,
+                registry_bundle_ref=registry.bundle_ref,
+                input_bindings_ref=inputs,
+                return_selected_profile=True,
+            ),
+        )
+        assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+        reader = FileSystemCAS(store.root)
+        admitted = admit_execution_source(reader, executed.simulation_result_ref)
+        assert admitted.basis is not None and admitted.basis.input_bindings_ref == inputs
+        final = admitted.simulation_result.state_snapshot_ref
+        assert final is not None
+        result = load_state_snapshot(reader, snapshot_ref=final)
+        assert result.agents.income.tolist() == expected
+        assert result.agents.reported_income.tolist() == [100.0, 100.0]
+        assert result.agents.is_employed.tolist() == list(flags)
+        assert float(result.government_balance) == 20.0

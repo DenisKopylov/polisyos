@@ -3834,3 +3834,59 @@ def test_candidate_source_profile_v5_refuses_changed_selected_owner_rows(
             repo_root=fixture.root,
             problem=fixture.problem,
         )
+
+
+def test_candidate_source_profile_prompt_slice_refuses_missing_selected_skg(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality.design_generation import (
+        DesignGenerationError,
+        derive_lever_space_prompt_slice,
+    )
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_substrate_owner_fixture,
+    )
+
+    fixture = build_candidate_cycle_substrate_owner_fixture(tmp_path)
+    context = fixture.resolved_context_job.context
+    before = derive_lever_space_prompt_slice(
+        fixture.problem,
+        repo_root=fixture.root,
+        cycle_substrate_context=context,
+    )
+    assert before.status == "derived"
+    assert before.entries
+    before_rows = tuple((entry.operator_kind, entry.instrument) for entry in before.entries)
+
+    source_path = Path(
+        fixture.source_profile.skg_snapshot_ref.removeprefix("duckdb://").rsplit("#v", 1)[0]
+    )
+    source_root = fixture.root.resolve(strict=True)
+    assert source_path.resolve(strict=True).is_relative_to(source_root)
+    held_path = source_path.with_name(f"{source_path.name}.temporarily-held")
+    assert not held_path.exists()
+
+    source_path.rename(held_path)
+    try:
+        with pytest.raises(DesignGenerationError) as captured:
+            derive_lever_space_prompt_slice(
+                fixture.problem,
+                repo_root=fixture.root,
+                cycle_substrate_context=context,
+            )
+        assert captured.value.code == "candidate_cycle_source_profile_revalidation_failed"
+        owner_error = captured.value.__cause__
+        assert isinstance(owner_error, CycleSubstrateContextOwnerError)
+        assert owner_error.code == "candidate_cycle_source_profile_skg_source_outside_root"
+    finally:
+        held_path.rename(source_path)
+
+    after = derive_lever_space_prompt_slice(
+        fixture.problem,
+        repo_root=fixture.root,
+        cycle_substrate_context=context,
+    )
+    assert after.status == "derived"
+    after_rows = tuple((entry.operator_kind, entry.instrument) for entry in after.entries)
+    assert after_rows == before_rows
+    assert after.content_hash == before.content_hash

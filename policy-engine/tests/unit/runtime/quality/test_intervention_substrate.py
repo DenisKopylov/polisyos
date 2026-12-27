@@ -4,15 +4,23 @@ import copy
 import hashlib
 import json
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
-from polisyos.core.artifacts import ArtifactStore
-from polisyos.data_forge.read_api.legal import LegalSourceRelationVerificationMissingError
+from polisyos.core.artifacts import ArtifactStore, Ed25519Signer, FileSystemCAS, KeyPair
+from polisyos.data_forge.read_api.legal import (
+    LegalCitationTarget,
+    LegalSourceRelationVerificationMissingError,
+    LegalSourceScope,
+)
+from polisyos.fabric.ingestion.source_rights import SourceHolder, SourceRecipient
 from polisyos.foundry import LegalSubjectAnnotationSource
 from polisyos.foundry.extensions import component_for_method
 from polisyos.foundry.methods import (
@@ -29,6 +37,19 @@ from polisyos.foundry.methods.catalog import ensure_all_methods_registered
 from polisyos.foundry.methods.selection.registry import get_registry, registry_scope
 from polisyos.ir.kernel import DEFAULT_MECHANISM_REGISTRY
 from polisyos.lex.knowledge.store import LegalKnowledgeStore
+from polisyos.lex.knowledge.threshold_review import (
+    LegalThresholdReviewAccess,
+    LegalThresholdReviewError,
+    LegalThresholdStatement,
+    persist_legal_threshold_statement,
+)
+from polisyos.lex.normpack.corpus_review import (
+    LegalCorpusAction,
+    LegalCorpusProfile,
+    LegalCorpusRequirement,
+    LegalCorpusReviewRequest,
+    execute_legal_corpus_review,
+)
 from polisyos.runtime.quality.design_problem import DesignProblem
 from polisyos.runtime.quality.generation_cycle import _build_boundary_world_model_record
 from polisyos.runtime.quality.intervention_substrate import (
@@ -44,6 +65,7 @@ from polisyos.runtime.quality.intervention_substrate import (
     verify_intervention_substrate_bundle_content_hash,
 )
 from polisyos.runtime.quality.substrate_registry import SubstrateRegistry
+from tests._helpers.legal_corpus_review import LegalCorpusSourceFixture, instant
 from tests._helpers.reviewed_intervention_fixture import (
     FICTIONAL_THRESHOLDS,
     ReviewedInterventionFixture,
@@ -1406,6 +1428,295 @@ def test_all_real_knobs_bind_world_slots_through_owner_without_injected_authorit
     assert all(item.owner_resolution["world_model_record_id"] for item in resolved.values())
 
 
+def _temporal_budget_lex_snapshots(
+    root: Path,
+) -> dict[str, tuple[LegalKnowledgeStore, LegalThresholdReviewAccess, Path]]:
+    """Build signed, time-separated local rules for the existing budget lever."""
+    root.mkdir(parents=True, exist_ok=True)
+    start = date(2026, 5, 1)
+    change_day = start + timedelta(days=31)
+    repeal_day = start + timedelta(days=62)
+    repeal_known_day = start + timedelta(days=96)
+    action_id = "review-local-interventions"
+    threshold_id = "fixture-budget-allocation"
+    scope = LegalSourceScope(
+        domain="fictional_intervention_controls",
+        jurisdiction="TEST",
+        territory="fixture-zone",
+        population="participating agencies",
+        purpose="local-intervention-candidate-review",
+        audience="local-review",
+    )
+    source = LegalCorpusSourceFixture(
+        store=FileSystemCAS(root / "cas"),
+        path=root,
+        scope=scope,
+        holder=SourceHolder(
+            issuer_id="fixture-temporal-budget-archive",
+            tenant_id="fixture-publisher",
+            cell_id="archive",
+        ),
+        recipient=SourceRecipient(tenant_id="local-research", cell_id="review", subject="analyst"),
+    )
+    versions = {
+        "v1": source.version(
+            "budget-allocation-v1",
+            target=LegalCitationTarget(
+                act_id="fictional-budget-allocation",
+                version_id="budget-v1",
+                provision_id="allocation-cap",
+                language="en",
+            ),
+            level="statute",
+            quote="For participating agencies, cap the budget allocation ratio at 0.25.",
+            starts=start,
+            known=start,
+        ),
+        "v2": source.version(
+            "budget-allocation-v2",
+            target=LegalCitationTarget(
+                act_id="fictional-budget-allocation",
+                version_id="budget-v2",
+                provision_id="allocation-cap",
+                language="en",
+            ),
+            level="statute",
+            quote="For participating agencies, cap the budget allocation ratio at 0.20.",
+            starts=change_day,
+            known=change_day - timedelta(days=7),
+        ),
+        "repeal": source.version(
+            "budget-allocation-repeal",
+            target=LegalCitationTarget(
+                act_id="fictional-budget-allocation",
+                version_id="budget-repeal",
+                provision_id="allocation-cap",
+                language="en",
+            ),
+            level="statute",
+            quote="The budget allocation ratio restriction is withdrawn.",
+            starts=repeal_day,
+            known=repeal_known_day,
+            event_kind="repeal",
+        ),
+    }
+    trust = source.trust
+    profile = LegalCorpusProfile(
+        profile_id=trust.source_trust.profile_id,
+        reviewer_id=trust.reviewer_id,
+        scope=scope,
+        actions=(LegalCorpusAction(action_id=action_id, requirements=("budget-rule",)),),
+        requirements=(
+            LegalCorpusRequirement(
+                requirement_id="budget-rule",
+                level="statute",
+                versions=tuple(versions.values()),
+            ),
+        ),
+    )
+    profile_ref = source.sign_profile(profile)
+    relation_refs = tuple(version.relation_ref for version in versions.values())
+    reviewer_id = "fixture-independent-budget-rule-reviewer"
+    reviewer_key = KeyPair.generate()
+
+    def snapshot(
+        *,
+        name: str,
+        legal_day: date,
+        known_day: date,
+        version_name: str,
+        value: str,
+    ) -> tuple[LegalKnowledgeStore, LegalThresholdReviewAccess, Path]:
+        cutoff = instant(known_day)
+        review_ref = execute_legal_corpus_review(
+            source.store,
+            LegalCorpusReviewRequest(
+                profile_ref=profile_ref,
+                relation_refs=relation_refs,
+                start=start,
+                end=date(2026, 10, 1),
+                knowledge_cutoff=cutoff,
+            ),
+            trust=trust,
+        )
+        version = versions[version_name]
+        statement = LegalThresholdStatement(
+            reviewer_id=reviewer_id,
+            corpus_review_ref=review_ref,
+            source_relation_ref=version.relation_ref,
+            action_id=action_id,
+            requirement_id="budget-rule",
+            scope=scope,
+            target=version.target,
+            reviewed_at=cutoff,
+            review_valid_until=instant(date(2028, 1, 1)),
+            threshold_id=threshold_id,
+            fact_id=threshold_id + "-fact",
+            doc_id=version.target.act_id + "-" + version.target.version_id,
+            metric=threshold_id + "-ratio",
+            operator="lte",
+            values=(Decimal(value),),
+            source_value_decimal=Decimal(value),
+            source_value_text="",
+            unit="ratio",
+            applies_to=scope.population,
+            condition="applicable",
+            excluded_populations=("visiting observers",),
+        )
+        statement_ref = persist_legal_threshold_statement(source.store, statement)
+        source.store.sign_artifact(
+            statement_ref,
+            Ed25519Signer(reviewer_key.private_key),
+            signer_identity=reviewer_id,
+        )
+        access = LegalThresholdReviewAccess(
+            cas=source.store,
+            corpus_trust=trust,
+            corpus_profile_ref=profile_ref,
+            scope=scope,
+            action_id=action_id,
+            as_of=legal_day,
+            knowledge_cutoff=cutoff,
+            reviewer_id=reviewer_id,
+            reviewer_public_key_pem=reviewer_key.public_pem().decode(),
+            statement_refs=((threshold_id, statement_ref),),
+            allow_controlled_fixture=True,
+        )
+        database = root / f"{name}.duckdb"
+        with duckdb.connect(str(database)) as con:
+            con.execute(
+                """
+                CREATE TABLE lex_facts (
+                    fact_id VARCHAR, doc_id VARCHAR, doc_family_id VARCHAR,
+                    version_id VARCHAR, provision_anchor VARCHAR, jurisdiction VARCHAR,
+                    top_domain VARCHAR, trust_tier VARCHAR
+                )
+                """
+            )
+            con.execute(
+                """
+                CREATE TABLE lex_rule_thresholds (
+                    threshold_id VARCHAR, fact_id VARCHAR, metric VARCHAR, operator VARCHAR,
+                    value_decimal DOUBLE, value_text VARCHAR, unit VARCHAR, applies_to VARCHAR
+                )
+                """
+            )
+            con.execute(
+                "INSERT INTO lex_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    statement.fact_id,
+                    statement.doc_id,
+                    statement.target.act_id,
+                    statement.target.version_id,
+                    statement.target.provision_id,
+                    scope.jurisdiction,
+                    scope.domain,
+                    "normative_fact",
+                ],
+            )
+            con.execute(
+                "INSERT INTO lex_rule_thresholds VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    statement.threshold_id,
+                    statement.fact_id,
+                    statement.metric,
+                    statement.operator,
+                    float(statement.source_value_decimal),
+                    statement.source_value_text,
+                    statement.unit,
+                    statement.applies_to,
+                ],
+            )
+        return LegalKnowledgeStore(database, root, threshold_review=access), access, database
+
+    before_repeal = snapshot(
+        name="before-repeal",
+        legal_day=repeal_day - timedelta(days=1),
+        known_day=repeal_known_day,
+        version_name="v2",
+        value="0.20",
+    )
+    after_repeal_access = replace(before_repeal[1], as_of=repeal_day)
+    after_repeal = (
+        LegalKnowledgeStore(before_repeal[2], root, threshold_review=after_repeal_access),
+        after_repeal_access,
+        before_repeal[2],
+    )
+    return {
+        "before_change_known": snapshot(
+            name="before-change-known",
+            legal_day=change_day,
+            known_day=change_day - timedelta(days=8),
+            version_name="v1",
+            value="0.25",
+        ),
+        "after_change_known": snapshot(
+            name="after-change-known",
+            legal_day=change_day,
+            known_day=change_day - timedelta(days=7),
+            version_name="v2",
+            value="0.20",
+        ),
+        "past_after_change_known": snapshot(
+            name="past-after-change-known",
+            legal_day=change_day - timedelta(days=1),
+            known_day=change_day - timedelta(days=7),
+            version_name="v1",
+            value="0.25",
+        ),
+        "before_repeal": before_repeal,
+        "after_repeal": after_repeal,
+    }
+
+
+def _temporal_budget_law_bundle(
+    reviewed: ReviewedInterventionFixture,
+    lex: LegalKnowledgeStore,
+    correspondence_store: ArtifactStore,
+    *,
+    as_of: date,
+) -> InterventionSubstrateBundle:
+    """Bind the existing budget knob to one exact dynamic Lex rule snapshot."""
+    from polisyos.runtime.quality.intervention_substrate import (
+        produce_intervention_legal_subject_spine,
+    )
+
+    bundle = _fixture_law_bundle(reviewed)
+    manifest = copy.deepcopy(bundle.lex_authority_manifest)
+    for entry in manifest["intervention_map_entries"]:
+        entry["measurement_expectations"]["as_of"] = as_of.isoformat()
+    bundle = replace_intervention_substrate_bundle(
+        bundle, update={"lex_authority_manifest": manifest}
+    )
+    annotations = _fixture_subject_annotations()
+    norm = annotations["norm"]
+    annotations["norm"] = norm.model_copy(
+        update={
+            "annotations": tuple(
+                row
+                for row in norm.annotations
+                if row.entity_ref == "lex_rule_thresholds:fixture-budget-allocation"
+            )
+        }
+    )
+    spine_ref = produce_intervention_legal_subject_spine(
+        REPO_ROOT,
+        bundle,
+        legal_store=lex,
+        store=correspondence_store,
+        annotations=annotations,
+    )
+    return replace_intervention_substrate_bundle(
+        bundle,
+        update={
+            "owner_authority_manifest": {
+                **bundle.owner_authority_manifest,
+                "legal_subject_spine_ref": spine_ref.model_dump(mode="json"),
+            }
+        },
+    )
+
+
 def test_law_bound_lever_traces_reviewed_fictional_threshold_and_blocks_violating_value(
     reviewed_interventions: ReviewedInterventionFixture,
     reviewed_lex: LegalKnowledgeStore,
@@ -1445,6 +1756,124 @@ def test_law_bound_lever_traces_reviewed_fictional_threshold_and_blocks_violatin
     assert admitted.temporal_competence["status"] in {"in_force", "partial"}
     assert blocked.status == "blocked"
     assert blocked.legal_threshold_evaluation["reason"] == "threshold_violated"
+
+
+def test_law_bound_lever_rechecks_revision_and_keeps_repeal_unresolved(
+    tmp_path: Path,
+    reviewed_interventions: ReviewedInterventionFixture,
+) -> None:
+    """The real lever consumer follows the rule's effective and known dates."""
+    from polisyos.runtime.quality.intervention_substrate import (
+        resolve_law_bound_lever,
+    )
+
+    snapshots = _temporal_budget_lex_snapshots(tmp_path / "temporal-budget-rule")
+    change_day = date(2026, 6, 1)
+    repeal_day = date(2026, 7, 2)
+    repeal_known_day = date(2026, 8, 5)
+
+    def resolve(key: str, *, as_of: date):
+        lex = snapshots[key][0]
+        bundle = _temporal_budget_law_bundle(
+            reviewed_interventions,
+            lex,
+            reviewed_interventions.store,
+            as_of=as_of,
+        )
+        return resolve_law_bound_lever(
+            bundle,
+            law_token=BUDGET_LAW,
+            knob_id="budget_allocation_multiplier",
+            parameter_value=0.24,
+            legal_store=lex,
+            correspondence_store=reviewed_interventions.store,
+        )
+
+    try:
+        before_change_known = resolve("before_change_known", as_of=change_day)
+        after_change_known = resolve("after_change_known", as_of=change_day)
+        historical_date = resolve("past_after_change_known", as_of=change_day - timedelta(days=1))
+        before_repeal = resolve("before_repeal", as_of=repeal_day - timedelta(days=1))
+
+        assert before_change_known.recognition.status == "passed"
+        assert before_change_known.status == "blocked"
+        assert before_change_known.current_authority_status == "blocked"
+        assert before_change_known.synthetic is True
+        assert before_change_known.numeric_evaluation_status == "evaluated"
+        assert before_change_known.knob is not None
+        assert before_change_known.legal_threshold_evaluation["status"] == "admitted"
+        for resolution in (before_change_known, after_change_known, historical_date, before_repeal):
+            assert resolution.legal_threshold_evaluation["canonical_unit"] == "percent"
+            assert resolution.legal_threshold_evaluation["normalized_candidate_value"] == 24
+        assert before_change_known.legal_threshold_evaluation["normalized_threshold_value"] == 25
+        assert datetime.fromisoformat(
+            before_change_known.legal_threshold_evaluation["review_basis"]["knowledge_cutoff"]
+        ) == instant(change_day - timedelta(days=8))
+
+        assert after_change_known.recognition.status == "passed"
+        assert after_change_known.status == "blocked"
+        assert after_change_known.current_authority_status == "blocked"
+        assert after_change_known.synthetic is True
+        assert after_change_known.numeric_evaluation_status == "evaluated"
+        assert after_change_known.knob is not None
+        assert after_change_known.legal_threshold_evaluation["status"] == "blocked"
+        assert after_change_known.legal_threshold_evaluation["reason"] == "threshold_violated"
+        assert after_change_known.legal_threshold_evaluation["normalized_threshold_value"] == 20
+        assert datetime.fromisoformat(
+            after_change_known.legal_threshold_evaluation["review_basis"]["knowledge_cutoff"]
+        ) == instant(change_day - timedelta(days=7))
+        assert (
+            before_change_known.legal_threshold_evaluation["review_basis"]["source_relation_ref"]
+            != after_change_known.legal_threshold_evaluation["review_basis"]["source_relation_ref"]
+        )
+
+        assert historical_date.legal_threshold_evaluation["status"] == "admitted"
+        assert historical_date.legal_threshold_evaluation["normalized_threshold_value"] == 25
+        assert (
+            historical_date.legal_threshold_evaluation["review_basis"]["as_of"]
+            == (change_day - timedelta(days=1)).isoformat()
+        )
+        assert datetime.fromisoformat(
+            historical_date.legal_threshold_evaluation["review_basis"]["knowledge_cutoff"]
+        ) == instant(change_day - timedelta(days=7))
+
+        assert before_repeal.legal_threshold_evaluation["status"] == "blocked"
+        assert (
+            before_repeal.legal_threshold_evaluation["review_basis"]["as_of"]
+            == (repeal_day - timedelta(days=1)).isoformat()
+        )
+        assert datetime.fromisoformat(
+            before_repeal.legal_threshold_evaluation["review_basis"]["knowledge_cutoff"]
+        ) == instant(repeal_known_day)
+
+        post_repeal_bundle = _temporal_budget_law_bundle(
+            reviewed_interventions,
+            snapshots["before_repeal"][0],
+            reviewed_interventions.store,
+            as_of=repeal_day - timedelta(days=1),
+        )
+        manifest = copy.deepcopy(post_repeal_bundle.lex_authority_manifest)
+        for entry in manifest["intervention_map_entries"]:
+            entry["measurement_expectations"]["as_of"] = repeal_day.isoformat()
+        post_repeal_bundle = replace_intervention_substrate_bundle(
+            post_repeal_bundle, update={"lex_authority_manifest": manifest}
+        )
+        with pytest.raises(LegalThresholdReviewError) as refusal:
+            resolve_law_bound_lever(
+                post_repeal_bundle,
+                law_token=BUDGET_LAW,
+                knob_id="budget_allocation_multiplier",
+                parameter_value=0.24,
+                legal_store=snapshots["after_repeal"][0],
+                correspondence_store=reviewed_interventions.store,
+            )
+        assert str(refusal.value) in {
+            "legal_threshold_corpus_action_basis_unresolved",
+            "legal_threshold_source_relation_mismatch",
+        }
+    finally:
+        for lex, _access, _database in snapshots.values():
+            lex.close()
 
 
 def test_all_real_law_map_entries_require_independent_legal_review() -> None:

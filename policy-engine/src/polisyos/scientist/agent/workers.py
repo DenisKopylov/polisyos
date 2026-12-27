@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import time
 import urllib.parse
@@ -12,8 +13,9 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.scholar.search import ScopedSearchRequest
 from polisyos.scholar.search.models import SearchBudgetControls, SearchConstraints
 from polisyos.scientist.agent.protocols import (
@@ -48,6 +50,27 @@ __all__ = [
     "draft_from_payload",
     "register_worker_tool",
 ]
+
+_DRAFT_VOTE_EXPLICIT_FIELDS = frozenset(
+    {
+        "problem_frame_ref",
+        "interventions",
+        "rationale",
+        "claim_supports",
+        "citations",
+        "domain_references",
+        "alternatives_considered",
+        "grounding_notes",
+        "unresolved_checks",
+        "confidence_status",
+        "confidence_request_ref",
+        "confidence_observation",
+        "convergence_state",
+    }
+)
+_DRAFT_VOTE_IGNORED_FIELDS = frozenset(
+    {"draft_id", "created_at", "confidence", "narrative", "raw_llm_response"}
+)
 
 
 class WorkerExecutionMode(StrEnum):
@@ -174,9 +197,151 @@ class WorkerTaskResult(BaseModel):
 
     @property
     def normalized_vote_key(self) -> str:
-        """Canonicalize textual output for self-consistency voting."""
+        """Return the versioned vote identity for this worker result."""
+        if (
+            self.worker_name == "drafter_worker"
+            and self.metadata.get("draft_semantic_vote_version") == "v1"
+        ):
+            _basis, key = _draft_semantic_vote_identity(self.output_data)
+            return key
         text = self.output_text.strip().lower()
         return " ".join(text.split())
+
+
+def _draft_semantic_vote_identity(output_data: Mapping[str, Any]) -> tuple[str, str]:
+    """Bind a new draft vote to its typed action program when it is complete.
+
+    A typed key ignores prose spelling while retaining executable intervention
+    fields. If those fields cannot be resolved, a content key keeps different
+    proposals apart without claiming that their programs are equivalent.
+    """
+    draft = output_data.get("draft")
+    draft_payload = dict(draft) if isinstance(draft, Mapping) else {}
+    raw_actions = draft_payload.get("interventions")
+    try:
+        actions = _canonical_draft_interventions(raw_actions)
+    except (TypeError, ValueError, KeyError, ValidationError):
+        actions = None
+
+    if actions is not None:
+        identity = {
+            "version": "draft-program-v1",
+            "problem_frame_ref": draft_payload.get("problem_frame_ref"),
+            "interventions": actions,
+            "rationale": draft_payload.get("rationale", ""),
+            "claim_supports": draft_payload.get("claim_supports", []),
+            "reported_claim_supports": output_data.get("claim_supports", []),
+            "draft_grounding_notes": draft_payload.get("grounding_notes", []),
+            "citations": draft_payload.get("citations", []),
+            "domain_references": draft_payload.get("domain_references", []),
+            "alternatives_considered": draft_payload.get("alternatives_considered", []),
+            "grounding_notes": output_data.get("grounding_notes", []),
+            "unresolved_checks": draft_payload.get("unresolved_checks", []),
+            "confidence_status": draft_payload.get("confidence_status", "not_established"),
+            "confidence_request_ref": draft_payload.get("confidence_request_ref"),
+            "confidence_observation": draft_payload.get("confidence_observation"),
+            "convergence_state": draft_payload.get("convergence_state"),
+            "unmodeled_draft_fields": {
+                field_name: value
+                for field_name, value in draft_payload.items()
+                if field_name not in _DRAFT_VOTE_EXPLICIT_FIELDS | _DRAFT_VOTE_IGNORED_FIELDS
+            },
+            "unmodeled_output_fields": {
+                field_name: value
+                for field_name, value in output_data.items()
+                if field_name not in {"draft", "claim_supports", "grounding_notes"}
+            },
+        }
+        basis = "typed_intervention_program"
+        prefix = "draft-program-v1"
+    else:
+        candidate = dict(output_data)
+        normalized_draft = dict(draft_payload)
+        for field_name in ("draft_id", "created_at", "confidence"):
+            normalized_draft.pop(field_name, None)
+        candidate["draft"] = normalized_draft
+        identity = {"version": "draft-candidate-v1", "candidate": candidate}
+        basis = "unresolved_candidate_content"
+        prefix = "draft-candidate-v1"
+
+    digest = hashlib.sha256(
+        to_canonical_bytes(identity, CanonSpec(forbid_floats=False))
+    ).hexdigest()
+    return basis, f"{prefix}:sha256:{digest}"
+
+
+def _canonical_draft_interventions(
+    raw_actions: Any,
+) -> list[dict[str, Any]] | None:
+    """Normalize complete action structures for candidate-only equivalence."""
+    if not isinstance(raw_actions, list) or not raw_actions:
+        return None
+    if any(not isinstance(item, Mapping) for item in raw_actions):
+        return None
+    if any("target" not in item or "schedule" not in item for item in raw_actions):
+        return None
+
+    from polisyos.ir.governance import InterventionSpec
+
+    raw_ids = [
+        str(item.get("intervention_id") or item.get("name") or f"intervention_{index + 1}")
+        for index, item in enumerate(raw_actions)
+    ]
+    if len(set(raw_ids)) != len(raw_ids):
+        return None
+    stable_ids = {raw_id: f"action_{index + 1}" for index, raw_id in enumerate(raw_ids)}
+    normalized: list[dict[str, Any]] = []
+    for raw, raw_id in zip(raw_actions, raw_ids, strict=True):
+        kind = raw.get("kind") or raw.get("mechanism_type")
+        params = raw.get("params", raw.get("parameters", {}))
+        if (
+            not isinstance(kind, str)
+            or not kind.strip()
+            or not isinstance(params, Mapping)
+            or ("kind" in raw and "mechanism_type" in raw and raw["kind"] != raw["mechanism_type"])
+            or (
+                "params" in raw
+                and "parameters" in raw
+                and to_canonical_bytes(raw["params"], CanonSpec(forbid_floats=False))
+                != to_canonical_bytes(raw["parameters"], CanonSpec(forbid_floats=False))
+            )
+        ):
+            return None
+        prerequisites = raw.get("execution_prerequisites", [])
+        if not isinstance(prerequisites, list) or any(
+            not isinstance(reference, str) or reference not in stable_ids
+            for reference in prerequisites
+        ):
+            return None
+        fields = {
+            field_name: raw[field_name]
+            for field_name in InterventionSpec.model_fields
+            if field_name in raw and field_name != "intervention_id"
+        }
+        fields["intervention_id"] = stable_ids[raw_id]
+        fields["kind"] = kind
+        fields["params"] = dict(params)
+        fields["execution_prerequisites"] = [stable_ids[reference] for reference in prerequisites]
+        spec = InterventionSpec.model_validate(fields)
+        action = spec.model_dump(mode="json", exclude_none=True)
+        action.pop("intervention_id", None)
+        normalized.append(
+            {
+                "typed_action": action,
+                "unmodeled_fields": {
+                    field_name: value
+                    for field_name, value in raw.items()
+                    if field_name
+                    not in {
+                        *InterventionSpec.model_fields,
+                        "name",
+                        "mechanism_type",
+                        "parameters",
+                    }
+                },
+            }
+        )
+    return normalized
 
 
 WorkerToolHandler = Callable[
@@ -542,6 +707,12 @@ def build_drafter_worker_handler(
             draft.citations,
             max_citations=task.source_policy.max_citations,
         )
+        output_data = {
+            "draft": _draft_to_payload(draft),
+            "claim_supports": list(draft.claim_supports),
+            "grounding_notes": list(draft.grounding_notes),
+        }
+        vote_basis, _vote_key = _draft_semantic_vote_identity(output_data)
         return WorkerTaskResult(
             task_id=task.task_id,
             worker_name=task.worker_name,
@@ -552,16 +723,17 @@ def build_drafter_worker_handler(
                 f"draft_review_unresolved:{check.stage}:{check.reason}"
                 for check in draft.unresolved_checks
             ],
-            output_data={
-                "draft": _draft_to_payload(draft),
-                "claim_supports": list(draft.claim_supports),
-                "grounding_notes": list(draft.grounding_notes),
-            },
+            output_data=output_data,
             citations=citations,
             confidence=max(0.0, min(1.0, float(draft.confidence))),
             section_id=task.section_id,
             vote_group_id=task.vote_group_id,
-            metadata={"mode": task.mode.value, **task.metadata},
+            metadata={
+                "mode": task.mode.value,
+                **task.metadata,
+                "draft_semantic_vote_version": "v1",
+                "draft_semantic_vote_basis": vote_basis,
+            },
         )
 
     return _handler

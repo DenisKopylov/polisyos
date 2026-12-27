@@ -331,9 +331,36 @@ async def test_supervised_draft_consumes_the_elected_representative(partial):
     from polisyos.scientist.agent.formalizer import create_mock_draft
 
     frame = create_mock_problem_frame()
+
+    def intervention(rate: str) -> dict[str, object]:
+        return {
+            "kind": "tax_subsidy",
+            "target": {
+                "kind": "predicate",
+                "field": "region",
+                "operator": "==",
+                "value": "north",
+            },
+            "schedule": {"start_step": 0, "duration_steps": 6},
+            "params": {"rate": rate},
+        }
+
     drafts = [
-        create_mock_draft(draft_id=f"draft_{i}", narrative=text, problem_frame_ref=frame.frame_id)
-        for i, text in enumerate(["other", "shared", "shared"])
+        create_mock_draft(
+            draft_id="draft_0",
+            narrative="other",
+            problem_frame_ref=frame.frame_id,
+            interventions=[intervention("0.2")],
+        ),
+        *[
+            create_mock_draft(
+                draft_id=f"draft_{i}",
+                narrative="shared",
+                problem_frame_ref=frame.frame_id,
+                interventions=[intervention("0.1")],
+            )
+            for i in (1, 2)
+        ],
     ]
     for draft, score in zip(drafts, (0.95, 0.6, 0.9), strict=True):
         draft.confidence = score
@@ -380,6 +407,318 @@ async def test_supervised_draft_consumes_the_elected_representative(partial):
     replay.winner_task_ids.clear()
     with pytest.raises(ValueError, match="supervised_drafting_failed"):
         _selected_worker_output(replay, "drafting")
+
+
+@pytest.mark.asyncio
+async def test_draft_vote_uses_action_program_and_is_order_independent():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+
+    def intervention(*, rate: str, region: str, start: int, duration: int, name: str):
+        return {
+            "name": name,
+            "kind": "tax_subsidy",
+            "target": {
+                "kind": "predicate",
+                "field": "region",
+                "operator": "==",
+                "value": region,
+            },
+            "schedule": {"start_step": start, "duration_steps": duration},
+            "params": {"rate": rate},
+        }
+
+    same_program = intervention(rate="0.1", region="north", start=0, duration=6, name="aid")
+    materially_different_programs = [
+        intervention(rate="0.2", region="north", start=0, duration=6, name="more_support"),
+        intervention(rate="0.1", region="north", start=0, duration=12, name="longer_support"),
+        intervention(rate="0.1", region="south", start=0, duration=6, name="other_recipients"),
+    ]
+    drafts = [
+        create_mock_draft(
+            draft_id="draft_program_a",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide a targeted subsidy to improve household incomes.",
+            interventions=[same_program],
+        ),
+        create_mock_draft(
+            draft_id="draft_program_a_paraphrase",
+            problem_frame_ref=frame.frame_id,
+            narrative="Raise income with focused household aid.",
+            interventions=[{**same_program, "name": "household_transfer"}],
+        ),
+        *[
+            create_mock_draft(
+                draft_id=f"draft_program_variant_{index}",
+                problem_frame_ref=frame.frame_id,
+                # The prose matches while one execution field changes.
+                narrative="Provide a targeted subsidy to improve household incomes.",
+                interventions=[candidate],
+            )
+            for index, candidate in enumerate(materially_different_programs, start=1)
+        ],
+    ]
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(drafter_self_moa_replicas=5))
+
+    async def elect(ordered_drafts):
+        attempt = AsyncMock(side_effect=ordered_drafts)
+        request = SimpleNamespace(
+            run_id="run_semantic_vote",
+            variant_id="variant",
+            model_name="local",
+            drafter=SimpleNamespace(draft_policy=attempt),
+        )
+        traces = {}
+        selected = await fabric._draft_policy(
+            request=request,
+            supervisor=fabric._make_supervisor({}),
+            problem_frame=frame,
+            traces=traces,
+            data_context={},
+            hint_lines=[],
+        )
+        return selected, traces["supervisor"]["drafting"]["synthesized_data"]["votes"][0]
+
+    selected, vote = await elect(drafts)
+    permuted_selected, permuted_vote = await elect(list(reversed(drafts)))
+
+    assert len(vote["vote_counts"]) == 4
+    assert sorted(vote["vote_counts"].values()) == [1, 1, 1, 2]
+    assert all(label.startswith("draft-program-v1:sha256:") for label in vote["vote_counts"])
+    assert vote["winner_label"] == permuted_vote["winner_label"]
+    assert vote["vote_counts"] == permuted_vote["vote_counts"]
+    assert selected.interventions[0]["params"] == same_program["params"]
+    assert selected.interventions[0]["target"] == same_program["target"]
+    assert selected.interventions[0]["schedule"] == same_program["schedule"]
+    assert permuted_selected.interventions[0]["params"] == same_program["params"]
+    assert permuted_selected.interventions[0]["target"] == same_program["target"]
+    assert permuted_selected.interventions[0]["schedule"] == same_program["schedule"]
+    # Repeated agreement remains a candidate signal and does not grant authority.
+    assert selected.confidence_status == "not_established"
+    assert (
+        vote["narrative_resolution"] == permuted_vote["narrative_resolution"] == "review_required"
+    )
+    assert selected.unresolved_checks[-1].reason == "narrative_equivalence_unverified"
+
+
+@pytest.mark.asyncio
+async def test_distinct_complete_draft_tie_has_no_elected_representative():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+
+    def intervention(rate: str) -> dict[str, object]:
+        return {
+            "kind": "tax_subsidy",
+            "target": {
+                "kind": "predicate",
+                "field": "region",
+                "operator": "==",
+                "value": "north",
+            },
+            "schedule": {"start_step": 0, "duration_steps": 6},
+            "params": {"rate": rate},
+        }
+
+    drafts = [
+        create_mock_draft(
+            draft_id="draft_tie_a",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide targeted support.",
+            interventions=[intervention("0.1")],
+        ),
+        create_mock_draft(
+            draft_id="draft_tie_b",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide targeted support.",
+            interventions=[intervention("0.9")],
+        ),
+    ]
+    attempt = AsyncMock(side_effect=drafts)
+    request = SimpleNamespace(
+        run_id="run_tied_programs",
+        variant_id="variant",
+        model_name="local",
+        drafter=SimpleNamespace(draft_policy=attempt),
+    )
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(drafter_self_moa_replicas=2))
+    traces = {}
+
+    with pytest.raises(ValueError, match="^supervised_drafting_contested$"):
+        await fabric._draft_policy(
+            request=request,
+            supervisor=fabric._make_supervisor({}),
+            problem_frame=frame,
+            traces=traces,
+            data_context={},
+            hint_lines=[],
+        )
+
+    trace = traces["supervisor"]["drafting"]
+    vote = trace["synthesized_data"]["votes"][0]
+    assert attempt.await_count == 2
+    assert trace["status"] == "contested"
+    assert trace["winner_task_ids"] == []
+    assert vote["semantic_resolution"] == "contested"
+    assert vote["semantic_resolution_reason"] == "equal_support_for_distinct_programs"
+    assert vote["output_data"] is None
+    assert sorted(item["support_count"] for item in vote["semantic_alternatives"]) == [1, 1]
+    assert len(trace["worker_results"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_fabric_failure_keeps_contested_draft_election_trace(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+    drafts = [
+        create_mock_draft(
+            draft_id=f"draft_run_tie_{index}",
+            problem_frame_ref=frame.frame_id,
+            interventions=[
+                {
+                    "kind": "tax_subsidy",
+                    "target": {
+                        "kind": "predicate",
+                        "field": "region",
+                        "operator": "==",
+                        "value": "north",
+                    },
+                    "schedule": {"start_step": 0, "duration_steps": 6},
+                    "params": {"rate": rate},
+                }
+            ],
+        )
+        for index, rate in enumerate(("0.1", "0.9"))
+    ]
+    drafter = SimpleNamespace(draft_policy=AsyncMock(side_effect=drafts))
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            swarm_enabled=True,
+            drafter_self_moa_replicas=2,
+        )
+    )
+    request = ScientistAgentFabricRequest(
+        run_id="run_tied_programs_through_fabric",
+        variant_id="variant",
+        model_name="local",
+        llm_client=None,
+        problem_frame=frame,
+        data_context={},
+        drafter=drafter,
+        formalizer=MockFormalizerAgent(),
+        critic=MockCriticAgent(),
+        artifact_store=FileSystemCAS(tmp_path / "cas"),
+        max_iterations=1,
+    )
+
+    with pytest.raises(ValueError, match="^supervised_drafting_contested$") as failure:
+        await fabric.run(request)
+
+    trace = failure.value.failure["drafting_trace"]
+    vote = trace["synthesized_data"]["votes"][0]
+    assert trace["status"] == "contested"
+    assert vote["semantic_resolution"] == "contested"
+    assert len(vote["semantic_alternatives"]) == 2
+    assert len(trace["worker_results"]) == 2
+    assert drafter.draft_policy.await_count == 2
+
+    # Even when both programs agree, only one narrative may mention a condition.
+    from dataclasses import replace
+
+    variants = [
+        replace(drafts[0], narrative=text, draft_id=f"source_{index}")
+        for index, text in enumerate(
+            ("Pay every household.", "Pay only if local funding is approved.")
+        )
+    ]
+    for ordered in (variants, list(reversed(variants))):
+        worker = SimpleNamespace(draft_policy=AsyncMock(side_effect=ordered))
+        response = await fabric.run(replace(request, drafter=worker, max_iterations=2))
+        vote = response.traces["supervisor"]["drafting"]["synthesized_data"]["votes"][0]
+        assert vote["narrative_resolution"] == "review_required"
+        assert len(vote["narrative_task_ids"]) == 2
+        assert response.result["verdict"] != "APPROVE"
+        assert response.draft.unresolved_checks[-1].reason == "narrative_equivalence_unverified"
+        assert any(
+            item.issue_id == "draft_narrative_equivalence_unverified"
+            for item in response.critique.issues
+        )
+        assert worker.draft_policy.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unresolved_draft_program_tie_keeps_alternatives_and_stops():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from polisyos.scientist.agent.critic import create_mock_problem_frame
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    frame = create_mock_problem_frame()
+    drafts = [
+        create_mock_draft(
+            draft_id="draft_incomplete_a1",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide targeted support.",
+            interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.1"}}],
+        ),
+        create_mock_draft(
+            draft_id="draft_incomplete_a2",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide targeted support.",
+            interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.1"}}],
+        ),
+        create_mock_draft(
+            draft_id="draft_incomplete_b",
+            problem_frame_ref=frame.frame_id,
+            narrative="Provide targeted support.",
+            interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.9"}}],
+        ),
+    ]
+    attempt = AsyncMock(side_effect=drafts)
+    request = SimpleNamespace(
+        run_id="run_unresolved_semantic_vote",
+        variant_id="variant",
+        model_name="local",
+        drafter=SimpleNamespace(draft_policy=attempt),
+    )
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig(drafter_self_moa_replicas=3))
+    traces = {}
+
+    with pytest.raises(ValueError, match="^supervised_drafting_contested$"):
+        await fabric._draft_policy(
+            request=request,
+            supervisor=fabric._make_supervisor({}),
+            problem_frame=frame,
+            traces=traces,
+            data_context={},
+            hint_lines=[],
+        )
+
+    trace = traces["supervisor"]["drafting"]
+    vote = trace["synthesized_data"]["votes"][0]
+    assert attempt.await_count == 3
+    assert trace["status"] == "contested"
+    assert trace["winner_task_ids"] == []
+    assert vote["semantic_resolution"] == "contested"
+    assert vote["semantic_resolution_reason"] == "unresolved_candidate_equivalence"
+    assert vote["output_data"] is None
+    assert sorted(item["support_count"] for item in vote["semantic_alternatives"]) == [1, 2]
+    assert len(trace["worker_results"]) == 3
 
 
 @pytest.mark.asyncio

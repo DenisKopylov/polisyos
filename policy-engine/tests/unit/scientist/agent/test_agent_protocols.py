@@ -39,6 +39,7 @@ from polisyos.scientist.agent.protocols import (
     get_protocol_for_role,
     is_valid_agent,
 )
+from polisyos.scientist.agent.workers import WorkerTaskResult
 
 
 def run(coro):
@@ -180,6 +181,115 @@ class TestProtocolSignatures:
         sig = inspect.signature(CriticAgent.critique)
         assert sig.parameters["depth"].kind == inspect.Parameter.KEYWORD_ONLY
         assert sig.parameters["depth"].default == "standard"
+
+
+def test_legacy_draft_worker_replay_keeps_text_vote_rule() -> None:
+    """Old worker records without a semantic version retain their old vote key."""
+    first = WorkerTaskResult(
+        task_id="draft_worker_1",
+        worker_name="drafter_worker",
+        output_text=" Same   short description ",
+        output_data={"draft": {"interventions": [{"params": {"rate": "0.1"}}]}},
+        metadata={"mode": "self_moa"},
+    )
+    second = WorkerTaskResult(
+        task_id="draft_worker_2",
+        worker_name="drafter_worker",
+        output_text="same short description",
+        output_data={"draft": {"interventions": [{"params": {"rate": "0.9"}}]}},
+        metadata={"mode": "self_moa"},
+    )
+
+    replayed = WorkerTaskResult.model_validate(first.model_dump(mode="python"))
+    assert replayed.normalized_vote_key == second.normalized_vote_key
+    assert replayed.normalized_vote_key == "same short description"
+    non_drafter = WorkerTaskResult(
+        task_id="review_worker_1",
+        worker_name="critic_worker",
+        output_text=" Same   short description ",
+        output_data={"draft": {"interventions": [{"params": {"rate": "0.1"}}]}},
+        metadata={"draft_semantic_vote_version": "v1"},
+    )
+    assert non_drafter.normalized_vote_key == "same short description"
+
+
+def test_new_draft_vote_keeps_unresolved_program_candidates_separate() -> None:
+    first = WorkerTaskResult(
+        task_id="draft_worker_1",
+        worker_name="drafter_worker",
+        output_text="Same short description",
+        output_data={"draft": {"interventions": [{"params": {"amount": "100"}}]}},
+        metadata={"draft_semantic_vote_version": "v1"},
+    )
+    second = WorkerTaskResult(
+        task_id="draft_worker_2",
+        worker_name="drafter_worker",
+        output_text="Same short description",
+        output_data={"draft": {"interventions": [{"params": {"amount": "900"}}]}},
+        metadata={"draft_semantic_vote_version": "v1"},
+    )
+
+    assert first.normalized_vote_key != second.normalized_vote_key
+    assert first.normalized_vote_key.startswith("draft-candidate-v1:sha256:")
+    assert second.normalized_vote_key.startswith("draft-candidate-v1:sha256:")
+
+
+def test_typed_draft_vote_key_retains_claims_limits_and_unknown_action_fields() -> None:
+    def vote_key(
+        *,
+        estimate: float = 0.15,
+        source_ref: str = "source:current",
+        rationale: str = "Transfers 100 units.",
+        unresolved_reason: str = "attempts_exhausted",
+        future_condition: str = "income_ceiling",
+        action_updates: dict | None = None,
+    ) -> str:
+        return WorkerTaskResult(
+            task_id="draft_worker",
+            worker_name="drafter_worker",
+            output_text="Provide targeted support.",
+            output_data={
+                "draft": {
+                    "problem_frame_ref": "pf_vote",
+                    "rationale": rationale,
+                    "unresolved_checks": [
+                        {"stage": "constraint_verify", "reason": unresolved_reason}
+                    ],
+                    "interventions": [
+                        {
+                            "kind": "tax_subsidy",
+                            "target": {
+                                "kind": "predicate",
+                                "field": "region",
+                                "operator": "==",
+                                "value": "north",
+                            },
+                            "schedule": {"start_step": 0, "duration_steps": 6},
+                            "params": {"rate": "0.1"},
+                            "future_condition": future_condition,
+                            **(action_updates or {}),
+                        }
+                    ],
+                },
+                "claim_supports": [
+                    {"claim_id": "claim_amount", "estimate": estimate, "source_ref": source_ref}
+                ],
+            },
+            metadata={"draft_semantic_vote_version": "v1"},
+        ).normalized_vote_key
+
+    baseline = vote_key()
+    assert baseline.startswith("draft-program-v1:sha256:")
+    assert vote_key(estimate=0.25) != baseline
+    assert vote_key(source_ref="source:older") != baseline
+    assert vote_key(rationale="Transfers 200 units.") != baseline
+    assert vote_key(unresolved_reason="call_budget_exhausted") != baseline
+    assert vote_key(future_condition="nationality_limit") != baseline
+    consistent = vote_key(action_updates={"params": {"amount": 1}, "parameters": {"amount": 1}})
+    conflict = vote_key(action_updates={"params": {"amount": 1}, "parameters": {"amount": True}})
+    assert consistent.startswith("draft-program-v1:")
+    assert conflict.startswith("draft-candidate-v1:")
+    assert conflict != consistent
 
 
 class TestPIAgentRuntime:

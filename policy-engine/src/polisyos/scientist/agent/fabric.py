@@ -21,7 +21,15 @@ from polisyos.scholar.search.models import (
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scientist.agent.knowledge_tools import KnowledgeToolkit
 from polisyos.scientist.agent.persistent_memory import PersistentMemoryStore
-from polisyos.scientist.agent.protocols import CritiqueReport, DraftResult, ProblemFrame
+from polisyos.scientist.agent.protocols import (
+    CritiqueCategory,
+    CritiqueIssue,
+    CritiqueReport,
+    CritiqueSeverity,
+    DraftResult,
+    ProblemFrame,
+    UnresolvedDraftCheck,
+)
 from polisyos.scientist.agent.reflexion import ReflexionConfig, ReflexionOrchestrator
 from polisyos.scientist.agent.reflexion_evaluator import (
     ReflexionScorecard,
@@ -235,9 +243,17 @@ class _ScopedDrafter:
 class _SupervisedRunFailure(ValueError):
     """Report held reservations through the existing structured variant failure."""
 
-    def __init__(self, reason: str, reservations: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        reason: str,
+        reservations: dict[str, Any],
+        *,
+        drafting_trace: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(reason)
         self.failure = {"reason": reason, "worker_reservations": reservations}
+        if drafting_trace is not None:
+            self.failure["drafting_trace"] = drafting_trace
 
 
 class ScientistAgentFabric:
@@ -288,7 +304,17 @@ class ScientistAgentFabric:
             snapshot = state.supervisor.reservation_snapshot() if state.supervisor else None
             if snapshot is None or not str(exc).startswith("supervised_"):
                 raise
-            raise _SupervisedRunFailure(str(exc), snapshot) from exc
+            drafting_trace = state.traces.get("supervisor", {}).get("drafting")
+            raise _SupervisedRunFailure(
+                str(exc),
+                snapshot,
+                drafting_trace=(
+                    drafting_trace
+                    if str(exc) == "supervised_drafting_contested"
+                    and isinstance(drafting_trace, dict)
+                    else None
+                ),
+            ) from exc
         if state.supervisor is not None:
             state.traces["worker_reservations"] = state.supervisor.reservation_snapshot()
 
@@ -650,6 +676,27 @@ class ScientistAgentFabric:
                 traces=state.traces,
                 iteration=iteration,
             )
+            narrative_review = any(
+                check.reason == "narrative_equivalence_unverified"
+                for check in draft.unresolved_checks
+            )
+            if narrative_review:
+                # Agreement on execution admits a candidate. The formalizer also
+                # reads prose, so its interpretation still needs reconciliation.
+                critique = replace(
+                    critique,
+                    verdict="REJECT" if critique.verdict == "REJECT" else "NEEDS_REVISION",
+                    issues=[
+                        *critique.issues,
+                        CritiqueIssue(
+                            issue_id="draft_narrative_equivalence_unverified",
+                            category=CritiqueCategory.ALIGNMENT,
+                            severity=CritiqueSeverity.WARNING,
+                            location="policy_spec.interventions",
+                            message="Review the distinct source narratives for the selected program.",
+                        ),
+                    ],
+                )
             scorecard = await self._evaluate_iteration(
                 supervisor=state.supervisor,
                 evaluator=state.evaluator,
@@ -672,6 +719,7 @@ class ScientistAgentFabric:
             )
             if (
                 critique.verdict == "APPROVE"
+                or narrative_review
                 or should_stop
                 or iteration + 1 >= request.max_iterations
             ):
@@ -817,11 +865,25 @@ class ScientistAgentFabric:
             run_id=f"{request.run_id}.{request.variant_id}.draft.{iteration + 1}",
             self_moa_replicas=self._config.drafter_self_moa_replicas,
         )
+        semantic_contest = _annotate_draft_semantic_election(result)
         traces.setdefault("supervisor", {})["drafting"] = result.model_dump(mode="json")
+        if semantic_contest:
+            raise ValueError("supervised_drafting_contested")
         payload = _selected_worker_output(result, "drafting").get("draft")
         if not isinstance(payload, dict):
             raise ValueError("missing_worker_draft")
         draft = draft_from_payload(payload)
+        if "supervised_drafting_unverified_narratives" in result.warnings:
+            draft = replace(
+                draft,
+                confidence_status="not_established",
+                unresolved_checks=[
+                    *draft.unresolved_checks,
+                    UnresolvedDraftCheck(
+                        stage="consolidation", reason="narrative_equivalence_unverified"
+                    ),
+                ],
+            )
         if draft.problem_frame_ref != problem_frame.frame_id:
             raise ValueError("inconsistent_worker_draft")
         return draft
@@ -973,6 +1035,94 @@ def _selected_worker_output(result: SupervisorRunResult, stage: str) -> dict[str
         ):
             return worker.output_data
     raise ValueError(f"supervised_{stage}_missing_representative")
+
+
+def _annotate_draft_semantic_election(result: SupervisorRunResult) -> bool:
+    """Retain all draft bases and refuse a new-version semantic tie.
+
+    Returns ``True`` when the Fabric must stop with a controlled contested
+    result. Historical and non-drafting vote records keep their text rule.
+    """
+    candidates = [
+        worker
+        for worker in result.worker_results
+        if worker.success and worker.worker_name == "drafter_worker"
+    ]
+    versioned = [
+        worker
+        for worker in candidates
+        if worker.metadata.get("draft_semantic_vote_version") == "v1"
+    ]
+    if not versioned:
+        return False
+
+    votes = [
+        row
+        for row in result.synthesized_data.get("votes", [])
+        if isinstance(row, dict) and "winner_task_ids" in row
+    ]
+    if len(votes) != 1:
+        raise ValueError("supervised_drafting_semantic_vote_inconsistent")
+
+    groups: dict[str, list[Any]] = {}
+    for worker in candidates:
+        groups.setdefault(worker.normalized_vote_key, []).append(worker)
+    alternatives = [
+        {
+            "vote_key": key,
+            "basis": members[0].metadata.get("draft_semantic_vote_basis", "unresolved_vote_basis"),
+            "task_ids": sorted(worker.task_id for worker in members),
+            "support_count": len(members),
+        }
+        for key, members in sorted(groups.items())
+    ]
+    vote = votes[0]
+    vote["semantic_alternatives"] = alternatives
+    vote["semantic_vote_version"] = "v1"
+
+    mixed_versions = len(versioned) != len(candidates)
+    unresolved_equivalence = any(
+        item["basis"] != "typed_intervention_program" for item in alternatives
+    )
+    counts = [item["support_count"] for item in alternatives]
+    tied = len(counts) > 1 and max(counts) == sorted(counts, reverse=True)[1]
+    contested = mixed_versions or (len(alternatives) > 1 and (tied or unresolved_equivalence))
+    if not contested:
+        elected = groups.get(vote.get("winner_label"), [])
+        texts = {worker.output_data["draft"]["narrative"] for worker in elected}
+        if len(texts) > 1:
+            # Task IDs point to the full variants in the retained worker records.
+            vote["narrative_resolution"] = "review_required"
+            vote["narrative_task_ids"] = sorted(worker.task_id for worker in elected)
+            result.warnings.append("supervised_drafting_unverified_narratives")
+        vote["semantic_resolution"] = (
+            "candidate_content_only" if unresolved_equivalence else "candidate_only"
+        )
+        vote["semantic_resolution_reason"] = (
+            "equivalence_not_established"
+            if unresolved_equivalence
+            else "self_consistency_candidate_election"
+        )
+        return False
+
+    vote["semantic_resolution"] = "contested"
+    vote["semantic_resolution_reason"] = (
+        "mixed_vote_versions"
+        if mixed_versions
+        else (
+            "unresolved_candidate_equivalence"
+            if unresolved_equivalence
+            else "equal_support_for_distinct_programs"
+        )
+    )
+    vote["winner_label"] = "contested"
+    vote["winner_task_ids"] = []
+    vote["output_data"] = None
+    result.winner_task_ids = []
+    result.synthesized_text = ""
+    result.status = "contested"
+    result.warnings.append("supervised_drafting_semantic_contest")
+    return True
 
 
 def _read_worker_critique(

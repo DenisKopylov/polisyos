@@ -16,7 +16,7 @@ import os
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -4866,6 +4866,22 @@ class _RepositoryClaimLedgerOwner:
                 store=self.store,
                 record="claim_ledger_head",
                 value=next_statement,
+            )
+            # Recheck the selected decision packet and the appointment at the
+            # admission boundary. The earlier bridge scan intentionally handles
+            # exact replays before this check, so expired grants cannot create a
+            # new effect but do not make an already accepted event non-idempotent.
+            if not currentness_reader.is_current_selected_packet(event.decision_packet_ref):
+                return ClaimLedgerHeadResolutionNonReceipt(
+                    status="rejected",
+                    code="claim_objection_decision_packet_not_current",
+                )
+            resolve_claim_objection_owner_event(
+                store=self.store,
+                owner_event_ref=owner_event_ref,
+                authority=self.claim_objection_authority,
+                expected_owner_key=owner_key,
+                admitted_at=datetime.now(UTC),
             )
             return self._head_cas().advance(
                 owner_key=owner_key,

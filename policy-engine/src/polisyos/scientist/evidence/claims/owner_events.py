@@ -607,6 +607,12 @@ def _validate_claim_objection_content(
     packet = HumanReviewPacket.model_validate(from_canonical_bytes(packet_raw))
     decision = HumanReviewDecision.model_validate(from_canonical_bytes(decision_raw))
     ledger = _load_append_only_claim_ledger(store, event.prior_ledger_ref)
+    if (
+        not decision.rationale.strip()
+        or not decision.signature.attestation.strip()
+        or any(not requested_change.strip() for requested_change in decision.requested_changes)
+    ):
+        raise ValueError("claim_objection_review_text_invalid")
     matching_assignments = [
         assignment
         for assignment in packet.assignments
@@ -648,8 +654,14 @@ def resolve_claim_objection_owner_event(
     owner_event_ref: ArtifactRef,
     authority: ClaimObjectionAuthority | None,
     expected_owner_key: ClaimLedgerOwnerKey,
+    admitted_at: datetime | None = None,
 ) -> ClaimObjectionOwnerEvent:
-    """Verify institution appointment, reviewer signature, and exact objection scope."""
+    """Verify signatures, exact scope, and optionally current admission time.
+
+    ``admitted_at`` is supplied by the owner immediately before a new head CAS.
+    Omitting it verifies the historical signed event and preserves exact replay
+    after the appointment window closes.
+    """
 
     if authority is None:
         raise ValueError("claim_objection_authority_unappointed")
@@ -675,6 +687,8 @@ def resolve_claim_objection_owner_event(
         strict_identity=True,
     )
     appointment_times = (decision.signature.signed_at, event.decided_at, event.recorded_at)
+    if admitted_at is not None:
+        appointment_times = (*appointment_times, admitted_at)
     if (
         grant_signature.status is not SignatureVerificationStatus.VALID
         or reviewer_signature.status is not SignatureVerificationStatus.VALID

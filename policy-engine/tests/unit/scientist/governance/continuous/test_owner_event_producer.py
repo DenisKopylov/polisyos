@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.canon import CanonSpec, to_canonical_bytes
+from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.contracts.decision_validity import (
     DecisionValidityEnvelope,
     DecisionValidityEvaluation,
@@ -1121,6 +1121,212 @@ def test_claim_objection_rejects_review_decision_outside_appointment_window(
             expected_owner_key=prepared.owner_key,
         )
     assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
+
+
+def test_claim_objection_rechecks_appointment_at_admission_and_keeps_exact_replay(
+    claim_objection_case, monkeypatch
+) -> None:
+    """Future-dated signed fields cannot make a not-yet-active grant admit now."""
+    import polisyos.scientist.evidence.claims.head_index as head_index_module
+
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    original_decision = HumanReviewDecision.model_validate(
+        from_canonical_bytes(store.get_bytes(case["review_decision_ref"]))
+    )
+    future_start = datetime.now(UTC) + timedelta(minutes=5)
+    future_decision = original_decision.model_copy(
+        update={
+            "decided_at": future_start + timedelta(seconds=1),
+            "signature": original_decision.signature.model_copy(
+                update={"signed_at": future_start + timedelta(seconds=1)}
+            ),
+        }
+    )
+    future_decision_ref = persist_review_decision(store, future_decision)
+    store.sign_artifact(
+        future_decision_ref,
+        case["reviewer_signer"],
+        signer_identity="reviewer-a",
+    )
+    authority = owner.claim_objection_authority
+    assert authority is not None
+    original_appointment = ClaimObjectionAppointment.model_validate_json(
+        store.get_bytes(authority.appointment_ref)
+    )
+    future_appointment_ref = persist_claim_objection_appointment(
+        store=store,
+        appointment=original_appointment.model_copy(
+            update={
+                "valid_from": future_start,
+                "valid_until": future_start + timedelta(hours=1),
+            }
+        ),
+        signer=case["institution_signer"],
+        signer_identity="fixture-review-institution",
+    )
+    future_authority = replace(authority, appointment_ref=future_appointment_ref)
+    candidate = produce_claim_objection_owner_event(
+        store=store,
+        owner_key=prepared.owner_key,
+        prior_ledger_ref=case["prepared"].initial_ledger_ref,
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=future_decision_ref,
+        target_claim_id="target",
+        recorded_at=future_start + timedelta(seconds=2),
+    )
+
+    result = replace(
+        owner, claim_objection_authority=future_authority
+    ).append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(result, ClaimLedgerHeadResolutionNonReceipt)
+    assert result.code == "claim_objection_rejected"
+    assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
+
+    # Exact replay is checked against the accepted bridge before current-time
+    # admission. It remains idempotent after the signed appointment expires.
+    accepted_candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+    accepted = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=accepted_candidate,
+    )
+    assert isinstance(accepted, ClaimLedgerHeadAdvanced)
+    appointment = ClaimObjectionAppointment.model_validate_json(
+        store.get_bytes(authority.appointment_ref)
+    )
+    expired_at = appointment.valid_until + timedelta(seconds=1)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return expired_at if tz is None else expired_at.astimezone(tz)
+
+    monkeypatch.setattr(head_index_module, "datetime", FrozenDateTime)
+    replayed = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=accepted_candidate,
+    )
+    assert isinstance(replayed, ClaimLedgerHeadAdvanced)
+    assert replayed.new_head == accepted.new_head
+
+
+def test_claim_objection_rechecks_selected_decision_at_head_admission(
+    claim_objection_case, monkeypatch
+) -> None:
+    """A successor selected during preparation blocks the stale objection."""
+
+    case = claim_objection_case
+    store = case["store"]
+    owner = case["owner"]
+    prepared = case["prepared"]
+    validity = case["decision_validity"]
+    successor_packet_ref = store.put_json(
+        {
+            "schema_version": "fixture.decision-packet.v1",
+            "packet_revision": "selected-during-objection-admission",
+        },
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+        return_selected_profile=True,
+    )
+    envelope = case["validity_envelope"]
+    current_check = validity.is_current_selected_packet
+    calls = 0
+
+    def select_successor_after_first_check(packet_ref: ArtifactRef) -> bool:
+        nonlocal calls
+        calls += 1
+        current = current_check(packet_ref)
+        if calls == 1:
+            validity.register_decision_packet(
+                packet_ref=str(successor_packet_ref.artifact_id),
+                envelope=envelope,
+                baseline=DecisionValidityEvaluation(
+                    decision_lineage_key=envelope.decision_lineage_key,
+                    status=DecisionValidityStatus.ACTIVE,
+                ),
+                selected_packet_ref=successor_packet_ref,
+                expected_head_packet_ref=case["decision_packet_ref"],
+            )
+        return current
+
+    monkeypatch.setattr(validity, "is_current_selected_packet", select_successor_after_first_check)
+    candidate = owner.produce_claim_objection_candidate(
+        review_packet_ref=case["review_packet_ref"],
+        review_decision_ref=case["review_decision_ref"],
+        target_claim_id="target",
+    )
+
+    result = owner.append_verified_claim_objection(
+        owner_key=prepared.owner_key,
+        owner_event_ref=candidate,
+    )
+    assert isinstance(result, ClaimLedgerHeadResolutionNonReceipt)
+    assert result.code == "claim_objection_decision_packet_not_current"
+    assert calls == 2
+    assert owner.resolve_current(owner_key=prepared.owner_key) == case["initial"].new_head
+
+
+@pytest.mark.parametrize(
+    ("action", "invalid_field"),
+    [
+        (ReviewAction.REJECT, "rationale"),
+        (ReviewAction.REJECT, "attestation"),
+        (ReviewAction.REQUEST_RERUN, "requested_changes"),
+    ],
+)
+def test_claim_objection_rejects_blank_signed_review_text(
+    claim_objection_case,
+    action: ReviewAction,
+    invalid_field: str,
+) -> None:
+    """A signed review needs readable reasons and requested changes."""
+
+    case = claim_objection_case
+    store = case["store"]
+    decision_ref = case["persist_decision"](action, f"review-blank-{invalid_field}")
+    decision = HumanReviewDecision.model_validate(
+        from_canonical_bytes(store.get_bytes(decision_ref))
+    )
+    if invalid_field == "rationale":
+        invalid = decision.model_copy(update={"rationale": " \t "})
+    elif invalid_field == "attestation":
+        invalid = decision.model_copy(
+            update={"signature": decision.signature.model_copy(update={"attestation": " \n "})}
+        )
+    else:
+        invalid = decision.model_copy(update={"requested_changes": [" \n "]})
+    invalid_ref = persist_review_decision(store, invalid)
+    store.sign_artifact(
+        invalid_ref,
+        case["reviewer_signer"],
+        signer_identity="reviewer-a",
+    )
+
+    with pytest.raises(ValueError, match="claim_objection_review_text_invalid"):
+        produce_claim_objection_owner_event(
+            store=store,
+            owner_key=case["prepared"].owner_key,
+            prior_ledger_ref=case["prepared"].initial_ledger_ref,
+            review_packet_ref=case["review_packet_ref"],
+            review_decision_ref=invalid_ref,
+            target_claim_id="target",
+        )
+    assert case["owner"].resolve_current(owner_key=case["prepared"].owner_key) == (
+        case["initial"].new_head
+    )
 
 
 def test_claim_objection_stale_prior_head_is_rejected_without_a_second_advance(

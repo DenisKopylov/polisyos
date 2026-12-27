@@ -96,6 +96,16 @@ Notes:
   `authoritative_for` / `may_not_use_for` enforcement, but P15 also needs
   source classification such as `deterministic_producer`, `llm_candidate`,
   `llm_critic`, and `llm_drafter`.
+- P10/P15/P33. Can a proposal survive validation while a label changes the
+  operator, an exception disappears, or the model adds a valid behavior setting?
+  Compare the declared action and its terms in both directions. Reopen the
+  saved candidate and check who actually gained or lost in the executable
+  graph. Keep a conflicting recording as a refusal case. Give a newly scoped
+  experiment its own draft, identity and parent reference.
+- P07/P38. Does a retry displace the next recorded role? Reconcile the
+  request sequence with the remaining attempt allowance before each pass.
+  Include failures in that allowance, keep confirmed spend separate, and
+  test both exhaustion and one remaining call with a failing transport.
 - Build-time validity without runtime enforcement is a P01/P10 variant. A
   proof, benchmark, or offline validator is not runtime authority until the
   runtime path consumes it and fails closed when it is absent or failing.

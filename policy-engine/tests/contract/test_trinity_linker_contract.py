@@ -211,6 +211,18 @@ def test_linker_resolves_nested_param_paths_and_rejects_dotted_field_names() -> 
     _, dotted_report = link_trinity(dotted_bundle, registries)
 
     assert not any(issue.code == LinkIssueCode.MISSING_PARAM for issue in nested_report.issues)
+    assert not any(issue.code == LinkIssueCode.UNKNOWN_PARAM for issue in nested_report.issues)
+    nested_bundle.policy_spec.interventions[0].params["config"] = {
+        "rate": Decimal("0.2"),
+        "unresolved_ceiling": "500",
+    }
+    _, strict = link_trinity(nested_bundle, registries, strict=True)
+    _, exploratory = link_trinity(nested_bundle, registries, strict=False)
+    for report, severity in ((strict, "error"), (exploratory, "warning")):
+        (issue,) = [row for row in report.issues if row.code == LinkIssueCode.UNKNOWN_PARAM]
+        assert issue.path[-2:] == ["config", "unresolved_ceiling"]
+        assert issue.severity.value == severity
+    assert not strict.ok
     assert any(issue.code == LinkIssueCode.PARAM_PATH for issue in dotted_report.issues)
 
 

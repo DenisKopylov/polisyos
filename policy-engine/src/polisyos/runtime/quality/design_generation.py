@@ -2926,65 +2926,51 @@ async def _generate_design_candidate_bundle_under_a(
             effective_runtime_config=effective_runtime_config,
         ).as_organ_run()
 
+    def formalizer_unavailable(reason: str) -> DesignGenerationOrganRun:
+        return _terminal_result(
+            design_problem_ref=design_problem_ref,
+            model_id=model_id,
+            preflight=preflight,
+            status="generation_unavailable",
+            reason=reason,
+            organ="formalizer",
+            min_diverse_candidates=min_diverse_candidates,
+            llm_calls=tuple(recording_client.calls),
+            lever_space_prompt_slice=lever_space_prompt_slice,
+            effective_runtime_config=effective_runtime_config,
+        ).as_organ_run(draft=draft)
+
+    # Reconcile the retry under the same contract as the initial response.
+    # A conflict on the last response still belongs to this draft and call window.
     formalizer_call_start = len(recording_client.calls)
     try:
         bundle = await formalizer.formalize(draft)
-    except LLMManagedProducerOutcomeError as exc:
-        return _terminal_result(
-            design_problem_ref=design_problem_ref,
-            model_id=model_id,
-            preflight=preflight,
-            status="generation_unavailable",
-            reason=f"formalizer_managed_outcome:{exc.reason}",
-            organ="formalizer",
-            min_diverse_candidates=min_diverse_candidates,
-            llm_calls=tuple(recording_client.calls),
-            lever_space_prompt_slice=lever_space_prompt_slice,
-            effective_runtime_config=effective_runtime_config,
-        ).as_organ_run(draft=draft)
-    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-        return _terminal_result(
-            design_problem_ref=design_problem_ref,
-            model_id=model_id,
-            preflight=preflight,
-            status="generation_unavailable",
-            reason=f"formalizer_call_failed:{type(exc).__name__}",
-            organ="formalizer",
-            min_diverse_candidates=min_diverse_candidates,
-            llm_calls=tuple(recording_client.calls),
-            lever_space_prompt_slice=lever_space_prompt_slice,
-            effective_runtime_config=effective_runtime_config,
-        ).as_organ_run(draft=draft)
-    if recording_client._has_managed_outcome_problem_since(formalizer_call_start):
-        return _terminal_result(
-            design_problem_ref=design_problem_ref,
-            model_id=model_id,
-            preflight=preflight,
-            status="generation_unavailable",
-            reason="formalizer_managed_outcome_unavailable",
-            organ="formalizer",
-            min_diverse_candidates=min_diverse_candidates,
-            llm_calls=tuple(recording_client.calls),
-            lever_space_prompt_slice=lever_space_prompt_slice,
-            effective_runtime_config=effective_runtime_config,
-        ).as_organ_run(draft=draft)
-    formalizer_path = trinity_bundle_formalizer_generator_path(
-        bundle,
-        recorded_calls=recording_client.calls[formalizer_call_start:],
-        candidate_operator_kinds=candidate_operator_kinds,
-    )
-    if formalizer_path != _REAL_GENERATOR_PATH and not recording_client._has_managed_call_since(
-        formalizer_call_start
-    ):
-        bundle, formalizer_path = await _salvage_formalizer_terminal(
-            formalizer=formalizer,
-            draft=draft,
-            recording_client=recording_client,
-            terminal_start=formalizer_call_start,
-            current_bundle=bundle,
-            current_path=formalizer_path,
+        if recording_client._has_managed_outcome_problem_since(formalizer_call_start):
+            return formalizer_unavailable("formalizer_managed_outcome_unavailable")
+        formalizer_path = trinity_bundle_formalizer_generator_path(
+            bundle,
+            recorded_calls=recording_client.calls[formalizer_call_start:],
             candidate_operator_kinds=candidate_operator_kinds,
         )
+        if formalizer_path != _REAL_GENERATOR_PATH and not recording_client._has_managed_call_since(
+            formalizer_call_start
+        ):
+            bundle, formalizer_path = await _salvage_formalizer_terminal(
+                formalizer=formalizer,
+                draft=draft,
+                recording_client=recording_client,
+                terminal_start=formalizer_call_start,
+                current_bundle=bundle,
+                current_path=formalizer_path,
+                candidate_operator_kinds=candidate_operator_kinds,
+            )
+    except DesignGenerationError:
+        # Prompt drift is a broken replay invariant, not a provider refusal.
+        raise
+    except LLMManagedProducerOutcomeError as exc:
+        return formalizer_unavailable(f"formalizer_managed_outcome:{exc.reason}")
+    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+        return formalizer_unavailable(f"formalizer_call_failed:{type(exc).__name__}")
     effective_runtime_config = effective_runtime_config.model_copy(
         update={
             "formalizer_schema_healing_events": tuple(
@@ -2993,22 +2979,11 @@ async def _generate_design_candidate_bundle_under_a(
         }
     )
     if formalizer_path != _REAL_GENERATOR_PATH:
-        return _terminal_result(
-            design_problem_ref=design_problem_ref,
-            model_id=model_id,
-            preflight=preflight,
-            status="generation_unavailable",
-            reason=(
-                "formalizer_path_unrecorded"
-                if formalizer_path == "path_unrecorded"
-                else "formalizer_degraded_mock_fallback"
-            ),
-            organ="formalizer",
-            min_diverse_candidates=min_diverse_candidates,
-            llm_calls=tuple(recording_client.calls),
-            lever_space_prompt_slice=lever_space_prompt_slice,
-            effective_runtime_config=effective_runtime_config,
-        ).as_organ_run(draft=draft)
+        return formalizer_unavailable(
+            "formalizer_path_unrecorded"
+            if formalizer_path == "path_unrecorded"
+            else "formalizer_degraded_mock_fallback"
+        )
 
     critic_call_start = len(recording_client.calls)
     try:

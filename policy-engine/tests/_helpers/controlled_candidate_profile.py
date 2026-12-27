@@ -1310,6 +1310,55 @@ def _controlled_formalizer_action_indices(
     return tuple(indices)
 
 
+def _declare_controlled_draft(
+    recording: dict[str, Any],
+    controlled: dict[str, Any],
+    *,
+    overrides: dict[str, dict[str, Any]],
+) -> None:
+    """Declare the synthetic experiment before formalization, from the parent draft only.
+
+    These are simulation inputs with no promise about historical eligibility or duration.
+    Preserve the source row as a parent, never derive intent from a generated action.
+    """
+    _, source, selected = _source_role_shape_pair(
+        recording, controlled, role="draft", payload_key="interventions", payload_type=list
+    )
+    if source is selected or selected["raw_response_hash"] != source["raw_response_hash"]:
+        raise ValueError("controlled_draft_requires_fresh_overlay")
+    draft = extract_llm_json_object(source["raw_response"])
+    expected = {"tax_relief_rate", "procurement_shock_intensity", "credit_guarantee"}
+    rows = draft["interventions"]
+    if (
+        len(rows) != len(expected)
+        or {row.get("mechanism_type") for row in rows} != expected
+        or not overrides.keys() <= expected
+    ):
+        raise ValueError("controlled_draft_source_actions_changed")
+    actions = []
+    for row in rows:
+        kind = row["mechanism_type"]
+        parameters = dict(row["parameters"])
+        if kind == "tax_relief_rate":
+            parameters.pop("duration_months", None)
+        actions.append(
+            {
+                "name": row["name"],
+                "description": f"Synthetic {kind} input for the candidate simulation.",
+                "mechanism_type": kind,
+                "parameters": overrides.get(kind, parameters),
+            }
+        )
+    draft.update(
+        draft_id="synthetic_controlled_draft",
+        narrative="Evaluate the declared candidate actions in the simulation.",
+        rationale="No historical population, duration or empirical effect is established.",
+        alternatives_considered=[],
+        interventions=actions,
+    )
+    _replace_controlled_formalizer_payload(selected, draft)
+
+
 def _controlled_registered_tax_recording(
     recording: dict[str, object], *, outcome_variable: str, rate: int = 0
 ) -> dict[str, object]:
@@ -1326,6 +1375,7 @@ def _controlled_registered_tax_recording(
     base_recording_id = str(controlled.get("recording_id") or "recording")
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
+    _declare_controlled_draft(recording, controlled, overrides={"tax_relief_rate": {"rate": rate}})
     for index in _controlled_formalizer_action_indices(responses, expected_kind="tax_relief_rate"):
         response, trinity, tax_action = _controlled_formalizer_action(
             responses, index, expected_kind="tax_relief_rate"
@@ -1373,6 +1423,9 @@ def _controlled_procurement_recording(
     base_recording_id = str(controlled.get("recording_id") or "recording")
     base_content_hash = str(controlled.get("recording_content_hash") or "")
     responses = controlled.get("responses")
+    _declare_controlled_draft(
+        recording, controlled, overrides={"procurement_shock_intensity": {"intensity": intensity}}
+    )
     for index in _controlled_formalizer_action_indices(
         responses, expected_kind="procurement_shock_intensity"
     ):

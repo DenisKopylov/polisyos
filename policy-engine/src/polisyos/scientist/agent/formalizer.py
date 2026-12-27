@@ -28,6 +28,8 @@ from polisyos.ir.governance.problem_frame import (
 from polisyos.ir.governance.problem_frame import (
     ProblemFrame as TrinityProblemFrame,
 )
+from polisyos.ir.governance.schedule import schedule_range
+from polisyos.ir.kernel.mechanisms import DEFAULT_MECHANISM_REGISTRY
 from polisyos.ir.kernel.metrics import (
     ProductionMetricTaxonomy,
     build_production_metric_taxonomy,
@@ -41,7 +43,7 @@ from polisyos.ir.model_layer.model_spec import (
     EnvironmentConfig,
     ModelSpec,
 )
-from polisyos.ir.trinity import TrinityBundle
+from polisyos.ir.trinity import TRINITY_BUNDLE_SCHEMA_VERSION, TrinityBundle
 from polisyos.scientist.agent._llm_timeouts import resolve_agent_llm_timeout_s
 from polisyos.scientist.agent.prompts import get_formalizer_prompt
 from polisyos.scientist.agent.protocols import DraftResult, FormalizerAgent
@@ -85,28 +87,6 @@ _CLAIM_FAMILY_ALIASES = {
     "quantitative": "numerical",
     "risk": "caveat",
     "scenario": "forecast",
-}
-
-_MECHANISM_KIND_ALIASES = {
-    "cash_grant": "tax_subsidy",
-    "compensation": "tax_subsidy",
-    "credit": "tax_subsidy",
-    "credit_guarantee": "tax_subsidy",
-    "custom_mechanism": "tax_subsidy",
-    "direct_grant": "tax_subsidy",
-    "digital_voucher": "tax_subsidy",
-    "general_intervention": "tax_subsidy",
-    "grant": "tax_subsidy",
-    "loan_guarantee": "tax_subsidy",
-    "matching_grant": "tax_subsidy",
-    "microgrant": "tax_subsidy",
-    "reimbursement": "tax_subsidy",
-    "subsidy": "tax_subsidy",
-    "tax_credit": "tax_subsidy",
-    "tax_relief": "tax_subsidy",
-    "voucher": "tax_subsidy",
-    "wage_subsidy": "tax_subsidy",
-    "working_capital_grant": "tax_subsidy",
 }
 
 
@@ -157,92 +137,28 @@ def _resolve_schema_healing_mode(raw_mode: str | None) -> str:
     return "audit"
 
 
-_RATE_PARAM_ALIASES = (
-    "rate",
-    "subsidy_rate",
-    "tax_rate_reduction",
-    "tax_relief_rate",
-    "grant_rate",
-    "coverage_rate",
-    "reimbursement_rate",
-    "guarantee_rate",
-    "co_financing_rate",
-    "cofinancing_rate",
-)
-_GROUNDING_AXIS_PARAM_KEYS = frozenset(
-    {
-        "target_world_slot",
-        "world_slot",
-        "slot",
-        "target_slot",
-        "state_variable",
-        "sign",
-        "direction",
-        "effect_direction",
-        "outcome",
-        "outcome_slot",
-        "outcome_slots",
-        "expected_outcome",
-        "expected_outcome_slot",
-        "expected_outcome_slots",
-        "effect_path",
-        "estimand",
-        "scope",
-        "population",
-        "unit",
-        "time",
-        "wm_version",
-    }
-)
-_CANDIDATE_ONLY_PARAM_KEYS = frozenset({"candidate_lever_id"})
-_EXECUTABLE_PARAM_KEYS_BY_MECHANISM = {
-    "adaptive_agent": frozenset(
-        {
-            "action_space",
-            "learning_rate",
-            "observation_space",
-            "policy_model",
-            "seed",
-            "stochastic",
-            "utility",
-            "weights_artifact",
-        }
-    ),
-    "income_tax": frozenset({"rate"}) | _GROUNDING_AXIS_PARAM_KEYS,
-    "tax_subsidy": frozenset({"rate"}) | _GROUNDING_AXIS_PARAM_KEYS,
+# Only spellings for the same base and operation are interchangeable.
+_RATE_KEYS = {
+    "income_tax": ("rate", "tax_rate"),
+    "tax_subsidy": ("rate", "subsidy_rate"),
 }
-_EXECUTABLE_ADAPTIVE_AGENT_SLOTS = frozenset(
-    {
-        "agents.income",
-        "agents.risk_aversion",
-        "agents.skill_level",
-    }
-)
-_ADAPTIVE_UTILITY_ALIASES = {
-    "crra": "crra",
-    "cara": "cara",
-    "epstein_zin": "epstein_zin",
-    "maximize_aid_efficiency": "crra",
-    "maximize_msme_resilience": "crra",
-    "maximize_survival_and_fairness": "crra",
+
+_AGENT_UTILITIES = frozenset({"crra", "cara", "epstein_zin"})
+_DRAFT_FIELDS = frozenset(TrinityInterventionSpec.model_fields) | {
+    "name",
+    "mechanism_type",
+    "parameters",
+    "description",
+    "summary",
+    "rationale",
+    "grounding",
+    "norm_refs",
+    "claim_refs",
+    "evidence_refs",
+    "data_refs",
 }
-_RELIEF_TERMS = frozenset(
-    {
-        "credit",
-        "deduction",
-        "exemption",
-        "grant",
-        "relief",
-        "reduction",
-        "subsidy",
-        "support",
-        "voucher",
-    }
-)
-_TAX_COLLECTION_TERMS = frozenset({"collect", "collection", "levy", "raise_revenue"})
-_DEFAULT_ADAPTIVE_OBSERVATION_SPACE = ["agents.income"]
-_DEFAULT_ADAPTIVE_ACTIONS = ["no_support", "basic_support", "intensive_support"]
-_DEFAULT_ADAPTIVE_AFFECTS = ["agents.income"]
+
+
 _MODEL_INTERACTION_TOPOLOGY_ALIASES = {
     "complete": "random",
     "fully_mixed": "random",
@@ -810,41 +726,6 @@ def build_final_policy_claims_report(
     }
 
 
-def _normalize_mechanism_kind(raw: str) -> str:
-    kind = _normalize_id(raw, prefix="mechanism")
-    return _MECHANISM_KIND_ALIASES.get(kind, kind)
-
-
-def _intervention_semantic_text(intervention: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for key in ("intervention_id", "kind", "description"):
-        value = intervention.get(key)
-        if value is not None:
-            parts.append(str(value))
-    notes = intervention.get("notes")
-    if isinstance(notes, list):
-        parts.extend(str(item) for item in notes)
-    params = intervention.get("params")
-    if isinstance(params, dict):
-        parts.extend(str(key) for key in params.keys())
-        parts.extend(str(value) for value in params.values() if isinstance(value, str))
-    return " ".join(parts).lower().replace("-", "_").replace(" ", "_")
-
-
-def _normalize_mechanism_kind_for_intervention(
-    kind: str,
-    intervention: dict[str, Any],
-) -> str:
-    if kind != "income_tax":
-        return kind
-    semantic_text = _intervention_semantic_text(intervention)
-    if any(term in semantic_text for term in _TAX_COLLECTION_TERMS):
-        return kind
-    if any(term in semantic_text for term in _RELIEF_TERMS):
-        return "tax_subsidy"
-    return kind
-
-
 def _unique_id(base: str, used: set[str], *, prefix: str, discriminator: str) -> str:
     """Return a Trinity-safe identifier that is unique within the current artifact."""
     candidate = base
@@ -938,61 +819,37 @@ def _coerce_rate(value: Any) -> str | None:
     return _plain_decimal(rate)
 
 
-def _normalize_agent_slots(value: Any) -> list[str]:
-    if isinstance(value, str):
-        candidates = [value]
-    elif isinstance(value, list):
-        candidates = value
-    else:
-        candidates = []
+def _normalize_adaptive_params(params: dict[str, Any]) -> None:
+    """Keep the proposed slots and decline to substitute social goals for agent utility."""
+    if "weights_artifact" in params and not _is_valid_artifact_ref(params["weights_artifact"]):
+        raise FormalizerSchemaValidationError(
+            "Unresolved agent weights cannot be replaced by a default model.",
+            phase="intervention_parameters",
+            field_errors=[{"path": "params.weights_artifact", "error": "invalid_artifact_ref"}],
+        )
+    if "utility" in params:
+        utility = params["utility"]
+        canonical = _enum_alias_key(utility)
+        if canonical not in _AGENT_UTILITIES:
+            raise FormalizerSchemaValidationError(
+                "Unresolved agent utility. A policy objective cannot select a behavior model.",
+                phase="intervention_parameters",
+                field_errors=[
+                    {"path": "params.utility", "error": "unsupported_agent_utility", "raw": utility}
+                ],
+            )
+        params["utility"] = canonical
 
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        if not isinstance(item, str):
-            continue
-        slot_id = item.strip()
-        if (
-            not slot_id.startswith("agents.")
-            or slot_id not in _EXECUTABLE_ADAPTIVE_AGENT_SLOTS
-            or slot_id in seen
-        ):
-            continue
-        normalized.append(slot_id)
-        seen.add(slot_id)
-    return normalized
-
-
-def _normalize_adaptive_action_space(action_space: Any) -> dict[str, Any]:
-    if not isinstance(action_space, dict):
-        action_space = {}
-    normalized = dict(action_space)
-
-    action_type = normalized.get("type")
-    if action_type not in {"continuous", "discrete"}:
-        action_type = "discrete"
-    normalized["type"] = action_type
-
-    affects = _normalize_agent_slots(normalized.get("affects"))
-    normalized["affects"] = affects or list(_DEFAULT_ADAPTIVE_AFFECTS)
-
-    if action_type == "discrete":
-        actions = normalized.get("actions")
-        if not isinstance(actions, list) or not actions:
-            actions = list(_DEFAULT_ADAPTIVE_ACTIONS)
-        normalized["actions"] = actions
-        normalized.setdefault("n_categories", len(actions))
-    elif "dim" not in normalized:
-        normalized["dim"] = len(normalized["affects"])
-
-    return normalized
-
-
-def _normalize_adaptive_utility(value: Any) -> str:
-    if not isinstance(value, str):
-        return "crra"
-    normalized = _normalize_id(value, prefix="utility")
-    return _ADAPTIVE_UTILITY_ALIASES.get(normalized, "crra")
+    if isinstance(params.get("observation_space"), str):
+        params["observation_space"] = [params["observation_space"]]
+    action = params.get("action_space")
+    if not isinstance(action, dict):
+        return
+    if isinstance(action.get("affects"), str):
+        action["affects"] = [action["affects"]]
+    choices = action.get("actions")
+    if action.get("type") == "discrete" and isinstance(choices, list) and choices:
+        action.setdefault("n_categories", len(choices))
 
 
 def _enum_alias_key(value: Any) -> str:
@@ -1033,6 +890,12 @@ def _strip_verified_unknown_extra_fields(
         loc = tuple(error.get("loc") or ())
         if not loc:
             continue
+        if loc[:2] == ("policy_spec", "interventions"):
+            raise FormalizerSchemaValidationError(
+                "Unresolved intervention field cannot be removed.",
+                phase="intervention_parameters",
+                field_errors=[{"path": ".".join(map(str, loc)), "error": "unresolved_field"}],
+            )
         parent = _loc_parent(data, loc[:-1])
         field = loc[-1]
         if not isinstance(parent, dict) or not isinstance(field, str) or field not in parent:
@@ -1128,6 +991,25 @@ def _normalize_model_spec_aliases_for_validation(data: object) -> list[dict[str,
     return healing_events
 
 
+def _operator_identity(
+    kind: str, params: dict[str, Any], *, index: int, draft_id: str | None = None
+) -> tuple[str, dict[str, Any]]:
+    """Keep the exact unbound spelling in both draft and model paths."""
+    if not _ID_RE.fullmatch(kind):
+        # Preserve the original spelling of a lever outside Trinity's identifier
+        # grammar. Its placeholder must never collide with a registered action.
+        if "candidate_lever_id" in params and params["candidate_lever_id"] != kind:
+            raise FormalizerSchemaValidationError(
+                "Draft operator disagrees with its candidate reference.",
+                phase="draft_interventions",
+                field_errors=[{"path": f"interventions[{index}].kind", "error": "conflict"}],
+                draft_id=draft_id,
+            )
+        params = {**params, "candidate_lever_id": kind}
+        kind = f"unbound_{truncated_hash(kind, length=16)}"
+    return kind, params
+
+
 def _normalize_policy_spec_aliases_for_validation(data: object) -> list[dict[str, Any]]:
     healing_events: list[dict[str, Any]] = []
     if not isinstance(data, dict):
@@ -1135,6 +1017,21 @@ def _normalize_policy_spec_aliases_for_validation(data: object) -> list[dict[str
     policy_spec = data.get("policy_spec")
     if not isinstance(policy_spec, dict):
         return healing_events
+    actions = policy_spec.get("interventions")
+    if isinstance(actions, list):
+        for index, action in enumerate(actions):
+            if not isinstance(action, dict):
+                continue
+            raw = action.get("kind")
+            params = action.get("params", {})
+            if not isinstance(raw, str) or not raw.strip() or not isinstance(params, dict):
+                continue
+            kind, encoded = _operator_identity(raw, params, index=index)
+            if kind != raw:
+                action.update(kind=kind, params=encoded)
+                healing_events.append(
+                    _schema_healing_event(f"policy_spec.interventions[{index}].kind", raw, kind)
+                )
     parameters = policy_spec.get("parameters")
     if not isinstance(parameters, list):
         return healing_events
@@ -1420,36 +1317,20 @@ def _normalize_formalizer_payload_for_validation(
 def _normalize_mechanism_params(
     kind: str,
     params: dict[str, Any],
-    *,
-    raw_kind: str,
-    intervention_id: str,
-    assumptions: list[AssumptionSpec],
 ) -> dict[str, Any]:
-    normalized = dict(params)
-    if kind in {"income_tax", "tax_subsidy"}:
-        # Legacy support instruments can be explored as a proxy subsidy.
-        # Keep the proxy parameter explicit in the candidate and its evidence.
-        if (
-            kind == "tax_subsidy"
-            and _normalize_id(raw_kind, prefix="mechanism") in _MECHANISM_KIND_ALIASES
-            and params
-            and not any(key in params for key in _RATE_PARAM_ALIASES)
+    """Canonicalize equivalent values without inventing an executable instrument."""
+    normalized = _canonicalize_params(params)
+    if kind in _RATE_KEYS:
+        if kind == "income_tax" and any(
+            key in normalized for key in ("tax_rate_reduction", "tax_relief_rate", "subsidy_rate")
         ):
-            normalized["rate"] = "0.1"
-            assumptions.append(
-                AssumptionSpec(
-                    assumption_id=f"assumed_rate_{truncated_hash(intervention_id, length=16)}",
-                    assumption_type=AssumptionType.PARAMETRIC,
-                    description=(
-                        f"Intervention {intervention_id} uses a scenario subsidy rate. "
-                        "The draft supplied no rate for this proxy."
-                    ),
-                    value=normalized["rate"],
-                    source="formalizer.scenario_rate",
-                    sensitivity_flag=True,
-                )
+            raise FormalizerSchemaValidationError(
+                "income_tax: conflicting_operator",
+                phase="intervention_parameters",
+                field_errors=[{"path": "params", "error": "conflicting_operator"}],
             )
-        rates = {_coerce_rate(normalized[key]) for key in _RATE_PARAM_ALIASES if key in normalized}
+        keys = _RATE_KEYS[kind]
+        rates = {_coerce_rate(normalized[key]) for key in keys if key in normalized}
         reason = None
         if not rates:
             reason = "missing_rate"
@@ -1463,26 +1344,12 @@ def _normalize_mechanism_params(
                 phase="intervention_parameters",
                 field_errors=[{"path": "params.rate", "error": reason}],
             )
+        for alias in keys[1:]:
+            normalized.pop(alias, None)
         normalized["rate"] = next(iter(rates))
 
-    executable_keys = _EXECUTABLE_PARAM_KEYS_BY_MECHANISM.get(kind)
-    if executable_keys is not None:
-        normalized = {
-            key: value
-            for key, value in normalized.items()
-            if key in executable_keys or key in _CANDIDATE_ONLY_PARAM_KEYS
-        }
-
     if kind == "adaptive_agent":
-        observation_space = normalized.get("observation_space")
-        observation_slots = _normalize_agent_slots(observation_space)
-        normalized["observation_space"] = observation_slots or list(
-            _DEFAULT_ADAPTIVE_OBSERVATION_SPACE
-        )
-        normalized["action_space"] = _normalize_adaptive_action_space(
-            normalized.get("action_space")
-        )
-        normalized["utility"] = _normalize_adaptive_utility(normalized.get("utility"))
+        _normalize_adaptive_params(normalized)
 
     return normalized
 
@@ -1581,7 +1448,7 @@ def _normalize_parameter_specs(
 
 
 def _is_valid_artifact_ref(value: Any) -> bool:
-    return isinstance(value, str) and bool(_ARTIFACT_ID_RE.fullmatch(value.strip()))
+    return isinstance(value, str) and bool(_ARTIFACT_ID_RE.fullmatch(value))
 
 
 def _intervention_rate(intervention: dict[str, Any]) -> Decimal | None:
@@ -1640,28 +1507,6 @@ def _ensure_budget_feasibility_constraint(bundle_data: dict[str, Any]) -> None:
     bundle_data["problem_frame"] = problem_data
 
 
-def _has_candidate_grounding_axis_bundle(params: Mapping[str, Any]) -> bool:
-    target_world_slot = params.get("target_world_slot")
-    sign = params.get("sign")
-    outcome_slots = params.get("outcome_slots")
-    effect_path = params.get("effect_path")
-    estimand = params.get("estimand")
-    return (
-        isinstance(target_world_slot, str)
-        and bool(target_world_slot.strip())
-        and isinstance(sign, str)
-        and bool(sign.strip())
-        and isinstance(outcome_slots, list)
-        and bool(outcome_slots)
-        and all(isinstance(item, str) and item.strip() for item in outcome_slots)
-        and isinstance(effect_path, list)
-        and bool(effect_path)
-        and all(isinstance(item, str) and item.strip() for item in effect_path)
-        and isinstance(estimand, str)
-        and bool(estimand.strip())
-    )
-
-
 def _normalize_trinity_bundle_for_linker(
     bundle: TrinityBundle,
     *,
@@ -1670,48 +1515,11 @@ def _normalize_trinity_bundle_for_linker(
     bundle_data = bundle.model_dump(mode="python")
     policy_data = bundle_data.get("policy_spec") or {}
     interventions = policy_data.get("interventions") or []
-    assumptions = list(bundle.model_spec.assumptions)
+    # Both declared and unbound operators keep their original Trinity identifiers.
+    # The caller's vocabulary cannot grant execution or substitute a mechanism.
     for intervention in interventions:
-        if not isinstance(intervention, dict):
-            continue
-        raw_kind = intervention["kind"]
-        params = intervention.get("params")
-        if not isinstance(params, dict):
-            params = {}
-        params = _canonicalize_params(params)
-        if raw_kind in candidate_operator_kinds or _has_candidate_grounding_axis_bundle(params):
-            kind = raw_kind
-        else:
-            kind = _normalize_mechanism_kind(raw_kind)
-            kind = _normalize_mechanism_kind_for_intervention(kind, intervention)
-        intervention["kind"] = kind
-        normalized_params = _normalize_mechanism_params(
-            kind,
-            params,
-            raw_kind=raw_kind,
-            intervention_id=intervention["intervention_id"],
-            assumptions=assumptions,
-        )
-        if (
-            kind == "adaptive_agent"
-            and "weights_artifact" in normalized_params
-            and not _is_valid_artifact_ref(normalized_params.get("weights_artifact"))
-        ):
-            normalized_params.pop("weights_artifact", None)
-            _append_policy_note(
-                policy_data,
-                "dropped_invalid_runtime_artifact_ref:"
-                f"{intervention.get('intervention_id')}:weights_artifact",
-            )
-        intervention["params"] = normalized_params
-    if len(assumptions) != len(bundle.model_spec.assumptions):
-        if len({item.assumption_id for item in assumptions}) != len(assumptions):
-            raise FormalizerSchemaValidationError(
-                "Duplicate assumption for a scenario rate.",
-                phase="intervention_parameters",
-                field_errors=[{"path": "model_spec.assumptions", "error": "duplicate_assumption"}],
-            )
-        bundle_data["model_spec"]["assumptions"] = assumptions
+        kind = intervention["kind"]
+        intervention["params"] = _normalize_mechanism_params(kind, intervention["params"])
     _normalize_parameter_specs(policy_data, interventions)
     _ensure_budget_feasibility_constraint(bundle_data)
     return TrinityBundle.model_validate(bundle_data)
@@ -1756,14 +1564,12 @@ def trinity_bundle_formalizer_generator_path(
                 fail_unknown_metrics=False,
                 schema_healing_mode="audit",
             )
-            candidate = TrinityBundle.model_validate(candidate_data)
+            candidate = _normalize_trinity_bundle_for_linker(
+                TrinityBundle.model_validate(candidate_data),
+                candidate_operator_kinds=candidate_operator_kinds,
+            )
         except (ValidationError, ValueError, TypeError):
             continue
-        if candidate.schema_version != bundle.schema_version:
-            candidate = candidate.model_copy(update={"schema_version": bundle.schema_version})
-        candidate = _normalize_trinity_bundle_for_linker(
-            candidate, candidate_operator_kinds=candidate_operator_kinds
-        )
         readable_response_seen = True
         if candidate.model_dump(mode="json") == expected:
             return "model_generated"
@@ -1772,12 +1578,113 @@ def trinity_bundle_formalizer_generator_path(
     return "path_unrecorded"
 
 
+def _draft_mechanism(
+    item: Mapping[str, Any], index: int, draft_id: str
+) -> tuple[str | None, dict[str, Any]]:
+    """Resolve structured draft fields without using prose or identifiers as operators."""
+    kind = item.get("kind", item.get("mechanism_type"))
+    params = item.get("params", item.get("parameters", {}))
+    for field, alias in (("kind", "mechanism_type"), ("params", "parameters")):
+        if field in item and alias in item and item[field] != item[alias]:
+            raise FormalizerSchemaValidationError(
+                f"Conflicting draft fields: {field} and {alias}",
+                phase="draft_interventions",
+                field_errors=[{"path": f"interventions[{index}].{field}", "error": "conflict"}],
+                draft_id=draft_id,
+            )
+    if not isinstance(params, dict):
+        raise FormalizerSchemaValidationError(
+            "Draft intervention parameters must be an object.",
+            phase="draft_interventions",
+            field_errors=[{"path": f"interventions[{index}].params", "error": "invalid_params"}],
+            draft_id=draft_id,
+        )
+    # Keep out-of-schema terms visible to the linker and runtime validator.
+    # A label such as target_population cannot authorize the default all-selector.
+    params = dict(params)
+    for key in sorted(item.keys() - _DRAFT_FIELDS):
+        if key in params and params[key] != item[key]:
+            raise FormalizerSchemaValidationError(
+                "Conflicting intervention terms.",
+                phase="draft_interventions",
+                field_errors=[{"path": f"interventions[{index}].{key}", "error": "conflict"}],
+                draft_id=draft_id,
+            )
+        params[key] = item[key]
+    if not isinstance(kind, str) or not kind.strip():
+        return None, _canonicalize_params(params)
+    kind, params = _operator_identity(kind, params, index=index, draft_id=draft_id)
+    return kind, _normalize_mechanism_params(kind, params)
+
+
+def _check_draft_interventions(draft: DraftResult, bundle: TrinityBundle) -> None:
+    """Reconcile explicit terms with the model response before returning a candidate."""
+    actions = bundle.policy_spec.interventions
+
+    def conflict(path: str) -> None:
+        raise FormalizerSchemaValidationError(
+            "Model response changed a declared intervention.",
+            phase="draft_interventions",
+            field_errors=[{"path": f"policy_spec.interventions{path}", "error": "draft_conflict"}],
+            draft_id=draft.draft_id,
+        )
+
+    if len(actions) != len(draft.interventions):
+        conflict("")
+    for index, (raw, action) in enumerate(zip(draft.interventions, actions, strict=True)):
+        kind, params = _draft_mechanism(raw, index, draft.draft_id)
+        if kind is not None and kind != action.kind:
+            conflict(f"[{index}].kind")
+        for key, value in params.items():
+            if key not in action.params or to_canonical_bytes(
+                action.params[key]
+            ) != to_canonical_bytes(value):
+                conflict(f"[{index}].params.{key}")
+        # A declared mechanism may accept optional parameters that would change
+        # behavior. An unbound proposal can still describe candidate effect paths.
+        if action.kind in DEFAULT_MECHANISM_REGISTRY.mechanisms:
+            added = action.params.keys() - params.keys()
+            if added:
+                conflict(f"[{index}].params.{min(added)}")
+        if "notes" in raw:
+            notes = raw["notes"]
+            if not isinstance(notes, (list, tuple)) or any(
+                note not in action.notes for note in notes
+            ):
+                conflict(f"[{index}].notes")
+        # Only compare structured fields the draft actually supplied. A generated
+        # label is not an instruction to change the target or execution order.
+        declared = {
+            key: raw[key]
+            for key in TrinityInterventionSpec.model_fields
+            if key in raw and key not in {"kind", "params", "notes", "intervention_id"}
+        }
+        try:
+            expected = TrinityInterventionSpec.model_validate(
+                {**action.model_dump(mode="python"), **declared}
+            )
+        except ValidationError as exc:
+            raise FormalizerSchemaValidationError(
+                "Invalid declared intervention terms.",
+                phase="draft_interventions",
+                field_errors=[
+                    {"path": f"policy_spec.interventions[{index}]", "error": "invalid_terms"}
+                ],
+                draft_id=draft.draft_id,
+            ) from exc
+        for key in declared:
+            if key == "schedule":
+                if schedule_range(expected.schedule) != schedule_range(action.schedule):
+                    conflict(f"[{index}].schedule")
+            elif getattr(expected, key) != getattr(action, key):
+                conflict(f"[{index}].{key}")
+
+
 def _draft_interventions_to_policy_spec(
     draft: DraftResult,
     *,
     policy_id: str,
     schema_version: str,
-    assumptions: list[AssumptionSpec],
 ) -> PolicySpec:
     interventions: list[TrinityInterventionSpec] = []
     params_specs: list[ParameterSpec] = []
@@ -1794,45 +1701,34 @@ def _draft_interventions_to_policy_spec(
             prefix="intervention",
             discriminator=f"{idx}:{raw_intervention_id}:{item.get('description', '')}",
         )
-        raw_kind = item.get("kind") or item.get("mechanism_type")
-        if not isinstance(raw_kind, str) or not raw_kind.strip():
+        kind, params = _draft_mechanism(item, idx, draft.draft_id)
+        if not kind:
             raise FormalizerSchemaValidationError(
                 "Draft intervention has no declared mechanism.",
                 phase="draft_interventions",
                 field_errors=[{"path": f"interventions[{idx}].kind", "error": "missing_kind"}],
                 draft_id=draft.draft_id,
             )
-        kind = _normalize_mechanism_kind(raw_kind)
-        item_for_kind = dict(item)
-        item_for_kind["intervention_id"] = intervention_id
-        kind = _normalize_mechanism_kind_for_intervention(kind, item_for_kind)
-        params = item.get("params", item.get("parameters", {}))
-        if not isinstance(params, dict):
-            params = {"value": str(params)}
-        params = _canonicalize_params(params)
-        params = _normalize_mechanism_params(
-            kind,
-            params,
-            raw_kind=raw_kind,
-            intervention_id=intervention_id,
-            assumptions=assumptions,
-        )
-
+        notes = list(item.get("notes") or [])
+        if item.get("description"):
+            notes.append(str(item["description"]).strip())
+        fields = {key: item[key] for key in TrinityInterventionSpec.model_fields if key in item}
         intervention = TrinityInterventionSpec.model_validate(
             {
+                **fields,
                 "intervention_id": intervention_id,
                 "kind": kind,
-                "target": item.get("target") or _default_target(),
-                "schedule": item.get("schedule") or _default_schedule(),
+                "target": item.get("target", _default_target()),
+                "schedule": item.get("schedule", _default_schedule()),
                 "params": params,
-                "notes": (
-                    [str(item.get("description", "")).strip()] if item.get("description") else []
-                ),
+                "notes": notes,
             }
         )
         interventions.append(intervention)
 
         for param_key, param_value in intervention.params.items():
+            if not _is_numeric_tunable_value(param_value):
+                continue
             param_id = _normalize_id(f"{intervention_id}_{param_key}", prefix="param")
             params_specs.append(
                 ParameterSpec(
@@ -1884,7 +1780,6 @@ def _build_trinity_bundle_from_draft(draft: DraftResult, *, schema_version: str)
         draft,
         policy_id=policy_id,
         schema_version=schema_version,
-        assumptions=assumptions,
     )
 
     if draft.rationale:
@@ -2067,6 +1962,13 @@ class LLMFormalizerAgent:
         schema_version: str = "1.0",
     ) -> TrinityBundle:
         self._last_schema_healing_events = ()
+        if schema_version != TRINITY_BUNDLE_SCHEMA_VERSION:
+            raise FormalizerSchemaValidationError(
+                "Unsupported Trinity schema version.",
+                phase="schema_validation",
+                field_errors=[{"path": "schema_version", "error": "unsupported_version"}],
+                draft_id=draft.draft_id,
+            )
         if not draft.interventions:
             # An empty proposal needs clarification. A model response cannot
             # reintroduce actions explicitly removed during consolidation.
@@ -2149,11 +2051,10 @@ Generate a valid TrinityBundle v{schema_version} JSON.
                     )
                 )
                 bundle = TrinityBundle.model_validate(normalized_data)
-                if schema_version and bundle.schema_version != schema_version:
-                    bundle = bundle.model_copy(update={"schema_version": schema_version})
                 normalized_bundle = _normalize_trinity_bundle_for_linker(
                     bundle, candidate_operator_kinds=self._candidate_operator_kinds
                 )
+                _check_draft_interventions(draft, normalized_bundle)
                 self._last_schema_healing_events = tuple(schema_healing_events)
                 return normalized_bundle
             except FormalizerSchemaValidationError:

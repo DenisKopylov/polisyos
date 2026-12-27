@@ -29,6 +29,7 @@ from tests._helpers.controlled_candidate_profile import (
     _controlled_formalizer_action_indices,
     _controlled_procurement_recording,
     _current_compiler_problem,
+    _declare_controlled_draft,
     _materialize_controlled_world_model_build,
     _materialize_controlled_world_model_record,
     _source_role_shape_pair,
@@ -800,10 +801,10 @@ def _two_child_recording(
         )
         interventions = payload["policy_spec"]["interventions"]
         retained = [row for row in interventions if row.get("kind") != "credit_guarantee"]
-        if {row.get("kind") for row in retained} != {
+        if [row.get("kind") for row in retained] != [
             "tax_relief_rate",
             "procurement_shock_intensity",
-        }:
+        ]:
             raise AssertionError("controlled_recording_child_interventions_changed")
         if declared_component_scopes:
             _declare_selected_child_scopes(retained)
@@ -820,6 +821,35 @@ def _two_child_recording(
         _replace_recording_response_payload(
             controlled, response_index=response_index, payload=payload
         )
+
+    draft_response_index, _, _ = _source_role_shape_pair(
+        recording,
+        controlled,
+        role="draft",
+        payload_key="interventions",
+        payload_type=list,
+    )
+    _draft_response, draft_payload = _recording_response_payload(
+        responses, draft_response_index, expected_role="draft"
+    )
+    draft_interventions = draft_payload.get("interventions")
+    if not isinstance(draft_interventions, list) or len(draft_interventions) != 3:
+        raise AssertionError("controlled_recording_draft_interventions_missing")
+    retained_draft = [
+        row
+        for row in draft_interventions
+        if isinstance(row, dict)
+        and row.get("mechanism_type") in {"tax_relief_rate", "procurement_shock_intensity"}
+    ]
+    if [row.get("mechanism_type") for row in retained_draft] != [
+        "tax_relief_rate",
+        "procurement_shock_intensity",
+    ]:
+        raise AssertionError("controlled_recording_two_child_draft_actions_changed")
+    draft_payload["interventions"] = retained_draft
+    _replace_recording_response_payload(
+        controlled, response_index=draft_response_index, payload=draft_payload
+    )
 
     fixture_id = (
         "synthetic_two_n4_children_"
@@ -848,6 +878,7 @@ def _two_child_recording(
 def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any]:
     """Declare two scopes while keeping all three original N4 proposals available."""
     scoped = copy.deepcopy(recording)
+    _declare_controlled_draft(recording, scoped, overrides={})
     response_hashes = []
     response_rows = scoped.get("responses")
     for response_index in _controlled_formalizer_action_indices(
@@ -857,6 +888,12 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
             response_rows, response_index, expected_role="formalizer"
         )
         interventions = payload["policy_spec"]["interventions"]
+        if [row.get("kind") for row in interventions] != [
+            "tax_relief_rate",
+            "procurement_shock_intensity",
+            "credit_guarantee",
+        ]:
+            raise AssertionError("scoped_second_capture_action_order_changed")
         _declare_selected_child_scopes(
             interventions,
             tax_scope=("firms", "rural"),
@@ -875,10 +912,20 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
         )
     source_id = str(recording["recording_id"])
     source_hash = str(recording["recording_content_hash"])
+    draft_response_hash = next(
+        str(row["raw_response_hash"])
+        for row in scoped["responses"]
+        if isinstance(row, dict) and row.get("role") == "draft" and row.get("status") == "success"
+    )
     fixture_id = (
         "synthetic_scoped_second_capture_"
         + gy_content_hash(
-            {"source_id": source_id, "source_hash": source_hash, "response_hashes": response_hashes}
+            {
+                "source_id": source_id,
+                "source_hash": source_hash,
+                "draft_response_hash": draft_response_hash,
+                "response_hashes": response_hashes,
+            }
         ).removeprefix("sha256:")[:20]
     )
     scoped.update(
@@ -923,11 +970,11 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
     # tracked L6 owner. Adapt that third proposal into a candidate-only budget
     # action using the existing owner binding. This fixture asserts no law
     # authority or empirical downstream effect.
-    expected_kinds = {
-        "budget_allocation_multiplier",
+    expected_kind_order = (
         "tax_relief_rate",
         "procurement_shock_intensity",
-    }
+        "budget_allocation_multiplier",
+    )
     _draft_response, draft_payload = _recording_response_payload(
         responses, draft_response_index, expected_role="draft"
     )
@@ -947,7 +994,7 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
     if len(draft_procurement) != 1 or len(draft_guarantee) != 1:
         raise AssertionError("controlled_recording_draft_source_candidates_not_unique")
     draft_procurement[0]["parameters"] = {
-        "intensity": 1,
+        "intensity": "1",
         "target_world_slot": "cells.distress_score",
         "sign": "decrease",
         "outcome_slots": ["cells.output"],
@@ -984,8 +1031,8 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
             ),
         }
     )
-    if {row.get("mechanism_type") for row in draft_interventions if isinstance(row, dict)} != (
-        expected_kinds
+    if [row.get("mechanism_type") for row in draft_interventions if isinstance(row, dict)] != list(
+        expected_kind_order
     ):
         raise AssertionError("controlled_recording_draft_three_child_interventions_changed")
     draft_payload["narrative"] = (
@@ -1125,7 +1172,7 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         _replace_recording_response_payload(
             controlled, response_index=response_index, payload=payload
         )
-        if {row.get("kind") for row in interventions} != expected_kinds:
+        if [row.get("kind") for row in interventions] != list(expected_kind_order):
             raise AssertionError("controlled_recording_three_child_interventions_changed")
 
     _critic_response, critic_payload = _recording_response_payload(
@@ -2604,9 +2651,9 @@ def _n7_project_source_action_recording(
 ) -> dict[str, Any]:
     """Derive a synthetic single-lever replay input, optionally varying its rate.
 
-    The source recording and response bytes remain untouched. Every valid
-    captured formalizer response is projected to the exact declared action so
-    the recorded replay client cannot reintroduce an undeclared sibling.
+    The source recording remains untouched. The projected draft declares its
+    action values before replay, and each captured formalizer response is
+    projected to that same action set.
     """
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
@@ -2630,6 +2677,32 @@ def _n7_project_source_action_recording(
     source_rows = recording.get("responses")
     if not isinstance(source_rows, list):
         raise ValueError("n7_source_action_projection_source_responses_missing")
+    draft_response_index, source_draft_response, _ = _source_role_shape_pair(
+        recording,
+        copy.deepcopy(recording),
+        role="draft",
+        payload_key="interventions",
+        payload_type=list,
+    )
+    _source_draft, source_draft_payload = _recording_response_payload(
+        source_rows, draft_response_index, expected_role="draft"
+    )
+    source_draft_actions = source_draft_payload.get("interventions")
+    if not isinstance(source_draft_actions, list):
+        raise ValueError("n7_source_action_projection_draft_missing")
+    source_declared_actions = [
+        row
+        for row in source_draft_actions
+        if isinstance(row, dict)
+        and row.get("mechanism_type") == operator_kind
+        and isinstance(row.get("parameters"), dict)
+        and row["parameters"].get("target_world_slot") == target_world_slot
+    ]
+    if len(source_declared_actions) != 1:
+        raise ValueError("n7_source_action_projection_draft_owner_unsupported")
+    source_declared_parameters = source_declared_actions[0].get("parameters")
+    if not isinstance(source_declared_parameters, dict):
+        raise ValueError("n7_source_action_projection_draft_parameters_missing")
     selected_rows: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
     for index, row in enumerate(source_rows):
         if (
@@ -2650,8 +2723,22 @@ def _n7_project_source_action_recording(
     if not selected_rows:
         raise ValueError("n7_source_action_projection_formalizer_missing")
 
-    projected = copy.deepcopy(recording)
-    projected_response_lineage: list[dict[str, str]] = []
+    def numeric_text(value: object) -> str:
+        """Normalize one declared finite numeric fixture value."""
+        try:
+            number = Decimal(str(value))
+        except (ArithmeticError, ValueError) as exc:
+            raise ValueError("n7_source_action_projection_numeric_declaration_invalid") from exc
+        if not number.is_finite():
+            raise ValueError("n7_source_action_projection_numeric_declaration_invalid")
+        return format(number.normalize(), "f")
+
+    default_parameter_path: str | None = None
+    default_parameter_value: str | None = None
+    selected_parameter_bounds: tuple[str, str] | None = None
+    prepared_rows: list[
+        tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]
+    ] = []
     for response_index, source_response, source_payload in selected_rows:
         policy_spec = source_payload["policy_spec"]
         interventions = policy_spec.get("interventions")
@@ -2672,60 +2759,138 @@ def _n7_project_source_action_recording(
         intervention_id = selected_action.get("intervention_id")
         if not isinstance(intervention_id, str) or not intervention_id:
             raise ValueError("n7_source_action_projection_intervention_id_missing")
-        matching_parameters = [
+        action_parameters = [
             row
             for row in parameters
             if isinstance(row, dict) and row.get("intervention_id") == intervention_id
         ]
-        if len(matching_parameters) != 1:
+        declared_matches = [
+            row
+            for row in action_parameters
+            if isinstance(row.get("param_path"), str)
+            and row["param_path"] in source_declared_parameters
+        ]
+        if default_parameter_path is None:
+            if len(declared_matches) != 1:
+                raise ValueError("n7_source_action_projection_parameter_not_unique")
+            default_parameter_path = str(declared_matches[0]["param_path"])
+            default_parameter_value = numeric_text(
+                source_declared_parameters[default_parameter_path]
+            )
+        matching_parameters = [
+            row for row in action_parameters if row.get("param_path") == default_parameter_path
+        ]
+        if len(matching_parameters) != 1 or default_parameter_value is None:
             raise ValueError("n7_source_action_projection_parameter_not_unique")
+        parameter = matching_parameters[0]
+        if (
+            numeric_text(selected_action["params"].get(default_parameter_path))
+            != default_parameter_value
+            or numeric_text(parameter.get("default_value")) != default_parameter_value
+        ):
+            raise ValueError("n7_source_action_projection_declared_default_mismatch")
+        if include_declared_bounds:
+            bounds = (
+                numeric_text(parameter.get("min_value")),
+                numeric_text(parameter.get("max_value")),
+            )
+            if selected_parameter_bounds is None:
+                selected_parameter_bounds = bounds
+            elif bounds != selected_parameter_bounds:
+                raise ValueError("n7_source_action_projection_declared_bounds_mismatch")
+        prepared_rows.append(
+            (response_index, source_response, source_payload, selected_action, parameter)
+        )
 
+    if default_parameter_path is None or default_parameter_value is None:
+        raise ValueError("n7_source_action_projection_parameter_not_unique")
+    if include_declared_bounds:
+        if selected_parameter_bounds is None:
+            raise ValueError("n7_source_action_projection_declared_bounds_missing")
+        minimum, maximum = selected_parameter_bounds
+        if not Decimal(minimum) < Decimal(default_parameter_value) < Decimal(maximum):
+            raise ValueError("n7_source_action_projection_declared_bounds_invalid")
+        draft_values = (default_parameter_value, minimum, maximum)
+    else:
+        draft_values = (default_parameter_value,)
+
+    projected = copy.deepcopy(recording)
+    _declare_controlled_draft(recording, projected, overrides={})
+    _draft_response, draft_payload = _recording_response_payload(
+        projected["responses"], draft_response_index, expected_role="draft"
+    )
+    (declared_action,) = (
+        row
+        for row in draft_payload["interventions"]
+        if row["mechanism_type"] == operator_kind
+        and row["parameters"].get("target_world_slot") == target_world_slot
+    )
+    draft_payload["interventions"] = [
+        {
+            "name": f"declared_{operator_kind}_{index + 1}",
+            "description": "Candidate-only input declared for this replay.",
+            "mechanism_type": operator_kind,
+            "parameters": {
+                **copy.deepcopy(declared_action["parameters"]),
+                default_parameter_path: value,
+            },
+        }
+        for index, value in enumerate(draft_values)
+    ]
+    _replace_recording_response_payload(
+        projected, response_index=draft_response_index, payload=draft_payload
+    )
+    projected_draft = projected["responses"][draft_response_index]
+    projected_draft["derived_from_response_hash"] = source_draft_response["raw_response_hash"]
+    projected_draft_response_hash = str(projected_draft["raw_response_hash"])
+
+    projected_response_lineage: list[dict[str, str]] = []
+    for (
+        response_index,
+        source_response,
+        source_payload,
+        source_action,
+        source_parameter,
+    ) in prepared_rows:
+        policy_spec = source_payload["policy_spec"]
+        selected_action = copy.deepcopy(source_action)
+        intervention_id = selected_action.get("intervention_id")
+        parameter = copy.deepcopy(source_parameter)
+        selected_action["params"][default_parameter_path] = default_parameter_value
+        parameter["default_value"] = default_parameter_value
         projected_payload = copy.deepcopy(source_payload)
         projected_policy = copy.deepcopy(policy_spec)
         projected_policy["interventions"] = [copy.deepcopy(selected_action)]
-        projected_policy["parameters"] = [copy.deepcopy(matching_parameters[0])]
+        projected_policy["parameters"] = [copy.deepcopy(parameter)]
         if include_declared_bounds:
             # N4 evaluates each action as a separate shadow candidate. This
             # local sensitivity fixture is not a combined executable policy
             # or a claim of three independently observed model proposals.
-            parameter = matching_parameters[0]
-            if (
-                parameter.get("param_path") != "rate"
-                or selected_action["params"].get("rate") != parameter.get("default_value")
-                or not all(
-                    isinstance(parameter.get(field), str) and Decimal(parameter[field]).is_finite()
-                    for field in ("min_value", "default_value", "max_value")
-                )
-                or not (
-                    Decimal(0)
-                    <= Decimal(parameter["min_value"])
-                    < Decimal(parameter["default_value"])
-                    < Decimal(parameter["max_value"])
-                    <= Decimal(1)
-                )
+            if selected_parameter_bounds is None:
+                raise ValueError("n7_source_action_projection_declared_bounds_missing")
+            for field, value in zip(
+                ("min_value", "max_value"), selected_parameter_bounds, strict=True
             ):
-                raise ValueError("n7_declared_rate_bounds_invalid")
-            for field in ("min_value", "max_value"):
                 action = copy.deepcopy(selected_action)
                 variant = copy.deepcopy(parameter)
                 action_id = f"{intervention_id}_{field}"
                 action["intervention_id"] = action_id
-                action["params"]["rate"] = parameter[field]
+                action["params"][default_parameter_path] = value
                 variant["intervention_id"] = action_id
                 variant["param_id"] = f"{parameter['param_id']}_{field}"
-                variant["default_value"] = parameter[field]
+                variant["default_value"] = value
                 projected_policy["interventions"].append(action)
                 projected_policy["parameters"].append(variant)
         projected_payload["policy_spec"] = projected_policy
-        projected_raw = json.dumps(projected_payload, sort_keys=True, separators=(",", ":"))
+        source_response_hash = str(source_response["raw_response_hash"])
         projected_response = projected["responses"][response_index]
         if not isinstance(projected_response, dict):
             raise ValueError("n7_source_action_projection_selected_response_invalid")
-        source_response_hash = str(source_response["raw_response_hash"])
         projected_response["derived_from_response_hash"] = source_response_hash
         projected_response["source_action_intervention_id"] = intervention_id
-        projected_response["raw_response"] = projected_raw
-        projected_response["raw_response_hash"] = gy_content_hash(projected_raw)
+        _replace_recording_response_payload(
+            projected, response_index=response_index, payload=projected_payload
+        )
         projected_response_lineage.append(
             {
                 "source_response_hash": source_response_hash,
@@ -2735,10 +2900,13 @@ def _n7_project_source_action_recording(
 
     source_recording_id = str(recording["recording_id"])
     source_recording_hash = str(recording["recording_content_hash"])
+    source_draft_response_hash = str(source_draft_response["raw_response_hash"])
     projection_basis = {
         "schema_version": "policyos.test.n7_source_action_projection.v1",
         "source_recording_id": source_recording_id,
         "source_recording_content_hash": source_recording_hash,
+        "source_draft_response_hash": source_draft_response_hash,
+        "projected_draft_response_hash": projected_draft_response_hash,
         "source_formalizer_responses": projected_response_lineage,
         "rate_fields": (
             ["default_value", "min_value", "max_value"]

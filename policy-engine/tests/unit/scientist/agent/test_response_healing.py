@@ -422,8 +422,7 @@ async def test_explicit_zero_rate_survives_repair_and_has_no_estimated_rate_assu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["direct-grant", "direct_grant"])
-async def test_saved_candidate_distinguishes_proxy_rate_from_declared_rate(tmp_path, kind):
+async def test_saved_candidate_keeps_distinct_instruments_and_amounts(tmp_path):
     from polisyos.core.artifacts import FileSystemCAS
     from polisyos.scientist.policy_design.schema import (
         PolicyCandidateSchema,
@@ -432,29 +431,110 @@ async def test_saved_candidate_distinguishes_proxy_rate_from_declared_rate(tmp_p
     )
 
     store = FileSystemCAS(tmp_path / "cas")
-    for payload, assumed in (({"grant_amount": "500"}, True), ({"grant_rate": "10%"}, False)):
+    cases = [
+        ("direct_grant", {"grant_amount": "5"}),
+        ("direct_grant", {"grant_amount": "500"}),
+        ("direct-grant", {"grant_rate": "10%"}),
+        ("credit_guarantee", {"aggregate_exposure_cap": {"amount": "500", "currency": "EUR"}}),
+        ("tax_subsidy", {"rate": "0.1"}),
+    ]
+    refs = set()
+    for kind, params in cases:
         draft = create_mock_draft(
             draft_id="grant",
-            interventions=[{"intervention_id": "support", "kind": kind, "params": payload}],
+            interventions=[{"intervention_id": "support", "kind": kind, "params": params}],
         )
         bundle = await MockFormalizerAgent().formalize(draft)
         ref = persist_policy_candidate_schema(
             store, PolicyCandidateSchema.from_trinity_bundle(bundle), return_selected_profile=True
         )
+        refs.add(str(ref.artifact_id))
         saved = load_policy_candidate_schema(FileSystemCAS(tmp_path / "cas"), ref)
-        assert saved.trinity_bundle.policy_spec.interventions[0].params["rate"] == "0.1"
-        proxies = [
-            a
-            for a in saved.trinity_bundle.model_spec.assumptions
-            if a.source == "formalizer.scenario_rate"
-        ]
-        assert len(proxies) == int(assumed)
-        if assumed:
-            assert proxies[0].sensitivity_flag
-            assert any(
-                row.source_assumption_id == proxies[0].assumption_id
-                for row in saved.evidence_assumptions
+        (action,) = saved.trinity_bundle.policy_spec.interventions
+        if kind == "direct-grant":
+            assert action.kind.startswith("unbound_")
+            assert action.params == {**params, "candidate_lever_id": kind}
+            response = bundle.model_dump(mode="json")
+            response["policy_spec"]["interventions"][0].update(kind=kind, params=params)
+            agent = LLMFormalizerAgent(_FakeJSONLLMClient(response), schema_healing_mode="audit")
+            candidate = await agent.formalize(draft)
+            assert candidate.policy_spec.interventions == [action]
+            calls = (
+                SimpleNamespace(role_hint="formalizer", status="success", parsed_json=response),
             )
+            assert (
+                formalizer_module.trinity_bundle_formalizer_generator_path(
+                    candidate, recorded_calls=calls
+                )
+                == "model_generated"
+            )
+            strict = LLMFormalizerAgent(_FakeJSONLLMClient(response), schema_healing_mode="strict")
+            with pytest.raises(FormalizerSchemaValidationError, match="strict mode"):
+                await strict.formalize(draft)
+        else:
+            assert (action.kind, action.params) == (kind, params)
+        assert not any(
+            a.source == "formalizer.scenario_rate"
+            for a in saved.trinity_bundle.model_spec.assumptions
+        )
+        _, report = link_trinity(saved.trinity_bundle, _default_registries())
+        assert report.ok is (kind == "tax_subsidy")
+        if not report.ok:
+            assert any(i.code == "unknown_mechanism" for i in report.issues)
+    assert len(refs) == len(cases)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["kind", "rate", "cap", "expiry", "extra", "remove"])
+async def test_model_cannot_replace_a_structured_action_or_drop_a_term(change):
+    draft = create_mock_draft(
+        interventions=[
+            {
+                "intervention_id": "households",
+                "kind": "income_tax",
+                "params": {"rate": "20%", "cap": "50", "valid_until": "2028-01-01"},
+            }
+        ]
+    )
+    response = (await MockFormalizerAgent().formalize(draft)).model_dump(mode="json")
+    item = response["policy_spec"]["interventions"][0]
+    assert item["params"] == {"rate": "0.2", "cap": "50", "valid_until": "2028-01-01"}
+    response["policy_spec"]["parameters"] = []
+    if change == "kind":
+        item["kind"] = "tax_subsidy"
+    elif change == "rate":
+        item["params"]["rate"] = "0.3"
+    elif change == "cap":
+        item["params"].pop("cap")
+    elif change == "expiry":
+        item["params"]["valid_until"] = "2027-01-01"
+    elif change == "extra":
+        item["unresolved_condition"] = "term outside the schema"
+    else:
+        response["policy_spec"]["interventions"] = []
+    with pytest.raises(FormalizerSchemaValidationError) as failure:
+        await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+    assert failure.value.field_errors[0]["path"].startswith("policy_spec.interventions")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["migrant_households", "grant_window", "mobile_households"])
+async def test_structured_draft_preserves_the_declared_tax_and_prose(label):
+    draft = create_mock_draft(
+        interventions=[
+            {
+                "intervention_id": label,
+                "kind": "income_tax",
+                "params": {"rate": "20%"},
+                "notes": ["No grant is being proposed."],
+                "description": "Income tax",
+            }
+        ]
+    )
+    (action,) = (await MockFormalizerAgent().formalize(draft)).policy_spec.interventions
+    assert action.kind == "income_tax"
+    assert action.params == {"rate": "0.2"}
+    assert "No grant is being proposed." in action.notes
 
 
 @pytest.mark.asyncio
@@ -543,7 +623,7 @@ async def test_mock_formalizer_canonicalizes_float_params_for_trinity_contract()
     bundle = await MockFormalizerAgent().formalize(draft)
     params = bundle.policy_spec.interventions[0].params
 
-    assert "adjustment_trigger" not in params
+    assert params["adjustment_trigger"] == "security_risk > 0.6"
     assert params["learning_rate"] == "0.01"
     assert params["policy_model"]["temperature"] == "0.25"
     assert params["action_space"]["bands"] == ["0.1", 1]
@@ -590,7 +670,7 @@ async def test_formalizer_normalizes_generated_mechanism_params_for_trinity_link
                 "intervention_id": "tax_relief",
                 "kind": "tax_subsidy",
                 "params": {
-                    "tax_rate_reduction": 0.2,
+                    "rate": 0.2,
                     "duration_years": 3,
                 },
             },
@@ -617,14 +697,19 @@ async def test_formalizer_normalizes_generated_mechanism_params_for_trinity_link
     _, report = link_trinity(bundle, _default_registries())
     errors = [issue for issue in report.issues if issue.severity == LinkSeverity.ERROR]
 
-    assert errors == []
+    assert {i.path[-1] for i in errors if i.code == "missing_param"} == {
+        "observation_space",
+        "action_space",
+        "utility",
+    }
     assert bundle.policy_spec.interventions[0].params["rate"] == "0.2"
-    assert set(bundle.policy_spec.interventions[0].params) == {"rate"}
+    assert bundle.policy_spec.interventions[0].params["duration_years"] == 3
     assert bundle.policy_spec.interventions[1].params["rate"] == "0.25"
-    assert set(bundle.policy_spec.interventions[1].params) == {"rate"}
-    assert bundle.policy_spec.interventions[2].params["observation_space"]
-    assert bundle.policy_spec.interventions[2].params["action_space"]
-    assert bundle.policy_spec.interventions[2].params["utility"]
+    assert bundle.policy_spec.interventions[1].params == {"rate": "0.25", "monthly_cap_usd": 500}
+    assert bundle.policy_spec.interventions[2].params == {
+        "risk_weight_energy": "0.4",
+        "min_score_for_support": "0.65",
+    }
 
 
 @pytest.mark.asyncio
@@ -656,6 +741,18 @@ async def test_formalizer_normalizes_adaptive_agent_params_for_runtime_execution
         ],
     )
 
+    with pytest.raises(FormalizerSchemaValidationError, match="Unresolved agent utility"):
+        await MockFormalizerAgent().formalize(draft)
+    proposal = draft.interventions[0]["params"]
+    proposal["utility"] = "crra"
+    limited = await MockFormalizerAgent().formalize(draft)
+    incomplete = limited.policy_spec.interventions[0].params
+    assert incomplete["observation_space"] == proposal["observation_space"]
+    assert incomplete["action_space"]["affects"] == proposal["action_space"]["affects"]
+    _, report = link_trinity(limited, _default_registries())
+    assert not report.ok
+    proposal["observation_space"] = ["agents.income"]
+    proposal["action_space"]["affects"] = ["agents.income"]
     bundle = await MockFormalizerAgent().formalize(draft)
     params = bundle.policy_spec.interventions[0].params
 
@@ -672,7 +769,95 @@ async def test_formalizer_normalizes_adaptive_agent_params_for_runtime_execution
 
 
 @pytest.mark.asyncio
-async def test_formalizer_maps_tax_relief_semantics_away_from_tax_collection():
+@pytest.mark.parametrize("goal", ["maximize_aid_efficiency", "maximize_survival_and_fairness"])
+async def test_policy_goal_cannot_become_agent_utility(goal):
+    draft = create_mock_draft(
+        interventions=[{"kind": "adaptive_agent", "params": {"utility": goal}}]
+    )
+    with pytest.raises(FormalizerSchemaValidationError) as failure:
+        await MockFormalizerAgent().formalize(draft)
+    assert failure.value.field_errors == [
+        {"path": "params.utility", "error": "unsupported_agent_utility", "raw": goal}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["learning_rate", "lost_note", "false_seed"])
+async def test_model_cannot_add_registered_behavior_or_drop_source_notes(change):
+    draft = create_mock_draft(
+        interventions=[
+            {
+                "kind": "adaptive_agent",
+                "notes": ["Check group membership before execution."],
+                "params": {
+                    "observation_space": ["agents.income"],
+                    "action_space": {"type": "continuous", "dim": 1, "affects": ["agents.income"]},
+                    "utility": "crra",
+                },
+            }
+        ]
+    )
+    response = (await MockFormalizerAgent().formalize(draft)).model_dump(mode="json")
+    action = response["policy_spec"]["interventions"][0]
+    if change == "lost_note":
+        action["notes"] = []
+    elif change == "false_seed":
+        action["params"]["seed"] = 4
+    else:
+        action["params"]["learning_rate"] = "0.9"
+    # These optional settings are legal in the mechanism registry. Only the
+    # contract with the original proposal can distinguish the introduced change.
+    with pytest.raises(FormalizerSchemaValidationError, match="declared intervention"):
+        await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+
+
+@pytest.mark.asyncio
+async def test_target_population_and_untyped_limit_cannot_fall_back_to_unrestricted_tax():
+    draft = create_mock_draft(
+        interventions=[
+            {
+                "mechanism_type": "income_tax",
+                "target_population": "workers in district A",
+                "annual_cap": {"amount": "30", "currency": "EUR"},
+                "parameters": {"rate": "20%"},
+            }
+        ]
+    )
+    bundle = await MockFormalizerAgent().formalize(draft)
+    terms = bundle.policy_spec.interventions[0].params
+    assert terms["target_population"] == "workers in district A"
+    assert terms["annual_cap"] == {"amount": "30", "currency": "EUR"}
+    response = bundle.model_dump(mode="json")
+    response["policy_spec"]["interventions"][0]["params"].pop("target_population")
+    with pytest.raises(FormalizerSchemaValidationError) as failure:
+        await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+    assert failure.value.field_errors[0]["path"].endswith(".target_population")
+
+
+@pytest.mark.asyncio
+async def test_equivalent_schedule_preserves_action_but_shorter_one_conflicts():
+    draft = create_mock_draft(
+        interventions=[
+            {
+                "kind": "income_tax",
+                "schedule": {"start_step": 3, "duration_steps": 2},
+                "params": {"rate": "20%"},
+            }
+        ]
+    )
+    response = (await MockFormalizerAgent().formalize(draft)).model_dump(mode="json")
+    action = response["policy_spec"]["interventions"][0]
+    action["schedule"] = {"start_step": 3, "end_step": 4}
+    same = await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+    assert same.policy_spec.interventions[0].schedule.end_step == 4
+    action["schedule"]["end_step"] = 3
+    with pytest.raises(FormalizerSchemaValidationError) as failure:
+        await LLMFormalizerAgent(_FakeJSONLLMClient(response)).formalize(draft)
+    assert failure.value.field_errors[0]["path"].endswith(".schedule")
+
+
+@pytest.mark.asyncio
+async def test_explicit_relief_and_a_conflicting_collection_are_distinct():
     draft = create_mock_draft(
         draft_id="draft_tax_relief_semantics",
         interventions=[
@@ -687,11 +872,14 @@ async def test_formalizer_maps_tax_relief_semantics_away_from_tax_collection():
         ],
     )
 
+    with pytest.raises(FormalizerSchemaValidationError, match="conflicting_operator"):
+        await MockFormalizerAgent().formalize(draft)
+    draft.interventions[0]["kind"] = "tax_relief"
     bundle = await MockFormalizerAgent().formalize(draft)
-    intervention = bundle.policy_spec.interventions[0]
-
-    assert intervention.kind == "tax_subsidy"
-    assert intervention.params == {"rate": "0.3"}
+    (action,) = bundle.policy_spec.interventions
+    assert (action.kind, action.params) == ("tax_relief", {"tax_relief_rate": "30%"})
+    _, report = link_trinity(bundle, _default_registries())
+    assert any(i.code == "unknown_mechanism" for i in report.issues)
 
 
 @pytest.mark.asyncio
@@ -715,7 +903,7 @@ async def test_formalizer_adds_budget_constraint_for_high_rate_support():
 
 
 @pytest.mark.asyncio
-async def test_formalizer_maps_generic_policy_support_mechanisms_to_linkable_contracts():
+async def test_generic_support_stays_unbound_across_repair():
     draft = create_mock_draft(
         draft_id="draft_generic_support_mechanisms",
         interventions=[
@@ -742,23 +930,13 @@ async def test_formalizer_maps_generic_policy_support_mechanisms_to_linkable_con
     _, report = link_trinity(bundle, _default_registries())
     errors = [issue for issue in report.issues if issue.severity == LinkSeverity.ERROR]
 
-    assert errors == []
-    assert [item.kind for item in bundle.policy_spec.interventions] == [
-        "tax_subsidy",
-        "tax_subsidy",
-    ]
-    assert bundle.policy_spec.interventions[0].params["rate"] == "0.1"
-    assumed = [a for a in bundle.model_spec.assumptions if a.assumption_type.value == "parametric"]
-    assert len(assumed) == 1
-    assert assumed[0].sensitivity_flag and assumed[0].source == "formalizer.scenario_rate"
-    assert "grant_window" in assumed[0].description
-    assert str(assumed[0].value) == "0.1"
-    assert (await MockFormalizerAgent().repair_ir(bundle, [])).model_spec.assumptions == (
-        bundle.model_spec.assumptions
-    )
-    assert bundle.policy_spec.interventions[1].params["rate"] == "0.7"
-    assert set(bundle.policy_spec.interventions[0].params) == {"rate"}
-    assert set(bundle.policy_spec.interventions[1].params) == {"rate"}
+    assert len([i for i in errors if i.code == "unknown_mechanism"]) == 2
+    repaired = await MockFormalizerAgent().repair_ir(bundle, [])
+    assert repaired == bundle
+    for actual, source in zip(repaired.policy_spec.interventions, draft.interventions, strict=True):
+        assert actual.kind == source["kind"]
+        assert actual.params == source["params"]
+    assert not any(a.source == "formalizer.scenario_rate" for a in repaired.model_spec.assumptions)
 
 
 @pytest.mark.asyncio
@@ -777,6 +955,7 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
             "params": {"aggregate_exposure_cap": cap, "target_world_slot": "credit_access"},
         }
     ]
+    draft.interventions = payload["policy_spec"]["interventions"]
     declared = frozenset({kind})
     candidate = await LLMFormalizerAgent(
         _FakeJSONLLMClient(payload), candidate_operator_kinds=declared
@@ -785,10 +964,7 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
 
     (selected,) = candidate.policy_spec.interventions
     assert not any(a.source == "formalizer.scenario_rate" for a in candidate.model_spec.assumptions)
-    assert any(
-        a.source == "formalizer.scenario_rate" and "candidate_budget" in a.description
-        for a in ordinary.model_spec.assumptions
-    )
+    assert ordinary == candidate
     assert selected.kind == kind
     assert selected.params == {"aggregate_exposure_cap": cap, "target_world_slot": "credit_access"}
     assert not candidate.policy_spec.mechanism_bindings
@@ -800,8 +976,7 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
     )
 
     (ordinary_intervention,) = ordinary.policy_spec.interventions
-    assert ordinary_intervention.kind == "tax_subsidy"
-    assert ordinary_intervention.params == {"rate": "0.1", "target_world_slot": "credit_access"}
+    assert ordinary_intervention == selected
     calls = (SimpleNamespace(role_hint="formalizer", status="success", parsed_json=payload),)
     assert (
         formalizer_module.trinity_bundle_formalizer_generator_path(
@@ -809,6 +984,7 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
         )
         == "model_generated"
     )
+    payload["policy_spec"]["interventions"][0]["params"]["aggregate_exposure_cap"]["amount"] = "99"
     assert (
         formalizer_module.trinity_bundle_formalizer_generator_path(
             ordinary, recorded_calls=calls, candidate_operator_kinds=declared
@@ -818,7 +994,7 @@ async def test_unbound_candidate_keeps_declared_operator_and_budget(kind: str) -
 
 
 @pytest.mark.asyncio
-async def test_formalizer_strips_non_runtime_tax_subsidy_params_before_execution():
+async def test_formalizer_keeps_unresolved_terms_visible_to_runtime_validation():
     draft = create_mock_draft(
         draft_id="draft_runtime_strict_params",
         interventions=[
@@ -839,7 +1015,14 @@ async def test_formalizer_strips_non_runtime_tax_subsidy_params_before_execution
     intervention = bundle.policy_spec.interventions[0]
 
     assert intervention.kind == "tax_subsidy"
-    assert intervention.params == {"rate": "0.1"}
+    assert intervention.params == draft.interventions[0]["params"]
+    _, report = link_trinity(bundle, _default_registries())
+    assert not report.ok
+    assert {i.path[-1] for i in report.issues if i.code == "unknown_param"} == {
+        "exemptions",
+        "tax_rate",
+        "valid_until",
+    }
 
 
 @pytest.mark.asyncio
@@ -894,21 +1077,23 @@ async def test_llm_formalizer_drops_unresolved_and_non_numeric_tunable_parameter
     ]
     payload["policy_spec"]["interventions"][0]["params"]["learning_rate"] = "0.05"
 
-    client = _FakeJSONLLMClient(payload)
-    formalized = await LLMFormalizerAgent(client).formalize(draft)
+    draft.interventions = payload["policy_spec"]["interventions"]
+    with pytest.raises(FormalizerSchemaValidationError, match="Unresolved agent weights"):
+        await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
+    with pytest.raises(FormalizerSchemaValidationError, match="Unresolved agent weights"):
+        await MockFormalizerAgent().formalize(draft)
+    valid_ref = "sha256:" + "a" * 64
+    draft.interventions[0]["params"]["weights_artifact"] = valid_ref
+    formalized = await LLMFormalizerAgent(_FakeJSONLLMClient(payload)).formalize(draft)
 
     assert [param.param_id for param in formalized.policy_spec.parameters] == ["learning_rate"]
     assert formalized.policy_spec.parameters[0].param_path == "learning_rate"
-    assert "weights_artifact" not in formalized.policy_spec.interventions[0].params
+    assert formalized.policy_spec.interventions[0].params["weights_artifact"] == valid_ref
     assert any(
         note == "dropped_non_numeric_parameter_spec:guarantee_coverage_rate:utility"
         for note in formalized.policy_spec.notes
     )
     assert any(
         note == "dropped_unresolved_parameter_spec:missing_rate:params.coverage_rate"
-        for note in formalized.policy_spec.notes
-    )
-    assert any(
-        note == "dropped_invalid_runtime_artifact_ref:state_loan_guarantee:weights_artifact"
         for note in formalized.policy_spec.notes
     )

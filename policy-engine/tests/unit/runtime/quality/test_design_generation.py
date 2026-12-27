@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
@@ -115,6 +116,24 @@ def selected_substrate_source_context(
     return select_substrate_source_context(REPO_ROOT, workspace_root=workspace_root)
 
 
+def test_education_catalog_paths_follow_a_distinct_linked_owner(tmp_path: Path) -> None:
+    """Exercise the external-owner layout even when this checkout owns the data."""
+    from tests._helpers.selected_substrate_source_context import select_substrate_source_context
+
+    checkout = tmp_path / "code"
+    workspace = tmp_path / "output"
+    checkout.mkdir()
+    workspace.mkdir()
+    source = (REPO_ROOT / "production_data").resolve(strict=True)
+    (checkout / "production_data").symlink_to(source, target_is_directory=True)
+    context = select_substrate_source_context(checkout, workspace_root=workspace)
+    paths = second_domain_pack._owner_paths(checkout, source_context=context)
+    for path in (paths["l1_dcat"], paths["l2_skg"]):
+        assert path.is_relative_to(source)
+        assert not path.is_relative_to(checkout)
+        assert path.resolve(strict=True).is_relative_to(source)
+
+
 @lru_cache(maxsize=1)
 def _historical_education_prompt_context() -> tuple[DesignProblem, object]:
     """Replay frozen candidate vocabulary without presenting it as current L6."""
@@ -151,9 +170,14 @@ def _current_education_cycle_context(
             REPO_ROOT,
             source_context=source_context,
         )
-        assert paths["l1_dcat"].is_relative_to(source_context.source_owner_root)
-        assert paths["l2_skg"].is_relative_to(source_context.source_owner_root)
-        assert not paths["l1_dcat"].is_relative_to(REPO_ROOT)
+        data_root = (REPO_ROOT / "production_data").resolve(strict=True)
+        assert source_context.source_owner_root == data_root.parent
+        assert not source_context.workspace_root.is_relative_to(source_context.source_owner_root)
+        for path in (paths["l1_dcat"], paths["l2_skg"]):
+            assert path.is_relative_to(data_root)
+            assert path.resolve(strict=True).is_relative_to(data_root)
+            if source_context.source_owner_root != REPO_ROOT:
+                assert not path.is_relative_to(REPO_ROOT)
         timings: dict[str, float] = {}
         census = second_domain_pack._build_census(
             REPO_ROOT,
@@ -2982,7 +3006,7 @@ async def test_formalizer_records_unknown_extra_field_healing() -> None:
         draft_id="draft_schema_healing_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3018,7 +3042,7 @@ async def test_formalizer_strict_mode_refuses_unknown_extra_field_healing() -> N
         draft_id="draft_strict_extra_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3058,7 +3082,7 @@ async def test_formalizer_strict_mode_refuses_unrecognized_bound_alias() -> None
         draft_id="draft_strict_bound_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_relief_rate", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3093,7 +3117,7 @@ async def test_formalizer_strict_mode_refuses_null_constraint_alias(
         draft_id="draft_strict_null_alias_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_relief_rate", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3129,7 +3153,7 @@ async def test_formalizer_records_trinity_root_wrapper_healing() -> None:
         draft_id="draft_root_wrapper_healing_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_subsidy", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3156,7 +3180,7 @@ async def test_formalizer_live_path_rejects_ambiguous_root_wrapper() -> None:
         draft_id="draft_ambiguous_root_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_relief_rate", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -3297,7 +3321,7 @@ async def test_formalizer_preserves_candidate_grounding_axis_params() -> None:
         draft_id="draft_axis_preservation_probe",
         problem_frame_ref="problem_gy_n4_cgf",
         narrative="Probe",
-        interventions=[],
+        interventions=[{"kind": "tax_credit", "params": {"rate": "0.08"}}],
         rationale="Probe",
     )
 
@@ -4778,17 +4802,23 @@ def test_formalizer_path_mismatched_record_is_degraded() -> None:
     )
 
 
-def test_formalizer_path_replays_formalize_schema_version_override() -> None:
+def test_formalizer_path_requires_the_actual_supported_schema_version() -> None:
     bundle = _bundle([_intervention("schema_version")])
     recorded_payload = bundle.model_dump(mode="json")
-    recorded_payload["schema_version"] = "1.1"
+    call = _formalizer_call(parsed_json=recorded_payload)
+    assert (
+        trinity_bundle_formalizer_generator_path(bundle, recorded_calls=(call,))
+        == "model_generated"
+    )
 
+    recorded_payload["schema_version"] = "1.1"
+    with pytest.raises(ValidationError, match="schema_version"):
+        TrinityBundle.model_validate(recorded_payload)
     assert (
         trinity_bundle_formalizer_generator_path(
-            bundle,
-            recorded_calls=(_formalizer_call(parsed_json=recorded_payload),),
+            bundle, recorded_calls=(_formalizer_call(parsed_json=recorded_payload),)
         )
-        == "model_generated"
+        == "path_unrecorded"
     )
 
 

@@ -461,7 +461,7 @@ def controlled_served_wdi_generation_recording(
             labor_problem=labor_problem,
             single_fiscal_action=single_fiscal_action,
         )
-        response["raw_response_hash"] = gy_content_hash(response["raw_response"])
+        _bind_synthetic_served_response(response)
 
     if labor_problem is not None:
         labor_ir_ref = gy_content_hash(json.loads(primary["raw_response"]))
@@ -480,7 +480,27 @@ def controlled_served_wdi_generation_recording(
             response["raw_response"] = _controlled_labor_stage_response(
                 response["raw_response"], role=role, problem=labor_problem, ir_ref=labor_ir_ref
             )
-            response["raw_response_hash"] = gy_content_hash(response["raw_response"])
+            _bind_synthetic_served_response(response)
+    else:
+        draft_parent_hash = _SERVED_WDI_STAGE_PARENTS["draft"][1]
+        draft_matches = [
+            row
+            for row in responses
+            if isinstance(row, dict)
+            and row.get("role") == "draft"
+            and row.get("raw_response_hash") == draft_parent_hash
+        ]
+        if len(draft_matches) != 1:
+            raise ValueError("controlled_budget_draft_parent_identity_unresolved")
+        draft_response = draft_matches[0]
+        if gy_content_hash(draft_response["raw_response"]) != draft_parent_hash:
+            raise ValueError("controlled_budget_draft_parent_content_mismatch")
+        draft_response["raw_response"] = _controlled_budget_draft_response(
+            draft_response["raw_response"],
+            outcome_variable=outcome_variable,
+            single_fiscal_action=single_fiscal_action,
+        )
+        _bind_synthetic_served_response(draft_response)
 
     identity_seed = gy_content_hash(
         {
@@ -503,6 +523,68 @@ def controlled_served_wdi_generation_recording(
     )
     n4_contract._validate_recording_fixture(controlled)
     return controlled
+
+
+def _bind_synthetic_served_response(response: dict[str, Any]) -> None:
+    """Keep every representation of one changed response bound to the same bytes."""
+    import copy
+
+    from polisyos.pdc import gy_content_hash
+
+    raw = response.get("raw_response")
+    if not isinstance(raw, str):
+        raise ValueError("synthetic_served_response_bytes_missing")
+    payload = json.loads(raw)
+    response["raw_response_hash"] = gy_content_hash(raw)
+    response["parsed"] = copy.deepcopy(payload)
+    response["raw_llm_response"] = copy.deepcopy(payload)
+
+
+def _controlled_budget_draft_response(
+    raw: str,
+    *,
+    outcome_variable: str,
+    single_fiscal_action: bool,
+) -> str:
+    """Write a synthetic budget draft independently of the formalizer output."""
+    from polisyos.common.serialization import extract_llm_json_object
+
+    parent = extract_llm_json_object(raw)
+    multipliers: tuple[str | int, ...] = (2,) if single_fiscal_action else ("1", "1.5", "2")
+    interventions = []
+    for index, multiplier in enumerate(multipliers, start=1):
+        parameters: dict[str, Any] = {"multiplier": multiplier}
+        if not single_fiscal_action:
+            parameters.update(
+                target_world_slot="government.balance",
+                sign="increase",
+                outcome_slots=[outcome_variable],
+                effect_path=["government.balance", outcome_variable],
+                estimand="average_treatment_effect",
+            )
+        else:
+            parameters = {"multiplier": multiplier}
+        interventions.append(
+            {
+                "name": f"Synthetic fiscal budget multiplier {index}",
+                "description": "Candidate-only budget adjustment for simulation review.",
+                "mechanism_type": "budget_allocation_multiplier",
+                "parameters": parameters,
+                "rationale": "Synthetic candidate input; grounding is not established.",
+            }
+        )
+    parent.update(
+        draft_id="synthetic_fiscal_budget_multiplier_draft",
+        narrative=(
+            "Evaluate candidate government-balance budget multipliers against the declared "
+            "fiscal outcome in simulation."
+        ),
+        rationale="This synthetic draft is a test input; no empirical effect is established.",
+        confidence=0.0,
+        alternatives_considered=[],
+        interventions=interventions,
+    )
+    return json.dumps(parent, sort_keys=True, separators=(",", ":"))
 
 
 def _controlled_wdi_trinity_response(
@@ -674,14 +756,13 @@ def _controlled_labor_stage_response(raw: str, *, role: str, problem: Any, ir_re
                     "name": "Candidate labor budget multiplier",
                     "description": "Synthetic candidate for the declared USA labor outcome.",
                     "mechanism_type": "budget_allocation_multiplier",
-                    "target_population": "total_labor_force",
                     "parameters": {
                         "multiplier": 2,
                         "target_world_slot": "government.balance",
                         "outcome_slots": ["global.unemployment_rate"],
                         "effect_path": ["government.balance", "global.unemployment_rate"],
                         "sign": "increase",
-                        "estimand": "candidate_scenario_comparison",
+                        "estimand": "average_treatment_effect",
                     },
                     "rationale": warning,
                 }
@@ -732,16 +813,26 @@ def synthetic_served_wdi_provider_profile(
     labor_scope: bool = False,
     single_fiscal_action: bool = False,
     preserve_captured_actions: bool = False,
+    preserve_source_draft: bool = False,
 ):
     """Declare an error-free synthetic software-property profile from retained inputs.
 
-    This is a new provider fixture. Its stage function reuses exact successful
-    parent bodies; it does not replay historical timing, request order or bills.
+    This is a new provider fixture. Any changed draft is a declared synthetic
+    input linked to the captured source; no historical timing, request order or
+    billing is replayed.
     """
     from polisyos.core.llm.response import _usage_quantity
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality.cycle_substrate import cycle_job_profile_selection_ref
-    from tests._helpers.controlled_candidate_profile import SyntheticCandidateProviderProfile
+    from tests._helpers.controlled_candidate_profile import (
+        SyntheticCandidateProviderProfile,
+        _declare_controlled_draft,
+    )
+
+    if type(preserve_source_draft) is not bool or (
+        preserve_source_draft and (not preserve_captured_actions or labor_scope)
+    ):
+        raise ValueError("synthetic_provider_source_draft_scope_invalid")
 
     controlled = controlled_served_wdi_generation_recording(
         recording,
@@ -750,6 +841,37 @@ def synthetic_served_wdi_provider_profile(
         preserve_captured_actions=preserve_captured_actions,
         single_fiscal_action=single_fiscal_action,
     )
+    if preserve_captured_actions and not preserve_source_draft:
+        base_recording_id = str(recording.get("recording_id") or "recording")
+        base_content_hash = str(recording.get("recording_content_hash") or "")
+        _declare_controlled_draft(recording, controlled, overrides={})
+        response_hashes = [
+            item.get("raw_response_hash")
+            for item in controlled["responses"]
+            if isinstance(item, dict)
+        ]
+        identity_seed = gy_content_hash(
+            {
+                "base_recording_id": base_recording_id,
+                "base_content_hash": base_content_hash,
+                "response_hashes": response_hashes,
+                "overlay": "synthetic_preformalizer_draft_preserving_actions",
+            }
+        ).removeprefix("sha256:")[:20]
+        fixture_id = f"synthetic_served_wdi_n4_draft_{identity_seed}"
+        controlled["fixture_id"] = fixture_id
+        controlled["recording_id"] = fixture_id
+        controlled["recording_source"] = "synthetic_controlled_draft_overlay_of_recorded_capture"
+        controlled["derived_from_recording_id"] = base_recording_id
+        controlled["derived_from_content_hash"] = base_content_hash
+        controlled["recording_content_hash"] = gy_content_hash(
+            {key: value for key, value in controlled.items() if key != "recording_content_hash"}
+        )
+        from tools.quality.validation import (
+            check_layer3_gy_design_generation_contract as n4_contract,
+        )
+
+        n4_contract._validate_recording_fixture(controlled)
     parent_keys = {
         "draft": _SERVED_WDI_STAGE_PARENTS["draft"],
         "drafter_multipass": _SERVED_WDI_STAGE_PARENTS["drafter_multipass"],
@@ -758,46 +880,24 @@ def synthetic_served_wdi_provider_profile(
         "critic": _SERVED_WDI_STAGE_PARENTS["critic"],
     }
     rows = []
-    labor_ir_ref = None
-    if labor_scope:
-        formalizer = next(
-            row
-            for row in recording["responses"]
-            if row.get("raw_response_hash") == parent_keys["formalizer"][1]
-        )
-        labor_ir_ref = gy_content_hash(
-            json.loads(
-                _controlled_wdi_trinity_response(
-                    formalizer["raw_response"],
-                    outcome_variable=problem.outcome_of_interest.target_variable,
-                    labor_problem=problem,
-                )
-            )
-        )
     for stage, (role, response_hash) in parent_keys.items():
         matches = [
-            row
-            for row in recording["responses"]
+            (index, row)
+            for index, row in enumerate(recording["responses"])
             if row.get("raw_response_hash") == response_hash and row.get("role") == role
         ]
         if len(matches) != 1:
             raise ValueError("synthetic_provider_parent_response_identity_unresolved")
-        source = matches[0]
-        body = source["raw_response"]
-        if gy_content_hash(body) != response_hash:
+        source_index, source = matches[0]
+        controlled_source = controlled["responses"][source_index]
+        if controlled_source.get("role") != role:
+            raise ValueError("synthetic_provider_controlled_response_role_mismatch")
+        if gy_content_hash(source["raw_response"]) != response_hash:
             raise ValueError("synthetic_provider_parent_response_content_mismatch")
-        if stage == "formalizer" and not preserve_captured_actions:
-            body = _controlled_wdi_trinity_response(
-                body,
-                single_fiscal_action=single_fiscal_action,
-                outcome_variable=problem.outcome_of_interest.target_variable,
-                labor_problem=problem if labor_scope else None,
-            )
-        elif labor_scope:
-            assert labor_ir_ref is not None
-            body = _controlled_labor_stage_response(
-                body, role=role, problem=problem, ir_ref=labor_ir_ref
-            )
+        body = controlled_source["raw_response"]
+        controlled_response_hash = controlled_source.get("raw_response_hash")
+        if gy_content_hash(body) != controlled_response_hash:
+            raise ValueError("synthetic_provider_controlled_response_content_mismatch")
         raw_usage = source.get("usage")
         if not isinstance(raw_usage, dict):
             raise ValueError("synthetic_provider_explicit_usage_values_missing")
@@ -820,7 +920,7 @@ def synthetic_served_wdi_provider_profile(
             "status": source["status"],
             "source_model_id": source["model_id"],
             "raw_response": body,
-            "raw_response_hash": gy_content_hash(body),
+            "raw_response_hash": controlled_response_hash,
             "usage": declared_usage,
             "legacy_counter_availability": "not_established",
             "usage_declaration": "new_synthetic_test_input_not_provider_measurement",

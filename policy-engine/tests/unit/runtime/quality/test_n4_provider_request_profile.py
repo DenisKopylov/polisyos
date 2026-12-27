@@ -133,7 +133,9 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
     )
     assert tax_parameter.param_path == "rate"
     assert tax_parameter.param_id == "tax_credit_rate"
-    assert profile.controlled_recording_content_hash == recording["recording_content_hash"]
+    assert profile.source_recording_id == recording["recording_id"]
+    assert profile.source_recording_content_hash == recording["recording_content_hash"]
+    assert profile.controlled_recording_content_hash != recording["recording_content_hash"]
     assert recording == original
     receipts = sorted(profile.evidence_root.glob("*/receipt.json"))
     assert len(receipts) == len(proposal.llm_calls)
@@ -150,6 +152,120 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
             receipt["profile"]["cost_scope"]
             == "current_configured_model_estimate_not_historical_billing"
         )
+
+
+def test_original_capture_pair_is_refused_and_positive_profile_declares_a_new_draft(tmp_path):
+    from tools.quality.validation import (
+        check_layer3_gy_design_generation_contract as n4_contract,
+    )
+
+    recording, problem, profile = _inputs(tmp_path)
+    original = copy.deepcopy(recording)
+    negative_profile = synthetic_served_wdi_provider_profile(
+        recording,
+        problem=problem,
+        evidence_root=tmp_path / "original-pair-exchanges",
+        preserve_captured_actions=True,
+        preserve_source_draft=True,
+    )
+    negative_draft_row = json.loads(dict(negative_profile.response_rows)["draft"])
+    source_draft = next(
+        row
+        for row in recording["responses"]
+        if row.get("role") == "draft"
+        and row.get("raw_response_hash") == negative_draft_row["parent_response_hash"]
+    )
+    assert negative_draft_row["raw_response"] == source_draft["raw_response"]
+    assert negative_profile.controlled_recording_content_hash == recording["recording_content_hash"]
+
+    replay = n4_contract.RecordedGenerationReplayClient(recording)
+    result = asyncio.run(
+        generate_design_candidate_scenario_proposal_under_a(
+            problem,
+            model_id=str(recording["model_id"]),
+            llm_client=replay,
+            repo_root=Path(__file__).resolve().parents[4],
+        )
+    )
+    assert not isinstance(result, N4CandidateScenarioProposalRun)
+    assert hasattr(result, "result")
+    assert any(
+        artifact.reason == "formalizer_call_failed:FormalizerSchemaValidationError"
+        and artifact.organ == "formalizer"
+        for artifact in result.result.degraded_artifacts
+    )
+    assert any(
+        call.role_hint == "formalizer" and call.status == "success"
+        for call in result.result.llm_calls
+    )
+    assert recording == original
+
+    draft_row = json.loads(dict(profile.response_rows)["draft"])
+    draft = json.loads(draft_row["raw_response"])
+    assert draft["draft_id"] == "synthetic_controlled_draft"
+    assert draft_row["raw_response_hash"] == gy_content_hash(draft_row["raw_response"])
+    assert draft_row["parent_response_hash"] == source_draft["raw_response_hash"]
+    assert all("target_population" not in action for action in draft["interventions"])
+    tax = next(
+        action for action in draft["interventions"] if action["mechanism_type"] == "tax_relief_rate"
+    )
+    assert "duration_months" not in tax["parameters"]
+    positive_formalizer = json.loads(dict(profile.response_rows)["formalizer"])
+    source_formalizer = next(
+        row
+        for row in recording["responses"]
+        if row.get("role") == "formalizer"
+        and row.get("raw_response_hash") == positive_formalizer["parent_response_hash"]
+    )
+    assert positive_formalizer["raw_response"] == source_formalizer["raw_response"]
+    assert positive_formalizer["raw_response_hash"] == source_formalizer["raw_response_hash"]
+    assert profile.source_recording_content_hash == recording["recording_content_hash"]
+    assert profile.controlled_recording_content_hash != recording["recording_content_hash"]
+
+
+def test_synthetic_budget_and_labor_drafts_match_their_formalizer_inputs(tmp_path):
+    from tests._helpers import acquisition_chain
+    from tests._helpers.lane01_candidate_problem import (
+        LABOR_SCOPE_SOURCE,
+        served_labor_candidate_problem,
+    )
+
+    recording = load_served_wdi_generation_recording()
+    fiscal_problem = acquisition_chain.controlled_served_wdi_problem(
+        _current_compiler_problem(recording),
+        raw_request=acquisition_chain.SERVED_WDI_FISCAL_REQUEST,
+    )
+    labor_problem = served_labor_candidate_problem(
+        fiscal_problem,
+        raw_request=(f"{LABOR_SCOPE_SOURCE} {acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE}"),
+    )
+    scenarios = (
+        ("budget", fiscal_problem, False),
+        ("labor", labor_problem, True),
+    )
+    for label, problem, labor_scope in scenarios:
+        profile = synthetic_served_wdi_provider_profile(
+            recording,
+            problem=problem,
+            evidence_root=tmp_path / f"{label}-exchanges",
+            labor_scope=labor_scope,
+        )
+        controlled = acquisition_chain.controlled_served_wdi_generation_recording(
+            recording,
+            outcome_variable=problem.outcome_of_interest.target_variable,
+            labor_problem=problem if labor_scope else None,
+        )
+        assert profile.controlled_recording_content_hash == controlled["recording_content_hash"]
+        rows = {stage: json.loads(raw) for stage, raw in profile.response_rows}
+        draft = json.loads(rows["draft"]["raw_response"])
+        trinity = json.loads(rows["formalizer"]["raw_response"])
+        draft_actions = draft["interventions"]
+        formalized_actions = trinity["policy_spec"]["interventions"]
+        assert len(draft_actions) == len(formalized_actions)
+        for draft_action, formalized_action in zip(draft_actions, formalized_actions, strict=True):
+            assert draft_action["mechanism_type"] == formalized_action["kind"]
+            assert draft_action["parameters"] == formalized_action["params"]
+            assert "target_population" not in draft_action
 
 
 def test_n7_source_action_projection_is_declared_and_keeps_capture_lineage(tmp_path):
@@ -327,7 +443,7 @@ def test_n7_sensitivity_gateway_retains_synthetic_lineage_in_served_receipts(tmp
     pairs = {
         (row["derived_from_response_hash"], row["raw_response_hash"])
         for row in projected["responses"]
-        if row.get("role") == "formalizer" and row.get("derived_from_response_hash")
+        if row.get("derived_from_response_hash")
     }
     observed = set()
     for path in receipts:
@@ -341,6 +457,9 @@ def test_n7_sensitivity_gateway_retains_synthetic_lineage_in_served_receipts(tmp
         if before != after:
             observed.add((before, after))
     assert observed and observed <= pairs
+    basis = projected["source_action_projection"]
+    assert (basis["source_draft_response_hash"], basis["projected_draft_response_hash"]) in observed
+    assert len(observed) >= 2
 
 
 def test_same_stage_marker_with_wrong_semantic_body_cannot_become_formalizer_provenance(tmp_path):

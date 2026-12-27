@@ -78,7 +78,7 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
 # CRITICAL CONSTRAINTS
 1. Output ONLY valid JSON - no markdown, no preamble
 2. All numeric values MUST be strings (e.g., "0.15" not 0.15)
-3. Use ONLY mechanisms from the available registry (provided below)
+3. Only registered mechanisms may be executed. Preserve unbound proposals as candidates.
 4. Use ONLY metric_id values from the available metrics registry (provided below)
 5. Selectors must use valid predicates: kind=predicate|all_of|any_of|not
 6. PolicySpec.parameters is for numeric tunable runtime parameters only. Use
@@ -88,12 +88,12 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
 7. Runtime artifact references such as adaptive_agent.weights_artifact must be
    valid CAS ids in the form "sha256:<64 lowercase hex chars>"; omit them when
    no such artifact exists.
-8. When a draft intervention's exact `mechanism_type` is translated to a
-   different executable Trinity mechanism, copy that original string verbatim
-   to `params.candidate_lever_id`. This field is candidate-only and must not grant
-   grounding or writability authority. The runtime resolver will verify
-   it against content-bound substrate evidence; never infer, rename, or
-   normalize it.
+8. Keep each declared operator, its targets, timing, terms and order. Preserve
+   an explicit lever reference in `params.candidate_lever_id`. This field is
+   candidate-only and must not grant grounding or writability authority.
+   Do not turn grants, guarantees or tax relief into proportional subsidies.
+   Preserve supplied notes verbatim. Never supply a missing rate, remove a cap,
+   infer an action from a label or add undeclared behavior settings.
 
 # AVAILABLE MECHANISMS
 {mechanisms_json}
@@ -109,7 +109,7 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
 
 # FORMALIZATION RULES
 - Build `problem_frame` from problem goals and constraints
-- Build `policy_spec` interventions with mechanism kinds from registry
+- Build `policy_spec` interventions using the exact declared mechanism kinds
 - Build `model_spec` with valid `data_snapshot_ref` and baseline simulation config
 - Ensure every intervention has: intervention_id, kind, target, schedule, params
 - Prefer the smallest valid JSON object over a verbose schema-shaped dump.
@@ -118,9 +118,8 @@ You receive draft policy narratives from the Drafter and must produce machine-ex
 
 # ERROR HANDLING
 If the draft is ambiguous:
-- Make reasonable assumptions based on domain knowledge
-- Document assumptions in model_spec.assumptions
-- Default to conservative parameter values
+- Preserve unresolved terms and document explicit assumptions in model_spec.assumptions.
+- Request clarification for missing inputs required by the mechanism.
 
 # OUTPUT FORMAT
 Respond with ONLY the TrinityBundle JSON object.
@@ -226,9 +225,8 @@ If you receive hints from a previous Critic review, prioritize addressing them:
   intervention `mechanism_type` MUST exactly equal one operator_kind from that
   slice's `entries`. Treat those values as candidate-only vocabulary, not
   grounding authority; do not infer, rename, or replace them with aliases or
-  generic registry mechanisms. The Formalizer may translate the candidate to an
-  executable mechanism while preserving the exact candidate lever id for the
-  runtime's content-bound resolver.
+  generic registry mechanisms. The Formalizer retains the
+  exact candidate lever for the runtime's content-bound resolver.
 - When no derived lever-space slice is present, use only mechanisms available in
   the registry (tax_subsidy, income_tax, etc.).
 - Parameters should be realistic (e.g., tax rates 0-0.5, not 10.0)
@@ -658,9 +656,9 @@ def get_critic_prompt() -> str:
                 "distributional, temporal, and boundary."
             ),
             (
-                "tax_subsidy is the current executable positive income-support proxy "
-                "for grants, reimbursements, vouchers, and tax relief when more "
-                "specialized transfer mechanisms are unavailable."
+                "tax_subsidy applies a declared rate to income. A grant, guarantee, "
+                "voucher or tax relief requires its own verified mechanism. "
+                "Flag changed operators, omitted conditions and invented rates."
             ),
             (
                 "Only report SCHEMA blockers for contradictions visible in the "

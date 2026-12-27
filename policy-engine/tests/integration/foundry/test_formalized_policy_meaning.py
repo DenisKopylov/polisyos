@@ -1,0 +1,459 @@
+"""Prove that intervention meaning survives formalization and Foundry execution."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import jax.numpy as jnp
+import pytest
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    PutOptions,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts import DataSnapshot, FoundryInputBindings, FoundryInputBindingsRef
+from polisyos.core.contracts.foundry import (
+    CompileRequest,
+    ExecuteRequest,
+    FoundryCompileConfig,
+    SimulationResult,
+    StateSnapshotRef,
+)
+from polisyos.core.registry import build_default_registry_bundle
+from polisyos.foundry._internal.quickstart import prepare_trivial_input_bindings
+from polisyos.foundry.compile.api import compile as compile_foundry
+from polisyos.foundry.contracts.state import GlobalState
+from polisyos.foundry.data_plane.bindings import load_input_bindings
+from polisyos.foundry.execute.api import execute as execute_foundry
+from polisyos.foundry.execute.executor import load_state_snapshot, put_state_snapshot
+from polisyos.ir.linker import LinkIssueCode, LinkReport
+from polisyos.scientist.agent.formalizer import (
+    LLMFormalizerAgent,
+    MockFormalizerAgent,
+    create_mock_draft,
+)
+from polisyos.scientist.policy_design import (
+    PolicyCandidateSchema,
+    load_policy_candidate_schema,
+    persist_policy_candidate_schema,
+    persist_policy_candidate_trinity_bundle,
+)
+from tests.unit.scientist.agent.test_response_healing import _FakeJSONLLMClient
+
+_TARGET = {"kind": "predicate", "field": "id", "operator": "==", "value": "all"}
+_SCHEDULE = {"start_step": 0, "duration_steps": 1}
+_RATE = {"rate": "0.2"}
+
+
+def _intervention(
+    kind: str,
+    intervention_id: str,
+    notes: list[str],
+    *,
+    target: dict[str, Any] | None = None,
+    extra_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    params = dict(_RATE)
+    if extra_params:
+        params.update(extra_params)
+    return {
+        "intervention_id": intervention_id,
+        "kind": kind,
+        "target": dict(target or _TARGET),
+        "schedule": dict(_SCHEDULE),
+        "params": params,
+        "notes": list(notes),
+    }
+
+
+async def _formalize(
+    *,
+    path: str,
+    kind: str | None,
+    intervention_id: str,
+    notes: list[str],
+    target: dict[str, Any] | None = None,
+    extra_params: dict[str, Any] | None = None,
+):
+    actions = (
+        []
+        if kind is None
+        else [
+            _intervention(
+                kind,
+                intervention_id,
+                notes,
+                target=target,
+                extra_params=extra_params,
+            )
+        ]
+    )
+    draft_actions = [
+        {
+            **action,
+            "description": " ".join(notes),
+        }
+        for action in actions
+    ]
+    draft = create_mock_draft(
+        draft_id="draft_meaning_survives_formalization",
+        narrative="Compare the one step modeled income under a declared rate.",
+        interventions=draft_actions,
+    )
+    if path == "structured":
+        return await MockFormalizerAgent().formalize(draft)
+
+    template_draft = create_mock_draft(
+        draft_id=draft.draft_id,
+        narrative=draft.narrative,
+        interventions=[],
+    )
+    payload = (await MockFormalizerAgent().formalize(template_draft)).model_dump(mode="json")
+    payload["policy_spec"]["interventions"] = actions
+    payload["policy_spec"]["parameters"] = []
+    if actions:
+        payload["policy_spec"]["notes"] = []
+    response = _FakeJSONLLMClient(payload)
+    bundle = await LLMFormalizerAgent(response).formalize(draft)
+    assert len(response.calls) == (1 if kind is not None else 0)
+    return bundle
+
+
+def _prepare_asymmetric_input_bindings(
+    store: FileSystemCAS,
+    registry_ref: ArtifactRef,
+) -> FoundryInputBindingsRef:
+    """Persist a two-agent input with distinct incomes through the ordinary CAS path."""
+    state = GlobalState.empty(n_agents=2, n_firms=1)
+    income = jnp.asarray([60.0, 140.0], dtype=jnp.float32)
+    state = state.replace(agents=state.agents.replace(income=income, reported_income=income))
+    state_ref = put_state_snapshot(store, state=state, step=0, return_selected_profile=True)
+    state_snapshot_ref = StateSnapshotRef.model_validate(state_ref.model_dump(mode="python"))
+    data_snapshot_ref = store.put_json(
+        DataSnapshot(data_ref=state_snapshot_ref),
+        PutOptions(
+            kind=DataSnapshot.ARTIFACT_KIND,
+            media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+            ),
+            inputs=[input_ref_from_artifact_ref(state_snapshot_ref, role="data_ref")],
+        ),
+        return_selected_profile=True,
+    )
+    bindings_ref = store.put_json(
+        FoundryInputBindings(
+            data_snapshot_ref=data_snapshot_ref,
+            registry_bundle_ref=registry_ref,
+            rules=[],
+            bound_state_snapshot_ref=state_snapshot_ref,
+        ),
+        PutOptions(
+            kind=FoundryInputBindings.ARTIFACT_KIND,
+            media_type=FoundryInputBindings.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+                version=FoundryInputBindings.ARTIFACT_SCHEMA_VERSION,
+            ),
+            inputs=[
+                input_ref_from_artifact_ref(data_snapshot_ref, role="input.data_snapshot_ref"),
+                input_ref_from_artifact_ref(registry_ref, role="input.registry_bundle_ref"),
+                input_ref_from_artifact_ref(
+                    state_snapshot_ref, role="artifact.bound_state_snapshot_ref"
+                ),
+            ],
+        ),
+        return_selected_profile=True,
+    )
+    return FoundryInputBindingsRef.model_validate(bindings_ref.model_dump(mode="python"))
+
+
+def _bind_inputs(bundle, *, data_snapshot_ref, registry_ref):
+    return bundle.model_copy(
+        update={
+            "model_spec": bundle.model_spec.model_copy(
+                update={
+                    "data_snapshot_ref": str(data_snapshot_ref.artifact_id),
+                    "registry_bundle_ref": str(registry_ref.artifact_id),
+                }
+            )
+        }
+    )
+
+
+def _compile_candidate(
+    *,
+    store: FileSystemCAS,
+    registry_ref,
+    input_bindings_ref,
+    data_snapshot_ref,
+    bundle,
+    candidate_id: str,
+) -> tuple[FileSystemCAS, ArtifactRef, ArtifactRef, Any]:
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        _bind_inputs(bundle, data_snapshot_ref=data_snapshot_ref, registry_ref=registry_ref),
+        candidate_id=candidate_id,
+        metadata={
+            "fixture_id": "formalized-policy-meaning-foundry",
+            "authority_purpose": "candidate_only",
+        },
+    )
+    candidate_ref = persist_policy_candidate_schema(
+        store,
+        candidate,
+        inputs=[
+            input_ref_from_artifact_ref(data_snapshot_ref, role="world_model_data_snapshot"),
+            input_ref_from_artifact_ref(registry_ref, role="world_model_registry"),
+        ],
+        return_selected_profile=True,
+    )
+    fresh = FileSystemCAS(Path(store.root))
+    reopened_candidate = load_policy_candidate_schema(fresh, candidate_ref)
+    assert reopened_candidate == candidate
+    trinity_ref = persist_policy_candidate_trinity_bundle(fresh, candidate_ref)
+    compiled = compile_foundry(
+        fresh,
+        CompileRequest(
+            input_kind="trinity",
+            policy_ref=ArtifactRef.model_validate(trinity_ref.model_dump(mode="python")),
+            registry_bundle_ref=registry_ref,
+            compile_config=FoundryCompileConfig(
+                jit=False,
+                estimate_n_agents=2,
+                estimate_time_steps=1,
+            ),
+            return_selected_profile=True,
+        ),
+    )
+    return fresh, candidate_ref, trinity_ref, compiled
+
+
+def _simulate_candidate(
+    *,
+    store: FileSystemCAS,
+    registry_ref,
+    input_bindings_ref,
+    data_snapshot_ref,
+    bundle,
+    candidate_id: str,
+    has_action: bool,
+) -> tuple[float, float, tuple[float, ...]]:
+    fresh, candidate_ref, trinity_ref, compiled = _compile_candidate(
+        store=store,
+        registry_ref=registry_ref,
+        input_bindings_ref=input_bindings_ref,
+        data_snapshot_ref=data_snapshot_ref,
+        bundle=bundle,
+        candidate_id=candidate_id,
+    )
+    reopened = load_policy_candidate_schema(fresh, candidate_ref)
+    if has_action:
+        (persisted_action,) = reopened.trinity_bundle.policy_spec.interventions
+        assert Decimal(str(persisted_action.params["rate"])) == Decimal("0.2")
+    else:
+        assert reopened.trinity_bundle.policy_spec.interventions == []
+    assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+    executed = execute_foundry(
+        fresh,
+        ExecuteRequest(
+            exec_plan_ref=compiled.exec_plan_ref,
+            registry_bundle_ref=registry_ref,
+            input_bindings_ref=input_bindings_ref,
+            return_selected_profile=True,
+        ),
+    )
+    assert executed.ok and executed.simulation_result_ref is not None, executed.notes
+    simulation = validate_core_model_json_artifact(
+        SimulationResult,
+        FileSystemCAS(Path(store.root)),
+        executed.simulation_result_ref,
+    )
+    assert simulation.exec_plan_ref == compiled.exec_plan_ref
+    graph_ref = next(item.ref for item in compiled.derived_refs if item.role == "program_graph")
+    for sink, source, role in (
+        (simulation.exec_plan_ref, graph_ref, "program_graph"),
+        (graph_ref, trinity_ref, "ir"),
+        (trinity_ref, candidate_ref, "policy_candidate"),
+    ):
+        (edge,) = [item for item in fresh.get_manifest(sink).inputs if item.role == role]
+        assert edge == input_ref_from_artifact_ref(source, role=role)
+    assert simulation.state_snapshot_ref is not None
+    world = load_state_snapshot(
+        FileSystemCAS(Path(store.root)), snapshot_ref=simulation.state_snapshot_ref
+    )
+    incomes = tuple(float(value) for value in world.agents.income.tolist())
+    return float(world.agents.income.mean()), float(world.government_balance), incomes
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_declared_tax_or_subsidy_survives_formalizers_and_foundry(tmp_path: Path) -> None:
+    """Keep the declared operation stable through both formalizers and simulation."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    input_bindings_ref = prepare_trivial_input_bindings(
+        store,
+        registry.bundle_ref,
+        n_agents=2,
+        n_firms=1,
+        agent_income=100,
+    )
+    input_bindings = load_input_bindings(store, input_bindings_ref)
+    asymmetric_bindings_ref = _prepare_asymmetric_input_bindings(store, registry.bundle_ref)
+    asymmetric_inputs = load_input_bindings(store, asymmetric_bindings_ref)
+
+    scenarios = (
+        (None, "baseline", []),
+        ("income_tax", "households", []),
+        ("income_tax", "migrant_households", []),
+        ("income_tax", "households", ["No grant is being proposed."]),
+        ("tax_subsidy", "households", []),
+        ("income_tax", "cohort_north", ["Нових субсидій немає."]),
+        ("income_tax", "residentes", ["No se propone una subvención."]),
+    )
+    outputs: dict[tuple[str, str], tuple[float, float, tuple[float, ...]]] = {}
+    for path in ("structured", "fixed_response"):
+        for index, (kind, intervention_id, notes) in enumerate(scenarios):
+            bundle = await _formalize(
+                path=path,
+                kind=kind,
+                intervention_id=intervention_id,
+                notes=notes,
+            )
+            has_action = kind is not None
+            if has_action:
+                (action,) = bundle.policy_spec.interventions
+                assert action.kind == kind
+                assert action.intervention_id == intervention_id
+                assert Decimal(str(action.params["rate"])) == Decimal("0.2")
+                if notes:
+                    assert notes[0] in action.notes
+            else:
+                assert bundle.policy_spec.interventions == []
+
+            label = f"{kind or 'no_action'}_{intervention_id}_{index}"
+            outputs[(path, label)] = _simulate_candidate(
+                store=store,
+                registry_ref=registry.bundle_ref,
+                input_bindings_ref=input_bindings_ref,
+                data_snapshot_ref=input_bindings.data_snapshot_ref,
+                bundle=bundle,
+                candidate_id=f"candidate_{path}_{label}",
+                has_action=has_action,
+            )
+
+    for path in ("structured", "fixed_response"):
+        baseline = outputs[(path, "no_action_baseline_0")]
+        tax = outputs[(path, "income_tax_households_1")]
+        tax_renamed = outputs[(path, "income_tax_migrant_households_2")]
+        tax_noted = outputs[(path, "income_tax_households_3")]
+        subsidy = outputs[(path, "tax_subsidy_households_4")]
+        assert baseline[:2] == pytest.approx((100.0, 0.0))
+        assert baseline[2] == pytest.approx((100.0, 100.0))
+        assert tax[:2] == pytest.approx((80.0, 40.0))
+        assert tax[2] == pytest.approx((80.0, 80.0))
+        assert tax_renamed == tax
+        assert tax_noted == tax
+        assert subsidy[:2] == pytest.approx((120.0, -40.0))
+        assert subsidy[2] == pytest.approx((120.0, 120.0))
+        assert subsidy != tax
+        assert outputs[(path, "income_tax_cohort_north_5")] == tax
+        assert outputs[(path, "income_tax_residentes_6")] == tax
+
+        assert asymmetric_inputs.bound_state_snapshot_ref is not None
+        source_state = load_state_snapshot(
+            store, snapshot_ref=asymmetric_inputs.bound_state_snapshot_ref
+        )
+        # `id` selects by the stable position in this vector in the ordinary executor.
+        assert tuple(float(value) for value in source_state.agents.income.tolist()) == (
+            60.0,
+            140.0,
+        )
+        for recipient, expected in (
+            (0, (94.0, 12.0, (48.0, 140.0))),
+            (1, (86.0, 28.0, (60.0, 112.0))),
+        ):
+            addressed_tax = await _formalize(
+                path=path,
+                kind="income_tax",
+                intervention_id="households",
+                notes=[],
+                target={
+                    "kind": "predicate",
+                    "field": "id",
+                    "operator": "==",
+                    "value": recipient,
+                },
+            )
+            (addressed_action,) = addressed_tax.policy_spec.interventions
+            assert addressed_action.kind == "income_tax"
+            assert addressed_action.target.value == recipient
+            addressed = _simulate_candidate(
+                store=store,
+                registry_ref=registry.bundle_ref,
+                input_bindings_ref=asymmetric_bindings_ref,
+                data_snapshot_ref=asymmetric_inputs.data_snapshot_ref,
+                bundle=addressed_tax,
+                candidate_id=f"candidate_{path}_income_tax_recipient_{recipient}",
+                has_action=True,
+            )
+            assert addressed[:2] == pytest.approx(expected[:2])
+            assert addressed[2] == pytest.approx(expected[2])
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["structured", "fixed_response"])
+async def test_unimplemented_tax_exemption_is_retained_and_blocks_foundry(
+    tmp_path: Path,
+    path: str,
+) -> None:
+    """Preserve an unsupported condition through CAS and refuse its execution."""
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    input_bindings_ref = prepare_trivial_input_bindings(
+        store,
+        registry.bundle_ref,
+        n_agents=2,
+        n_firms=1,
+        agent_income=100,
+    )
+    bindings = load_input_bindings(store, input_bindings_ref)
+    bundle = await _formalize(
+        path=path,
+        kind="income_tax",
+        intervention_id="households",
+        notes=[],
+        extra_params={"exemptions": ["students"]},
+    )
+    (action,) = bundle.policy_spec.interventions
+    assert action.kind == "income_tax"
+    assert action.params["exemptions"] == ["students"]
+
+    fresh, candidate_ref, _, compiled = _compile_candidate(
+        store=store,
+        registry_ref=registry.bundle_ref,
+        input_bindings_ref=input_bindings_ref,
+        data_snapshot_ref=bindings.data_snapshot_ref,
+        bundle=bundle,
+        candidate_id="candidate_tax_exemption_unimplemented",
+    )
+    reopened = load_policy_candidate_schema(fresh, candidate_ref)
+    (persisted_action,) = reopened.trinity_bundle.policy_spec.interventions
+    assert persisted_action.params["exemptions"] == ["students"]
+    assert not compiled.ok
+    assert compiled.exec_plan_ref is None
+    link_ref = next(item.ref for item in compiled.derived_refs if item.role == "link_report")
+    report = validate_core_model_json_artifact(LinkReport, fresh, link_ref)
+    assert any(
+        issue.code is LinkIssueCode.UNKNOWN_PARAM
+        and issue.ids.get("intervention_id") == "households"
+        for issue in report.issues
+    )

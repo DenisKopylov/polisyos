@@ -212,14 +212,30 @@ def _validate_params(
         )
 
     if not allow_extra_params:
-        for key in params:
-            if key not in spec_params:
+        # A path prefix is a container, not a blanket permit for its siblings.
+        # A declared object parameter owns its entire value.
+        prefixes: set[tuple[str, ...]] = set()
+        for param_id in spec_params:
+            parts = tuple(param_id.split("."))
+            prefixes.update(parts[:i] for i in range(1, min(len(parts), MAX_PARAM_PATH_DEPTH + 1)))
+        pending: list[tuple[tuple[str, ...], Mapping[str, Any]]] = [((), params)]
+        while pending:
+            parent, values = pending.pop()
+            for key in sorted(values):
+                path = (*parent, key)
+                name = ".".join(path)
+                if name in spec_params:
+                    continue
+                value = values[key]
+                if path in prefixes and isinstance(value, dict):
+                    pending.append((path, value))
+                    continue
                 issues.append(
                     LinkIssue(
-                        severity=LinkSeverity.WARNING,
+                        severity=LinkSeverity.ERROR if strict else LinkSeverity.WARNING,
                         code=LinkIssueCode.UNKNOWN_PARAM,
-                        message=f"Unknown param '{key}' for '{mech.mechanism_id}'",
-                        path=[*path_prefix, key],
+                        message=f"Unknown param '{name}' for '{mech.mechanism_id}'",
+                        path=[*path_prefix, *path],
                         ids=ids,
                     )
                 )

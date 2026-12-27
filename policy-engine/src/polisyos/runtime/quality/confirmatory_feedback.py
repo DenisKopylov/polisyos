@@ -486,6 +486,7 @@ def _candidate(
         != (study.scope, study.registration.strategy_id, study.first_exposure_at)
         or {unit.unit_id for unit in exposure.units}
         != {unit.unit_id for unit in study.registration.assignments}
+        or any(unit.receipt_status == "unknown" for unit in exposure.units)
     ):
         exposure = None
     delivered = None

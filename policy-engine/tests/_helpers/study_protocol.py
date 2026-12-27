@@ -166,7 +166,9 @@ def make_study_case(
         recorded_at=windows[1].end_at + timedelta(minutes=5),
         units=tuple(
             StudyExposureUnit(
-                unit_id=row.unit_id, received_at=first if row.arm == "treatment" else None
+                unit_id=row.unit_id,
+                receipt_status="received" if row.arm == "treatment" else "not_received",
+                received_at=first if row.arm == "treatment" else None,
             )
             for row in registration.assignments
         ),

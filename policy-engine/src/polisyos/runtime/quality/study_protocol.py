@@ -39,9 +39,12 @@ _EXPOSURE = "runtime.quality.study_first_exposure"
 _OUTCOME = "runtime.quality.study_window_outcome"
 _REMEDY = "runtime.quality.study_instrument_basis"
 _STUDY = "runtime.quality.study_protocol"
-_RULE = "study-protocol.finite-intent-to-treat.v1"
+_RULE = "study-protocol.finite-intent-to-treat.v2"
 _INSTRUMENT_METHOD = "causal.design.causal_experiment_designer@1.0.0"
 _PRODUCER = ProducerInfo(component="polisyos.runtime.quality.study_protocol", version="1.0")
+_VERSIONED_PRODUCER = ProducerInfo(
+    component="polisyos.runtime.quality.study_protocol", version="1.1"
+)
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Count = Annotated[int, Field(strict=True, ge=0, le=10_000)]
 _Measure = Annotated[
@@ -161,10 +164,29 @@ class StudyRegistration(_Record):
 
 
 class StudyExposureUnit(_Record):
-    """Observed receipt or observed nonreceipt for an intended sample member."""
+    """Receipt status for one intended member, including an unresolved observation."""
 
     unit_id: _Name
+    receipt_status: Literal["received", "not_received", "unknown"] = "unknown"
     received_at: AwareDatetime | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_receipt_status(cls, value: object) -> object:
+        """Keep old signed rows readable without promoting missing receipt to nonreceipt."""
+        if not isinstance(value, dict) or "receipt_status" in value:
+            return value
+        normalized = dict(value)
+        normalized["receipt_status"] = (
+            "received" if normalized.get("received_at") is not None else "unknown"
+        )
+        return normalized
+
+    @model_validator(mode="after")
+    def _status_matches_clock(self) -> Self:
+        if (self.receipt_status == "received") != (self.received_at is not None):
+            raise ValueError("study_exposure_receipt_status_clock_mismatch")
+        return self
 
 
 class StudyExposure(_Record):
@@ -175,7 +197,7 @@ class StudyExposure(_Record):
     strategy_id: _Name
     scope: PolicySlice
     registration_seen_at: AwareDatetime
-    first_at: AwareDatetime
+    first_at: AwareDatetime | None = None
     observed_until: AwareDatetime
     recorded_at: AwareDatetime
     units: tuple[StudyExposureUnit, ...] = Field(min_length=1, max_length=10_000)
@@ -185,9 +207,10 @@ class StudyExposure(_Record):
         actual = [row.received_at for row in self.units if row.received_at is not None]
         if (
             not _distinct(row.unit_id for row in self.units)
-            or not actual
-            or min(actual) != self.first_at
-            or not max(actual) < self.observed_until <= self.recorded_at
+            or (min(actual) if actual else None) != self.first_at
+            or not self.registration_seen_at < (self.first_at or self.observed_until)
+            or (actual and not max(actual) < self.observed_until)
+            or not self.observed_until <= self.recorded_at
         ):
             raise ValueError("study_exposure_denominator_or_clock_invalid")
         return self
@@ -301,6 +324,9 @@ class StudyWindowRead(_Record):
     end_at: AwareDatetime
     status: _WindowStatus
     intended_denominator: _Count
+    treatment_assigned_denominator: _Count | None = None
+    treatment_receipt_bounds: tuple[_Count, _Count] | None = None
+    treatment_receipt_unknown_count: _Count | None = None
     observed_denominator: _Count
     treatment_count: _Count
     comparison_count: _Count
@@ -317,6 +343,25 @@ class StudyWindowRead(_Record):
     reported_window: StudyWindow | None = None
     reported_policy_ref: ArtifactRef | None = None
     outcome_recorded_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _receipt_bounds_fit_roster(self) -> Self:
+        if self.treatment_receipt_bounds is not None and (
+            self.treatment_receipt_bounds[0] > self.treatment_receipt_bounds[1]
+            or self.treatment_assigned_denominator is None
+            or self.treatment_receipt_bounds[1] > self.treatment_assigned_denominator
+        ):
+            raise ValueError("study_treatment_receipt_bounds_exceed_assignment_roster")
+        if self.treatment_receipt_unknown_count is not None and (
+            self.treatment_assigned_denominator is None
+            or self.treatment_receipt_unknown_count > self.treatment_assigned_denominator
+        ):
+            raise ValueError("study_treatment_receipt_unknown_count_exceeds_roster")
+        if self.treatment_receipt_bounds == (0, 0) and (
+            self.mean_difference is not None or self.difference_bounds is not None
+        ):
+            raise ValueError("study_effect_unavailable_at_zero_treatment_receipt")
+        return self
 
 
 class StudyRemedyRead(_Record):
@@ -352,11 +397,18 @@ class StudyProtocolRead(_Record):
     metric: StudyMetric
     windows: tuple[StudyWindowRead, ...]
     remedy: StudyRemedyRead | None = None
-    rule_version: Literal["study-protocol.finite-intent-to-treat.v1"] = _RULE
+    source_artifact_schema_version: Literal["1.0", "1.1"]
+    source_projection_rule_version: Literal[
+        "study-protocol.finite-intent-to-treat.v1",
+        "study-protocol.finite-intent-to-treat.v2",
+    ]
+    rule_version: Literal["study-protocol.finite-intent-to-treat.v2"] = _RULE
     authoritative_for: Literal["selected_local_study_evidence"] = "selected_local_study_evidence"
     may_not_use_for: tuple[str, ...] = (
         "field_conduct",
         "institutional_authority",
+        "population_coverage_beyond_registered_assignments",
+        "effect_of_receipt_without_separate_identification",
         "operative_posterior",
         "publication",
     )
@@ -371,7 +423,10 @@ class _StoredStudy(_Record):
     exposure_recorded_at: AwareDatetime | None = None
     windows: tuple[StudyWindowRead, ...]
     remedy: StudyRemedyRead | None = None
-    rule_version: Literal["study-protocol.finite-intent-to-treat.v1"] = _RULE
+    rule_version: Literal[
+        "study-protocol.finite-intent-to-treat.v1",
+        "study-protocol.finite-intent-to-treat.v2",
+    ] = _RULE
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,7 +442,41 @@ def _distinct[T: Hashable](values: Iterable[T]) -> bool:
 
 
 def _schema(kind: str) -> SchemaInfo:
-    return SchemaInfo(name=f"polisyos.{kind}", version="1.0")
+    version = "1.1" if kind in {_EXPOSURE, _STUDY} else "1.0"
+    return SchemaInfo(name=f"polisyos.{kind}", version=version)
+
+
+def _producer(kind: str) -> ProducerInfo:
+    return _VERSIONED_PRODUCER if kind in {_EXPOSURE, _STUDY} else _PRODUCER
+
+
+def _artifact_contract_matches(store: FileSystemCAS, ref: ArtifactRef, kind: str) -> bool:
+    manifest = store.get_manifest(ref)
+    accepted = [(_schema(kind), _producer(kind))]
+    if kind in {_EXPOSURE, _STUDY}:
+        accepted.append((SchemaInfo(name=f"polisyos.{kind}", version="1.0"), _PRODUCER))
+    return (manifest.artifact_schema, manifest.producer) in accepted
+
+
+def _legacy_study_projection_shape(store: FileSystemCAS, ref: ArtifactRef) -> bool:
+    """Accept only the original v1 projection shape for a v1 manifest."""
+    body = load_core_json_artifact(store, ref)
+    if not isinstance(body, dict) or body.get("rule_version") != (
+        "study-protocol.finite-intent-to-treat.v1"
+    ):
+        return False
+    windows = body.get("windows")
+    if not isinstance(windows, list):
+        return False
+    new_window_fields = {
+        "treatment_assigned_denominator",
+        "treatment_receipt_bounds",
+        "treatment_receipt_unknown_count",
+    }
+    return all(
+        isinstance(window, dict) and not new_window_fields.intersection(window)
+        for window in windows
+    )
 
 
 def _edge(ref: ArtifactRef, role: str) -> InputRef:
@@ -407,7 +496,7 @@ def _put(store: FileSystemCAS, row: _Record, kind: str, edges: list[InputRef]) -
             kind=kind,
             media_type="application/json",
             schema=_schema(kind),
-            producer=_PRODUCER,
+            producer=_producer(kind),
             inputs=edges,
         ),
         return_selected_profile=True,
@@ -416,14 +505,24 @@ def _put(store: FileSystemCAS, row: _Record, kind: str, edges: list[InputRef]) -
 
 def _load[T: _Record](store: FileSystemCAS, ref: ArtifactRef, kind: str, model: type[T]) -> T:
     _edge(ref, "selected")
-    manifest = store.get_manifest(ref)
     if (
         ref.kind != kind
         or ref.media_type != "application/json"
-        or manifest.artifact_schema != _schema(kind)
-        or manifest.producer != _PRODUCER
+        or not _artifact_contract_matches(store, ref, kind)
     ):
         raise ValueError(f"study_selected_record_owner_mismatch:{kind}")
+    if kind == _EXPOSURE:
+        # Inspect stored keys before the compatibility validator supplies a
+        # conservative status for legacy missing receipt timestamps.
+        current = store.get_manifest(ref).artifact_schema == _schema(_EXPOSURE)
+        body = load_core_json_artifact(store, ref)
+        if not isinstance(body, dict) or not isinstance(body.get("units"), list):
+            raise ValueError("study_exposure_schema_status_mismatch")
+        if (not current and body.get("first_at") is None) or any(
+            not isinstance(unit, dict) or ("receipt_status" in unit) != current
+            for unit in body["units"]
+        ):
+            raise ValueError("study_exposure_schema_status_mismatch")
     return validate_core_model_json_artifact(model, store, ref)
 
 
@@ -578,6 +677,7 @@ def _rollout_issues(
     if (
         exposure is not None
         and rollout.first_start_on is not None
+        and exposure.first_at is not None
         and exposure.first_at.astimezone(UTC).date() < rollout.first_start_on
     ):
         reasons.add("study_first_exposure_before_selected_rollout_start")
@@ -634,7 +734,11 @@ def _exposure(
         or (row.scope, row.strategy_id) != (registration.scope, registration.strategy_id)
     ):
         reasons.add("study_observed_exposure_revision_or_scope_mismatch")
-    if not registration.registered_at <= row.registration_seen_at < row.first_at:
+    if (
+        not registration.registered_at
+        <= row.registration_seen_at
+        < (row.first_at or row.observed_until)
+    ):
         reasons.add("study_registration_not_witnessed_before_first_exposure")
     return row, reasons
 
@@ -645,17 +749,40 @@ def _assignment_deviations(
     window: StudyWindow,
 ) -> int | None:
     assigned = {item.unit_id: item.arm for item in registration.assignments}
-    observed = {item.unit_id: item.received_at for item in exposure.units}
+    observed = {item.unit_id: item for item in exposure.units}
     if assigned.keys() != observed.keys():
         return None
     deviations = 0
     for unit_id, arm in assigned.items():
-        received_at = observed[unit_id]
+        receipt = observed[unit_id]
+        if receipt.receipt_status == "unknown":
+            return None
         if arm == "treatment":
-            deviations += received_at is None or received_at > window.start_at
+            deviations += receipt.receipt_status == "not_received" or (
+                receipt.received_at is not None and receipt.received_at > window.start_at
+            )
         else:
-            deviations += received_at is not None and received_at < window.end_at
+            deviations += receipt.received_at is not None and receipt.received_at < window.end_at
     return deviations
+
+
+def _treatment_receipt_coverage(
+    registration: StudyRegistration, exposure: StudyExposure, window: StudyWindow
+) -> tuple[tuple[int, int], int] | None:
+    assigned = {item.unit_id: item.arm for item in registration.assignments}
+    observed = {item.unit_id: item for item in exposure.units}
+    if assigned.keys() != observed.keys() or exposure.observed_until < window.start_at:
+        return None
+    treatment_ids = (unit_id for unit_id, arm in assigned.items() if arm == "treatment")
+    receipts = tuple(observed[unit_id] for unit_id in treatment_ids)
+    confirmed = sum(
+        row.receipt_status == "received"
+        and row.received_at is not None
+        and row.received_at <= window.start_at
+        for row in receipts
+    )
+    unknown = sum(row.receipt_status == "unknown" for row in receipts)
+    return (confirmed, confirmed + unknown), unknown
 
 
 def _outcomes(
@@ -713,6 +840,7 @@ def _window(
 ) -> StudyWindowRead:
     issues = set(base_reasons)
     deviations = None
+    receipt_coverage = None
     if exposure is not None:
         if window.end_at > exposure.observed_until:
             issues.add("study_exposure_history_incomplete")
@@ -720,16 +848,27 @@ def _window(
             deviations = _assignment_deviations(registration, exposure, window)
             if deviations is None:
                 issues.add("study_exposure_denominator_unverified")
+                if any(row.receipt_status == "unknown" for row in exposure.units):
+                    issues.add("study_exposure_receipt_unknown")
             elif deviations > registration.stopping.maximum_assignment_deviations:
                 issues.add("study_assignment_deviation_limit_exceeded")
+        receipt_coverage = _treatment_receipt_coverage(registration, exposure, window)
+    assigned_treatment = sum(row.arm == "treatment" for row in registration.assignments)
     scope = {
         "window_id": window.window_id,
         "start_at": window.start_at,
         "end_at": window.end_at,
         "intended_denominator": len(registration.assignments),
+        "treatment_assigned_denominator": assigned_treatment,
+        "treatment_receipt_bounds": receipt_coverage[0] if receipt_coverage is not None else None,
+        "treatment_receipt_unknown_count": receipt_coverage[1]
+        if receipt_coverage is not None
+        else None,
         "assignment_deviations": deviations,
         "received_outcome_refs": tuple(ref for ref, _ in current),
     }
+    if receipt_coverage is not None and receipt_coverage[0] == (0, 0):
+        issues.add("study_effect_unavailable_at_zero_treatment_receipt")
     if len(current) != 1:
         issues.add("study_window_unreturned" if not current else "study_unplanned_repeat_look")
         return StudyWindowRead(
@@ -757,7 +896,11 @@ def _window(
     if (
         outcome.window != window
         or outcome.recorded_at < window.end_at
-        or (exposure is not None and window.start_at < exposure.first_at)
+        or (
+            exposure is not None
+            and exposure.first_at is not None
+            and window.start_at < exposure.first_at
+        )
     ):
         issues.add("study_outcome_window_or_cutoff_mismatch")
     if outcome.look != registration.stopping.looks_per_window:
@@ -807,8 +950,17 @@ def _window(
         excluded_count=excluded,
         treatment_mean=treatment,
         control_mean=comparison,
-        mean_difference=bounds[0] if bounds is not None and bounds[0] == bounds[1] else None,
-        difference_bounds=bounds,
+        mean_difference=(
+            bounds[0]
+            if receipt_coverage is not None
+            and receipt_coverage[0] != (0, 0)
+            and bounds is not None
+            and bounds[0] == bounds[1]
+            else None
+        ),
+        difference_bounds=(
+            bounds if receipt_coverage is not None and receipt_coverage[0] != (0, 0) else None
+        ),
         zero_count=sum(row.lower == row.upper == 0 for row in observed),
         issues=tuple(sorted(issues)),
         outcome_ref=ref,
@@ -858,10 +1010,11 @@ def _first_stage(
     window: StudyWindow,
 ) -> Decimal | None:
     registered = {row.unit_id for row in registration.assignments}
-    observed = {
-        row.unit_id: row.received_at is not None and row.received_at <= window.start_at
-        for row in exposure.units
-    }
+    observed: dict[str, bool] = {}
+    for row in exposure.units:
+        if row.receipt_status == "unknown":
+            return None
+        observed[row.unit_id] = row.received_at is not None and row.received_at <= window.start_at
     if (
         {row.unit_id for row in basis.units} != registered
         or observed.keys() != registered
@@ -1021,13 +1174,25 @@ def read_study_protocol(
     store: FileSystemCAS, ref: ArtifactRef, *, trust: StudyProtocolTrust
 ) -> StudyProtocolRead:
     """Recalculate the selected protocol and authenticated observations from source."""
+    manifest = store.get_manifest(ref)
     record = _load(store, ref, _STUDY, _StoredStudy)
     _match_edges(store, ref, _request_edges(record.request))
-    if record != _evaluate(store, record.request, trust):
+    evaluated = _evaluate(store, record.request, trust)
+    schema = manifest.artifact_schema
+    source_projection_rule_version = record.rule_version
+    if schema == _schema(_STUDY) and record != evaluated:
         raise ValueError("study_retained_projection_differs_from_native_inputs")
+    if schema != _schema(_STUDY):
+        # A v1.0 projection predates explicit receipt uncertainty. Its content is
+        # retained, but its derived view is rebuilt from the same signed inputs.
+        if not _legacy_study_projection_shape(store, ref):
+            raise ValueError("study_legacy_projection_profile_mismatch")
+        record = evaluated
     return StudyProtocolRead(
         **record.model_dump(),
         result_ref=ref,
+        source_artifact_schema_version=schema.version if schema is not None else "1.0",
+        source_projection_rule_version=source_projection_rule_version,
         registration_ref=record.request.registration_ref,
         exposure_ref=record.request.exposure_ref,
         policy_ref=record.registration.policy_ref,

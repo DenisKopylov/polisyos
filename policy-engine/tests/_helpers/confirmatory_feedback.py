@@ -158,7 +158,7 @@ def make_confirmatory_case(
     world_ref: ArtifactRef | None = None,
     changed_measurement: bool = False,
     changed_population: bool = False,
-    delivery: Literal["complete", "short", "conflicting"] = "complete",
+    delivery: Literal["complete", "short", "unknown", "conflicting"] = "complete",
     outcome_value: Decimal = Decimal(0),
     outcome_denominator: int | None = None,
     outcome_definition_version: str | None = None,
@@ -179,8 +179,10 @@ def make_confirmatory_case(
     registration_ref = case.request.registration_ref
     assert case.rollout.request.as_of <= registration.registered_at < case.exposure.first_at
     exposure_units = tuple(
-        unit.model_copy(update={"received_at": None})
+        unit.model_copy(update={"receipt_status": "not_received", "received_at": None})
         if delivery == "short" and unit.unit_id == treatment_ids[-1]
+        else unit.model_copy(update={"receipt_status": "unknown", "received_at": None})
+        if delivery == "unknown" and unit.unit_id == treatment_ids[-1]
         else unit
         for unit in case.exposure.units
     )

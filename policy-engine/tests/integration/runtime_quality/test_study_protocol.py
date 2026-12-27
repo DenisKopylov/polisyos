@@ -13,8 +13,13 @@ import pytest
 from polisyos.core import RunManifest
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ProducerInfo,
+    PutOptions,
+    SchemaInfo,
     artifact_ref_for_manifest,
+    artifact_ref_identity_key,
     ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
 from polisyos.core.registry import build_default_registry_bundle
@@ -31,6 +36,9 @@ from polisyos.runtime.quality.rollout_evaluation import (
     execute_rollout_evaluation,
 )
 from polisyos.runtime.quality.study_protocol import (
+    StudyAssignment,
+    StudyExposure,
+    StudyExposureUnit,
     StudyInstrumentAssumption,
     StudyInstrumentBasis,
     StudyInstrumentUnit,
@@ -38,6 +46,8 @@ from polisyos.runtime.quality.study_protocol import (
     StudyOutcomeUnit,
     StudyProtocolRead,
     StudyProtocolRequest,
+    StudyRegistration,
+    _window,
     execute_study_protocol,
     persist_study_exposure,
     persist_study_instrument_basis,
@@ -110,6 +120,343 @@ def _produce(case: StudyCase, root: Path, name: str, **updates: object) -> Study
         audited.model_dump_json(indent=2) + "\n", encoding="utf-8"
     )
     return audited
+
+
+def _coverage_fixture(
+    case: StudyCase,
+    *,
+    received: int,
+    unknown: int = 0,
+) -> tuple[StudyRegistration, StudyExposure]:
+    """Build a complete pre-enumerated roster with a controlled receipt partition."""
+    window = case.registration.windows[0]
+    treatment_group = next(
+        row.group for row in case.registration.assignments if row.arm == "treatment"
+    )
+    comparison_group = next(
+        row.group for row in case.registration.assignments if row.arm == "comparison"
+    )
+    assignments = (
+        *(
+            StudyAssignment(
+                unit_id=f"coverage-treatment-{index}", group=treatment_group, arm="treatment"
+            )
+            for index in range(100)
+        ),
+        *(
+            StudyAssignment(
+                unit_id=f"coverage-comparison-{index}", group=comparison_group, arm="comparison"
+            )
+            for index in range(100)
+        ),
+    )
+    registration = case.registration.model_copy(update={"assignments": assignments})
+    received_at = window.start_at - timedelta(minutes=1)
+    seen_at = window.start_at - timedelta(minutes=2)
+    treatment_units = tuple(
+        StudyExposureUnit(
+            unit_id=row.unit_id,
+            receipt_status=(
+                "received"
+                if index < received
+                else "unknown"
+                if index < received + unknown
+                else "not_received"
+            ),
+            received_at=received_at if index < received else None,
+        )
+        for index, row in enumerate(assignments[:100])
+    )
+    comparison_units = tuple(
+        StudyExposureUnit(unit_id=row.unit_id, receipt_status="not_received")
+        for row in assignments[100:]
+    )
+    exposure = StudyExposure(
+        registration_ref=case.request.registration_ref,
+        policy_ref=case.registration.policy_ref,
+        strategy_id=case.registration.strategy_id,
+        scope=case.registration.scope,
+        registration_seen_at=seen_at,
+        first_at=received_at if received else None,
+        observed_until=window.end_at,
+        recorded_at=window.end_at + timedelta(minutes=5),
+        units=(*treatment_units, *comparison_units),
+    )
+    return registration, exposure
+
+
+@pytest.mark.parametrize(
+    ("received", "unknown", "expected"),
+    [(0, 0, (0, 0)), (5, 0, (5, 5)), (90, 0, (90, 90)), (70, 20, (70, 90))],
+)
+def test_registered_roster_reports_receipt_bounds_without_promoting_assignment(
+    study: tuple[Path, StudyCase],
+    received: int,
+    unknown: int,
+    expected: tuple[int, int],
+) -> None:
+    """Count receipt evidence separately from the 100-person assignment roster."""
+    _, case = study
+    registration, exposure = _coverage_fixture(case, received=received, unknown=unknown)
+    window = registration.windows[0]
+
+    read = _window(registration, case.request, window, exposure, [], set())
+
+    assert read.treatment_assigned_denominator == 100
+    assert read.treatment_receipt_bounds == expected
+    assert read.treatment_receipt_unknown_count == unknown
+    assert read.status == "unreturned"
+    if expected == (0, 0):
+        assert sum(row.arm == "treatment" for row in registration.assignments) == 100
+
+
+def test_unknown_receipt_bounds_narrow_one_person_and_roster_substitution_refuses_bounds(
+    study: tuple[Path, StudyCase],
+) -> None:
+    """Only a newly resolved receipt moves one bound, and a changed roster has no bound."""
+    _, case = study
+    registration, exposure = _coverage_fixture(case, received=70, unknown=20)
+    window = registration.windows[0]
+    unknown_index = 70
+    unknown_row = exposure.units[unknown_index]
+
+    received_units = (
+        *exposure.units[:unknown_index],
+        unknown_row.model_copy(
+            update={
+                "receipt_status": "received",
+                "received_at": window.start_at - timedelta(minutes=1),
+            }
+        ),
+        *exposure.units[unknown_index + 1 :],
+    )
+    received_exposure = exposure.model_copy(update={"units": received_units})
+    nonreceipt_units = (
+        *exposure.units[:unknown_index],
+        unknown_row.model_copy(update={"receipt_status": "not_received", "received_at": None}),
+        *exposure.units[unknown_index + 1 :],
+    )
+    nonreceipt_exposure = exposure.model_copy(update={"units": nonreceipt_units})
+    substituted_units = (
+        *exposure.units[:-1],
+        exposure.units[-1].model_copy(update={"unit_id": "unregistered-substitute"}),
+    )
+    substituted_exposure = exposure.model_copy(update={"units": substituted_units})
+
+    received_read = _window(registration, case.request, window, received_exposure, [], set())
+    nonreceipt_read = _window(registration, case.request, window, nonreceipt_exposure, [], set())
+    substituted_read = _window(registration, case.request, window, substituted_exposure, [], set())
+    assert received_read.treatment_receipt_bounds == (71, 90)
+    assert received_read.treatment_receipt_unknown_count == 19
+    assert nonreceipt_read.treatment_receipt_bounds == (70, 89)
+    assert nonreceipt_read.treatment_receipt_unknown_count == 19
+    assert substituted_read.treatment_receipt_bounds is None
+    assert substituted_read.treatment_receipt_unknown_count is None
+
+    with pytest.raises(ValueError, match="study_exposure_denominator_or_clock_invalid"):
+        StudyExposure.model_validate(
+            exposure.model_dump() | {"units": (*exposure.units[:-1], exposure.units[0])}
+        )
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1"])
+def test_signed_receipts_cannot_cross_exposure_schema_versions(
+    study: tuple[Path, StudyCase], version: str
+) -> None:
+    """A signature cannot let new receipt evidence masquerade as a different schema."""
+    _, case = study
+    payload = case.exposure.model_dump(mode="json")
+    if version == "1.1":
+        # Even a single omitted status would otherwise be silently migrated.
+        payload["units"][0].pop("receipt_status")
+    else:
+        # A legacy witness never had a claim of explicit nonreceipt.
+        for row in payload["units"]:
+            row.pop("receipt_status")
+        unreceived = next(row for row in payload["units"] if row["received_at"] is None)
+        unreceived["receipt_status"] = "not_received"
+    kind = "runtime.quality.study_first_exposure"
+    ref = case.store.put_json(
+        payload,
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=f"polisyos.{kind}", version=version),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.study_protocol", version=version
+            ),
+            inputs=(
+                input_ref_from_artifact_ref(case.request.registration_ref, role="registration"),
+                input_ref_from_artifact_ref(case.registration.policy_ref, role="program"),
+            ),
+        ),
+        return_selected_profile=True,
+    )
+    case.sign("exposure", ref)
+    request = case.request.model_copy(update={"exposure_ref": ref, "outcome_refs": ()})
+    with pytest.raises(ValueError, match="study_exposure_schema_status_mismatch"):
+        execute_study_protocol(case.store, request, trust=case.trust)
+
+
+def test_signed_v10_exposure_keeps_digest_and_reads_unknown_after_new_v11_evidence(
+    study: tuple[Path, StudyCase],
+) -> None:
+    """Legacy bytes/signature remain intact while null receipt is conservatively unknown."""
+    _, case = study
+    legacy_payload = case.exposure.model_dump(mode="json")
+    for unit in legacy_payload["units"]:
+        unit.pop("receipt_status")
+    legacy_ref = case.store.put_json(
+        legacy_payload,
+        PutOptions(
+            kind="runtime.quality.study_first_exposure",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.runtime.quality.study_first_exposure", version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.study_protocol", version="1.0"
+            ),
+            inputs=(
+                input_ref_from_artifact_ref(case.request.registration_ref, role="registration"),
+                input_ref_from_artifact_ref(case.registration.policy_ref, role="program"),
+            ),
+        ),
+        return_selected_profile=True,
+    )
+    case.sign("exposure", legacy_ref)
+    original_identity = artifact_ref_identity_key(legacy_ref)
+    original_digest = case.store.get_manifest(legacy_ref).integrity.sha256
+    assert case.store.has_signature(legacy_ref)
+    legacy_request = case.request.model_copy(
+        update={"exposure_ref": legacy_ref, "outcome_refs": ()}
+    )
+    legacy_result_ref = execute_study_protocol(case.store, legacy_request, trust=case.trust)
+    legacy_before = read_study_protocol(case.store, legacy_result_ref, trust=case.trust)
+    assert case.store.get_manifest(legacy_ref).artifact_schema.version == "1.0"
+    assert legacy_before.exposure_ref == legacy_ref
+    assert legacy_before.windows[0].treatment_receipt_bounds == (
+        legacy_before.windows[0].treatment_assigned_denominator,
+        legacy_before.windows[0].treatment_assigned_denominator,
+    )
+    assert legacy_before.windows[0].assignment_deviations is None
+    assert "study_exposure_receipt_unknown" in legacy_before.windows[0].issues
+
+    legacy_projection_body = load_core_json_artifact(case.store, legacy_result_ref)
+    assert isinstance(legacy_projection_body, dict)
+    legacy_projection_body["rule_version"] = "study-protocol.finite-intent-to-treat.v1"
+    for window in legacy_projection_body["windows"]:
+        window.pop("treatment_assigned_denominator")
+        window.pop("treatment_receipt_bounds")
+        window.pop("treatment_receipt_unknown_count")
+    current_manifest = case.store.get_manifest(legacy_result_ref)
+    legacy_projection_ref = case.store.put_json(
+        legacy_projection_body,
+        PutOptions(
+            kind=legacy_result_ref.kind,
+            media_type=legacy_result_ref.media_type,
+            schema=SchemaInfo(name="polisyos.runtime.quality.study_protocol", version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.study_protocol", version="1.0"
+            ),
+            inputs=current_manifest.inputs,
+        ),
+        return_selected_profile=True,
+    )
+    replayed_legacy_projection = read_study_protocol(
+        case.store, legacy_projection_ref, trust=case.trust
+    )
+    assert replayed_legacy_projection.result_ref == legacy_projection_ref
+    assert replayed_legacy_projection.source_artifact_schema_version == "1.0"
+    assert (
+        replayed_legacy_projection.source_projection_rule_version
+        == "study-protocol.finite-intent-to-treat.v1"
+    )
+    assert replayed_legacy_projection.rule_version == "study-protocol.finite-intent-to-treat.v2"
+    assert replayed_legacy_projection.windows == legacy_before.windows
+
+    mislabeled_v1_ref = case.store.put_json(
+        load_core_json_artifact(case.store, legacy_result_ref),
+        PutOptions(
+            kind=legacy_result_ref.kind,
+            media_type=legacy_result_ref.media_type,
+            schema=SchemaInfo(name="polisyos.runtime.quality.study_protocol", version="1.0"),
+            producer=ProducerInfo(
+                component="polisyos.runtime.quality.study_protocol", version="1.0"
+            ),
+            inputs=current_manifest.inputs,
+        ),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="study_legacy_projection_profile_mismatch"):
+        read_study_protocol(case.store, mislabeled_v1_ref, trust=case.trust)
+
+    changed_unit = case.exposure.units[0]
+    changed_exposure = case.exposure.model_copy(
+        update={
+            "units": (
+                changed_unit.model_copy(update={"receipt_status": "unknown", "received_at": None}),
+                *case.exposure.units[1:],
+            ),
+        }
+    )
+    changed_ref = case.sign("exposure", persist_study_exposure(case.store, changed_exposure))
+    changed_result = execute_study_protocol(
+        case.store,
+        legacy_request.model_copy(update={"exposure_ref": changed_ref}),
+        trust=case.trust,
+    )
+    changed_read = read_study_protocol(case.store, changed_result, trust=case.trust)
+    legacy_after = read_study_protocol(case.store, legacy_result_ref, trust=case.trust)
+
+    assert case.store.get_manifest(changed_ref).artifact_schema.version == "1.1"
+    assert case.store.get_manifest(changed_ref).producer == ProducerInfo(
+        component="polisyos.runtime.quality.study_protocol", version="1.1"
+    )
+    assert changed_read.windows[0].treatment_receipt_bounds == (
+        legacy_before.windows[0].treatment_assigned_denominator - 1,
+        legacy_before.windows[0].treatment_assigned_denominator,
+    )
+    assert legacy_after == legacy_before
+    assert artifact_ref_identity_key(legacy_ref) == original_identity
+    assert case.store.get_manifest(legacy_ref).integrity.sha256 == original_digest
+
+
+def test_zero_confirmed_treatment_receipt_does_not_emit_an_effect_estimate(
+    study: tuple[Path, StudyCase],
+) -> None:
+    """Observed group values remain descriptive when the registered measure reached nobody."""
+    root, case = study
+    units = tuple(
+        row.model_copy(
+            update={
+                "receipt_status": "not_received",
+                "received_at": None,
+            }
+        )
+        for row in case.exposure.units
+    )
+    exposure = case.exposure.model_copy(update={"first_at": None, "units": units})
+    exposure_ref = case.sign("exposure", persist_study_exposure(case.store, exposure))
+    outcomes = tuple(
+        _return(case, row.model_copy(update={"exposure_ref": exposure_ref})) for row in case.returns
+    )
+    result = _produce(
+        case,
+        root,
+        "zero-treatment-receipt",
+        exposure_ref=exposure_ref,
+        outcome_refs=outcomes,
+    )
+
+    for window in result.windows:
+        assert window.treatment_receipt_bounds == (0, 0)
+        assert window.treatment_receipt_unknown_count == 0
+        assert window.status == "descriptive_only"
+        assert window.mean_difference is None
+        assert window.difference_bounds is None
+        assert "study_effect_unavailable_at_zero_treatment_receipt" in window.issues
+    assert result.first_exposure_at is None
+    assert "population_coverage_beyond_registered_assignments" in result.may_not_use_for
+    assert "effect_of_receipt_without_separate_identification" in result.may_not_use_for
 
 
 def test_fresh_analyst_replays_two_windows_and_late_metric_revision(
@@ -317,7 +664,9 @@ def test_supported_shape_cannot_hide_wrong_program_clock_or_zero(
     late_receipt = second.window.start_at + timedelta(minutes=10)
     exposure_units = (
         *case.exposure.units[:-1],
-        case.exposure.units[-1].model_copy(update={"received_at": late_receipt}),
+        case.exposure.units[-1].model_copy(
+            update={"receipt_status": "received", "received_at": late_receipt}
+        ),
     )
     exposed = case.exposure.model_copy(update={"units": exposure_units})
     exposed_ref = case.sign("exposure", persist_study_exposure(case.store, exposed))

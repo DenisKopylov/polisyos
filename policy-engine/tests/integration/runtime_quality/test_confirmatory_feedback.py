@@ -483,6 +483,14 @@ def test_confirmatory_consumer_requires_exact_window_denominator_and_execution(
     assert changed_operation.causal_basis.identified_comparison == "not_established"
     assert changed_operation.activation_packet.execution_ref is None
 
+    unknown_receipt = _produce(
+        make_confirmatory_case(basis.study, basis.assessment_ref, basis.trust, delivery="unknown")
+    )
+    assert unknown_receipt.causal_basis.execution == "not_established"
+    assert unknown_receipt.causal_basis.identified_comparison == "not_established"
+    assert unknown_receipt.activation_packet.execution_ref is None
+    assert "execution_unestablished" in unknown_receipt.limitations
+
 
 def test_valid_form_cannot_replace_the_selected_producer_or_context(
     tmp_path: Path, basis: _Basis

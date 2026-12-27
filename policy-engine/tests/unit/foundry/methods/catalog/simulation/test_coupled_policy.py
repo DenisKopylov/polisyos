@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from itertools import permutations
 
 import numpy as np
 import pytest
@@ -63,6 +64,294 @@ def test_coupled_policy_simulation_runs_des_abm_feedback(isolated_registry) -> N
         payload=payload,
         diagnostics=diagnostics,
     )
+
+
+def _candidate_queue_state(agent_count: int) -> dict[str, np.ndarray]:
+    """Build equal-priority unemployed slots for a controlled candidate run."""
+    return {
+        "initial_income": np.zeros(agent_count),
+        "initial_savings": np.zeros(agent_count),
+        "is_employed": np.zeros(agent_count),
+        "risk_aversion": np.full(agent_count, 0.5),
+    }
+
+
+def _candidate_queue_oracle(
+    *,
+    trace: list[dict[str, object]],
+    agent_count: int,
+    capacity: int,
+    eligible_slots: tuple[int, ...] | None,
+) -> list[str]:
+    """Replay lifecycle transitions per slot independently of the DES result."""
+    status = ["not_entered"] * agent_count
+    reviewed_slots: tuple[int, ...] | None = None
+    release_slots: tuple[int, ...] = ()
+    release_time: float | None = None
+    for stage in trace:
+        stage_input = stage["input"]
+        assert isinstance(stage_input, dict)
+        assert stage["status_before"] == status
+        operation = stage_input["operation"]
+        if operation == "entry":
+            status = ["queued" if slot < capacity else "rejected" for slot in range(agent_count)]
+        elif operation == "review":
+            observed = tuple(slot for slot, value in enumerate(status) if value == "queued")
+            reviewed_slots = (
+                observed
+                if eligible_slots is None
+                else tuple(slot for slot in observed if slot in set(eligible_slots))
+            )
+        elif operation == "service_release":
+            waiting = {slot for slot, value in enumerate(status) if value == "queued"}
+            release_slots = tuple(slot for slot in (reviewed_slots or ()) if slot in waiting)
+            release_time = float(stage["time_after"])
+        elif operation != "idle":
+            raise AssertionError(f"unknown candidate operation {operation!r}")
+
+        if release_time is not None:
+            elapsed = max(float(stage["time_after"]) - release_time, 0.0)
+            for order, slot in enumerate(release_slots):
+                if elapsed >= order + 1:
+                    status[slot] = "completed"
+                elif elapsed >= order:
+                    status[slot] = "in_service"
+                else:
+                    status[slot] = "queued"
+        assert stage["status_after"] == status
+    return status
+
+
+def test_coupled_candidate_queue_replays_all_operation_orders_and_capacity(
+    isolated_registry,
+) -> None:
+    """Entry, review, and release must compose through the registered DES producer."""
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    operations = ("entry", "review", "service_release")
+    for capacity in (9, 6):
+        for order in permutations(operations):
+            result = method.pure_step(
+                _candidate_queue_state(9),
+                {
+                    "candidate_operation_order": order,
+                    "candidate_eligibility_rule": "all_currently_queued",
+                    "candidate_eligible_agent_slots": None,
+                    "capacity": capacity,
+                    "benefit_amount": 10.0,
+                    "service_rate": 1.0,
+                    "n_steps": 12,
+                    "seed": 0,
+                },
+            )["result"]
+            execution = result["candidate_execution"]
+            trace = execution["stages"]
+            assert len(trace) == 12
+            assert [stage["input"]["operation"] for stage in trace[:3]] == list(order)
+            assert all(stage["input"]["operation"] == "idle" for stage in trace[3:])
+            final_status = _candidate_queue_oracle(
+                trace=trace,
+                agent_count=9,
+                capacity=capacity,
+                eligible_slots=None,
+            )
+            expected_completed = capacity if order == operations else 0
+            assert sum(value == "completed" for value in final_status) == expected_completed
+            assert execution["final_agent_status"] == final_status
+            assert result["admitted_count"] == capacity
+            assert result["rejected_count"] == 9 - capacity
+            assert result["completed_count"] == expected_completed
+            entry_trace = next(stage for stage in trace if stage["input"]["operation"] == "entry")
+            assert (
+                sum(
+                    message["kind"] == "queue_admit"
+                    for message in entry_trace["messages_from_queue"]
+                )
+                == capacity
+            )
+            assert sum(
+                message["kind"] == "queue_reject" for message in entry_trace["messages_from_queue"]
+            ) == (9 - capacity)
+            review_trace = next(stage for stage in trace if stage["input"]["operation"] == "review")
+            expected_reviewed = (
+                list(range(capacity)) if order.index("entry") < order.index("review") else []
+            )
+            assert review_trace["input"]["queued_agent_slots_at_review"] == expected_reviewed
+            release_trace = next(
+                stage for stage in trace if stage["input"]["operation"] == "service_release"
+            )
+            expected_released = (
+                expected_reviewed if order.index("review") < order.index("service_release") else []
+            )
+            assert release_trace["input"]["released_agent_slots"] == expected_released
+            release_messages = [
+                message
+                for message in release_trace["messages_to_queue"]
+                if message["kind"] == "eligibility_update"
+            ]
+            assert [message["entity_id"] for message in release_messages] == [
+                f"agent-{slot}" for slot in expected_released
+            ]
+            assert all(
+                message["source"] == "policy"
+                and message["target"] == "des"
+                and message["payload"] == {"eligible": True}
+                for message in release_messages
+            )
+            assert execution["input_parameters"]["capacity"] == capacity
+            assert execution["input_parameters"]["service_rate"] == 1.0
+            assert execution["input_parameters"]["n_steps"] == 12
+            payload = dict(result)
+            receipt = payload.pop("abm_result")
+            note = next(item for item in receipt["notes"] if item.startswith("strangle_receipt:"))
+            diagnostics = {
+                "method_id": "simulation.coupled_policy.des_abm",
+                "horizon": 12,
+                "diagnostic_source": "CoupledPolicySimulationEstimator.pure_step",
+                "summary_keys": sorted(str(key) for key in result["summary"]),
+            }
+            verify_strangle_receipt(
+                note.removeprefix("strangle_receipt:"),
+                method_id="simulation.coupled_policy.des_abm",
+                horizon=12,
+                payload=payload,
+                diagnostics=diagnostics,
+            )
+
+
+def test_coupled_candidate_queue_reviews_only_explicitly_selected_slots(
+    isolated_registry,
+) -> None:
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    result = method.pure_step(
+        _candidate_queue_state(9),
+        {
+            "candidate_operation_order": ("entry", "review", "service_release"),
+            "candidate_eligibility_rule": "explicit_agent_slots",
+            "candidate_eligible_agent_slots": [1, 2, 5],
+            "capacity": 6,
+            "benefit_amount": 10.0,
+            "service_rate": 1.0,
+            "n_steps": 12,
+            "seed": 0,
+        },
+    )["result"]
+
+    execution = result["candidate_execution"]
+    review = execution["stages"][1]["input"]
+    release = execution["stages"][2]["input"]
+    assert review["queued_agent_slots_at_review"] == [0, 1, 2, 3, 4, 5]
+    assert review["candidate_verified_agent_slots"] == [1, 2, 5]
+    assert release["reviewed_agent_slots"] == [1, 2, 5]
+    assert release["released_agent_slots"] == [1, 2, 5]
+    assert all(
+        message["source"] == "policy"
+        for message in execution["stages"][2]["messages_to_queue"]
+        if message["kind"] == "eligibility_update"
+    )
+    assert result["completed_count"] == 3
+    assert execution["final_agent_status"] == [
+        "queued",
+        "completed",
+        "completed",
+        "queued",
+        "queued",
+        "completed",
+        "rejected",
+        "rejected",
+        "rejected",
+    ]
+
+
+def test_coupled_candidate_queue_preserves_subset_on_smaller_group(isolated_registry) -> None:
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    result = method.pure_step(
+        _candidate_queue_state(5),
+        {
+            "candidate_operation_order": ("entry", "review", "service_release"),
+            "candidate_eligibility_rule": "explicit_agent_slots",
+            "candidate_eligible_agent_slots": [1, 3],
+            "capacity": 4,
+            "benefit_amount": 10.0,
+            "service_rate": 1.0,
+            "n_steps": 5,
+            "seed": 0,
+        },
+    )["result"]
+
+    execution = result["candidate_execution"]
+    assert _candidate_queue_oracle(
+        trace=execution["stages"], agent_count=5, capacity=4, eligible_slots=(1, 3)
+    ) == ["queued", "completed", "queued", "completed", "rejected"]
+    assert result["admitted_count"] == 4
+    assert result["rejected_count"] == 1
+    assert result["completed_count"] == 2
+    assert result["final_queue_length"] == 2.0
+
+
+def test_coupled_candidate_queue_rejects_untyped_or_unbounded_schedule_inputs(
+    isolated_registry,
+) -> None:
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    state = _candidate_queue_state(2)
+    base = {
+        "candidate_operation_order": ("entry", "review", "service_release"),
+        "candidate_eligibility_rule": "all_currently_queued",
+        "n_steps": 4,
+    }
+    invalid_params = (
+        {**base, "candidate_operation_order": None},
+        {**base, "candidate_operation_order": ("entry", "review", "review")},
+        {**base, "candidate_eligibility_rule": None},
+        {**base, "candidate_eligibility_rule": []},
+        {
+            **base,
+            "candidate_eligibility_rule": "explicit_agent_slots",
+            "candidate_eligible_agent_slots": [True],
+        },
+        {
+            **base,
+            "candidate_eligibility_rule": "explicit_agent_slots",
+            "candidate_eligible_agent_slots": [2],
+        },
+        {**base, "n_steps": True},
+        {**base, "n_steps": 2},
+        {**base, "n_steps": 257},
+        {**base, "capacity": True},
+        {**base, "capacity": 1.0},
+        {**base, "capacity": 3},
+        {**base, "initial_queue_length": 1.0},
+    )
+    for params in invalid_params:
+        with pytest.raises(ValueError):
+            method.pure_step(state, params)
+
+
+def test_coupled_candidate_queue_rejects_calendar_rates_outside_float32_resolution(
+    isolated_registry,
+) -> None:
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    base = {
+        "candidate_operation_order": ("entry", "review", "service_release"),
+        "candidate_eligibility_rule": "all_currently_queued",
+        "n_steps": 12,
+        "capacity": 9,
+    }
+    for field in ("service_rate", "delta_a_max"):
+        with pytest.raises(
+            ValueError,
+            match="candidate_queue_calendar_rate_below_float32_resolution",
+        ):
+            method.pure_step(_candidate_queue_state(9), {**base, field: 1e-60})
+        with pytest.raises(
+            ValueError,
+            match="candidate_queue_calendar_budget_not_float32_representable",
+        ):
+            method.pure_step(_candidate_queue_state(9), {**base, field: 1e60})
 
 
 def test_coupled_queue_mle_method_estimates_local_rates(isolated_registry) -> None:

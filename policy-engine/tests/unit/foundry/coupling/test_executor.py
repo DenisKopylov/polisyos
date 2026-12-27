@@ -83,6 +83,23 @@ def test_coupled_executor_replay_is_deterministic_with_same_seed() -> None:
     assert metrics_a == metrics_b
 
 
+def test_coupled_executor_next_tick_matches_step_time() -> None:
+    executor = CoupledContractsExecutor(
+        des_kernel=QueueDESKernel(service_rate=1.0, capacity=10, time_step=1.0),
+        abm_kernel=UnemploymentClaimABMKernel(),
+        delta_a_max=0.25,
+    )
+    runtime = CoupledRuntimeState.initialize(
+        _base_state(),
+        queue_state=QueueRuntimeState.empty(2, capacity=10),
+        rng_key=jax.random.PRNGKey(7),
+    )
+
+    result = executor.step(runtime)
+
+    assert result.runtime_state.time == executor.next_tick(runtime) == 0.25
+
+
 def test_coupled_executor_can_call_distribution_executor_after_merge() -> None:
     executor = CoupledContractsExecutor(
         des_kernel=QueueDESKernel(service_rate=1.0, capacity=10, time_step=1.0),

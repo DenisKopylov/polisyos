@@ -17,12 +17,14 @@ from polisyos.foundry.contracts.state import (
 )
 from polisyos.foundry.coupling.messages import (
     ARRIVAL_KINDS,
+    KIND_ELIGIBILITY_UPDATE,
     KIND_QUEUE_ADMIT,
     KIND_QUEUE_REJECT,
     KIND_SERVICE_COMPLETE,
     KIND_SERVICE_START,
     SOURCE_DES,
     TARGET_ABM,
+    TARGET_DES,
     CouplingMessage,
     entity_index,
 )
@@ -141,6 +143,7 @@ class QueueDESKernel:
     capacity: float | None = None
     time_step: float = 1.0
     default_priority: int = 0
+    require_service_release: bool = False
 
     def next_event_time(self, state_q: QueueRuntimeState) -> float:
         calendar_time = _calendar_next_time(state_q.event_calendar)
@@ -168,6 +171,16 @@ class QueueDESKernel:
         service_started_at = np.asarray(state_q.service_started_at, dtype=np.float32).copy()
         completed_at = np.asarray(state_q.completed_at, dtype=np.float32).copy()
         expected_wait = np.asarray(state_q.expected_wait, dtype=np.float32).copy()
+        queued_at_call_start = frozenset(
+            int(slot) for slot in np.flatnonzero(status == STATUS_QUEUED)
+        )
+        eligible_slots = self._service_releases(
+            inbox,
+            current_time=current_time,
+            target_time=target_time,
+            queued_at_call_start=queued_at_call_start,
+            agent_count=status.shape[0],
+        )
         event_time, event_kind, event_entity, event_priority, event_active = _calendar_arrays(
             state_q.event_calendar
         )
@@ -264,6 +277,7 @@ class QueueDESKernel:
             event_entity=event_entity,
             event_priority=event_priority,
             event_active=event_active,
+            eligible_slots=eligible_slots,
         )
         queue_length, completed, processed = self._process_due_events(
             target_time=target_time,
@@ -317,6 +331,68 @@ class QueueDESKernel:
             "queue/calendar_overflow": calendar_overflow,
         }
         return new_state, messages, {}, metrics
+
+    def _service_releases(
+        self,
+        inbox: list[CouplingMessage] | tuple[CouplingMessage, ...],
+        *,
+        current_time: float,
+        target_time: float,
+        queued_at_call_start: frozenset[int],
+        agent_count: int,
+    ) -> frozenset[int] | None:
+        """Resolve one-call releases for queue members already waiting at entry.
+
+        A release is a simulation input. It does not establish an authoritative
+        eligibility decision and is never stored in ``QueueRuntimeState``.
+        """
+        if not self.require_service_release:
+            return None
+
+        updates: dict[int, bool] = {}
+        for message in inbox:
+            if message.kind != KIND_ELIGIBILITY_UPDATE or message.target != TARGET_DES:
+                continue
+            if message.source not in {"policy", "abm"}:
+                raise ValueError("queue_eligibility_update_source_invalid")
+            message_time = float(message.time)
+            if not np.isfinite(message_time):
+                raise ValueError("queue_eligibility_update_time_invalid")
+            if message_time < current_time - 1e-9:
+                raise ValueError("queue_eligibility_update_stale")
+            if message_time > target_time + 1e-9:
+                raise ValueError("queue_eligibility_update_future")
+
+            entity_id = message.entity_id
+            if isinstance(entity_id, bool):
+                raise ValueError("queue_eligibility_update_entity_invalid")
+            if isinstance(entity_id, int):
+                slot = entity_id
+            elif (
+                isinstance(entity_id, str)
+                and entity_id.startswith("agent-")
+                and entity_id[6:].isascii()
+                and entity_id[6:].isdecimal()
+            ):
+                slot = int(entity_id[6:])
+            else:
+                raise ValueError("queue_eligibility_update_entity_invalid")
+            if slot < 0 or slot >= agent_count:
+                raise ValueError("queue_eligibility_update_entity_out_of_range")
+            if slot not in queued_at_call_start:
+                raise ValueError("queue_eligibility_update_subject_not_queued_at_call_start")
+            if (
+                set(message.payload) != {"eligible"}
+                or type(message.payload.get("eligible")) is not bool
+            ):
+                raise ValueError("queue_eligibility_update_payload_invalid")
+
+            eligible = message.payload["eligible"]
+            existing = updates.get(slot)
+            if existing is not None and existing is not eligible:
+                raise ValueError("queue_eligibility_update_contradictory")
+            updates[slot] = eligible
+        return frozenset(slot for slot, eligible in updates.items() if eligible)
 
     def _process_due_events(
         self,
@@ -423,6 +499,7 @@ class QueueDESKernel:
         event_entity: np.ndarray,
         event_priority: np.ndarray,
         event_active: np.ndarray,
+        eligible_slots: frozenset[int] | None = None,
     ) -> int:
         service_rate = max(float(self.service_rate), 1e-9)
         service_time = 1.0 / service_rate
@@ -437,6 +514,7 @@ class QueueDESKernel:
             int(slot)
             for slot in np.flatnonzero(status == STATUS_QUEUED)
             if int(slot) not in scheduled
+            and (eligible_slots is None or int(slot) in eligible_slots)
         ]
         if not waiting:
             return 0

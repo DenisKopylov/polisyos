@@ -75,10 +75,20 @@ class CoupledContractsExecutor:
     distribution_executor: Any | None = None
     distribution_kwargs: Mapping[str, Any] = field(default_factory=dict)
 
+    def next_tick(self, runtime_state: CoupledRuntimeState) -> float:
+        """Return the timestamp that the next step will use.
+
+        A producer that prepares a typed message for the next step can use this
+        accessor so its timestamp follows the executor's DES/calendar policy.
+        """
+        previous_time = float(runtime_state.time)
+        tau_q = self.des_kernel.next_event_time(runtime_state.queue_state)
+        return min(float(tau_q), previous_time + max(float(self.delta_a_max), 1e-9))
+
     def step(self, runtime_state: CoupledRuntimeState) -> CoupledStepResult:
         previous_time = float(runtime_state.time)
         tau_q = self.des_kernel.next_event_time(runtime_state.queue_state)
-        tau = min(float(tau_q), previous_time + max(float(self.delta_a_max), 1e-9))
+        tau = self.next_tick(runtime_state)
         dt = max(tau - previous_time, 0.0)
 
         key, abm_key, des_key = jax.random.split(runtime_state.rng_key, 3)

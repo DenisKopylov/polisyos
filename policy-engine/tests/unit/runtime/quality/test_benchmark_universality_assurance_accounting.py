@@ -30,6 +30,15 @@ from polisyos.scientist.methods.autotune.models import (
 )
 
 
+def test_runtime_accounting_types_share_the_canonical_models() -> None:
+    """Keep integration bindings on the scientist facade without creating new public exports."""
+    from polisyos import scientist
+
+    for model in (BenchmarkEvaluation, BenchmarkEvaluationAttempt, BenchmarkExecutionAccounting):
+        assert getattr(scientist, model.__name__) is model
+        assert model.__name__ not in scientist.__all__
+
+
 def _put_json(store: FileSystemCAS, payload: object, *, kind: str, schema_name: str):
     return store.put_json(
         payload,

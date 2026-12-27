@@ -26,6 +26,9 @@ if TYPE_CHECKING:
     )
     from polisyos.scientist.methods.autotune.methodjob_provider import LocalMethodJobProvider
     from polisyos.scientist.methods.autotune.models import (
+        BenchmarkEvaluation,
+        BenchmarkEvaluationAttempt,
+        BenchmarkExecutionAccounting,
         BenchmarkSplit,
         BenchmarkSplitManifest,
         BenchmarkSuite,
@@ -454,6 +457,15 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "tool_contract_default_blockers",
     ),
     # First-party Runtime bindings; intentionally excluded from public __all__.
+    "BenchmarkEvaluation": ("polisyos.scientist.methods.autotune.models", "BenchmarkEvaluation"),
+    "BenchmarkEvaluationAttempt": (
+        "polisyos.scientist.methods.autotune.models",
+        "BenchmarkEvaluationAttempt",
+    ),
+    "BenchmarkExecutionAccounting": (
+        "polisyos.scientist.methods.autotune.models",
+        "BenchmarkExecutionAccounting",
+    ),
     "LessonRegistry": ("polisyos.scientist.methods.search", "LessonRegistry"),
     "load_lesson_card": ("polisyos.scientist.methods.search", "load_lesson_card"),
     "TransferContext": ("polisyos.scientist.methods.search", "TransferContext"),

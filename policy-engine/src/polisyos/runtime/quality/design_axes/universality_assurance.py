@@ -20,8 +20,8 @@ from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, InputRef
     from polisyos.core.llm import LLMProducerEvent, LLMSettlementAck
-    from polisyos.scientist.methods.autotune import BenchmarkEvaluation
-    from polisyos.scientist.methods.autotune.models import (
+    from polisyos.scientist import (
+        BenchmarkEvaluation,
         BenchmarkEvaluationAttempt,
         BenchmarkExecutionAccounting,
     )

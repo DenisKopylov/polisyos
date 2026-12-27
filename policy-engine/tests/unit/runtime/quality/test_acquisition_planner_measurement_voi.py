@@ -25,6 +25,9 @@ from polisyos.runtime.quality.acquisition_planner import (
 )
 from polisyos.runtime.quality.producer_pipeline import _requirement_gap_acquisition_report
 from polisyos.scientist.methods.search.measurement_voi import (
+    MEASUREMENT_BASIS_REF,
+    MEASUREMENT_COST_REF,
+    MEASUREMENT_EXPERIMENT_REF,
     MeasurementAlternative,
     MeasurementCostBasis,
     MeasurementDecisionBasis,
@@ -33,6 +36,7 @@ from polisyos.scientist.methods.search.measurement_voi import (
     MeasurementScope,
     append_measurement_decision,
     persist_measurement_input,
+    read_measurement_decision,
 )
 from polisyos.scientist.methods.search.voi_models import (
     VOIDecisionRecord,
@@ -295,6 +299,39 @@ def _assert_unranked(record: Any) -> None:
         and row.voi_expected_value is None
         and row.voi_expected_cost is None
         for row in record.strategy_records
+    )
+
+
+def _reopened_measurement_projection(
+    store: FileSystemCAS,
+    binding: MeasurementVOIRankingBinding,
+) -> Any:
+    """Read the decision again from its persisted report and exact input roles."""
+    reopened_store = FileSystemCAS.open_existing_read_only(store.root)
+    report = load_voi_run_report(reopened_store, binding.report_ref)
+    (record,) = tuple(
+        row for row in report.decisions if row.decision_type is VOIDecisionType.MEASUREMENT
+    )
+    role_by_kind = {
+        MeasurementDecisionBasis.ARTIFACT_KIND: MEASUREMENT_BASIS_REF,
+        MeasurementExperiment.ARTIFACT_KIND: MEASUREMENT_EXPERIMENT_REF,
+        MeasurementCostBasis.ARTIFACT_KIND: MEASUREMENT_COST_REF,
+    }
+    assert len(record.input_refs) == len(role_by_kind)
+    selected_inputs = {
+        role_by_kind[ref.kind]: ref for ref in record.input_refs if ref.kind in role_by_kind
+    }
+    assert set(selected_inputs) == {
+        MEASUREMENT_BASIS_REF,
+        MEASUREMENT_EXPERIMENT_REF,
+        MEASUREMENT_COST_REF,
+    }
+    return read_measurement_decision(
+        reopened_store,
+        report,
+        report_ref=binding.report_ref,
+        run_id=report.run_id,
+        selected_inputs=selected_inputs,
     )
 
 
@@ -636,7 +673,14 @@ def test_planner_rechecks_sequential_measurement_after_first_signal(
         for action in losses
     ) == pytest.approx(4)
 
-    first_source = _source(store, "first-free-signal")
+    first_sources = {
+        signal: store.put_json(
+            {"measurement": "first-free-signal", "observed_signal": signal},
+            PutOptions(kind="fabric.measurement_source", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        for signal in ("resolved_high", "unresolved", "resolved_low")
+    }
     experiment = MeasurementExperiment(
         decision_id=base.decision_id,
         scope=_scope(),
@@ -651,11 +695,17 @@ def test_planner_rechecks_sequential_measurement_after_first_signal(
             "low": {"high": 0, "low": 1},
         },
     )
-    unresolved_basis = base.model_copy(update={"current_evidence": (first_source,)})
+    unresolved_basis = base.model_copy(update={"current_evidence": (first_sources["unresolved"],)})
     resolved_basis = base.model_copy(
         update={
             "state_probabilities": {"high": 1, "low": 0},
-            "current_evidence": (first_source,),
+            "current_evidence": (first_sources["resolved_high"],),
+        }
+    )
+    resolved_low_basis = base.model_copy(
+        update={
+            "state_probabilities": {"high": 0, "low": 1},
+            "current_evidence": (first_sources["resolved_low"],),
         }
     )
     unresolved_binding = _persist_bound_measurement(
@@ -674,17 +724,50 @@ def test_planner_rechecks_sequential_measurement_after_first_signal(
         run_id=run_id_resolved,
         gap=gap,
     )
+    resolved_low_binding = _persist_bound_measurement(
+        store,
+        basis=resolved_low_basis,
+        experiment=experiment,
+        total_cost=1,
+        run_id=run_id_resolved + ":low",
+        gap=gap,
+    )
 
     unresolved = _ranked_record(unresolved_binding, gap=gap, run_id=run_id_unresolved)
     resolved = _ranked_record(resolved_binding, gap=gap, run_id=run_id_resolved)
+    resolved_low = _ranked_record(resolved_low_binding, gap=gap, run_id=run_id_resolved + ":low")
     second_measurement = next(
         row for row in unresolved.strategy_records if row.strategy == "academic_retrieval"
     )
 
     assert second_measurement.voi_expected_value == pytest.approx(3)
+    unresolved_projection = _reopened_measurement_projection(store, unresolved_binding)
+    assert unresolved_projection is not None
+    assert unresolved_projection.authority == "recommendation_only"
+    (unresolved_objective,) = unresolved_projection.objectives
+    assert unresolved_objective.current_options == ("act", "status_quo")
+    assert unresolved_objective.next_action == "request_measurement"
+    assert unresolved_objective.request is not None
+    assert unresolved_objective.request.source == experiment.source
+    assert {row.signal: row.options for row in unresolved_objective.request.changes} == {
+        "high": ("act",),
+        "low": ("status_quo",),
+    }
+
     mandatory_second_spend = second_measurement.voi_expected_cost
     assert mandatory_second_spend == pytest.approx(1)
     _assert_unranked(resolved)
+    _assert_unranked(resolved_low)
+    for resolved_binding_after_signal, expected_action in (
+        (resolved_binding, ("act",)),
+        (resolved_low_binding, ("status_quo",)),
+    ):
+        projection = _reopened_measurement_projection(store, resolved_binding_after_signal)
+        assert projection is not None
+        (objective,) = projection.objectives
+        assert objective.current_options == expected_action
+        assert objective.next_action == "continue_current"
+        assert objective.request is None
     adaptive_second_spend = (
         branch_probabilities["unresolved"] * second_measurement.voi_expected_cost
     )

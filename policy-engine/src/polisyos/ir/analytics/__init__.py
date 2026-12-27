@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.causal import (
         load_data_readiness_report as load_data_readiness_report,
     )
+    from polisyos.ir.analytics.causal_graph import graph_content_sha256 as graph_content_sha256
     from polisyos.ir.analytics.distributional import (
         CohortDimension as CohortDimension,
     )
@@ -100,6 +101,10 @@ if TYPE_CHECKING:
         UncertaintyCompatibilityError as UncertaintyCompatibilityError,
     )
     from polisyos.ir.analytics.uncertainty import UncertaintyJoinHandoff as UncertaintyJoinHandoff
+    from polisyos.ir.analytics.uncertainty import UncertaintyJoinSource as UncertaintyJoinSource
+    from polisyos.ir.analytics.uncertainty import (
+        prepare_uncertainty_join as prepare_uncertainty_join,
+    )
 
 __all__ = sorted(ANALYTICS_FACADE_EXPORTS)
 

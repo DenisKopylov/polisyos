@@ -24,11 +24,11 @@ from polisyos.core.artifacts import (
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.foundry.methods.causal import NCMEngineMethod
 from polisyos.ir import NCMSpec, NCMSpecRef, load_ncm_spec_default_view
-from polisyos.scientist.methods.search.finite_programs import FiniteProgramLegacyHistory
 from polisyos.scientist.policy_design import (
     FiniteProgramAxis,
     FiniteProgramBudget,
     FiniteProgramCandidate,
+    FiniteProgramLegacyHistory,
     FiniteProgramOutcome,
     FiniteProgramRun,
     finite_program_schedule,

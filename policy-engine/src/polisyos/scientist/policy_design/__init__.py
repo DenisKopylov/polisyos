@@ -160,6 +160,7 @@ _SYMBOL_TO_MODULE = {
     "FiniteProgramAxis": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramBudget": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramCandidate": "polisyos.scientist.methods.search.finite_programs",
+    "FiniteProgramLegacyHistory": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramOutcome": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramRun": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramTrial": "polisyos.scientist.methods.search.finite_programs",

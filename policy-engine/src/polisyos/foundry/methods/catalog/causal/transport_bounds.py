@@ -12,7 +12,7 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.foundry.methods.catalog.causal.lp_bounds import auto_bounds
-from polisyos.ir.analytics.causal_graph import graph_content_sha256
+from polisyos.ir.analytics import graph_content_sha256
 from polisyos.ir.analytics.partial_identification import (
     BoundMethod,
     BoundSoundnessLevel,

@@ -19,15 +19,22 @@ from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.rewards import compute_agent_reward
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
-from polisyos.ir import PosteriorSamplesCarrier, load_uncertainty_envelope
+from polisyos.ir import (
+    ArtifactRefModel,
+    CanonSpec,
+    PosteriorSamplesCarrier,
+    load_uncertainty_envelope,
+)
 from polisyos.ir.analytics import (
     UncertaintyCompatibilityError,
     UncertaintyJoinHandoff,
+    UncertaintyJoinSource,
+    prepare_uncertainty_join,
 )
-from polisyos.ir.analytics.uncertainty import UncertaintyJoinSource, prepare_uncertainty_join
 from polisyos.ir.artifacts import ArtifactStore, InputRef, get_json_artifact, put_json_artifact
-from polisyos.ir.model_layer.canon import CanonSpec
-from polisyos.ir.registry.refs import ArtifactRefModel
+
+_FLOAT32_MAX_FINITE = math.ldexp(2.0 - math.ldexp(1.0, -23), 127)
+_FLOAT32_HALF_MIN_SUBNORMAL = math.ldexp(1.0, -150)
 
 
 @dataclass(frozen=True)
@@ -621,6 +628,13 @@ class HybridPlanner:
                 jnp.asarray(False),
                 jnp.asarray(False),
             )
+
+        if self.joint_selection_record_provider is not None:
+            magnitude = abs(raw_signal)
+            if magnitude > _FLOAT32_MAX_FINITE or (
+                magnitude > 0 and magnitude <= _FLOAT32_HALF_MIN_SUBNORMAL
+            ):
+                raise ValueError("hybrid_planner_selection_signal_outside_float32_range")
 
         signal = jnp.asarray(raw_signal, dtype=jnp.float32)
         if signal.shape != ():

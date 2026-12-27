@@ -41,8 +41,7 @@ from polisyos.ir.analytics.interventions import (
     VariableAssignment,
     identification_plan_for_intervention,
 )
-from polisyos.ir.governance import InterventionSpec, ScheduleSpec
-from polisyos.ir.governance.schedule import schedule_range
+from polisyos.ir.governance import InterventionSpec, ScheduleSpec, schedule_range
 from polisyos.ir.linker import link_trinity
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.credal_reference import (

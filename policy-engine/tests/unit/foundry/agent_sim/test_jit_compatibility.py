@@ -360,6 +360,28 @@ def test_hybrid_planner_reopens_branch_bound_selection_and_uses_its_threshold(
     ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
     assert bool(near_decision.mpc_selected) is near_record.criterion_passed
 
+    for spread, threshold in ((1e40, 1e39), (1e-50, 5e-51)):
+        extreme_composer = replace(
+            composer,
+            compose=lambda values, result=spread: result if values[1] == 4.0 else 0.0,
+        )
+        extreme_ref = persist_joint_program_effect_selection(
+            aligned_store, aligned_handoff, extreme_composer, threshold=threshold
+        )
+        extreme_record = load_joint_program_effect_selection(
+            aligned_reader, extreme_ref, composer=extreme_composer
+        )
+        assert extreme_record.criterion_passed
+        with pytest.raises(ValueError, match="signal_outside_float32_range"):
+            HybridPlanner(
+                actor_critic=actor_critic,
+                mpc_planner=mpc_planner,
+                mpc_threshold=threshold,
+                joint_selection_record_provider=lambda _state,
+                _agent_idx,
+                record=extreme_record: record,
+            ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+
     with pytest.raises(UncertaintyCompatibilityError, match="composition_mismatch"):
         load_joint_program_effect_selection(
             aligned_reader,

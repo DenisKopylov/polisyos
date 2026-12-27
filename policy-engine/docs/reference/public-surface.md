@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 74 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 36 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 80 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 83 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 21 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 980 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -105,7 +105,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
 | `polisyos.calibration` | `public_experimental` | `lazy_facade` | 26 | `team-scientist` | `src/polisyos/calibration/README.md` |
 | `polisyos.ddm` | `internal` | `lazy_facade` | 19 | `team-scientist` | `src/polisyos/ddm/README.md` |
-| `polisyos.foundry.agent_sim.world` | `public_experimental` | `eager_exports` | 23 | `team-foundry` | `src/polisyos/foundry/agent_sim/world/README.md` |
+| `polisyos.foundry.agent_sim.world` | `public_experimental` | `eager_exports` | 27 | `team-foundry` | `src/polisyos/foundry/agent_sim/world/README.md` |
 
 ## `polisyos.common`
 
@@ -2638,13 +2638,13 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 550 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 348 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 351 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.artifacts` | `src/polisyos/ir/artifacts/__init__.py` | `eager_exports` | 34 |
-| `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 107 |
-| `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 175 |
+| `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 109 |
+| `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 177 |
 | `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 53 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
 | `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 14 |
@@ -3222,7 +3222,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (348)</summary>
+<details><summary>Entrypoint exports (351)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3524,6 +3524,7 @@ TruthfulnessTier
 UncertaintyCompatibilityError
 UncertaintyEnvelope
 UncertaintyJoinHandoff
+UncertaintyJoinSource
 UncertaintySource
 VersionedClaimVocabularyEnvelope
 WelfareBundle
@@ -3537,6 +3538,7 @@ WinnersLosersEntry
 WinnersLosersTable
 adapt_legacy_claim_occurrence_as_v2_absence
 extract_truthfulness_receipt
+graph_content_sha256
 load_ate_inference_basis
 load_backtest_pooling_policy
 load_backtest_report_candidate
@@ -3560,6 +3562,7 @@ persist_hte_refusal_diagnostic
 persist_hte_result_v2
 persist_sensitivity_result
 pooling_policy_edge
+prepare_uncertainty_join
 project_backtest_pooling
 read_selected_inputs
 reconcile_modeled_cohort_denominator
@@ -3692,7 +3695,7 @@ to_store_put_options
 - Facade: `lazy_facade`
 - Summary: Expose the governance-side IR contracts for Trinity policy authoring.
 
-<details><summary>Entrypoint exports (107)</summary>
+<details><summary>Entrypoint exports (109)</summary>
 
 ```text
 ORDERED_POLICY_SPEC_SCHEMA_VERSION
@@ -3771,6 +3774,8 @@ StakeholderRightSpec
 StakeholderSpec
 StakeholderUtilityTerm
 SuccessCriterion
+SyntheticDTRAction
+SyntheticTemporalAdaptationRule
 TemporalAll
 TemporalAny
 TemporalAtom
@@ -3812,7 +3817,7 @@ summarize_issues
 - Facade: `lazy_facade`
 - Summary: Expose the observation contract stack through a lazy package facade.
 
-<details><summary>Entrypoint exports (175)</summary>
+<details><summary>Entrypoint exports (177)</summary>
 
 ```text
 BACKTEST_PLAN_TARGET
@@ -3970,7 +3975,9 @@ SurvivalCompileSpec
 SurvivalDataBundleManifest
 SurvivalDataCompiler
 SurvivalHazardBundle
+TemporalDTRAdaptiveDecision
 TemporalDTRExecutionEntry
+TemporalDTRObservation
 TemporalDTRTask
 TransportabilityCheckBundle
 TransportabilityCheckEntry
@@ -7321,7 +7328,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 80 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 83 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 97 |
@@ -7335,7 +7342,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 153 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 154 |
 | `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 16 |
 
 #### `polisyos.scientist`
@@ -7344,11 +7351,14 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (80)</summary>
+<details><summary>Entrypoint exports (83)</summary>
 
 ```text
 ModelProfile
 ModelProfileRegistry
+BenchmarkSplit
+BenchmarkSplitManifest
+BenchmarkSuite
 read_benchmark_evaluation
 create_n4_producer_binding
 n4_producer_request_scope
@@ -8559,7 +8569,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (153)</summary>
+<details><summary>Entrypoint exports (154)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -8597,6 +8607,7 @@ FallbackVariant
 FiniteProgramAxis
 FiniteProgramBudget
 FiniteProgramCandidate
+FiniteProgramLegacyHistory
 FiniteProgramOutcome
 FiniteProgramRun
 FiniteProgramTrial
@@ -8748,11 +8759,14 @@ publish_decision
 
 </details>
 
-<details><summary>Supported exports (80)</summary>
+<details><summary>Supported exports (83)</summary>
 
 ```text
 ModelProfile
 ModelProfileRegistry
+BenchmarkSplit
+BenchmarkSplitManifest
+BenchmarkSuite
 read_benchmark_evaluation
 create_n4_producer_binding
 n4_producer_request_scope
@@ -12290,7 +12304,7 @@ paired_binary_shift
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.foundry.agent_sim.world` | `src/polisyos/foundry/agent_sim/world/__init__.py` | `eager_exports` | 23 |
+| `polisyos.foundry.agent_sim.world` | `src/polisyos/foundry/agent_sim/world/__init__.py` | `eager_exports` | 27 |
 
 #### `polisyos.foundry.agent_sim.world`
 
@@ -12298,7 +12312,7 @@ paired_binary_shift
 - Facade: `eager_exports`
 - Summary: Synthetic-world family with truth-centric generation and evaluation.
 
-<details><summary>Entrypoint exports (23)</summary>
+<details><summary>Entrypoint exports (27)</summary>
 
 ```text
 BenchmarkSuiteBinding
@@ -12310,8 +12324,12 @@ MeasurementErrorKind
 MeasurementErrorSpec
 MissingnessMechanism
 MissingnessSpec
+ParticipantResponseSpec
 SamplingDesignKind
 SamplingDesignSpec
+SpatialHoldoutDesign
+SpatialScreenRule
+SyntheticHoldoutScreen
 SyntheticWorld
 SyntheticWorldDGP
 SyntheticWorldSample
@@ -12328,7 +12346,7 @@ phase0_seed_world_specs
 
 </details>
 
-<details><summary>Supported exports (23)</summary>
+<details><summary>Supported exports (27)</summary>
 
 ```text
 BenchmarkSuiteBinding
@@ -12340,8 +12358,12 @@ MeasurementErrorKind
 MeasurementErrorSpec
 MissingnessMechanism
 MissingnessSpec
+ParticipantResponseSpec
 SamplingDesignKind
 SamplingDesignSpec
+SpatialHoldoutDesign
+SpatialScreenRule
+SyntheticHoldoutScreen
 SyntheticWorld
 SyntheticWorldDGP
 SyntheticWorldSample

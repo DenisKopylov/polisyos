@@ -16119,8 +16119,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 20310,
-                "sha256": "80ac5b124a2c890c188f615ade6da89ebc308ffa69815368a26799f281bdf37e"
+                "bytes": 20785,
+                "sha256": "0bfb11123c518b81696c808b408bf0ce43d1d565c8ec85522160188d29e5023e"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -16453,8 +16453,8 @@
         {
           "module": "polisyos.scientist.evidence.claims",
           "facade_mode_observed": "eager_exports",
-          "export_count": 97,
-          "known_export_count": 97,
+          "export_count": 99,
+          "known_export_count": 99,
           "exports": [
             "CLAIMS_REF_KEY",
             "CLAIM_LEDGER_KIND",
@@ -16543,6 +16543,8 @@
             "project_frontier_runtime_claims",
             "project_governance_report_claims",
             "project_policy_artifact_bundle_claims",
+            "project_source_quality_report_claims",
+            "read_source_quality_report_claims",
             "persist_source_claim_candidate",
             "read_source_claim_view",
             "readiness_at_least",
@@ -16578,8 +16580,8 @@
                 "path": "src/polisyos/scientist/evidence/claims/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 6596,
-                "sha256": "010aea3f0262e564ab87e01ee7261166b27e3270205ea47a4ec08a13d2a4364b"
+                "bytes": 6762,
+                "sha256": "d8d7ad32da16811741d1a6f3ed76f46eaba422dca48193cb66b03068a3186475"
               },
               {
                 "path": "src/polisyos/scientist/evidence/claims",
@@ -17506,8 +17508,8 @@
                 "path": "src/polisyos/scientist/methods/search/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 15564,
-                "sha256": "89be47251be23dae68e771a643875b79e6fcd72761ed13931eeae07c1c9eba01"
+                "bytes": 15646,
+                "sha256": "219aacc9825204ed50b831941b2b7fae866bf7ad43620f6b71213ffcd6f57193"
               },
               {
                 "path": "src/polisyos/scientist/methods/search",
@@ -19111,6 +19113,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/scientist/agent/formalizer_composition.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/scientist/agent/index.md",
                 "operation": "is_dir",
                 "status": "present",
@@ -19272,8 +19280,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 154,
-          "known_export_count": 154,
+          "export_count": 158,
+          "known_export_count": 158,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -19367,6 +19375,7 @@
             "PolicySlice",
             "PolicyTranslatorConfig",
             "PolicyTranslatorWorker",
+            "ProgramOption",
             "RecommendedAction",
             "RejectedAlternativesSummary",
             "ReplayableAuditBundle",
@@ -19420,12 +19429,15 @@
             "persist_policy_brief",
             "persist_policy_candidate_schema",
             "persist_policy_candidate_trinity_bundle",
+            "persist_program_group",
             "project_critic_consensus",
             "read_current_policy_comparison",
             "read_measured_decision",
+            "read_program_options",
             "resolve_measurement_source_ancestry",
             "run_finite_program_search",
             "select_current_policy_rule",
+            "select_program_for_analysis",
             "trace_to_mutation_hints",
             "validate_selected_workflow_stress_intent",
             "verify_selected_normative_decision"
@@ -19454,8 +19466,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13140,
-                "sha256": "a674754d0cfa4b8504bbdf60484485edcfa1061eaf9aac79cdfdb61f6caaa78d"
+                "bytes": 13457,
+                "sha256": "1a3d66acfa53a5377c5f2a38fd01915719967c4238349037c5e88fc66e1fd6db"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -19561,6 +19573,12 @@
               },
               {
                 "path": "src/polisyos/scientist/policy_design/phase3.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/scientist/policy_design/program_groups.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

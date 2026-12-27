@@ -13065,13 +13065,6 @@
       "target_root": "common"
     },
     {
-      "source_module": "polisyos.scientist.evidence.claims.projections",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/evidence/claims/projections.py",
-      "target_module": "polisyos.core.artifacts.manifest",
-      "target_root": "core"
-    },
-    {
       "source_module": "polisyos.scientist.evidence.claims.validators",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/evidence/claims/validators.py",

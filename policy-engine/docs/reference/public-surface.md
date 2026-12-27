@@ -7331,7 +7331,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 83 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
-| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 97 |
+| `polisyos.scientist.evidence.claims` | `src/polisyos/scientist/evidence/claims/__init__.py` | `eager_exports` | 99 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 94 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 38 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 55 |
@@ -7342,7 +7342,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 154 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 158 |
 | `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 16 |
 
 #### `polisyos.scientist`
@@ -7496,7 +7496,7 @@ run_job
 - Facade: `eager_exports`
 - Summary: Claim/evidence/readiness spine for Scientist artifacts.
 
-<details><summary>Entrypoint exports (97)</summary>
+<details><summary>Entrypoint exports (99)</summary>
 
 ```text
 CLAIMS_REF_KEY
@@ -7586,6 +7586,8 @@ project_decision_packet_claims
 project_frontier_runtime_claims
 project_governance_report_claims
 project_policy_artifact_bundle_claims
+project_source_quality_report_claims
+read_source_quality_report_claims
 persist_source_claim_candidate
 read_source_claim_view
 readiness_at_least
@@ -8569,7 +8571,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (154)</summary>
+<details><summary>Entrypoint exports (158)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -8664,6 +8666,7 @@ PolicySearchLevel
 PolicySlice
 PolicyTranslatorConfig
 PolicyTranslatorWorker
+ProgramOption
 RecommendedAction
 RejectedAlternativesSummary
 ReplayableAuditBundle
@@ -8717,12 +8720,15 @@ persist_policy_artifact_bundle
 persist_policy_brief
 persist_policy_candidate_schema
 persist_policy_candidate_trinity_bundle
+persist_program_group
 project_critic_consensus
 read_current_policy_comparison
 read_measured_decision
+read_program_options
 resolve_measurement_source_ancestry
 run_finite_program_search
 select_current_policy_rule
+select_program_for_analysis
 trace_to_mutation_hints
 validate_selected_workflow_stress_intent
 verify_selected_normative_decision

@@ -56,6 +56,22 @@ _CASES = (
         "complete_options": (("home_repair",), ("cash_support",)),
     },
     {
+        "case_id": "partial-group",
+        "request": (
+            "For the fictional north and south districts, apply home repair and cash support "
+            "together. Also consider relocation. Keep the options candidate-only."
+        ),
+        "proposal": {
+            "status": "candidate_relation",
+            "relation": "all_of",
+            "source_quote": "home repair and cash support together",
+            "member_ids": ["home_repair", "cash_support"],
+        },
+        "review_status": "candidate_relation",
+        "relation": "all_of",
+        "complete_options": (),
+    },
+    {
         "case_id": "missing-sidecar",
         "request": (
             "For the fictional north and south districts, compare home repair and cash support. "
@@ -151,6 +167,11 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         case = cases_by_request[raw_request]
         compiler_requests.append(raw_request)
         _two_lever_problem_payload(payload)
+        if case["case_id"] == "partial-group":
+            space = payload["candidate_lever_space"]
+            assert isinstance(space, dict)
+            levers = space["candidate_levers"]
+            levers.insert(1, {**levers[0], "lever_id": "relocation", "instrument": "relocation"})
         proposal = case["proposal"]
         if proposal is not None:
             assert isinstance(proposal, dict)
@@ -303,7 +324,17 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     assert {row["event_id"] for row in projected["cost_events"]} == {
                         event.event_id for event in reviewed.nl_preflight_cost_events
                     }
-                    if case["case_id"] == "all-of":
+                    if case["case_id"] == "partial-group":
+                        assert projected["program_review_group_member_ids"] == [
+                            "home_repair",
+                            "cash_support",
+                        ]
+                        assert projected["program_review_unresolved_member_ids"] == ["relocation"]
+                        assert projected["program_review_limitation_code"] == (
+                            "program_membership_unresolved"
+                        )
+                        assert projected["n5_status"] == "not_run"
+                    if case["case_id"] in {"all-of", "partial-group"}:
                         # The durable job row still exists after losing this test's CAS bytes.
                         body_path = store._paths(review_ref.artifact_id)[0]
                         held = body_path.with_name(body_path.name + ".held")
@@ -316,6 +347,8 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             assert withdrawn["program_review_option_count"] == 0
                             assert "program_review_ref" not in withdrawn
                             assert "program_review_options" not in withdrawn
+                            assert "program_review_group_member_ids" not in withdrawn
+                            assert "program_review_unresolved_member_ids" not in withdrawn
                             assert "cost_events" not in withdrawn
                         finally:
                             held.rename(body_path)

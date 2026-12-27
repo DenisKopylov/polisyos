@@ -150,6 +150,26 @@ def test_unresolved_relations_never_create_independent_options(status: str, rela
     assert review.complete_options() == ()
 
 
+@pytest.mark.parametrize("relation", ["all_of", "one_of"])
+def test_partial_group_is_visible_but_not_a_complete_program(relation: str) -> None:
+    """The middle lever is offered but belongs to no established program."""
+    arguments = _compiler_arguments(relation=relation)
+    raw_request = _RAW_REQUEST + " Also consider bridge loans."
+    arguments["nl_provenance"]["raw_request"] = raw_request
+    levers = arguments["candidate_lever_space"]["candidate_levers"]
+    levers.insert(1, {**levers[0], "lever_id": "bridge", "instrument": "bridge loans"})
+    problem = _read(arguments, raw_request=raw_request)
+    review = candidate_program_review(DesignProblem.model_validate_json(problem.model_dump_json()))
+    assert review is not None and review.proposal is not None
+    assert review.proposal.member_ids == _LEVER_IDS
+    assert review.unresolved_member_ids == ("bridge",)
+    assert review.relation == relation
+    assert review.complete_options() == ()
+    arguments["candidate_program_composition"]["member_ids"] = list(reversed(_LEVER_IDS))
+    with pytest.raises((DesignProblemAuthorityError, ValueError)):
+        _read(arguments, raw_request=raw_request)
+
+
 def test_multiple_levers_without_a_composition_are_explicitly_unresolved() -> None:
     problem = _read(_compiler_arguments(include_composition=False))
     review = candidate_program_review(problem)

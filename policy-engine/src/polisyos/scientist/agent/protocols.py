@@ -220,6 +220,19 @@ class DraftCompositionProposal(BaseModel):
             raise ValueError("candidate_group_source_span_ambiguous")
         return start, start + len(self.source_quote)
 
+    def unresolved_members(self, offered: tuple[str, ...]) -> tuple[str, ...]:
+        """Return offered actions outside this ordered group, without inferring independence."""
+        if (
+            not offered
+            or any(type(item) is not str or not item or item.strip() != item for item in offered)
+            or len(set(offered)) != len(offered)
+        ):
+            raise ValueError("program_composition_lever_identity_not_unique")
+        grouped = frozenset(self.member_ids)
+        if tuple(item for item in offered if item in grouped) != self.member_ids:
+            raise ValueError("program_composition_binding_invalid")
+        return tuple(item for item in offered if item not in grouped)
+
     def complete_options(self) -> tuple[tuple[str, ...], ...]:
         """List candidate member sets without endorsing or selecting one."""
         if self.status != "candidate_relation":

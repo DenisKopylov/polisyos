@@ -375,7 +375,7 @@ def _one_of_shared_context(bundle: TrinityBundle) -> bytes:
 def resolve_composition_source(
     original_source: str, draft: DraftResult
 ) -> tuple[DraftCompositionProposal, ExactSourceSpan]:
-    """Recheck the typed proposal, original text and every named action at both boundaries."""
+    """Recheck the typed proposal, source span, and ordered offered-action membership."""
     if not isinstance(original_source, str) or not original_source:
         raise ValueError("candidate_group_original_source_required")
     if (
@@ -386,11 +386,10 @@ def resolve_composition_source(
     proposal = DraftCompositionProposal.model_validate(
         draft.composition_proposal.model_dump(mode="python")
     )
-    identifiers = [
-        item.get("intervention_id") for item in draft.interventions if isinstance(item, dict)
-    ]
-    if any(identifiers.count(member) != 1 for member in proposal.member_ids):
+    if any(not isinstance(item, dict) for item in draft.interventions):
         raise ValueError("candidate_group_proposed_member_unresolved")
+    offered_ids = tuple(item.get("intervention_id") for item in draft.interventions)
+    proposal.unresolved_members(offered_ids)
     start, end = proposal.bind_source_quote(original_source)
     span = ExactSourceSpan(start=start, end=end, text=proposal.source_quote)
     return proposal, span
@@ -399,12 +398,15 @@ def resolve_composition_source(
 async def formalize_draft_composition(
     original_source: str, draft: DraftResult, agent: FormalizerAgent
 ) -> FormalizedCandidateGroup | None:
-    """Bind a proposed relation to the original request without selecting an option."""
+    """Bind a complete proposed relation without selecting or filling its remainder."""
     proposal, span = resolve_composition_source(original_source, draft)
     if proposal.status in {"ambiguous", "conditional"}:
         return None
     if proposal.status != "candidate_relation" or proposal.relation is None:
         raise ValueError("candidate_group_proposal_invalid")
+    offered_ids = tuple(item.get("intervention_id") for item in draft.interventions)
+    if proposal.unresolved_members(offered_ids):
+        return None
     return await formalize_candidate_group(
         original_source, span, proposal.relation, proposal.member_ids, draft, agent
     )

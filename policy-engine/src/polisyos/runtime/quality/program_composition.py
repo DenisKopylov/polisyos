@@ -47,9 +47,10 @@ class CandidateProgramReview(BaseModel):
             or self.source_start is None
             or self.source_start < 0
             or self.source_end != self.source_start + len(self.proposal.source_quote)
-            or (self.proposal.member_ids and self.proposal.member_ids != self.member_ids)
         ):
             raise ValueError("program_composition_binding_invalid")
+        else:
+            self.proposal.unresolved_members(self.member_ids)
         return self
 
     @property
@@ -57,9 +58,18 @@ class CandidateProgramReview(BaseModel):
         """Return the proposed relation only when the compiler supplied one."""
         return self.proposal.relation if self.proposal is not None else None
 
+    @property
+    def unresolved_member_ids(self) -> tuple[str, ...]:
+        """Return the ungrouped remainder of the offered space, in source order."""
+        if self.proposal is None:
+            return self.member_ids
+        return self.proposal.unresolved_members(self.member_ids)
+
     def complete_options(self) -> tuple[tuple[str, ...], ...]:
         """Return whole candidate options for inspection, never an implicit selection."""
-        return self.proposal.complete_options() if self.proposal is not None else ()
+        if self.proposal is None or self.unresolved_member_ids:
+            return ()
+        return self.proposal.complete_options()
 
 
 def candidate_program_review(problem: DesignProblem) -> CandidateProgramReview | None:

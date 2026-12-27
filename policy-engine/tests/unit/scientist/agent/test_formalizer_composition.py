@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from polisyos.scientist.agent.formalizer_composition import (
     FormalizedCandidateGroup,
     formalize_candidate_group,
     formalize_draft_composition,
+    resolve_composition_source,
 )
 from polisyos.scientist.agent.protocols import DraftCompositionProposal, DraftResult
 
@@ -320,6 +322,118 @@ async def test_proposed_group_never_enters_single_program_fallback(relation: str
     reopened = FormalizedCandidateGroup.model_validate_json(group.model_dump_json())
     assert reopened.verify_against(source, draft)
     assert reopened.original_draft.composition_proposal == draft.composition_proposal
+
+
+@pytest.mark.asyncio
+async def test_partial_group_stays_unresolved_and_never_reaches_formalizer(
+    tmp_path: Path,
+) -> None:
+    """Keep the whole draft while refusing to formalize or select its partial group."""
+    from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
+    from polisyos.scientist.policy_design.program_groups import (
+        bind_reviewed_program_group,
+        persist_program_review,
+        prepare_reviewed_program_for_analysis,
+        read_program_review,
+    )
+
+    source = "Bundle alpha and beta together; keep gamma under review."
+    draft = _draft(
+        [
+            _action("alpha", "0.1"),
+            _action("beta", "0.2"),
+            _action("gamma", "0.3"),
+        ]
+    )
+    draft.composition_proposal = DraftCompositionProposal(
+        status="candidate_relation",
+        relation="all_of",
+        member_ids=("alpha", "beta"),
+        source_quote="alpha and beta together",
+    )
+    agent = _RecordingFormalizer()
+
+    proposal, _ = resolve_composition_source(source, draft)
+    assert proposal.unresolved_members(("alpha", "beta", "gamma")) == ("gamma",)
+    assert await formalize_draft_composition(source, draft, agent) is None
+    assert agent.calls == []
+    with pytest.raises(FormalizerSchemaValidationError) as failure:
+        await formalize_candidate_group(
+            source,
+            _span(source, "alpha and beta together"),
+            "all_of",
+            ("alpha", "beta"),
+            draft,
+            agent,
+        )
+    assert failure.value.field_errors == [
+        {"path": "member_ids", "error": "closed_membership_mismatch"}
+    ]
+    assert agent.calls == []
+
+    store = FileSystemCAS(tmp_path / "program-review-cas")
+    review_ref = persist_program_review(
+        store,
+        original_source=source,
+        draft=draft,
+        group=None,
+    )
+    review = read_program_review(store, review_ref, original_source=source)
+    assert review.status == "membership_unresolved"
+    assert review.relation == "all_of"
+    assert review.member_ids == ("alpha", "beta")
+    assert review.unresolved_member_ids == ("gamma",)
+    assert review.complete_options() == ()
+    assert review.draft == draft
+    assert review.draft.composition_proposal == draft.composition_proposal
+
+    data_ref = ArtifactRef(
+        artifact_id="sha256:" + "1" * 64,
+        kind="data.snapshot",
+        media_type="application/json",
+    )
+    registry_ref = ArtifactRef(
+        artifact_id="sha256:" + "2" * 64,
+        kind="registry.bundle",
+        media_type="application/json",
+    )
+    with pytest.raises(ValueError, match="program_review_not_bindable"):
+        bind_reviewed_program_group(
+            store,
+            review_ref,
+            original_source=source,
+            data_snapshot_ref=data_ref,
+            registry_bundle_ref=registry_ref,
+        )
+    with pytest.raises(ValueError, match="selection_not_a_complete_option"):
+        prepare_reviewed_program_for_analysis(
+            store,
+            review_ref,
+            original_source=source,
+            selected_members=("alpha", "beta"),
+            data_snapshot_ref=data_ref,
+            registry_bundle_ref=registry_ref,
+        )
+
+
+def test_partial_group_member_order_must_follow_the_original_draft() -> None:
+    source = "Bundle alpha and beta together; keep gamma under review."
+    draft = _draft(
+        [
+            _action("alpha", "0.1"),
+            _action("beta", "0.2"),
+            _action("gamma", "0.3"),
+        ]
+    )
+    draft.composition_proposal = DraftCompositionProposal(
+        status="candidate_relation",
+        relation="all_of",
+        member_ids=("beta", "alpha"),
+        source_quote="alpha and beta together",
+    )
+
+    with pytest.raises(ValueError, match="program_composition_binding_invalid"):
+        resolve_composition_source(source, draft)
 
 
 @pytest.mark.asyncio

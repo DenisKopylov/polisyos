@@ -4337,7 +4337,13 @@ def _simulated_policy_service(
 
 @pytest.mark.parametrize(
     ("proposal_status", "fabric_enabled"),
-    [("candidate_relation", False), ("conditional", False), ("ambiguous", True)],
+    [
+        ("candidate_relation", False),
+        ("conditional", False),
+        ("ambiguous", True),
+        ("partial_group", False),
+        ("partial_group", True),
+    ],
 )
 def test_nl_program_review_preserves_proposed_relation_before_execution(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, proposal_status: str, fabric_enabled: bool
@@ -4353,10 +4359,13 @@ def test_nl_program_review_preserves_proposed_relation_before_execution(
     make_draft = simulated_gateway._draft_payload
     phrase = {
         "candidate_relation": "apply the tax relief and case management together",
+        "partial_group": "apply the tax relief and case management together",
         "conditional": "apply case management if the queue exceeds ten",
         "ambiguous": "consider these options without a declared relationship",
     }[proposal_status]
     source = f"For this regional policy, {phrase}."
+    if proposal_status == "partial_group":
+        source += " Also consider a smaller rebate for a separate cohort."
 
     make_problem = simulated_gateway._pi_payload
 
@@ -4373,14 +4382,26 @@ def test_nl_program_review_preserves_proposed_relation_before_execution(
         assert source in prompt
         assert "caller_supplied_untrusted_request" in prompt
         draft = make_draft(prompt)
+        status = proposal_status
+        if proposal_status == "partial_group":
+            status = "candidate_relation"
+            actions = draft["interventions"]
+            assert isinstance(actions, list)
+            actions.insert(
+                1,
+                {
+                    **actions[0],
+                    "intervention_id": "separate_rebate",
+                    "description": "A smaller rebate for a separate cohort.",
+                    "params": {"rate": "0.04"},
+                },
+            )
         draft["composition_proposal"] = {
-            "status": proposal_status,
+            "status": status,
             "source_quote": phrase,
             "member_ids": ["targeted_tax_relief", "adaptive_case_management"],
-            "relation": "all_of" if proposal_status == "candidate_relation" else None,
-            "limitation": None
-            if proposal_status == "candidate_relation"
-            else "Needs clarification.",
+            "relation": "all_of" if status == "candidate_relation" else None,
+            "limitation": None if status == "candidate_relation" else "Needs clarification.",
         }
         return draft
 
@@ -4445,6 +4466,12 @@ def test_nl_program_review_preserves_proposed_relation_before_execution(
         assert review.group.bundle_member_ids() == (
             ("targeted_tax_relief", "adaptive_case_management"),
         )
+    elif proposal_status == "partial_group":
+        assert review.status == "membership_unresolved"
+        assert review.member_ids == ("targeted_tax_relief", "adaptive_case_management")
+        assert review.unresolved_member_ids == ("separate_rebate",)
+        assert review.complete_options() == ()
+        assert review.group is None
     else:
         assert review.status == proposal_status
         assert review.complete_options() == ()

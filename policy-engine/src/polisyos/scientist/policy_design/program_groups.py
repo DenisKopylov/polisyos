@@ -52,7 +52,7 @@ class ProgramReview(BaseModel):
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_span: ExactSourceSpan
     draft: DraftResult
-    status: Literal["selection_required", "conditional", "ambiguous"]
+    status: Literal["selection_required", "conditional", "ambiguous", "membership_unresolved"]
     relation: CandidateRelation | None
     member_ids: tuple[str, ...]
     limitation: str | None
@@ -65,6 +65,15 @@ class ProgramReview(BaseModel):
         if self.status != "selection_required" or self.group is None:
             return ()
         return self.group.bundle_member_ids()
+
+    @property
+    def unresolved_member_ids(self) -> tuple[str, ...]:
+        """List draft actions outside the proposed group without assuming independence."""
+        proposal = self.draft.composition_proposal
+        if proposal is None:
+            return ()
+        offered = tuple(item.get("intervention_id") for item in self.draft.interventions)
+        return proposal.unresolved_members(offered)
 
     @model_validator(mode="after")
     def _validate_review_shape(self) -> ProgramReview:
@@ -84,6 +93,21 @@ class ProgramReview(BaseModel):
                 or self.group.candidate_only is not True
             ):
                 raise ValueError("program_review_candidate_group_mismatch")
+        elif self.status == "membership_unresolved":
+            proposal = self.draft.composition_proposal
+            if (
+                self.relation is None
+                or len(self.member_ids) < 2
+                or self.group is not None
+                or not self.limitation
+                or self.limitation.strip() != self.limitation
+                or not self.unresolved_member_ids
+                or proposal is None
+                or proposal.status != "candidate_relation"
+                or proposal.relation != self.relation
+                or proposal.member_ids != self.member_ids
+            ):
+                raise ValueError("program_review_unresolved_membership_mismatch")
         elif (
             self.group is not None
             or not self.limitation
@@ -238,19 +262,27 @@ def _review_from_draft(
     status, relation = proposal.status, proposal.relation
     member_ids, limitation = proposal.member_ids, proposal.limitation
     if status == "candidate_relation":
-        if group is None:
-            raise ValueError("program_review_candidate_group_required")
-        group = FormalizedCandidateGroup.model_validate_json(group.model_dump_json())
-        group.verify_against(original_source, draft)
-        if (
-            group.relation != relation
-            or group.member_ids != member_ids
-            or group.source_span != source_span
-        ):
-            raise ValueError("program_review_candidate_group_mismatch")
-        review_status: Literal["selection_required", "conditional", "ambiguous"] = (
-            "selection_required"
-        )
+        offered_ids = tuple(item.get("intervention_id") for item in draft.interventions)
+        unresolved_members = proposal.unresolved_members(offered_ids)
+        if unresolved_members:
+            if group is not None:
+                raise ValueError("program_review_unresolved_group_forbidden")
+            review_status: Literal[
+                "selection_required", "conditional", "ambiguous", "membership_unresolved"
+            ] = "membership_unresolved"
+            limitation = "The remaining draft actions have no established relation to this group."
+        else:
+            if group is None:
+                raise ValueError("program_review_candidate_group_required")
+            group = FormalizedCandidateGroup.model_validate_json(group.model_dump_json())
+            group.verify_against(original_source, draft)
+            if (
+                group.relation != relation
+                or group.member_ids != member_ids
+                or group.source_span != source_span
+            ):
+                raise ValueError("program_review_candidate_group_mismatch")
+            review_status = "selection_required"
     else:
         if group is not None:
             raise ValueError("program_review_unresolved_group_forbidden")

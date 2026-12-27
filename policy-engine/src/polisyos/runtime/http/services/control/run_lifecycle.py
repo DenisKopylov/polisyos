@@ -16283,7 +16283,7 @@ class ControlPlaneService(
                     raw_request=str(payload.get("request") or ""),
                 )
                 review = source.review
-                if review.status == "not_established":
+                if review.status == "not_established" or review.proposal is None:
                     raise ValueError("program_review_terminal_missing_proposal")
                 progress.pop("program_review_limitation_code", None)
                 progress.update(
@@ -16291,9 +16291,13 @@ class ControlPlaneService(
                     program_review_status=review.status,
                     program_review_relation=review.relation,
                     program_review_option_count=len(review.complete_options()),
+                    program_review_group_member_ids=list(review.proposal.member_ids),
+                    program_review_unresolved_member_ids=list(review.unresolved_member_ids),
                     program_review_options=[list(option) for option in review.complete_options()],
                     program_review_authority_purpose=review.authority_purpose,
                 )
+                if review.unresolved_member_ids:
+                    progress["program_review_limitation_code"] = "program_membership_unresolved"
                 selected_events = source.nl_preflight_cost_events
             else:
                 locator = N4CandidateProposalLocator.model_validate(

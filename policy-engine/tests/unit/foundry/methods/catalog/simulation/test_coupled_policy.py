@@ -66,6 +66,57 @@ def test_coupled_policy_simulation_runs_des_abm_feedback(isolated_registry) -> N
     )
 
 
+def test_registered_candidate_queue_is_consumed_through_jax_dispatch(isolated_registry) -> None:
+    """The selected registered simulator carries candidate order through dispatch."""
+    from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+    from polisyos.foundry.methods.base import ComputeBackend
+
+    method = isolated_registry.get("simulation.coupled_policy.des_abm@1.0.0")
+    assert method is not None
+    dispatcher = MethodDispatcher(enable_runtime_selection=False)
+    operations = ("entry", "review", "service_release")
+    params = {
+        "candidate_operation_order": operations,
+        "candidate_eligibility_rule": "all_currently_queued",
+        "candidate_eligible_agent_slots": None,
+        "capacity": 6,
+        "benefit_amount": 10.0,
+        "service_rate": 1.0,
+        "n_steps": 12,
+    }
+    for order in permutations(operations):
+        result = dispatcher.dispatch(
+            method_class=method,
+            signature=method.signature,
+            state=_candidate_queue_state(9),
+            params={**params, "candidate_operation_order": order},
+            seed=23,
+        )
+        assert result.reproducibility.backend is ComputeBackend.JAX
+        assert result.reproducibility.seed == 23
+        observed = result.slot_outputs["result"]
+        execution = observed["candidate_execution"]
+        assert execution["input_parameters"]["seed"] == 23
+        assert execution["operation_order"] == list(order)
+        assert execution["final_agent_status"] == _candidate_queue_oracle(
+            trace=execution["stages"], agent_count=9, capacity=6, eligible_slots=None
+        )
+        assert observed["admitted_count"] == 6
+        assert observed["rejected_count"] == 3
+        assert observed["completed_count"] == (6 if order == operations else 0)
+    for invalid in (True, 6.5):
+        with pytest.raises(
+            ValueError, match="candidate_queue_capacity_must_be_an_in_range_integer"
+        ):
+            dispatcher.dispatch(
+                method_class=method,
+                signature=method.signature,
+                state=_candidate_queue_state(9),
+                params={**params, "capacity": invalid},
+                seed=23,
+            )
+
+
 def _candidate_queue_state(agent_count: int) -> dict[str, np.ndarray]:
     """Build equal-priority unemployed slots for a controlled candidate run."""
     return {

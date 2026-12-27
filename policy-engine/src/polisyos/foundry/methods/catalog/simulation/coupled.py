@@ -298,6 +298,9 @@ def _run_coupled_policy(
     resolved_benefit = float(
         params.get("benefit_amount", 0.0) if benefit_amount is None else benefit_amount
     )
+    resolved_seed = int(params.get("seed", 0) if seed is None else seed)
+    if candidate_schedule is not None and "__seed__" in params:
+        resolved_seed = int(params["__seed__"])
     queue_state = QueueRuntimeState.empty(
         n_agents,
         capacity=capacity,
@@ -318,7 +321,7 @@ def _run_coupled_policy(
     runtime = CoupledRuntimeState.initialize(
         global_state,
         queue_state=queue_state,
-        rng_key=jax.random.PRNGKey(int(params.get("seed", 0) if seed is None else seed)),
+        rng_key=jax.random.PRNGKey(resolved_seed),
     )
     coupled_initial_time = float(runtime.time)
     horizon = max(1, int(params.get("n_steps", 12)))
@@ -457,6 +460,7 @@ def _run_coupled_policy(
             "eligibility_rule": eligibility_rule,
             "input_parameters": {
                 "capacity": capacity_raw,
+                "seed": resolved_seed,
                 "service_rate": params.get("service_rate", 1.0),
                 "delta_a_max": params.get("delta_a_max", 1.0),
                 "n_steps": horizon,
@@ -529,11 +533,13 @@ class CoupledPolicySimulationEstimator:
         output_slots=_result_slot(),
         parameters=(
             ParameterSpec(name="n_steps", default=12, is_static=True),
-            ParameterSpec(name="service_rate", default=1.0),
-            ParameterSpec(name="capacity", default=None),
-            ParameterSpec(name="delta_a_max", default=1.0),
+            # These parameters define the host-side calendar. Validate the
+            # original scalars before JAX can narrow them to device dtypes.
+            ParameterSpec(name="service_rate", default=1.0, is_static=True),
+            ParameterSpec(name="capacity", default=None, is_static=True),
+            ParameterSpec(name="delta_a_max", default=1.0, is_static=True),
             ParameterSpec(name="benefit_amount", default=0.0),
-            ParameterSpec(name="initial_queue_length", default=0.0),
+            ParameterSpec(name="initial_queue_length", default=0.0, is_static=True),
             ParameterSpec(name="seed", default=0, is_static=True),
             ParameterSpec(
                 name="candidate_operation_order",

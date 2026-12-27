@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 from copy import deepcopy
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +21,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts import ArtifactRef as CoreArtifactRef
+from polisyos.core.artifacts import artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import (
     ProducerInfo,
     SchemaInfo,
@@ -33,8 +36,18 @@ from polisyos.core.contracts import (
 )
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
-from polisyos.core.security import tenant_scope
+from polisyos.core.security import AccessScope, CellSpec, PIIAccessLevel, tenant_scope
 from polisyos.core.security.identity import PolicyOSRole
+from polisyos.fabric.ingestion.source_rights import (
+    SignedSourceUseGrant,
+    SignedSourceUseRevocation,
+    SourceDateWindow,
+    SourceHolder,
+    SourceRecipient,
+    SourceRightsJournal,
+    SourceUseGrant,
+    SourceUseRevocation,
+)
 from polisyos.pdc import (
     Layer2S2DesignSearchInput,
     persist_s2_design_search_run,
@@ -56,6 +69,7 @@ from polisyos.runtime.http.services.export_replay import (
     build_export_replay_address,
     hash_export_projection,
 )
+from polisyos.runtime.http.services.organization_authority import OrganizationAuthorityLedger
 from polisyos.runtime.http.services.run_paper_case_record import (
     RunBoundDesignRecordResolver,
 )
@@ -74,6 +88,11 @@ from polisyos.runtime.http.services.run_paper_contracts import (
     build_run_paper_semantic_projection,
 )
 from polisyos.runtime.http.services.run_paper_projection import RunPaperProjectionService
+from polisyos.runtime.http.services.source_retirement import (
+    SourceDeliveryMarker,
+    SourceDeliveryRefusedError,
+    SourceRetirementService,
+)
 from polisyos.runtime.quality.authority import GovernanceMetadata, SameInputClosure
 from polisyos.runtime.quality.capacity_candidate_handoff import CAPACITY_CANDIDATE_HANDOFF_KIND
 from polisyos.runtime.quality.evaluation_safety import (
@@ -94,13 +113,22 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
 )
 
 
-def _run_paper_secure_client(runtime_api_env, *, role: PolicyOSRole, suffix: str):
+def _run_paper_secure_client(
+    runtime_api_env,
+    *,
+    role: PolicyOSRole,
+    suffix: str,
+    cell_spec: CellSpec | None = None,
+    organization_authority: OrganizationAuthorityLedger | None = None,
+):
     bearer = _fixture_bearer(suffix)
     client, cell, provider = _build_secure_client(
         runtime_api_env,
         opa_client=_AllowOPA(),
         claims_by_token={},
-        raise_server_exceptions=False,
+        raise_server_exceptions=True,
+        cell_spec=cell_spec,
+        organization_authority=organization_authority,
     )
     provider.put_claim(
         bearer,
@@ -111,19 +139,29 @@ def _run_paper_secure_client(runtime_api_env, *, role: PolicyOSRole, suffix: str
             roles=frozenset({role}),
         ),
     )
-    return client, {
-        "Authorization": f"Bearer {bearer}",
-        "X-Tenant-ID": runtime_api_env["tenant_a"],
-    }
+    return (
+        client,
+        {
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": runtime_api_env["tenant_a"],
+        },
+        cell,
+    )
 
 
-def _install_http_bound_case_run(runtime_api_env, *, suffix: str) -> str:
+def _install_http_bound_case_run(
+    runtime_api_env,
+    *,
+    suffix: str,
+    cell_id: str | None = None,
+) -> str:
     context = runtime_api_env["client"].app.state.runtime_container.runtime_api_context
     run_id = f"R_bound_{suffix}"
+    selected_cell_id = cell_id if cell_id is not None else runtime_api_env["cell_a"]
     with tenant_scope(
         None,
         tenant_id=runtime_api_env["tenant_a"],
-        cell_id=runtime_api_env["cell_a"],
+        cell_id=selected_cell_id,
     ):
         execute_s2_design_search_operation(
             operation_id=S2_DESIGN_SEARCH_OPERATION_ID,
@@ -448,6 +486,7 @@ class _FaultingArtifactStore:
         self._store = store
         self._target_identity = artifact_ref_identity_key(target)
         self._fault = fault
+        self.substituted_payloads = 0
 
     def __getattr__(self, name: str):
         return getattr(self._store, name)
@@ -465,6 +504,7 @@ class _FaultingArtifactStore:
 
     def get_bytes(self, artifact_ref):
         if self._matches_target(artifact_ref) and self._fault == "bytes":
+            self.substituted_payloads += 1
             return b"{}"
         return self._store.get_bytes(artifact_ref)
 
@@ -844,11 +884,12 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     tenant_id = runtime_api_env["tenant_a"]
     cell_id = runtime_api_env["cell_a"]
     run_id = "packet-snapshot"
+    claim_store = context.store.for_tenant(tenant_id, cell_id)
     decision_validity = container.decision_validity_service
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         claim_owner, _prepared, decision_packet_ref, initial = _build_packet_bound_owner_case(
-            store=context.store,
+            store=claim_store,
             head_index_root=tmp_path / "heads",
             completed_batches=decision_validity,
             selected_packet=True,
@@ -871,7 +912,7 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
             run_id=run_id,
             tenant_id=tenant_id,
             cell_id=cell_id,
-            store=context.store,
+            store=claim_store,
             additional_outputs=(decision_packet_ref,),
             core_runs_root=context.core_runs_root,
         )
@@ -921,6 +962,11 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     )
     assert packet.basis_binding.may_authorize is False
     assert packet.basis_binding.claim_head_ref == initial.new_head.head_ref
+    assert packet.run.run_id == run_id
+    indexed_run = context.run_index.get_run(run_id)
+    assert packet.source.manifest_ref == indexed_run.details.manifest_ref
+    assert packet.replay_pins.manifest_artifact_id == str(packet.source.manifest_ref.artifact_id)
+    assert packet.replay_pins.paper_projection_hash == packet.projection_hash
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         assert context.store.verify(decision_packet_ref).ok
         assert context.store.verify(packet.basis_binding.claim_head_ref).ok
@@ -954,7 +1000,7 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     dependency_ref = snapshot.ledger.current_claims[0].evidence_refs[0]
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         verified_batch = _verified_batch_for_packet(
-            store=context.store,
+            store=claim_store,
             ledger_ref=snapshot.head.statement.ledger_artifact_ref,
             packet_ref=decision_packet_ref,
             batch_seed="c",
@@ -1052,6 +1098,147 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert withdrawn_preview.status_code == 409
     assert withdrawn_preview.json()["code"] == "authority_surface_admission_blocked"
     assert {"document", "editable_paths"}.isdisjoint(withdrawn_preview.json())
+
+
+@pytest.mark.parametrize("changed_basis", ["run_manifest", "decision_validity", "claim_head"])
+def test_run_paper_withholds_when_current_binding_changes_before_egress(
+    runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_basis: str,
+) -> None:
+    from polisyos.core.contracts.decision_validity import (
+        DecisionTriggerRecord,
+        DecisionTriggerType,
+    )
+    from polisyos.scientist.evidence.claims.head_index import ClaimLifecycleBridgeAdvanced
+    from tests.unit.scientist.evidence.claims.test_head_index import (
+        _build_packet_bound_owner_case,
+        _verified_batch_for_packet,
+    )
+
+    client, headers, cell = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix=f"run-paper-basis-egress-{changed_basis}",
+    )
+    container = client.app.state.runtime_container
+    context = container.runtime_api_context
+    tenant_id = runtime_api_env["tenant_a"]
+    cell_id = cell.cell_id
+    run_id = f"basis-egress-{changed_basis}"
+    claim_store = context.store.for_tenant(tenant_id, cell_id)
+    decision_validity = container.decision_validity_service
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
+            store=claim_store,
+            head_index_root=tmp_path / "heads",
+            completed_batches=decision_validity,
+            selected_packet=True,
+        )
+        envelope = DecisionValidityEnvelope(
+            decision_lineage_key=f"lineage-{changed_basis}",
+            policy_fingerprint="run-paper-egress-fixture",
+        )
+        decision_validity.register_decision_packet(
+            packet_ref=str(decision_packet_ref.artifact_id),
+            envelope=envelope,
+            baseline=DecisionValidityEvaluation(
+                decision_lineage_key=envelope.decision_lineage_key,
+                status=DecisionValidityStatus.ACTIVE,
+            ),
+            selected_packet_ref=decision_packet_ref,
+        )
+        _build_bound_case_run(
+            tmp_path,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            store=claim_store,
+            additional_outputs=(decision_packet_ref,),
+            core_runs_root=context.core_runs_root,
+        )
+    context.run_index.refresh(force=True)
+    monkeypatch.setattr(container, "claim_ledger_owner", claim_owner)
+
+    verified_batch = None
+    if changed_basis == "claim_head":
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            snapshot = claim_owner.resolve_current_for_packet(
+                decision_packet_ref=decision_packet_ref
+            )
+            dependency_ref = snapshot.ledger.current_claims[0].evidence_refs[0]
+            verified_batch = _verified_batch_for_packet(
+                store=claim_store,
+                ledger_ref=snapshot.head.statement.ledger_artifact_ref,
+                packet_ref=decision_packet_ref,
+                batch_seed="c",
+                targets=(
+                    (
+                        str(dependency_ref.artifact_id),
+                        "stale",
+                        "The Claim Ledger head changed before run-paper delivery.",
+                    ),
+                ),
+            )
+
+    native_admit = SourceDeliveryMarker.admit_egress
+    mutation_count = 0
+
+    def mutate_basis_before_egress(marker, stack):
+        nonlocal mutation_count
+        if mutation_count == 0:
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                if changed_basis == "decision_validity":
+                    decision_validity.mark_packet_trigger(
+                        packet_ref=str(decision_packet_ref.artifact_id),
+                        trigger=DecisionTriggerRecord(
+                            trigger_type=DecisionTriggerType.REVOKED,
+                            status=DecisionValidityStatus.WITHDRAWN,
+                            reason="run_paper_basis_changed_before_egress",
+                        ),
+                    )
+                elif changed_basis == "claim_head":
+                    assert verified_batch is not None
+                    advanced = claim_owner.advance_verified_batch(
+                        verified_batch=verified_batch,
+                        decision_packet_ref=decision_packet_ref,
+                    )
+                    assert isinstance(advanced, ClaimLifecycleBridgeAdvanced), advanced
+                else:
+                    native_get_run = context.run_index.get_run
+                    indexed_run = native_get_run(run_id)
+                    manifest_ref = indexed_run.details.manifest_ref
+                    assert manifest_ref is not None
+                    wrong_manifest_ref = manifest_ref.model_copy(
+                        update={"artifact_id": "sha256:" + "f" * 64}
+                    )
+                    changed_run = replace(
+                        indexed_run,
+                        details=indexed_run.details.model_copy(
+                            update={"manifest_ref": wrong_manifest_ref}
+                        ),
+                    )
+
+                    def get_changed_run(selected_run_id: str):
+                        if selected_run_id == run_id:
+                            return changed_run
+                        return native_get_run(selected_run_id)
+
+                    monkeypatch.setattr(context.run_index, "get_run", get_changed_run)
+            mutation_count += 1
+        return native_admit(marker, stack)
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", mutate_basis_before_egress)
+    response = client.get(f"/api/v1/runs/{run_id}/paper", headers=headers)
+
+    assert response.status_code == 409, response.text
+    assert mutation_count == 1
+    assert response.json()["code"] == "run_paper_basis_changed_during_delivery"
+    assert response.headers["cache-control"] == "no-store"
+    assert "etag" not in response.headers
+    assert '"basis_binding"' not in response.text
 
 
 @pytest.mark.parametrize(
@@ -1312,7 +1499,7 @@ def test_run_paper_is_review_guarded_before_projection(
     runtime_api_env,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    viewer, viewer_headers = _run_paper_secure_client(
+    viewer, viewer_headers, shared_cell = _run_paper_secure_client(
         runtime_api_env,
         role=PolicyOSRole.VIEWER,
         suffix="run-paper-viewer",
@@ -1330,9 +1517,29 @@ def test_run_paper_is_review_guarded_before_projection(
     assert dependency.requirement.resource_binding.source is ResourceBindingSource.TENANT_COLLECTION
     assert dependency.requirement.resource_binding.resource_kind == "runtime.run_paper"
 
-    run_id = _install_http_bound_case_run(runtime_api_env, suffix="review_guard")
-    admitted = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/paper")
+    reviewer, reviewer_headers, _ = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix="run-paper-review-guard-admitted",
+        cell_spec=shared_cell,
+    )
+    run_id = _install_http_bound_case_run(
+        runtime_api_env,
+        suffix="review_guard",
+        cell_id=shared_cell.cell_id,
+    )
+    admitted = reviewer.get(f"/api/v1/runs/{run_id}/paper", headers=reviewer_headers)
     assert admitted.status_code == 200, admitted.text
+    assert admitted.headers["cache-control"] == "no-store"
+    assert "etag" not in admitted.headers
+
+    case_inspection = reviewer.get(
+        f"/api/v1/runs/{run_id}/case-inspection",
+        headers=reviewer_headers,
+    )
+    assert case_inspection.status_code == 200, case_inspection.text
+    assert case_inspection.headers["cache-control"] == "no-store"
+    assert "etag" not in case_inspection.headers
 
     projection_calls: list[str] = []
 
@@ -1348,6 +1555,342 @@ def test_run_paper_is_review_guarded_before_projection(
     assert denied.status_code == 403
     assert denied.json()["code"] == "action_permission_denied"
     assert projection_calls == []
+
+    machine, machine_headers, _ = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.SERVICE,
+        suffix="run-paper-machine",
+        cell_spec=shared_cell,
+    )
+    machine_denied = machine.get(
+        f"/api/v1/runs/{run_id}/paper",
+        headers=machine_headers,
+    )
+    assert machine_denied.status_code == 403
+    assert machine_denied.json()["code"] == "run_paper_audience_forbidden"
+    machine_case_denied = machine.get(
+        f"/api/v1/runs/{run_id}/case-inspection",
+        headers=machine_headers,
+    )
+    assert machine_case_denied.status_code == 403
+    assert machine_case_denied.json()["code"] == "run_paper_audience_forbidden"
+
+    different_cell = CellSpec(
+        tier=shared_cell.tier,
+        region=shared_cell.region,
+        max_tenants=shared_cell.max_tenants,
+    )
+    other_cell_client, other_cell_headers, _ = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix="run-paper-different-cell",
+        cell_spec=different_cell,
+    )
+    cell_denied = other_cell_client.get(
+        f"/api/v1/runs/{run_id}/paper",
+        headers=other_cell_headers,
+    )
+    assert cell_denied.status_code == 403
+    assert cell_denied.json()["code"] == "run_cell_mismatch"
+    assert projection_calls == []
+
+
+@pytest.mark.parametrize("surface", ["paper", "case-inspection"])
+def test_run_paper_withholds_body_when_role_changes_before_egress(
+    runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from polisyos.core.security import CellTier
+    from polisyos.runtime.http.services.organization_authority import (
+        MembershipGroupBinding,
+        OrganizationMembershipEvent,
+        OrganizationMembershipSource,
+        OrganizationPrincipal,
+        SignedOrganizationMembership,
+    )
+
+    cell = runtime_api_env.get("test_registered_cell") or CellSpec(
+        tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50
+    )
+    tenant = runtime_api_env["tenant_a"]
+    identity = _claims(tenant_id=tenant, cell_id=cell.cell_id, jti="reader")
+    principal = OrganizationPrincipal(
+        issuer=identity.iss,
+        audience=identity.aud,
+        subject=identity.sub,
+        tenant_id=tenant,
+        cell_id=cell.cell_id,
+    )
+    key = Ed25519PrivateKey.generate()
+    directory = OrganizationAuthorityLedger(
+        tmp_path / "reader-membership.sqlite3",
+        membership_sources=(
+            OrganizationMembershipSource(
+                tenant_id=tenant,
+                cell_id=cell.cell_id,
+                issuer=identity.iss,
+                audience=identity.aud,
+                verification_key=key.public_key().public_bytes_raw().hex(),
+                group_bindings=(
+                    MembershipGroupBinding(group_id="analysis", role=PolicyOSRole.ANALYST),
+                    MembershipGroupBinding(group_id="readers", role=PolicyOSRole.VIEWER),
+                ),
+            ),
+        ),
+    )
+    issued = datetime.now(UTC) - timedelta(seconds=5)
+
+    def group_at(revision: int, group: str) -> None:
+        event = OrganizationMembershipEvent(
+            principal=principal,
+            revision=revision,
+            state="active",
+            group_ids=frozenset({group}),
+            event_at=issued + timedelta(seconds=revision),
+        )
+        directory.apply_membership(
+            SignedOrganizationMembership(
+                event=event,
+                signature=key.sign(event.signature_payload()).hex(),
+            )
+        )
+
+    group_at(1, "analysis")
+    analyst, analyst_headers, cell = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix=f"run-paper-egress-{surface}",
+        cell_spec=cell,
+        organization_authority=directory,
+    )
+    run_id = _install_http_bound_case_run(
+        runtime_api_env,
+        suffix=f"egress-{surface}",
+        cell_id=cell.cell_id,
+    )
+    native_admit = SourceDeliveryMarker.admit_egress
+
+    changes = []
+
+    def downgrade_before_egress(marker, stack):
+        assert marker.recipient_request is not None
+        assert marker.scope.roles == frozenset({PolicyOSRole.ANALYST})
+        group_at(2, "readers")
+        changes.append(2)
+        return native_admit(marker, stack)
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", downgrade_before_egress)
+    response = analyst.get(
+        f"/api/v1/runs/{run_id}/{surface}",
+        headers=analyst_headers,
+    )
+
+    assert response.status_code == 403, response.text
+    assert changes == [2], response.text
+    assert response.json()["code"] == "source_delivery_right_not_current"
+    assert response.headers["cache-control"] == "no-store"
+    assert "etag" not in response.headers
+    assert '"case_record"' not in response.text
+
+
+@pytest.mark.parametrize("surface", ["paper", "case-inspection"])
+def test_run_paper_withholds_when_s2_source_binding_is_revoked_at_egress(
+    runtime_api_env,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    client, headers, cell = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix=f"run-paper-s2-source-{surface}",
+    )
+    run_id = _install_http_bound_case_run(
+        runtime_api_env,
+        suffix=f"s2-source-{surface}",
+        cell_id=cell.cell_id,
+    )
+    selected = client.get(f"/api/v1/runs/{run_id}/{surface}", headers=headers)
+    assert selected.status_code == 200, selected.text
+    packet = RunPaperPacket.model_validate(selected.json())
+    assert isinstance(packet.case_record, AuthorityAbstainingRunPaperCase)
+    binding = packet.case_record.design_record_binding
+    binding_refs = tuple(
+        link.artifact_ref
+        for link in packet.artifact_links
+        if link.artifact_ref.kind == "policyos.pdc.run_bound_design_record_binding"
+    )
+    assert len(binding_refs) == 1
+    expected_source_refs = {
+        artifact_ref_identity_key(binding_refs[0]),
+        artifact_ref_identity_key(binding.design_record_ref),
+        artifact_ref_identity_key(binding.search_ledger_ref),
+    }
+
+    def revoke_source_before_egress(marker, stack):
+        selected_ref_ids = {artifact_ref_identity_key(ref) for ref in marker.selected_refs}
+        assert expected_source_refs <= selected_ref_ids
+        raise SourceDeliveryRefusedError("source_grant_revoked")
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", revoke_source_before_egress)
+    response = client.get(f"/api/v1/runs/{run_id}/{surface}", headers=headers)
+
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "source_delivery_right_not_current"
+    assert response.headers["cache-control"] == "no-store"
+    assert "etag" not in response.headers
+    assert '"case_record"' not in response.text
+
+
+@pytest.mark.parametrize("surface", ["paper", "case-inspection"])
+def test_run_paper_enforces_real_s2_source_revocation_at_egress(
+    runtime_api_env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    surface: str,
+) -> None:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    client, headers, cell = _run_paper_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix=f"run-paper-live-source-{surface}",
+    )
+    container = client.app.state.runtime_container
+    context = container.runtime_api_context
+    tenant_id = runtime_api_env["tenant_a"]
+    cell_id = cell.cell_id
+    run_id = f"live-s2-source-{surface}"
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        execute_s2_design_search_operation(
+            operation_id=S2_DESIGN_SEARCH_OPERATION_ID,
+            search_input=_s2_run_input(),
+            store=context.store,
+            core_runs_root=context.core_runs_root,
+            run_id=run_id,
+        )
+    context.run_index.refresh(force=True)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        resolved = RunBoundDesignRecordResolver(
+            context.store,
+            context.core_runs_root,
+        ).resolve(run_id)
+    selected_source = resolved.binding.search_ledger_ref
+    assert selected_source.manifest_profile_sha256 is not None
+
+    source_scope = AccessScope(
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        principal_type="user",
+        user_sub="user-1",
+        roles=frozenset({PolicyOSRole.ANALYST}),
+        max_pii_tier=PIIAccessLevel.CRITICAL,
+        mfa_verified=True,
+    )
+    holder_key = Ed25519PrivateKey.generate()
+    holder = SourceHolder(
+        issuer_id="run-paper-local-test-holder",
+        tenant_id="run-paper-source-owner",
+        cell_id="archive",
+    )
+    rights = SourceRightsJournal(
+        tmp_path / f"source-rights-{surface}.sqlite",
+        holder_keys={holder: holder_key.public_key().public_bytes_raw()},
+    )
+    now = datetime.now(UTC)
+    purpose = "run_paper_review"
+    audience = "run_paper_reviewer"
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        selected_source_bytes = context.store.get_bytes(selected_source)
+    grant = SourceUseGrant(
+        grant_id=f"run-paper-ledger-{surface}",
+        source_id="synthetic-s2-search-ledger",
+        source_sha256=f"sha256:{sha256(selected_source_bytes).hexdigest()}",
+        purpose=purpose,
+        audience=audience,
+        window=SourceDateWindow(
+            start=now.date() - timedelta(days=1),
+            end=now.date() + timedelta(days=1),
+        ),
+        holder=holder,
+        recipient=SourceRecipient(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            subject=source_scope.user_sub,
+        ),
+        effects=("store", "release"),
+        rights_revision=1,
+        legal_profile="synthetic-local-test",
+        storage_profile="isolated-test-cas",
+        issued_at=now - timedelta(seconds=2),
+        effective_at=now - timedelta(seconds=1),
+        expires_at=now + timedelta(hours=1),
+    )
+    grant_event = rights.issue(
+        SignedSourceUseGrant(
+            grant=grant,
+            signature=holder_key.sign(grant.signature_payload()).hex(),
+        )
+    )
+    rights.bind_artifacts(source_scope, grant, (selected_source,))
+    context_source = SourceRetirementService(
+        cas=context.store,
+        rights=rights,
+        served_scopes=frozenset({(tenant_id, cell_id)}),
+        use_purpose=purpose,
+        use_audience=audience,
+    )
+    client.app.state.source_retirement = context_source
+
+    # A denied initial request would not exercise a change during delivery.
+    from polisyos.runtime.http.routes import runs as run_routes
+
+    enrolled: list[str] = []
+    prepare = run_routes.prepare_source_delivery
+
+    def record_admission(request, selected_ref, **kwargs):
+        marker = prepare(request, selected_ref, **kwargs)
+        enrolled.append(selected_ref.kind)
+        return marker
+
+    monkeypatch.setattr(run_routes, "prepare_source_delivery", record_admission)
+    allowed = client.get(f"/api/v1/runs/{run_id}/{surface}", headers=headers)
+    assert allowed.status_code == 200, allowed.text[:480]
+    assert selected_source.kind in enrolled
+    revoked = SourceUseRevocation(
+        grant_id=grant.grant_id,
+        grant_event_sha256=grant_event,
+        holder=holder,
+        rights_revision=2,
+        reason="synthetic_source_withdrawn_before_delivery",
+        issued_at=datetime.now(UTC),
+    )
+    signed_revocation = SignedSourceUseRevocation(
+        revocation=revoked,
+        signature=holder_key.sign(revoked.signature_payload()).hex(),
+    )
+    native_admit = SourceDeliveryMarker.admit_egress
+    revocation_count = 0
+
+    def revoke_before_egress(marker, stack):
+        nonlocal revocation_count
+        if revocation_count == 0:
+            rights.revoke(signed_revocation)
+            revocation_count += 1
+        return native_admit(marker, stack)
+
+    monkeypatch.setattr(SourceDeliveryMarker, "admit_egress", revoke_before_egress)
+    response = client.get(f"/api/v1/runs/{run_id}/{surface}", headers=headers)
+
+    assert revocation_count == 1, (response.status_code, response.text[:480])
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "source_delivery_right_not_current"
+    assert response.headers["cache-control"] == "no-store"
+    assert "etag" not in response.headers
+    assert '"case_record"' not in response.text
 
 
 def test_opt_in_legacy_run_paper_fixtures_fail_closed_without_case_binding(
@@ -1695,9 +2238,19 @@ def test_run_bound_case_resolver_rejects_every_cas_role_falsifier(
         "design_record": persisted.design_record_ref,
         "search_ledger": persisted.search_ledger_ref,
     }
-    faulting_store = _FaultingArtifactStore(store, target=targets[role], fault=fault)
+    target = targets[role]
+    if role == "search_ledger" and fault == "bytes":
+        # The canonical ledger reader selects the exact manifest profile before
+        # reading bytes. Fault that view, preserving all four identity fields.
+        target = artifact_ref_for_manifest(store.get_manifest(target))
+    faulting_store = _FaultingArtifactStore(store, target=target, fault=fault)
     resolver = RunBoundDesignRecordResolver(faulting_store, core_runs_root)
-    if role == "manifest" and fault in {"kind", "media", "schema", "producer"}:
+    if role == "search_ledger" and fault == "bytes":
+        with pytest.raises(CanonicalProfileRefusalError) as refusal:
+            resolver.resolve("R_bound-case")
+        assert refusal.value.code == "canon_profile_selected_payload_identity_mismatch"
+        assert faulting_store.substituted_payloads == 1
+    elif role == "manifest" and fault in {"kind", "media", "schema", "producer"}:
         # The terminal manifest is checked against the selected raw profile before
         # the case resolver can inspect the remaining roles.
         with pytest.raises(CanonicalProfileRefusalError) as refusal:

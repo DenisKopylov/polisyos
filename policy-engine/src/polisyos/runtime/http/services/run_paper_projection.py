@@ -122,6 +122,44 @@ class RunPaperProjectionService:
         self._check_replay_query(replay_query or RunPaperReplayQuery(), packet.replay_pins)
         return packet
 
+    def read_current_basis_binding(self, run_id: str) -> RunPaperBasisBinding:
+        """Re-read current Decision Packet validity and Claim Ledger head for one run."""
+        try:
+            terminal = load_terminal_core_run_source(
+                store=self._store,
+                core_runs_root=self._core_runs_root,
+                run_id=run_id,
+            )
+            if terminal.tenant_id != self._tenant_id:
+                raise RunPaperSourceError("run paper tenant binding mismatch")
+            return self._resolve_basis_binding(terminal)
+        except (CanonicalProfileRefusalError, RunPaperSourceError, RuntimeHTTPError):
+            raise
+        except Exception as exc:
+            raise RunPaperSourceError(str(exc)) from exc
+
+    def read_current_s2_source_refs(self, run_id: str) -> tuple[artifacts.ArtifactRef, ...]:
+        """Re-read every exact S2 artifact consumed while resolving the run's case record."""
+        try:
+            resolved = self._resolver.resolve(run_id)
+            if resolved.terminal_source.tenant_id != self._tenant_id:
+                raise RunPaperSourceError("run paper tenant binding mismatch")
+            refs = [
+                resolved.binding_ref,
+                resolved.binding.design_record_ref,
+                resolved.binding.search_ledger_ref,
+            ]
+            refs.extend(
+                trace.candidate_artifact_ref
+                for trace in resolved.search_ledger.candidate_trace
+                if trace.candidate_artifact_ref is not None
+            )
+            return tuple(refs)
+        except (CanonicalProfileRefusalError, RunPaperSourceError, RuntimeHTTPError):
+            raise
+        except Exception as exc:
+            raise RunPaperSourceError(str(exc)) from exc
+
     def resolve(self, run_id: str) -> RunPaperStageTraceResolution | None:
         """Resolve the narrow Cycle Board link, returning no value on any source gap."""
 

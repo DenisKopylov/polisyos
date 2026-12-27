@@ -101,6 +101,7 @@ from polisyos.core.contracts.runtime import (
     TemporalScope,
     TemporalSurfaceSupport,
 )
+from polisyos.core.security import tenant_scope
 from polisyos.fabric.evidence.decision_data import (
     FabricDecisionDataResponse,
 )
@@ -207,6 +208,11 @@ from polisyos.runtime.http.services.human_decision_contracts import (
 from polisyos.runtime.http.services.human_decisions import HumanDecisionPersistenceError
 from polisyos.runtime.http.services.lineage import LineageSurfaceAdmissionError
 from polisyos.runtime.http.services.migration_inspection import MigrationInspectionRefusedError
+from polisyos.runtime.http.services.policy_bundle_view import (
+    PolicyBundleAudience,
+    PolicyBundleViewRefusedError,
+    policy_bundle_audience,
+)
 from polisyos.runtime.http.services.predictive_calibration import (
     PredictiveCalibrationError,
     PredictiveCalibrationRequest,
@@ -225,6 +231,8 @@ from polisyos.runtime.http.services.run_design_workspace import (
     read_run_design_workspace_executor,
 )
 from polisyos.runtime.http.services.run_paper_contracts import (
+    AuthorityAbstainingRunPaperCase,
+    CapacityCandidateRunPaperCase,
     RunPaperPacket,
     RunPaperReplayConflictError,
     RunPaperReplayQuery,
@@ -8981,6 +8989,182 @@ def _resolve_replay_bound_paper_packet(
         ) from exc
 
 
+_RUN_PAPER_AUDIENCES = frozenset({PolicyBundleAudience.REVIEWER, PolicyBundleAudience.EXPERT})
+
+
+def _require_run_paper_audience(
+    request: Request, *, changed_during_delivery: bool = False
+) -> PolicyBundleAudience:
+    """Require a current human role already intended for the shared paper view."""
+    try:
+        audience = policy_bundle_audience(require_access_scope(request))
+    except PolicyBundleViewRefusedError as exc:
+        raise forbidden(
+            "The current recipient has no run-paper view",
+            code=(
+                "run_paper_audience_changed"
+                if changed_during_delivery
+                else "run_paper_audience_unavailable"
+            ),
+        ) from exc
+    if audience not in _RUN_PAPER_AUDIENCES:
+        raise forbidden(
+            "The current recipient has no run-paper view",
+            code=(
+                "run_paper_audience_changed"
+                if changed_during_delivery
+                else "run_paper_audience_forbidden"
+            ),
+        )
+    return audience
+
+
+def _enroll_run_paper_delivery(
+    request: Request,
+    *,
+    ctx: RuntimeApiContext,
+    run_id: str,
+    service: RunPaperProjectionService | CaseInspectionService,
+    packet: RunPaperPacket,
+) -> None:
+    """Hold exact packet sources and recheck the shared view at HTTP egress."""
+    scope = require_access_scope(request)
+    projection_service = (
+        service.run_paper if isinstance(service, CaseInspectionService) else service
+    )
+    s2_source_refs: tuple[ArtifactRef, ...] = ()
+    if isinstance(packet.case_record, AuthorityAbstainingRunPaperCase):
+        binding_refs = tuple(
+            link.artifact_ref
+            for link in packet.artifact_links
+            if link.artifact_ref.kind == "policyos.pdc.run_bound_design_record_binding"
+        )
+        if len(binding_refs) != 1:
+            raise conflict(
+                "The selected S2 binding could not be held for run-paper delivery",
+                code="run_paper_basis_changed_during_delivery",
+            )
+        try:
+            with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                s2_source_refs = projection_service.read_current_s2_source_refs(run_id)
+        except (KeyError, CanonicalProfileRefusalError, RunPaperSourceError) as exc:
+            raise conflict(
+                "The current S2 case sources could not be re-established for delivery",
+                code="run_paper_basis_changed_during_delivery",
+            ) from exc
+        expected_s2_source_ids = {
+            artifact_ref_identity_key(binding_refs[0]),
+            artifact_ref_identity_key(packet.case_record.design_record_binding.design_record_ref),
+            artifact_ref_identity_key(packet.case_record.design_record_binding.search_ledger_ref),
+        }
+        if not expected_s2_source_ids.issubset(
+            {artifact_ref_identity_key(ref) for ref in s2_source_refs}
+        ):
+            raise conflict(
+                "The selected S2 case sources do not match the run-paper response",
+                code="run_paper_basis_changed_during_delivery",
+            )
+
+    def check_current_projection() -> None:
+        _require_run_paper_audience(request, changed_during_delivery=True)
+        current_scope = require_access_scope(request)
+        try:
+            with tenant_scope(
+                None,
+                tenant_id=current_scope.tenant_id,
+                cell_id=current_scope.cell_id,
+            ):
+                current_run = ctx.run_index.get_run(run_id)
+        except (KeyError, ValueError) as exc:
+            raise conflict(
+                "The selected run changed before run-paper delivery",
+                code="run_paper_basis_changed_during_delivery",
+            ) from exc
+        enforce_run_tenant_access(request, ctx=ctx, run=current_run)
+        if (
+            packet.run.run_id != run_id
+            or packet.run.tenant_id != current_run.details.tenant_id
+            or packet.run.cell_id != current_run.details.cell_id
+            or current_run.details.manifest_ref is None
+            or artifact_ref_identity_key(current_run.details.manifest_ref)
+            != artifact_ref_identity_key(packet.source.manifest_ref)
+        ):
+            raise conflict(
+                "The selected run or manifest changed before run-paper delivery",
+                code="run_paper_basis_changed_during_delivery",
+            )
+        try:
+            with tenant_scope(
+                None,
+                tenant_id=current_scope.tenant_id,
+                cell_id=current_scope.cell_id,
+            ):
+                current_basis = projection_service.read_current_basis_binding(run_id)
+        except (KeyError, CanonicalProfileRefusalError, RunPaperSourceError) as exc:
+            raise conflict(
+                "The current run-paper basis could not be re-established before delivery",
+                code="run_paper_basis_changed_during_delivery",
+            ) from exc
+        if s2_source_refs:
+            try:
+                with tenant_scope(
+                    None,
+                    tenant_id=current_scope.tenant_id,
+                    cell_id=current_scope.cell_id,
+                ):
+                    current_s2_source_refs = projection_service.read_current_s2_source_refs(run_id)
+            except (KeyError, CanonicalProfileRefusalError, RunPaperSourceError) as exc:
+                raise conflict(
+                    "The current S2 case sources could not be re-established before delivery",
+                    code="run_paper_basis_changed_during_delivery",
+                ) from exc
+            if tuple(map(artifact_ref_identity_key, current_s2_source_refs)) != tuple(
+                map(artifact_ref_identity_key, s2_source_refs)
+            ):
+                raise conflict(
+                    "The selected S2 case sources changed before run-paper delivery",
+                    code="run_paper_basis_changed_during_delivery",
+                )
+        if (
+            current_basis != packet.basis_binding
+            or packet.replay_pins.manifest_artifact_id
+            != str(packet.source.manifest_ref.artifact_id)
+            or packet.replay_pins.paper_projection_hash != packet.projection_hash
+        ):
+            raise conflict(
+                "The run-paper basis changed before delivery",
+                code="run_paper_basis_changed_during_delivery",
+            )
+
+    refs = [packet.source.manifest_ref]
+    if isinstance(packet.case_record, CapacityCandidateRunPaperCase):
+        refs.append(packet.case_record.capacity_handoff_ref)
+    elif isinstance(packet.case_record, AuthorityAbstainingRunPaperCase):
+        refs.extend(s2_source_refs)
+    if packet.basis_binding is not None:
+        refs.extend(
+            ref
+            for ref in (
+                packet.basis_binding.decision_packet_ref,
+                packet.basis_binding.claim_head_ref,
+                packet.basis_binding.claim_ledger_ref,
+            )
+            if ref is not None
+        )
+    seen: set[tuple[str, str, str, str | None]] = set()
+    for ref in refs:
+        identity = artifact_ref_identity_key(ref)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        prepare_source_delivery(
+            request,
+            ref,
+            recheck_recipient=True,
+            currentness_check=check_current_projection,
+        )
+
+
 def _admit_run_paper_capacity_source(
     request: Request, handoff_ref: ArtifactRef, cell_id: str | None
 ) -> None:
@@ -9426,6 +9610,7 @@ if router is not None:
         run = ctx.run_index.get_run(run_id)
         enforce_run_tenant_access(request, ctx=ctx, run=run)
         scope = require_access_scope(request)
+        audience = _require_run_paper_audience(request)
         set_authz_resource(
             request,
             tenant_id=run.details.tenant_id,
@@ -9453,6 +9638,13 @@ if router is not None:
             replay_conflict_code="run_paper_replay_conflict",
             source_invalid_code="run_paper_source_invalid",
         )
+        _enroll_run_paper_delivery(
+            request,
+            ctx=ctx,
+            run_id=run_id,
+            service=service,
+            packet=packet,
+        )
         record_data_access_audit(
             request,
             resource_id=run_id,
@@ -9460,6 +9652,7 @@ if router is not None:
             outcome="run_paper_projected",
             metadata={
                 "paper_projection_hash": packet.projection_hash,
+                "audience": audience.value,
                 "basis_binding_status": (
                     packet.basis_binding.binding_status
                     if packet.basis_binding is not None
@@ -9473,6 +9666,7 @@ if router is not None:
             },
         )
         add_run_link_relations(response, run_id=run_id)
+        response.headers["Cache-Control"] = "no-store"
         return packet
 
     @router.get(
@@ -9499,6 +9693,7 @@ if router is not None:
             ) from exc
         enforce_run_tenant_access(request, ctx=ctx, run=run)
         scope = require_access_scope(request)
+        audience = _require_run_paper_audience(request)
         set_authz_resource(
             request,
             tenant_id=run.details.tenant_id,
@@ -9532,13 +9727,22 @@ if router is not None:
             missing_run_code="case_inspection_run_not_found",
             missing_run_message="Case inspection run was not found",
         )
+        _enroll_run_paper_delivery(
+            request,
+            ctx=ctx,
+            run_id=run_id,
+            service=service,
+            packet=packet,
+        )
         record_data_access_audit(
             request,
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
             outcome="case_inspection_projected",
+            metadata={"audience": audience.value},
         )
         add_run_link_relations(response, run_id=run_id)
+        response.headers["Cache-Control"] = "no-store"
         return packet
 
     @router.get(

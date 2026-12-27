@@ -8,6 +8,8 @@ import { formatNumber } from "@/shared/i18n/formatters/number";
 const limitLabels: Record<string, string> = {
   conditional_model_capacity:
     "pages.runs.report.paper.capacity.limitCodes.conditional_model_capacity",
+  snapshot_derivation_not_established:
+    "pages.runs.report.paper.capacity.limitCodes.snapshot_derivation_not_established",
   no_completion_forecast:
     "pages.runs.report.paper.capacity.limitCodes.no_completion_forecast",
   no_causal_effect:

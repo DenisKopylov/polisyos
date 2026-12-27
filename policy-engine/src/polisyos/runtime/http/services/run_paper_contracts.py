@@ -546,6 +546,7 @@ class CapacityCandidateRunPaperCase(_StrictModel):
 
     @model_validator(mode="after")
     def _bind_selected_comparison(self) -> CapacityCandidateRunPaperCase:
+        self.comparison.require_current_limits()
         if self.selected_program_id != self.comparison.selected.candidate_id:
             raise ValueError("candidate capacity program must match the selected result")
         return self

@@ -7560,16 +7560,7 @@ export interface components {
        * Format: date-time
        */
       known_at: string;
-      /**
-       * Limits
-       * @default [
-       *       "conditional_model_capacity",
-       *       "no_completion_forecast",
-       *       "no_causal_effect",
-       *       "no_implementation_cost",
-       *       "no_decision_or_publication_authority"
-       *     ]
-       */
+      /** Limits */
       limits: string[];
       /** Outcome Path */
       outcome_path: components["schemas"]["ScaleOutcomePoint"][];
@@ -23270,7 +23261,9 @@ export interface components {
         | "polisyos.runtime.predictive_calibration_association.v4"
         | "polisyos.runtime.predictive_calibration_association.v5"
         | "polisyos.runtime.predictive_calibration_association.v6"
-        | "polisyos.runtime.predictive_calibration_association.v7";
+        | "polisyos.runtime.predictive_calibration_association.v7"
+        | "polisyos.runtime.predictive_calibration_association.v8"
+        | "polisyos.runtime.predictive_calibration_association.v9";
       /**
        * Source Time Status
        * @default not_established

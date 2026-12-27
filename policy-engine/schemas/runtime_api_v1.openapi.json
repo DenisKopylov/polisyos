@@ -10080,13 +10080,6 @@
             "type": "string"
           },
           "limits": {
-            "default": [
-              "conditional_model_capacity",
-              "no_completion_forecast",
-              "no_causal_effect",
-              "no_implementation_cost",
-              "no_decision_or_publication_authority"
-            ],
             "items": {
               "type": "string"
             },
@@ -10119,7 +10112,8 @@
           "outcome_path",
           "known_at",
           "world_scope",
-          "protected_minimum"
+          "protected_minimum",
+          "limits"
         ],
         "title": "CapacityCandidateComparison",
         "type": "object"

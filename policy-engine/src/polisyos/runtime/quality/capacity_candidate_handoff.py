@@ -37,18 +37,22 @@ if TYPE_CHECKING:
 CAPACITY_CANDIDATE_HANDOFF_KIND = "runtime.quality.capacity_candidate_handoff"
 _SEARCH_KIND = "runtime.quality.search_scale.selection"
 _PROPOSAL_KIND = "runtime.quality.n4_candidate_proposal"
-_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="1")
-_PRODUCER = artifacts.ProducerInfo(component=__name__, version="1")
+_LEGACY_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="1")
+_LEGACY_PRODUCER = artifacts.ProducerInfo(component=__name__, version="1")
+_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="2")
+_PRODUCER = artifacts.ProducerInfo(component=__name__, version="2")
 _CANON = canon.CanonSpec(forbid_floats=False)
 _Text = Annotated[str, Field(min_length=1)]
 _Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
-_LIMITS = (
+_LEGACY_LIMITS = (
     "conditional_model_capacity",
     "no_completion_forecast",
     "no_causal_effect",
     "no_implementation_cost",
     "no_decision_or_publication_authority",
 )
+
+_LIMITS = (_LEGACY_LIMITS[0], "snapshot_derivation_not_established", *_LEGACY_LIMITS[1:])
 
 type _FramingView = tuple[str, str, str, str | None]
 
@@ -73,7 +77,12 @@ class CapacityCandidateComparison(_Record):
     known_at: AwareDatetime
     world_scope: _Text
     protected_minimum: FiniteFloat
-    limits: tuple[str, ...] = _LIMITS
+    limits: tuple[str, ...]
+
+    def require_current_limits(self) -> None:
+        """Require explicit limitations for the served comparison, including source derivation."""
+        if self.limits != _LIMITS:
+            raise ValueError("capacity_candidate_review_limits_missing")
 
 
 class CapacityCandidateHandoffScope(_Record):
@@ -238,6 +247,7 @@ def resolve_capacity_candidate_comparison(
         known_at=profile.known_at,
         world_scope=profile.world_scope,
         protected_minimum=profile.protected_minimum,
+        limits=_LIMITS,
     )
 
 
@@ -370,9 +380,12 @@ def read_capacity_candidate_binding(
 
     _require_exact(ref, CAPACITY_CANDIDATE_HANDOFF_KIND)
     manifest, _ = artifacts.read_core_manifest_profile(store, ref)
-    if manifest.artifact_schema != _SCHEMA or manifest.producer != _PRODUCER:
+    legacy = manifest.artifact_schema == _LEGACY_SCHEMA and manifest.producer == _LEGACY_PRODUCER
+    if not legacy and (manifest.artifact_schema != _SCHEMA or manifest.producer != _PRODUCER):
         raise ValueError("capacity_candidate_receipt_owner_changed")
     record = artifacts.validate_core_model_json_artifact(CapacityCandidateHandoffRecord, store, ref)
+    if record.comparison.limits != (_LEGACY_LIMITS if legacy else _LIMITS):
+        raise ValueError("capacity_candidate_retained_limits_changed")
     if (
         terminal.manifest.status != "ok"
         or terminal.manifest.outputs != [record.proposal_ref, ref]
@@ -420,6 +433,8 @@ def read_capacity_candidate_handoff(
         tenant_id=record.tenant_id,
         cell_id=record.cell_id,
     )
-    if comparison != record.comparison:
+    # The binding reader has already required the exact historical limitations.
+    # Reconcile every numerical field before exposing today's interpretation.
+    if comparison.model_copy(update={"limits": record.comparison.limits}) != record.comparison:
         raise ValueError("capacity_candidate_comparison_changed")
-    return record
+    return record.model_copy(update={"comparison": comparison})

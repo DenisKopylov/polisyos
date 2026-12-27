@@ -686,7 +686,27 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
   "9c0980ef43b33d6267ae9c2d1987fca7db83289cdf0437bfa865f79a15f054f4";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
+const CONDITIONAL_MODEL_COPY_RU = new Map<string, string>([
+  [
+    "pages.artifacts.decisionCard.conditionalModelDeclaredOnly",
+    "только для заявленных моделей",
+  ],
+  [
+    "pages.artifacts.decisionCard.conditionalModelNotGateEligible",
+    "не служит основанием для допуска",
+  ],
+  [
+    "pages.artifacts.decisionCard.conditionalModelRange",
+    "Условный диапазон разности средних между моделями: {lower} до {upper}",
+  ],
+  [
+    "pages.artifacts.decisionCard.conditionalModelSameSelectedObservations",
+    "по одним и тем же выбранным наблюдениям",
+  ],
+]);
+
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
+  ...CONDITIONAL_MODEL_COPY_RU.keys(),
   // Monitoring consent, review reasons and observations in the run inspector.
   "pages.runs.feedback.actions.authorize_reissue",
   "pages.runs.feedback.actions.evaluate_feedback",
@@ -1041,6 +1061,7 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "policyRevision.basisSources.source_population",
   "policyRevision.basisUnavailable",
   "policyRevision.basisVersion",
+  "pages.runs.report.paper.capacity.limitCodes.snapshot_derivation_not_established",
 ]);
 // PolicyOS local-plan surfaces are additive to the last fully checked catalog.
 const V32_ACTIVE_LOCALE_ROOTS = [
@@ -1769,6 +1790,14 @@ const E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS = new Set(
   ),
 );
 const V32_NUMERIC_USE_DECLARATIONS = [
+  [
+    "pages.artifacts.decisionCard.conditionalModelRange#{lower}",
+    "Lower endpoint of the conditional model range, independent of noun agreement.",
+  ],
+  [
+    "pages.artifacts.decisionCard.conditionalModelRange#{upper}",
+    "Upper endpoint of the same conditional range, without a counted noun.",
+  ],
   [
     "pages.evidence.sourceSearch.countObserved#{limit}",
     "Displays the configured record limit beside a fixed label.",
@@ -3489,8 +3518,12 @@ describe("locale catalogs", () => {
         .update(JSON.stringify(htmlAdditions))
         .digest("hex"),
     ).toBe(RU_HTML_ADDITION_VALUES);
+    expect(
+      ruLeaves.filter(([path]) => CONDITIONAL_MODEL_COPY_RU.has(path)),
+    ).toEqual([...CONDITIONAL_MODEL_COPY_RU]);
     const ruLegacyLeaves = ruLeaves.filter(
       ([path]) =>
+        !CONDITIONAL_MODEL_COPY_RU.has(path) &&
         !isV32ActiveLocalePath(path) &&
         !RU_HTML_ADDITIONS.has(path) &&
         !isBaselineRuE02ExtensionPath(path) &&

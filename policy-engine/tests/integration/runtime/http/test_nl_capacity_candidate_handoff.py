@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ import pytest
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ArtifactWriteOptions,
     FileSystemCAS,
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
@@ -27,8 +29,15 @@ from polisyos.fabric.ingestion.ingestion_providers import resolve_ingestion_depe
 from polisyos.ir import NCMSpec, persist_ncm_spec
 from polisyos.runtime.http import dev_identity_middleware
 from polisyos.runtime.http.security import build_fixture_identity_claims
-from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.runtime.http.services.adapters.core_run import (
+    TerminalCoreRunSource,
+    load_terminal_core_run_source,
+)
+from polisyos.runtime.http.services.run_paper_contracts import CapacityCandidateRunPaperCase
 from polisyos.runtime.quality.capacity_candidate_handoff import (
+    _CANON,
+    _LEGACY_PRODUCER,
+    _LEGACY_SCHEMA,
     CAPACITY_CANDIDATE_CONTEXT_KEY,
     CAPACITY_CANDIDATE_HANDOFF_KIND,
     CapacityCandidateSelection,
@@ -496,6 +505,11 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             case = packet["case_record"]
             assert case["availability"] == "candidate_capacity"
             assert case["authority_purpose"] == "candidate_only"
+            assert "snapshot_derivation_not_established" in case["comparison"]["limits"]
+            missing = deepcopy(case)
+            missing["comparison"]["limits"].remove("snapshot_derivation_not_established")
+            with pytest.raises(ValueError, match="capacity_candidate_review_limits_missing"):
+                CapacityCandidateRunPaperCase.model_validate(missing)
             assert case["capacity_handoff_ref"]["kind"] == CAPACITY_CANDIDATE_HANDOFF_KIND
             assert any(
                 row["artifact_ref"] == case["capacity_handoff_ref"]
@@ -540,6 +554,45 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
                 read_capacity_candidate_handoff(fresh, terminal, ref)
                 for terminal, ref in zip(terminals[:2], refs, strict=True)
             ]
+            current_manifest = fresh.get_manifest(refs[0])
+            assert (
+                current_manifest.artifact_schema.version == current_manifest.producer.version == "2"
+            )
+            retained = old.model_dump(mode="json")
+            retained["comparison"]["limits"].remove("snapshot_derivation_not_established")
+
+            def write_retained(*, historical: bool) -> tuple[TerminalCoreRunSource, ArtifactRef]:
+                selected = fresh.put_json(
+                    retained,
+                    ArtifactWriteOptions(
+                        kind=refs[0].kind,
+                        media_type=refs[0].media_type,
+                        schema=_LEGACY_SCHEMA if historical else current_manifest.artifact_schema,
+                        producer=_LEGACY_PRODUCER if historical else current_manifest.producer,
+                        inputs=list(current_manifest.inputs),
+                        tenant_context=current_manifest.tenant_context,
+                    ),
+                    canon_spec=_CANON,
+                    return_selected_profile=True,
+                )
+                source = terminals[0]
+                manifest = source.manifest.model_copy(
+                    update={"outputs": [old.proposal_ref, selected]}
+                )
+                return replace(source, manifest=manifest), selected
+
+            with pytest.raises(ValueError, match="capacity_candidate_retained_limits_changed"):
+                read_capacity_candidate_handoff(fresh, *write_retained(historical=False))
+            historical = write_retained(historical=True)
+            assert (
+                "snapshot_derivation_not_established"
+                not in read_capacity_candidate_binding(fresh, *historical).comparison.limits
+            )
+            assert read_capacity_candidate_handoff(fresh, *historical) == old
+            retained["comparison"]["selected"]["values"][0][1] = 37
+            with pytest.raises(ValueError, match="capacity_candidate_comparison_changed"):
+                read_capacity_candidate_handoff(fresh, *write_retained(historical=True))
+
             assert old.comparison.selected.values == ((66, 34),)
             assert new.comparison.selected.values == ((66, 36),)
             assert old.authority_purpose == new.authority_purpose == "candidate_only"

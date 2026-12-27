@@ -1036,3 +1036,18 @@ repeats each consume the full budget for one arm?
 claims on that resource before the decision. Check one combined overrun with
 individually feasible claims, independent resources, a missing claim and a
 permutation. An unknown cost cannot erase an established lower-bound breach.
+
+### P02/P10/P37 — A selected source can leave the model inputs unchanged
+
+**Diagnostic.** Which observed field produced each numerical input? If one
+measurement changes while the model and scope stay fixed, can the reader
+reproduce the change or explain why the measurement cannot affect the result?
+A manifest edge establishes source selection. It can coexist with a model whose
+inputs come entirely from supplied assumptions.
+
+**Repair.** Trace the field, group, units, time window and transformation into
+the calculation. Reopen the same case after a single source change, then remove
+the binding. Verify both the input and the downstream choice. Where derivation
+is unestablished, preserve the conditional comparison with that limitation on
+every current surface. Reconcile historical numbers before applying current
+limitations. Check the consumer with only that limitation removed.

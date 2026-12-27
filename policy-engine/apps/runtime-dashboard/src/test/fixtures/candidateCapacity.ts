@@ -72,6 +72,7 @@ export function candidateCapacityCaseFixture(): CandidateCapacityCase {
       protected_minimum: 36,
       limits: [
         "conditional_model_capacity",
+        "snapshot_derivation_not_established",
         "no_completion_forecast",
         "no_causal_effect",
         "no_implementation_cost",

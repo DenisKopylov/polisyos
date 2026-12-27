@@ -1939,6 +1939,7 @@
             "limits": "Limits",
             "limitCodes": {
               "conditional_model_capacity": "Capacity is conditional on the model and its inputs.",
+              "snapshot_derivation_not_established": "The snapshot identifies the source, but derivation of model inputs from its observations has not been verified.",
               "no_completion_forecast": "The result does not forecast completed work.",
               "no_causal_effect": "A causal effect is not established.",
               "no_implementation_cost": "Implementation cost is not established.",

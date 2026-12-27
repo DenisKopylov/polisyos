@@ -28,6 +28,8 @@ describe("CandidateCapacity", () => {
         "The final-period model value is below the supplied minimum.",
       assumption:
         "The model scope, intervention values and minimum are supplied assumptions. The results depend on these inputs.",
+      snapshotDerivation:
+        "The snapshot identifies the source, but derivation of model inputs from its observations has not been verified.",
     },
     {
       locale: "uk",
@@ -40,6 +42,8 @@ describe("CandidateCapacity", () => {
         "Значення моделі за останній період нижче заданого мінімуму.",
       assumption:
         "Область моделі, значення втручань і мінімум задані як припущення. Результати залежать від цих вхідних даних.",
+      snapshotDerivation:
+        "Знімок визначає джерело, але виведення вхідних даних моделі з його спостережень не перевірено.",
     },
   ])(
     "renders scoped model results in $locale",
@@ -49,6 +53,7 @@ describe("CandidateCapacity", () => {
       candidate,
       forecast,
       assumption,
+      snapshotDerivation,
       minimumMet,
       minimumMissed,
     }) => {
@@ -67,6 +72,7 @@ describe("CandidateCapacity", () => {
       expect(within(content).getByText(candidate)).toBeVisible();
       expect(within(content).getByText(forecast)).toBeVisible();
       expect(within(content).getByText(assumption)).toBeVisible();
+      expect(within(content).getByText(snapshotDerivation)).toBeVisible();
       expect(within(content).getByText(minimumMet)).toBeVisible();
       expect(within(content).getByText(minimumMissed)).toBeVisible();
       expect(within(content).getByText("51")).toBeVisible();

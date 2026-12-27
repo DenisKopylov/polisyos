@@ -60,6 +60,15 @@ describe("run paper governed adapter", () => {
           limits: ["no_completion_forecast"],
         },
       },
+      {
+        ...caseRecord,
+        comparison: {
+          ...caseRecord.comparison,
+          limits: caseRecord.comparison.limits.filter(
+            (limit) => limit !== "snapshot_derivation_not_established",
+          ),
+        },
+      },
       { ...caseRecord, unintended_authority: true },
     ];
     for (const invalid of invalidCases) {

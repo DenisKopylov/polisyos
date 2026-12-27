@@ -285,7 +285,9 @@ class DataSourceBinding(BaseModel):
 class WorkflowDataSourceBinding(DataSourceBinding):
     """Select one workflow source while preserving typed profile intent."""
 
-    data_view_request_ref: DataViewRequestRef | str | None = None
+    data_view_request_ref: DataViewRequestRef | str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     registered_sql_admission_ref: ArtifactRef | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -563,8 +565,10 @@ class ObservationalRunMethodSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     fqn: str = Field(min_length=1, max_length=256)
-    version: str | None = Field(default=None, min_length=1, max_length=64)
-    params: dict[str, Any] | None = None
+    version: str | None = Field(
+        default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
+    )
+    params: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _require_absent_optional_values(self) -> Self:
@@ -615,7 +619,7 @@ class ObservationalHTERequestV1(BaseModel):
             "population_sampling_coverage",
         ]
         | None
-    ) = None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
     control_value: int | float
     treated_value: int | float
     alpha: float = Field(gt=0.0, lt=1.0)
@@ -683,7 +687,9 @@ class ObservationalRunInput(BaseModel):
     protocol: Literal["method_input_envelope_v1", "legacy_hte_json_v1"]
     source_ref: ArtifactRef
     method: ObservationalRunMethodSelection
-    hte_request: ObservationalHTERequestV1 | ObservationalHTERequestV2 | None = None
+    hte_request: ObservationalHTERequestV1 | ObservationalHTERequestV2 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _require_selected_source_view(self) -> Self:
@@ -844,8 +850,12 @@ class WorkflowRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: RunMode = "workflow"
-    data_source: WorkflowDataSourceBinding | None = None
-    observational_input: ObservationalRunInput | None = None
+    data_source: WorkflowDataSourceBinding | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    observational_input: ObservationalRunInput | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     registered_sql_model_input: RegisteredSQLGraphInputSelection | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -853,7 +863,9 @@ class WorkflowRunRequest(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     trinity_bundle_ref: ArtifactRef | str | None = None
-    registry_bundle_ref: ArtifactRef | None = None
+    registry_bundle_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     policy_spec_ref: str | None = None
     model_spec_ref: str | None = None
     research_intent_ref: str | None = None
@@ -875,6 +887,22 @@ class WorkflowRunRequest(BaseModel):
         default_factory=dict,
         json_schema_extra=_conditional_transport_request_schema,
     )
+
+    @model_serializer(mode="wrap")
+    def _serialize_selected_input(  # type: ignore[no-untyped-def]  # noqa: ANN202
+        self, handler: SerializerFunctionWrapHandler
+    ):
+        """Keep workflow defaults out of direct method requests on replay.
+
+        Use the same set as the input validator. Leave the serializer's return
+        unannotated so Pydantic retains the typed serialization schema.
+        """
+        serialized = handler(self)
+        if self.observational_input is not None:
+            for field_name in serialized.keys() - _OBSERVATIONAL_INPUT_CONSUMED_REQUEST_FIELDS:
+                if field_name not in self.model_fields_set:
+                    serialized.pop(field_name)
+        return serialized
 
     @model_validator(mode="after")
     def _validate_selected_workflow_inputs(self) -> Self:

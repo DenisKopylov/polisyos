@@ -47942,7 +47942,7 @@
             "items": {
               "$ref": "#/components/schemas/FramingUnknown"
             },
-            "maxItems": 20,
+            "maxItems": 21,
             "title": "Unknowns",
             "type": "array"
           }
@@ -48091,7 +48091,7 @@
             "items": {
               "$ref": "#/components/schemas/FramingUnknown"
             },
-            "maxItems": 20,
+            "maxItems": 21,
             "title": "Unknowns",
             "type": "array"
           }

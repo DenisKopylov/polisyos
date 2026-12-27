@@ -934,6 +934,36 @@ def test_dynamic_import_gate_includes_mapping_get_default_when_key_may_be_missin
     assert "polisyos.data_forge.domains.academic.knowledge.skg_query" in violations[0]
 
 
+def test_large_pair_routes_preserve_positions_and_unseen_import_targets(tmp_path: Path) -> None:
+    """Exercise both columns and a forbidden or unresolved row past the storage limit."""
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    source = runtime_root / "consumer.py"
+
+    def check(last: str, column: str = "module") -> list[str]:
+        namespaces = ("runtime", "pdc")
+        rows = [
+            f'    "r{i}": ("polisyos.{namespaces[i % 2]}.owner_{i}", "EXPORT_{i}"),'
+            for i in range(2 * _STATIC_VALUE_LIMIT)
+        ]
+        source.write_text(
+            "from importlib import import_module\nROUTES = {\n"
+            + "\n".join(rows)
+            + f'\n    "last": {last}\n}}\n'
+            + "def resolve(key):\n    module, symbol = ROUTES[key]\n"
+            + f"    return import_module({column})\n",
+            encoding="utf-8",
+        )
+        return _runtime_dynamic_import_violations(runtime_root)
+
+    assert not check('("polisyos.runtime.late", "LATEST")')
+    forbidden = '"polisyos.data_forge.domains.private.late"'
+    assert check(f'({forbidden}, "LATEST")')
+    assert check(f'("polisyos.runtime.late", {forbidden})', column="symbol")
+    assert check('(unresolved_module, "LATEST")')
+    assert check('("polisyos.runtime.late", "LATEST", "extra")')
+
+
 def test_dynamic_import_gate_refuses_oversized_data_forge_mapping(
     tmp_path: Path,
 ) -> None:
@@ -1786,6 +1816,15 @@ def _normalize_string_prefixes(prefixes: list[str]) -> frozenset[str]:
     ]
     if len(minimal) <= _STATIC_VALUE_LIMIT:
         return frozenset(minimal)
+    # Keep disjoint package prefixes separate when the exact symbol set
+    # overflows. Every string remains covered by a prefix, including short
+    # strings and any namespace first encountered after the storage bound.
+    packages: set[str] = set()
+    for prefix in minimal:
+        parts = prefix.split(".", 2)
+        packages.add(".".join(parts[:2]) + "." if len(parts) == 3 else prefix)
+    if len(packages) <= _STATIC_VALUE_LIMIT:
+        return frozenset(packages)
     return frozenset({_common_string_prefix(minimal)})
 
 
@@ -1922,7 +1961,7 @@ def _static_join(values: list[_StaticValue], *, data_forge_derived: bool = False
         if len(combined) <= _STATIC_VALUE_LIMIT:
             strings = combined
         else:
-            string_prefixes = frozenset({_common_string_prefix(combined)})
+            string_prefixes = _normalize_string_prefixes(list(combined))
             unknown_reasons |= {"string_join_limit"}
     else:
         string_prefixes = _joined_string_prefixes(values)
@@ -2267,6 +2306,14 @@ def _static_dynamic_import_targets(
                     or _domain_may_be_data_forge(receiver.mapping_values)
                     or _domain_may_be_data_forge(index),
                     string_prefixes=_string_prefix_domain(receiver.mapping_values),
+                    # Unpacking can still project each column when every row
+                    # has the same width and every key was resolved. Never
+                    # project a partial mapping, including unknown **expansions.
+                    items=(
+                        receiver.mapping_values.items
+                        if receiver.unknown_reasons == {"mapping_entry_limit"}
+                        else None
+                    ),
                     inherited_reasons=receiver.unknown_reasons
                     | receiver.mapping_values.unknown_reasons,
                 )

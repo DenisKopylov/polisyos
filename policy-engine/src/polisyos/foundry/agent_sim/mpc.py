@@ -39,12 +39,13 @@ _FLOAT32_HALF_MIN_SUBNORMAL = math.ldexp(1.0, -150)
 
 @dataclass(frozen=True)
 class ProgramEffectComposer:
-    """Declared join-method identity and its per-sample program composition."""
+    """Declared join-method identity, input-port order, and sample composition."""
 
     consumer_node_id: str
     consumer_method_fqn: str
     consumer_method_version: str
     consumer_abi_digest: str
+    input_slot_ids: tuple[str, ...]
     compose: Callable[[tuple[float, ...]], float] = field(repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -57,8 +58,29 @@ class ProgramEffectComposer:
             )
         ):
             raise ValueError("program_effect_composer_identity_must_be_complete")
+        if len(self.input_slot_ids) < 2 or any(not item for item in self.input_slot_ids):
+            raise ValueError("program_effect_composer_input_slots_must_be_complete")
+        if len(set(self.input_slot_ids)) != len(self.input_slot_ids):
+            raise ValueError("program_effect_composer_input_slots_must_be_unique")
         if not callable(self.compose):
             raise TypeError("program_effect_composer_must_be_callable")
+
+
+def _sources_in_composer_input_order(
+    sources: tuple[UncertaintyJoinSource, ...], input_slot_ids: tuple[str, ...]
+) -> tuple[UncertaintyJoinSource, ...]:
+    """Bind sources to declared consumer ports without relying on tuple order."""
+    source_slots = tuple(source.binding.consumer_input_slot_id for source in sources)
+    if len(source_slots) != len(set(source_slots)):
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_unique_consumer_input_slots"
+        )
+    if len(source_slots) != len(input_slot_ids) or set(source_slots) != set(input_slot_ids):
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_consumer_input_slot_binding_mismatch"
+        )
+    sources_by_slot = {source.binding.consumer_input_slot_id: source for source in sources}
+    return tuple(sources_by_slot[slot_id] for slot_id in input_slot_ids)
 
 
 def _joint_program_effect_fingerprint(
@@ -69,12 +91,15 @@ def _joint_program_effect_fingerprint(
     source_sample_ids: tuple[tuple[str, ...], ...],
     source_samples: tuple[tuple[float, ...], ...],
     composer_identity: tuple[str, str, str, str],
+    composer_input_slot_ids: tuple[str, ...] | None,
     joint_effect_samples: tuple[float, ...],
     limitation_codes: tuple[str, ...],
 ) -> str:
     """Fingerprint the complete limited candidate and its named branch order."""
     fingerprint_payload = {
-        "schema": "joint_program_effect_candidate.v2",
+        "schema": "joint_program_effect_candidate.v2"
+        if composer_input_slot_ids is None
+        else "joint_program_effect_candidate.v3",
         "source_declarations": [source.model_dump(mode="json") for source in sources],
         "sampling_run_ref": sampling_run_ref,
         "sample_ids": list(sample_ids),
@@ -86,6 +111,8 @@ def _joint_program_effect_fingerprint(
         "joint_effect_samples": list(joint_effect_samples),
         "limitation_codes": list(limitation_codes),
     }
+    if composer_input_slot_ids is not None:
+        fingerprint_payload["composer_input_slot_ids"] = list(composer_input_slot_ids)
     fingerprint = sha256(
         json.dumps(
             fingerprint_payload,
@@ -113,6 +140,7 @@ class JointProgramEffectCandidate:
     source_envelope_refs: tuple[str, ...]
     source_sample_ids: tuple[tuple[str, ...], ...]
     source_samples: tuple[tuple[float, ...], ...]
+    composer_input_slot_ids: tuple[str, ...]
     joint_effect_samples: tuple[float, ...]
     joint_effect_spread: float
     candidate_ref: str
@@ -124,11 +152,14 @@ class JointProgramEffectSelectionRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.1"
     candidate_ref: str = Field(pattern=r"^candidate-joint-effect:sha256:[0-9a-f]{64}$")
     sampling_run_ref: str = Field(min_length=1)
     sample_ids: tuple[str, ...] = Field(min_length=2)
     sources: tuple[UncertaintyJoinSource, ...] = Field(min_length=2)
+    composer_input_slot_ids: tuple[str, ...] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     source_sample_ids: tuple[tuple[str, ...], ...] = Field(min_length=2)
     source_samples: tuple[tuple[float, ...], ...] = Field(min_length=2)
     composer_identity: tuple[str, str, str, str]
@@ -143,6 +174,10 @@ class JointProgramEffectSelectionRecord(BaseModel):
 
     @model_validator(mode="after")
     def _selection_record_binds_branches_and_criterion(self) -> JointProgramEffectSelectionRecord:
+        if self.schema_version == "1.0" and "composer_input_slot_ids" in self.model_fields_set:
+            raise ValueError("joint_program_effect_selection_v1_input_slots_must_be_omitted")
+        if self.schema_version == "1.1" and self.composer_input_slot_ids is None:
+            raise ValueError("joint_program_effect_selection_v1_1_input_slots_required")
         if not math.isfinite(self.threshold):
             raise ValueError("joint_program_effect_selection_threshold_not_finite")
         if not math.isfinite(self.joint_effect_spread) or self.joint_effect_spread < 0:
@@ -155,14 +190,26 @@ class JointProgramEffectSelectionRecord(BaseModel):
             not item for item in self.sample_ids
         ):
             raise ValueError("joint_program_effect_selection_sample_ids_invalid")
+        if self.schema_version == "1.1":
+            if self.composer_input_slot_ids is None or len(self.composer_input_slot_ids) < 2:
+                raise ValueError("joint_program_effect_selection_input_slots_invalid")
+            if len(set(self.composer_input_slot_ids)) != len(self.composer_input_slot_ids) or any(
+                not item for item in self.composer_input_slot_ids
+            ):
+                raise ValueError("joint_program_effect_selection_input_slots_invalid")
+            if tuple(source.binding.consumer_input_slot_id for source in self.sources) != (
+                self.composer_input_slot_ids
+            ):
+                raise ValueError("joint_program_effect_selection_input_slot_binding_mismatch")
         if len({source.binding.binding_ref for source in self.sources}) != len(self.sources):
             raise ValueError("joint_program_effect_selection_binding_duplicate")
         if len({source.sampling_run_ref for source in self.sources}) != 1 or (
             self.sampling_run_ref != self.sources[0].sampling_run_ref
         ):
             raise ValueError("joint_program_effect_selection_sampling_run_mismatch")
+        sample_id_set = set(self.sample_ids)
         if any(
-            source.sampling_run_ref is None or not set(self.sample_ids).issubset(source.sample_ids)
+            source.sampling_run_ref is None or set(source.sample_ids) != sample_id_set
             for source in self.sources
         ):
             raise ValueError("joint_program_effect_selection_sample_manifest_mismatch")
@@ -200,6 +247,7 @@ class JointProgramEffectSelectionRecord(BaseModel):
             source_sample_ids=self.source_sample_ids,
             source_samples=self.source_samples,
             composer_identity=self.composer_identity,
+            composer_input_slot_ids=self.composer_input_slot_ids,
             joint_effect_samples=self.joint_effect_samples,
             limitation_codes=self.limitation_codes,
         )
@@ -236,17 +284,26 @@ def build_joint_program_effect_candidate(
         raise UncertaintyCompatibilityError(
             "joint_effect_candidate_requires_handoff_without_joint_record"
         )
-    sample_ids = handoff.shared_sample_ids
+    sample_ids = tuple(sorted(handoff.shared_sample_ids))
     if len(sample_ids) < 2:
         raise UncertaintyCompatibilityError(
             "joint_effect_candidate_requires_multiple_shared_samples"
         )
-    if handoff.shared_shock_ids:
+    if handoff.shared_shock_ids or any(source.shared_shock_ids for source in handoff.sources):
         raise UncertaintyCompatibilityError(
             "joint_effect_candidate_requires_shared_shock_decomposition"
         )
 
-    run_refs = {source.sampling_run_ref for source in handoff.sources}
+    if len(set(sample_ids)) != len(sample_ids) or any(not item for item in sample_ids):
+        raise UncertaintyCompatibilityError("joint_effect_candidate_sample_ids_invalid")
+    ordered_sources = _sources_in_composer_input_order(handoff.sources, composer.input_slot_ids)
+    sample_id_set = set(sample_ids)
+    if any(set(source.sample_ids) != sample_id_set for source in ordered_sources):
+        raise UncertaintyCompatibilityError(
+            "joint_effect_candidate_requires_exact_shared_sample_manifest"
+        )
+
+    run_refs = {source.sampling_run_ref for source in ordered_sources}
     if len(run_refs) != 1 or None in run_refs:
         raise UncertaintyCompatibilityError(
             "joint_effect_candidate_requires_one_declared_sampling_run"
@@ -259,7 +316,7 @@ def build_joint_program_effect_candidate(
             source.binding.consumer_method_version,
             source.binding.consumer_abi_digest,
         )
-        for source in handoff.sources
+        for source in ordered_sources
     }
     composer_identity = (
         composer.consumer_node_id,
@@ -273,7 +330,7 @@ def build_joint_program_effect_candidate(
     source_ids: list[tuple[str, ...]] = []
     source_samples: list[tuple[float, ...]] = []
     aligned_columns: list[dict[str, float]] = []
-    for source in handoff.sources:
+    for source in ordered_sources:
         envelope = load_uncertainty_envelope(store, source.envelope_ref)
         if source.envelope_schema_version != envelope.schema_version:
             raise UncertaintyCompatibilityError(
@@ -302,9 +359,9 @@ def build_joint_program_effect_candidate(
         source_samples.append(payload.samples)
         aligned_columns.append(dict(zip(source.sample_ids, payload.samples, strict=True)))
 
-    if any(not set(sample_ids).issubset(column) for column in aligned_columns):
+    if any(set(sample_ids) != set(column) for column in aligned_columns):
         raise UncertaintyCompatibilityError(
-            "joint_effect_candidate_shared_sample_missing_from_source"
+            "joint_effect_candidate_requires_exact_shared_sample_manifest"
         )
     joint_effect_samples: list[float] = []
     for sample_id in sample_ids:
@@ -321,8 +378,8 @@ def build_joint_program_effect_candidate(
     spread = max(effect_values) - min(effect_values)
     if not math.isfinite(spread):
         raise UncertaintyCompatibilityError("joint_effect_spread_not_finite")
-    binding_refs = tuple(source.binding.binding_ref for source in handoff.sources)
-    envelope_refs = tuple(source.envelope_ref.artifact_id.root for source in handoff.sources)
+    binding_refs = tuple(source.binding.binding_ref for source in ordered_sources)
+    envelope_refs = tuple(source.envelope_ref.artifact_id.root for source in ordered_sources)
     limitation_codes = (
         "joint_uncertainty_record_missing",
         "sample_manifest_not_independently_verified",
@@ -338,15 +395,17 @@ def build_joint_program_effect_candidate(
         source_envelope_refs=envelope_refs,
         source_sample_ids=tuple(source_ids),
         source_samples=tuple(source_samples),
+        composer_input_slot_ids=composer.input_slot_ids,
         joint_effect_samples=effect_values,
         joint_effect_spread=spread,
         candidate_ref=_joint_program_effect_fingerprint(
             sampling_run_ref=sampling_run_ref,
             sample_ids=sample_ids,
-            sources=handoff.sources,
+            sources=ordered_sources,
             source_sample_ids=tuple(source_ids),
             source_samples=tuple(source_samples),
             composer_identity=composer_identity,
+            composer_input_slot_ids=composer.input_slot_ids,
             joint_effect_samples=effect_values,
             limitation_codes=limitation_codes,
         ),
@@ -354,13 +413,17 @@ def build_joint_program_effect_candidate(
     )
 
 
-def _selection_inputs(sources: tuple[UncertaintyJoinSource, ...]) -> tuple[InputRef, ...]:
+def _selection_inputs(
+    sources: tuple[UncertaintyJoinSource, ...], *, legacy: bool = False
+) -> tuple[InputRef, ...]:
     if any(source.envelope_ref.manifest_profile_sha256 is None for source in sources):
         raise UncertaintyCompatibilityError("joint_program_effect_selection_source_unselected")
     return tuple(
         InputRef(
             artifact_id=source.envelope_ref.artifact_id,
-            role=f"branch_{index}",
+            role=f"branch_{index}"
+            if legacy
+            else f"consumer_input:{source.binding.consumer_input_slot_id}",
             manifest_profile_sha256=source.envelope_ref.manifest_profile_sha256,
         )
         for index, source in enumerate(sources)
@@ -387,6 +450,7 @@ def persist_joint_program_effect_selection(
     if not math.isfinite(threshold_value):
         raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
     candidate = build_joint_program_effect_candidate(handoff, store, composer)
+    ordered_sources = _sources_in_composer_input_order(handoff.sources, composer.input_slot_ids)
     composer_identity = (
         composer.consumer_node_id,
         composer.consumer_method_fqn,
@@ -397,7 +461,8 @@ def persist_joint_program_effect_selection(
         candidate_ref=candidate.candidate_ref,
         sampling_run_ref=candidate.sampling_run_ref,
         sample_ids=candidate.sample_ids,
-        sources=handoff.sources,
+        sources=ordered_sources,
+        composer_input_slot_ids=composer.input_slot_ids,
         source_sample_ids=candidate.source_sample_ids,
         source_samples=candidate.source_samples,
         composer_identity=composer_identity,
@@ -413,7 +478,7 @@ def persist_joint_program_effect_selection(
         kind="agent_sim.joint_program_effect_selection",
         schema_name="agent_sim.joint_program_effect_selection",
         schema_version=record.schema_version,
-        inputs=_selection_inputs(handoff.sources),
+        inputs=_selection_inputs(ordered_sources),
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
@@ -439,7 +504,25 @@ def load_joint_program_effect_selection(
         json.dumps(payload, allow_nan=False), strict=True
     )
     manifest = json.loads(store.get_manifest_bytes(ref))
-    expected_inputs = _selection_inputs(record.sources)
+    if record.schema_version == "1.0":
+        legacy_slot_order = tuple(
+            source.binding.consumer_input_slot_id for source in record.sources
+        )
+        if legacy_slot_order != composer.input_slot_ids:
+            raise UncertaintyCompatibilityError(
+                "joint_program_effect_selection_legacy_input_slot_order_mismatch"
+            )
+        if record.sample_ids != tuple(sorted(record.sample_ids)):
+            raise UncertaintyCompatibilityError(
+                "joint_program_effect_selection_legacy_sample_order_not_canonical"
+            )
+        expected_inputs = _selection_inputs(record.sources, legacy=True)
+    else:
+        if record.composer_input_slot_ids != composer.input_slot_ids:
+            raise UncertaintyCompatibilityError(
+                "joint_program_effect_selection_composition_mismatch"
+            )
+        expected_inputs = _selection_inputs(record.sources)
     rows = tuple(InputRef.model_validate(edge) for edge in manifest.get("inputs", ()))
     if (
         manifest.get("kind") != ref.kind
@@ -454,7 +537,24 @@ def load_joint_program_effect_selection(
     replay = build_joint_program_effect_candidate(
         prepare_uncertainty_join(record.sources), store, composer
     )
-    if replay.candidate_ref != record.candidate_ref:
+    if record.schema_version == "1.0":
+        assert record.composer_input_slot_ids is None
+        replay_binding = _joint_program_effect_fingerprint(
+            sampling_run_ref=record.sampling_run_ref,
+            sample_ids=record.sample_ids,
+            sources=record.sources,
+            source_sample_ids=record.source_sample_ids,
+            source_samples=record.source_samples,
+            composer_identity=record.composer_identity,
+            composer_input_slot_ids=composer.input_slot_ids,
+            joint_effect_samples=record.joint_effect_samples,
+            limitation_codes=record.limitation_codes,
+        )
+        if replay_binding != replay.candidate_ref:
+            raise UncertaintyCompatibilityError(
+                "joint_program_effect_selection_composition_mismatch"
+            )
+    elif replay.candidate_ref != record.candidate_ref:
         raise UncertaintyCompatibilityError("joint_program_effect_selection_composition_mismatch")
     return record
 

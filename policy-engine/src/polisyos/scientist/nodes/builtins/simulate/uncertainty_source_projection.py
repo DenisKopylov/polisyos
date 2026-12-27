@@ -990,7 +990,7 @@ def _verify_state_slot_draws(
             )
     covariance: tuple[tuple[float, ...], ...] = ()
     if paired:
-        from polisyos.foundry.uncertainty.empirical import empirical_weighted_moments
+        from polisyos.foundry.uncertainty import empirical_weighted_moments
 
         rows = tuple(zip(*(column.samples for column in columns), strict=True))
         _, moments = empirical_weighted_moments(rows, (1.0,) * len(rows))

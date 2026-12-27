@@ -388,13 +388,31 @@ class WorldSpec(SyntheticWorldDGP):
 
 
 class TruthQuery(BaseModel):
-    """Declarative request for truth targets."""
+    """Declarative request for truth targets and required coordinate coverage."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     targets: tuple[str, ...] = ()
     prefixes: tuple[str, ...] = ()
     subset: dict[str, Any] = Field(default_factory=dict)
+    required_axis_values: dict[str, tuple[Any, ...]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_required_axis_values(self) -> TruthQuery:
+        for axis, values in self.required_axis_values.items():
+            if not axis.strip() or not values:
+                raise ValueError("truth_query_required_axis_values_invalid")
+            if any(type(value) not in {str, int, float, bool} for value in values):
+                raise ValueError("truth_query_required_coordinate_not_json_scalar")
+            try:
+                encoded = tuple(
+                    json.dumps(value, sort_keys=True, allow_nan=False) for value in values
+                )
+            except (TypeError, ValueError) as exc:
+                raise ValueError("truth_query_required_coordinate_not_json_scalar") from exc
+            if len(encoded) != len(set(encoded)):
+                raise ValueError("truth_query_required_coordinate_duplicate")
+        return self
 
 
 class TruthManifest(BaseModel):

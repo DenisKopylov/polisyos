@@ -11,11 +11,15 @@ import pytest
 
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.foundry.agent_sim.world import (
+    EvaluationSpec,
     InterventionSpec,
     ParticipantResponseSpec,
+    SpatialHoldoutDesign,
+    SpatialScreenRule,
     SyntheticWorld,
     SyntheticWorldDGP,
     SyntheticWorldSample,
+    TruthQuery,
     WorldFamily,
     phase0_seed_world_specs,
 )
@@ -396,6 +400,108 @@ def test_spatio_temporal_world_has_bounded_axes_and_matches_exact_small_oracle()
     assert schedule["time_grid"] == [0.0, 1.0, 2.0, 3.0]
     assert schedule["event_resolution"] == "event_augmented_period_grid"
     assert schedule["mid_period_cancellation"] == "not_scheduled"
+
+
+def _spatial_screen_world() -> SyntheticWorld:
+    target = "forecast.h1.interval_90"
+    return SyntheticWorld.from_spec(
+        SyntheticWorldDGP(
+            world_id="spatio-temporal-screen-resolution-world",
+            family=WorldFamily.SPATIO_TEMPORAL,
+            world_spec_version="1.2.0",
+            seed=29,
+            n_regions=8,
+            n_periods=4,
+            evaluation=EvaluationSpec(
+                spatial_holdout=SpatialHoldoutDesign(
+                    validation_start=1,
+                    test_start=2,
+                    test_regions=(1, 3),
+                    screen=SpatialScreenRule(
+                        regions=(1, 3),
+                        interval_target=target,
+                        max_overall_mae=1.0,
+                        max_group_mae=2.0,
+                        min_group_coverage=0.8,
+                    ),
+                )
+            ),
+        )
+    )
+
+
+def test_spatial_screen_query_preserves_required_groups_under_reordering() -> None:
+    world = _spatial_screen_world()
+    target = "forecast.h1.interval_90"
+    full = world.truth(targets=(target,)).targets[target]
+
+    reordered_requirement = world.truth(
+        query=TruthQuery(
+            targets=(target,),
+            required_axis_values={"region_id": (3, 1)},
+        )
+    ).targets[target]
+    assert reordered_requirement["coords"]["region_id"] == full["coords"]["region_id"]
+
+    evaluation = world.evaluate(
+        predictions={target: {"lower": full["lower"], "upper": full["upper"]}}
+    )
+    assert evaluation.queried_targets == (target,)
+    assert evaluation.metrics[f"{target}.coverage"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("replacement", "reason"),
+    [
+        ("same_count_region_replaced", "truth_query_required_coordinate_missing"),
+        ("region_axis_missing", "truth_query_required_axis_unavailable"),
+    ],
+)
+def test_spatial_screen_query_rejects_missing_required_group_resolution(
+    monkeypatch: pytest.MonkeyPatch, replacement: str, reason: str
+) -> None:
+    world = _spatial_screen_world()
+    target = "forecast.h1.interval_90"
+    full = world.truth(targets=(target,)).targets[target]
+    original_region_ids = list(full["coords"]["region_id"])
+    assert {1, 3}.issubset(original_region_ids)
+
+    if replacement == "same_count_region_replaced":
+        region_ids = original_region_ids.copy()
+        region_ids[region_ids.index(3)] = 1
+        assert len(region_ids) == len(original_region_ids)
+        coarse = {**full, "coords": {"region_id": region_ids}}
+    else:
+        coarse = {
+            **full,
+            "coords": {"time": list(range(len(original_region_ids)))},
+        }
+    monkeypatch.setitem(world._materialized.truth_registry, target, coarse)
+
+    with pytest.raises(ValueError, match=reason):
+        world.evaluate(predictions={target: {"lower": full["lower"], "upper": full["upper"]}})
+
+
+def test_spatial_screen_query_checks_returned_rows_and_leaves_other_targets_available() -> None:
+    world = _spatial_screen_world()
+    target = "forecast.h1.interval_90"
+    with pytest.raises(ValueError, match="truth_query_required_coordinate_missing"):
+        world.truth(
+            query=TruthQuery(
+                targets=(target,),
+                subset={"region_id": 1},
+                required_axis_values={"region_id": (1, 3)},
+            )
+        )
+    with pytest.raises(ValueError, match="truth_query_required_target_unavailable"):
+        world.truth(
+            query=TruthQuery(prefixes=("absent.",), required_axis_values={"region_id": (1,)})
+        )
+    other = "forecast.h1.mean"
+    reference = world.truth(targets=(other,)).targets[other]
+    report = world.evaluate(predictions={other: {"values": reference["values"]}})
+    assert report.queried_targets == (other,)
+    assert not any(name.startswith(target) for name in report.metrics)
 
 
 def _participant_world_spec(

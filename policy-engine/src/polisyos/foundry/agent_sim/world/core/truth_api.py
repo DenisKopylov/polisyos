@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -9,8 +10,6 @@ from polisyos.foundry.agent_sim.world.models import TruthQuery, json_safe
 
 
 def _subset_vector_payload(payload: Mapping[str, Any], subset: Mapping[str, Any]) -> dict[str, Any]:
-    if not subset:
-        return dict(payload)
     coords = payload.get("coords")
     if not isinstance(coords, Mapping):
         raise ValueError("truth_query_subset_coordinates_unavailable")
@@ -62,14 +61,31 @@ def _subset_vector_payload(payload: Mapping[str, Any], subset: Mapping[str, Any]
         key: [item for idx, item in enumerate(axis_values) if mask[idx]]
         for key, axis_values in coord_arrays.items()
     }
-    filtered_payload = {
-        **payload,
-        "coords": filtered_coords,
-        "query_subset": dict(subset),
-    }
+    filtered_payload = {**payload, "coords": filtered_coords}
+    if subset:
+        filtered_payload["query_subset"] = dict(subset)
     for key, values in vector_values.items():
         filtered_payload[key] = [item for idx, item in enumerate(values) if mask[idx]]
     return filtered_payload
+
+
+def _require_axis_values(
+    payload: Mapping[str, Any], required_axis_values: Mapping[str, tuple[Any, ...]]
+) -> None:
+    """Refuse a truth target that omits a required coordinate value."""
+    coordinate_arrays = payload["coords"]
+    for axis, expected in required_axis_values.items():
+        if axis not in coordinate_arrays:
+            raise ValueError("truth_query_required_axis_unavailable")
+        present = {
+            json.dumps(json_safe(value), sort_keys=True, allow_nan=False)
+            for value in coordinate_arrays[axis]
+        }
+        required = {
+            json.dumps(json_safe(value), sort_keys=True, allow_nan=False) for value in expected
+        }
+        if not required.issubset(present):
+            raise ValueError("truth_query_required_coordinate_missing")
 
 
 def select_truth_targets(
@@ -91,11 +107,15 @@ def select_truth_targets(
     else:
         selected_keys = sorted(available)
 
+    if query.required_axis_values and not selected_keys:
+        raise ValueError("truth_query_required_target_unavailable")
     selected: dict[str, dict[str, Any]] = {}
     for key in selected_keys:
         payload = dict(available[key])
-        if query.subset:
+        if query.subset or query.required_axis_values:
             payload = _subset_vector_payload(payload, query.subset)
+        if query.required_axis_values:
+            _require_axis_values(payload, query.required_axis_values)
         selected[key] = json_safe(payload)
     return selected
 

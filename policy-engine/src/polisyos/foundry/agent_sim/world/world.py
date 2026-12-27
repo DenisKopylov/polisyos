@@ -705,16 +705,22 @@ class SyntheticWorld:
     def truth(
         self,
         *,
+        query: TruthQuery | None = None,
         targets: Iterable[str] | None = None,
         prefixes: Iterable[str] | None = None,
         subset: Mapping[str, Any] | None = None,
     ) -> TruthManifest:
-        query = TruthQuery(
-            targets=tuple(str(item) for item in (targets or ())),
-            prefixes=tuple(str(item) for item in (prefixes or ())),
-            subset=dict(subset or {}),
-        )
-        selected = select_truth_targets(self._materialized.truth_registry, query)
+        if query is not None:
+            if targets is not None or prefixes is not None or subset is not None:
+                raise ValueError("truth_query_legacy_arguments_conflict")
+            resolved_query = TruthQuery.model_validate(query)
+        else:
+            resolved_query = TruthQuery(
+                targets=tuple(str(item) for item in (targets or ())),
+                prefixes=tuple(str(item) for item in (prefixes or ())),
+                subset=dict(subset or {}),
+            )
+        selected = select_truth_targets(self._materialized.truth_registry, resolved_query)
         return TruthManifest(
             world_id=self.spec.world_id,
             family=self.spec.family,
@@ -1271,6 +1277,15 @@ class SyntheticWorld:
         hooks: Iterable[str] | None = None,
     ) -> EvaluationRun:
         resolved_hooks = tuple(str(item) for item in (hooks or self.spec.evaluation.default_hooks))
+        spatial_holdout = self.spec.evaluation.spatial_holdout
+        screen = None if spatial_holdout is None else spatial_holdout.screen
+        if screen is not None and screen.interval_target in predictions:
+            self.truth(
+                query=TruthQuery(
+                    targets=(screen.interval_target,),
+                    required_axis_values={"region_id": screen.regions},
+                )
+            )
         truth_manifest = self.truth(targets=predictions.keys())
         metric_payload: dict[str, float] = {}
         diagnostics: dict[str, Any] = {}

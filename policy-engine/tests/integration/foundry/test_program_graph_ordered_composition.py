@@ -69,9 +69,10 @@ if TYPE_CHECKING:
 def _compile_arm(
     case: ProgramGraphTaxSubsidyInputCase,
     label: str,
-    order: tuple[str, str],
+    order: tuple[str, ...],
     *,
     prerequisite: bool = False,
+    branch: bool = False,
     a_start: int = 0,
 ) -> tuple[ArtifactRef, CompileResult]:
     source = validate_core_model_json_artifact(TrinityBundle, case.store, case.trinity_ref)
@@ -82,7 +83,7 @@ def _compile_arm(
             InterventionSpec(
                 intervention_id="a",
                 kind="tax_subsidy",
-                priority=order.index("a"),
+                priority=None if branch else order.index("a"),
                 target=SelectorPredicate(field="id", operator=SelectorOperator.EQUALS, value=0),
                 schedule=ScheduleSpec(start_step=a_start, duration_steps=1),
                 params={"rate": Decimal("0.125")},
@@ -90,13 +91,29 @@ def _compile_arm(
             InterventionSpec(
                 intervention_id="b",
                 kind="tax_subsidy",
-                priority=order.index("b"),
+                priority=None if branch else order.index("b"),
                 target=SelectorPredicate(
                     field="income", operator=SelectorOperator.GREATER_EQUAL, value=110
                 ),
                 schedule=ScheduleSpec(start_step=0, duration_steps=1),
                 params={"rate": Decimal("0.25")},
-                execution_prerequisites=["a"] if prerequisite else [],
+                execution_prerequisites=["a"] if prerequisite or branch else [],
+            ),
+            *(
+                [
+                    InterventionSpec(
+                        intervention_id="c",
+                        kind="tax_subsidy",
+                        target=SelectorPredicate(
+                            field="id", operator=SelectorOperator.EQUALS, value=1
+                        ),
+                        schedule=ScheduleSpec(start_step=0, duration_steps=1),
+                        params={"rate": Decimal("0.025")},
+                        execution_prerequisites=["a"],
+                    )
+                ]
+                if branch
+                else []
             ),
         ],
         mechanism_bindings=[
@@ -105,7 +122,7 @@ def _compile_arm(
                 mechanism_id="tax_subsidy",
                 intervention_ids=[action],
             )
-            for action in ("a", "b")
+            for action in (("a", "b", "c") if branch else ("a", "b"))
         ],
     )
     asset = source.model_copy(update={"policy_spec": spec})
@@ -218,6 +235,8 @@ def _oracle(
     for action in order:
         if action == "a":
             selected, rate = [True, False], Fraction(1, 8)
+        elif action == "c":
+            selected, rate = [False, True], Fraction(1, 40)
         else:
             selected, rate = [value >= 110 for value in incomes], Fraction(1, 4)
         calls.append(([float(value) for value in incomes], selected, float(balance)))
@@ -273,11 +292,13 @@ def test_ordered_program_reads_the_first_action_in_second_actual_call(tmp_path: 
             "a_then_b": _compile_arm(case, "a_then_b", ("a", "b")),
             "b_then_a": _compile_arm(case, "b_then_a", ("b", "a")),
             "required": _compile_arm(case, "required", ("a", "b"), prerequisite=True),
+            "branch": _compile_arm(case, "branch", ("a", "b", "c"), branch=True),
         }
         for label, arm, selected, expected_order in (
             ("a_then_b", "a_then_b", None, ("a", "b")),
             ("b_then_a", "b_then_a", None, ("b", "a")),
             ("dependent_joint", "required", ("a", "b"), ("a", "b")),
+            ("branching_actions", "branch", None, ("a", "b", "c")),
             ("independent_a", "required", ("a",), ("a",)),
             ("held_b", "required", ("b",), ()),
         ):
@@ -292,13 +313,27 @@ def test_ordered_program_reads_the_first_action_in_second_actual_call(tmp_path: 
             )
             assert lowering.composition_rule == "priority_and_preconditions.v1"
             assert any(edge.relation == "execution_precondition" for edge in graph.edges) is (
-                arm == "required"
+                arm in {"required", "branch"}
             )
             applies = {
                 node.node_id: node.op.params["binding_id"]
                 for node in graph.nodes
                 if node.op is not None and node.op.op_kind == "apply_mechanism"
             }
+            if arm == "branch":
+                action_nodes = {
+                    binding.removeprefix("binding_"): node for node, binding in applies.items()
+                }
+                assert {
+                    (edge.src, edge.dst, edge.relation)
+                    for edge in graph.edges
+                    if edge.relation == "execution_precondition"
+                    and edge.src in applies
+                    and edge.dst in applies
+                } == {
+                    (action_nodes["a"], action_nodes["b"], "execution_precondition"),
+                    (action_nodes["a"], action_nodes["c"], "execution_precondition"),
+                }
             for node in graph.nodes:
                 if node.node_id in applies:
                     assert {"agents.income", "government.balance"} <= set(node.outputs)

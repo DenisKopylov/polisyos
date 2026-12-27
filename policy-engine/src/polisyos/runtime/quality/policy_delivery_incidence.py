@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 
 _LEGACY_RULE = "policy-delivery-incidence.v1"
 _RULE = "policy-delivery-incidence.v2"
+_GROUPED_RULE = "policy-delivery-incidence.v3"
 _CAPACITY_KIND = "runtime.quality.policy_delivery_capacity"
 _CAPACITY_SCHEMA = SchemaInfo(name=f"polisyos.{_CAPACITY_KIND}", version="1.1")
 _LEGACY_CAPACITY_SCHEMA = SchemaInfo(name=f"polisyos.{_CAPACITY_KIND}", version="1.0")
@@ -68,6 +69,8 @@ _RECEIPT_SCHEMA = SchemaInfo(name=f"polisyos.{_RECEIPT_KIND}", version="1.1")
 _LEGACY_RECEIPT_SCHEMA = SchemaInfo(name=f"polisyos.{_RECEIPT_KIND}", version="1.0")
 _PRODUCER_V1 = ProducerInfo(component=__name__, version=_LEGACY_RULE)
 _PRODUCER = ProducerInfo(component=__name__, version=_RULE)
+_GROUPED_PRODUCER = ProducerInfo(component=__name__, version=_GROUPED_RULE)
+_GROUPED_SCHEMA = SchemaInfo(name=f"polisyos.{_RECEIPT_KIND}", version="1.2")
 _CANON = CanonSpec(forbid_floats=False, forbid_nan_inf=True)
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Count = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
@@ -267,14 +270,17 @@ def _schema(kind: str) -> SchemaInfo:
 def _persist(
     store: ArtifactStore, kind: str, payload: _Record, inputs: list[InputRef]
 ) -> ArtifactRef:
+    grouped = isinstance(payload, _Receipt) and payload.rule_version == _GROUPED_RULE
     return store.put_json(
         payload,
         PutOptions(
             kind=kind,
             media_type="application/json",
-            producer=_PRODUCER,
+            producer=_GROUPED_PRODUCER if grouped else _PRODUCER,
             schema=(
-                _CAPACITY_SCHEMA
+                _GROUPED_SCHEMA
+                if grouped
+                else _CAPACITY_SCHEMA
                 if kind == _CAPACITY_KIND
                 else _RECEIPT_SCHEMA
                 if kind == _RECEIPT_KIND
@@ -690,7 +696,11 @@ class PolicyDeliveryRead(_Record):
     incumbent_obligations: tuple[IncumbentObligation, ...]
     measurement_cohorts: dict[str, WindowedRateObservationRef]
     options: tuple[PolicyDeliveryOptionReading, ...]
-    rule_version: Literal["policy-delivery-incidence.v1", "policy-delivery-incidence.v2"]
+    rule_version: Literal[
+        "policy-delivery-incidence.v1",
+        "policy-delivery-incidence.v2",
+        "policy-delivery-incidence.v3",
+    ]
     authority_purpose: Literal["local_candidate_delivery_scenario"] = (
         "local_candidate_delivery_scenario"
     )
@@ -725,7 +735,7 @@ class PolicyDeliveryRead(_Record):
 
 
 class _Receipt(_Record):
-    rule_version: Literal["policy-delivery-incidence.v2"] = _RULE
+    rule_version: Literal["policy-delivery-incidence.v2", "policy-delivery-incidence.v3"]
     request: PolicyDeliveryRequest
     native_result_ref: SimulationResultRef
 
@@ -904,7 +914,9 @@ def _money(value: float) -> Decimal:
     return Decimal(str(value)).quantize(_MONEY_PRECISION)
 
 
-def _require_independent_grants(policy: PolicySpec, indices: set[int]) -> None:
+def _require_independent_grants(policy: PolicySpec, indices: set[int]) -> bool:
+    """Verify exact disjoint ID coverage and identify grouped native grants."""
+    grouped = False
     if policy.schema_version != ORDERED_POLICY_SPEC_SCHEMA_VERSION:
         raise ValueError("delivery_ordered_native_program_required")
     targets: set[int] = set()
@@ -927,19 +939,27 @@ def _require_independent_grants(policy: PolicySpec, indices: set[int]) -> None:
             or action.transmission_channels
             or not isinstance(target, SelectorPredicate)
             or target.field not in {"id", "agent_id"}
-            or target.operator != "=="
-            or type(target.value) is not int
-            or target.value in targets
         ):
             raise ValueError("delivery_independent_native_grants_required")
-        targets.add(target.value)
+        if target.operator == "==" and type(target.value) is int:
+            members = [target.value]
+        elif target.operator == "in" and isinstance(target.value, list) and target.value:
+            members = target.value
+            grouped = True
+        else:
+            raise ValueError("delivery_independent_native_grants_required")
+        for member in members:
+            if type(member) is not int or member in targets:
+                raise ValueError("delivery_independent_native_grants_required")
+            targets.add(member)
     if targets != indices:
         raise ValueError("delivery_independent_native_grant_targets_mismatch")
+    return grouped
 
 
 def _native_effects(
     store: FileSystemCAS, basis: _Basis, native: ExecuteRequest, ref: SimulationResultRef
-) -> dict[int, Decimal]:
+) -> tuple[dict[int, Decimal], bool]:
     execution = admit_execution_source(store, ref)
     observed = execution.basis
     terminal = execution.simulation_result.state_snapshot_ref
@@ -960,7 +980,7 @@ def _native_effects(
         ensure_ir_artifact_store(store), observed.trinity_bundle_ref
     ).policy_spec
     indices = {item.index for item in basis.participants}
-    _require_independent_grants(selected_policy, indices)
+    grouped = _require_independent_grants(selected_policy, indices)
 
     world = basis.world
     income = world.slot_binding("agents.income")
@@ -1000,7 +1020,7 @@ def _native_effects(
         or sum(deltas.values(), _ZERO) != treasury_debit
     ):
         raise ValueError("delivery_native_transfer_not_balanced_in_selected_population")
-    return {index: deltas[index] for index in sorted(indices)}
+    return {index: deltas[index] for index in sorted(indices)}, grouped
 
 
 @dataclass(frozen=True)
@@ -1443,8 +1463,13 @@ def _read_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Receipt | _LegacyR
     manifest = store.get_manifest(ref)
     if manifest.artifact_schema == _LEGACY_RECEIPT_SCHEMA and manifest.producer == _PRODUCER_V1:
         return validate_core_model_json_artifact(_LegacyReceipt, store, ref)
-    if manifest.artifact_schema == _RECEIPT_SCHEMA and manifest.producer == _PRODUCER:
-        return validate_core_model_json_artifact(_Receipt, store, ref)
+    if (manifest.artifact_schema == _RECEIPT_SCHEMA and manifest.producer == _PRODUCER) or (
+        manifest.artifact_schema == _GROUPED_SCHEMA and manifest.producer == _GROUPED_PRODUCER
+    ):
+        receipt = validate_core_model_json_artifact(_Receipt, store, ref)
+        if (receipt.rule_version == _GROUPED_RULE) != (manifest.artifact_schema == _GROUPED_SCHEMA):
+            raise ValueError("delivery_receipt_rule_mismatch")
+        return receipt
     raise ValueError("delivery_artifact_owner_or_schema_mismatch")
 
 
@@ -1467,8 +1492,12 @@ def execute_policy_delivery_incidence(
     native = execute(store, request.native_request)
     if not native.ok or native.simulation_result_ref is None:
         raise ValueError("delivery_native_foundry_execution_refused")
-    receipt = _Receipt(request=request, native_result_ref=native.simulation_result_ref)
-    _native_effects(store, basis, request.native_request, receipt.native_result_ref)
+    _, grouped = _native_effects(store, basis, request.native_request, native.simulation_result_ref)
+    receipt = _Receipt(
+        rule_version=_GROUPED_RULE if grouped else _RULE,
+        request=request,
+        native_result_ref=native.simulation_result_ref,
+    )
     return _persist(store, _RECEIPT_KIND, receipt, _inputs(receipt))
 
 
@@ -1487,7 +1516,11 @@ def read_policy_delivery_incidence(
         raise ValueError("delivery_receipt_lineage_mismatch")
     request = receipt.request
     basis = _basis(store, request, trust)
-    effects = _native_effects(store, basis, request.native_request, receipt.native_result_ref)
+    effects, grouped = _native_effects(
+        store, basis, request.native_request, receipt.native_result_ref
+    )
+    if grouped != (rule_version == _GROUPED_RULE):
+        raise ValueError("delivery_native_target_rule_mismatch")
     baseline = basis.baseline
     return PolicyDeliveryRead(
         report_ref=ref,

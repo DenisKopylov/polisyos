@@ -442,6 +442,8 @@ def _assert_wait_limit_on_unserved_tail(
 
 
 def _assert_four_week_capacity(
+    tmp_path: Path,
+    trust_path: Path,
     store: FileSystemCAS,
     baseline: TemporalPolicyBaselineRead,
     history: TrajectoryHistory,
@@ -464,7 +466,7 @@ def _assert_four_week_capacity(
         for row in history.cohorts
     )
 
-    def replay(*, missing_week: bool) -> tuple[TrajectoryPlan, ...]:
+    def replay(*, missing_week: bool) -> PolicyTrajectoryRead:
         capacity = PolicyDeliveryCapacity(
             case_id=history.case_id,
             district=history.scope.district,
@@ -498,9 +500,18 @@ def _assert_four_week_capacity(
             alternatives=(mass, deferred),
         )
         result = execute_policy_trajectory(store, request, trust=trust)
-        return read_policy_trajectory(store, result, trust=trust).plans
+        return read_policy_trajectory(store, result, trust=trust)
 
-    immediate, staged = replay(missing_week=False)
+    full = replay(missing_week=False)
+    partial = replay(missing_week=True)
+    assert full.capacity_ref != partial.capacity_ref
+    assert full.result_ref != partial.result_ref
+    # Reopen both versions out of order after the second week was removed.
+    # A fresh process must recover the exact ledger selected by each receipt.
+    missing = _cli(tmp_path, store, trust_path, partial.result_ref, "week-two-missing")
+    complete = _cli(tmp_path, store, trust_path, full.result_ref, "four-weeks-original")
+    assert missing == partial and complete == full
+    immediate, staged = complete.plans
     assert len(immediate.calendar) == len(staged.calendar) == 28
     assert immediate.total_available_slots == staged.total_available_slots == 41
     assert immediate.plan_status == "infeasible"
@@ -510,7 +521,7 @@ def _assert_four_week_capacity(
     assert staged.calendar[7].started_actions == ("b",)
     assert staged.calendar[7].operator_minutes == 90
     assert sum(day.used_slots for day in staged.calendar) == 21
-    overloaded, unverified = replay(missing_week=True)
+    overloaded, unverified = missing.plans
     assert overloaded.plan_status == "infeasible"
     assert unverified.plan_status == "conditional"
     assert "delivery_bucket_unestablished" in unverified.limitations
@@ -584,9 +595,11 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
         history_key_pem=observer.public_pem().decode(),
     )
     _assert_wait_limit_on_unserved_tail(store, history, observer, trust, mass, staged)
-    _assert_four_week_capacity(store, baseline, history, observer, trust, mass)
     trust_path = tmp_path / "trust.json"
     trust_path.write_text(trust.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    _assert_four_week_capacity(
+        tmp_path, trust_path, store, baseline, history, observer, trust, mass
+    )
     order_comparison_request = PolicyTrajectoryRequest(
         history_ref=history_ref,
         as_of=_EARLY,

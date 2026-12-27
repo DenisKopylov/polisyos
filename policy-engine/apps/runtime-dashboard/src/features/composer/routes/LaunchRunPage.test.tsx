@@ -3345,13 +3345,17 @@ describe("LaunchRunPage", () => {
   }, 10_000);
 
   it("submits the governed S2 input through Workflow Composer and opens the new run overview", async () => {
+    const { open } = createDraftStorage();
+    const firstOwner = open();
+    loadComposerDraftMock.mockImplementation(firstOwner.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(firstOwner.saveChanges);
     const launch = vi.fn(
       (_request: unknown, options: { onSuccess: (data: unknown) => void }) =>
         options.onSuccess({ run_id: "new-s2-run", status: "accepted" }),
     );
     useLaunchRunMock.mockReturnValue({ isPending: false, mutate: launch });
     const user = userEvent.setup();
-    renderLaunchRunPage("/compose?mode=workflow");
+    const firstMount = renderLaunchRunPage("/compose?mode=workflow");
     await user.click(screen.getByTestId("composer-mode-workflow"));
     await user.click(
       screen.getByRole("radio", { name: "pages.composer.dataSource.bindings" }),
@@ -3410,10 +3414,32 @@ describe("LaunchRunPage", () => {
     await user.click(launchButton);
     expect(launch).not.toHaveBeenCalled();
 
-    fireEvent.change(payload, { target: { value: JSON.stringify(input) } });
-    await waitFor(() => expect(launchButton).toBeEnabled());
-    expect(payload).not.toHaveAttribute("aria-invalid");
-    await user.click(launchButton);
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    firstMount.unmount();
+    useComposerDraftStore.getState().reset();
+
+    const resumedOwner = open();
+    loadComposerDraftMock.mockImplementation(resumedOwner.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(resumedOwner.saveChanges);
+    renderLaunchRunPage("/compose?mode=workflow");
+    expect(
+      await screen.findByText("pages.composer.restoredDraftTitle"),
+    ).toBeVisible();
+    const resumedPayload = screen.getByLabelText(
+      "pages.composer.policySearchObjectField",
+    );
+    expect(resumedPayload).toHaveValue("[]");
+    expect(resumedPayload).toHaveAttribute("aria-invalid", "true");
+    const resumedLaunch = screen.getByTestId("composer-launch-workflow");
+    expect(resumedLaunch).toBeDisabled();
+    expect(launch).not.toHaveBeenCalled();
+
+    fireEvent.change(resumedPayload, {
+      target: { value: JSON.stringify(input) },
+    });
+    await waitFor(() => expect(resumedLaunch).toBeEnabled());
+    expect(resumedPayload).not.toHaveAttribute("aria-invalid");
+    await user.click(screen.getByTestId("composer-launch-workflow"));
     expect(launch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         mode: "workflow",
@@ -3426,6 +3452,119 @@ describe("LaunchRunPage", () => {
       expect.anything(),
     );
     expect(await screen.findByText("New S2 run overview")).toBeVisible();
+  }, 10_000);
+
+  it("restores an open two-district brief and keeps a changed priority with explicit unknowns", async () => {
+    const { open } = createDraftStorage();
+    const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
+    const firstOwner = open();
+    loadComposerDraftMock.mockImplementation(firstOwner.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(firstOwner.saveChanges);
+    const launch = vi.fn();
+    useLaunchRunMock.mockReturnValue({ isPending: false, mutate: launch });
+    const user = userEvent.setup();
+    const firstMount = renderLaunchRunPage("/compose?mode=workflow");
+    await user.click(screen.getByTestId("composer-mode-workflow"));
+    await user.click(
+      screen.getByRole("radio", { name: "pages.composer.dataSource.bindings" }),
+    );
+    await user.type(
+      screen.getByPlaceholderText("pages.composer.placeholders.sha256"),
+      VALID_ARTIFACT_ID,
+    );
+    await user.type(
+      screen.getByTestId("composer-operator-brief"),
+      "Compare access in North and South. The intersection is still unknown.",
+    );
+
+    const appendParam = async (row: number, key: string, value: string) => {
+      await user.click(
+        screen.getByRole("button", { name: "pages.composer.addParam" }),
+      );
+      fireEvent.change(
+        screen.getByLabelText(`pages.composer.paramKey ${row}`),
+        {
+          target: { value: key },
+        },
+      );
+      const valueLabel =
+        key === "layer2_s2_design_search_input"
+          ? "pages.composer.policySearchObjectField"
+          : `pages.composer.paramValue ${row}`;
+      fireEvent.change(screen.getByLabelText(valueLabel), {
+        target: { value },
+      });
+    };
+    const initialQuestion = {
+      case_id: "open-two-district-access",
+      districts: [
+        { id: "north", observed_access: 0.4 },
+        { id: "south", observed_access: 0.4 },
+      ],
+      target_access: 0.5,
+      staffing_restriction: "no_new_hiring",
+      unresolved_intersection: null,
+      unreported_capacity: "",
+      priority: "minimum_cost",
+    };
+    await appendParam(1, "control_plane_transition", "workspace_loop");
+    await appendParam(
+      2,
+      "workspace_operation_id",
+      "phase2.refine.layer2_s2_design_search",
+    );
+    await appendParam(
+      3,
+      "layer2_s2_design_search_input",
+      JSON.stringify(initialQuestion),
+    );
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    firstMount.unmount();
+    useComposerDraftStore.getState().reset();
+
+    const resumedOwner = open();
+    loadComposerDraftMock.mockImplementation(resumedOwner.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(resumedOwner.saveChanges);
+    renderLaunchRunPage("/compose?mode=workflow");
+    expect(
+      await screen.findByText("pages.composer.restoredDraftTitle"),
+    ).toBeVisible();
+    const restoredPayload = screen.getByLabelText(
+      "pages.composer.policySearchObjectField",
+    );
+    expect(restoredPayload).toHaveValue(JSON.stringify(initialQuestion));
+
+    const revisedQuestion = {
+      ...initialQuestion,
+      priority: "maximum_coverage",
+    };
+    fireEvent.change(restoredPayload, {
+      target: { value: JSON.stringify(revisedQuestion) },
+    });
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    await expect(open().load(scope, "workflow:new")).resolves.toMatchObject({
+      values: {
+        customParams: expect.arrayContaining([
+          expect.objectContaining({
+            key: "layer2_s2_design_search_input",
+            value: JSON.stringify(revisedQuestion),
+          }),
+        ]),
+      },
+    });
+
+    await user.click(screen.getByTestId("composer-launch-workflow"));
+    expect(launch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mode: "workflow",
+        params: expect.objectContaining({
+          operator_intent:
+            "Compare access in North and South. The intersection is still unknown.",
+          layer2_s2_design_search_input: revisedQuestion,
+        }),
+      }),
+      expect.any(Object),
+    );
   }, 10_000);
 
   it("submits workflow launches and surfaces runtime API errors", async () => {

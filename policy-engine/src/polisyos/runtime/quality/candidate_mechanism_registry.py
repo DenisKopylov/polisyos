@@ -45,7 +45,8 @@ if TYPE_CHECKING:
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
 _KIND = "runtime.quality.candidate_mechanism_registry"
-_RULE = "n4.bounded_mechanism_identity.v2"
+_LEGACY_RULE = "n4.bounded_mechanism_identity.v2"
+_RULE = "n4.bounded_mechanism_identity.v3"
 _PRODUCER = artifacts.ProducerInfo(component=__name__, version=_RULE)
 _CANON = canon.CanonSpec(forbid_floats=False)
 _MAX_PARAMETER_COMBINATIONS = 4_096
@@ -55,6 +56,7 @@ _METRIC_FIELDS = ("metric_id", "outcome_metric_id", "expected_metric_id", "outco
 type _Origin = Literal["grammar", "model", "composition"]
 type _Derivation = Literal["authored", "bounded_parameter", "model_proposal", "composition"]
 type _ProviderState = Literal["disabled", "produced", "limited"]
+type _RuleVersion = Literal["n4.bounded_mechanism_identity.v2", "n4.bounded_mechanism_identity.v3"]
 
 
 class _Model(BaseModel):
@@ -152,10 +154,11 @@ class _CandidateMechanismReceipt(_Model):
     ARTIFACT_KIND: ClassVar[str] = _KIND
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "policyos.runtime.quality.candidate_mechanism_registry"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.1", "1.2")
 
-    schema_version: Literal["1.1"] = "1.1"
-    rule_version: Literal["n4.bounded_mechanism_identity.v2"] = _RULE
+    schema_version: Literal["1.1", "1.2"] = "1.2"
+    rule_version: _RuleVersion = _RULE
     authority_purpose: Literal["candidate_search_only"] = "candidate_search_only"
     coverage: Literal["selected_grammar_and_observed_proposals_only"] = (
         "selected_grammar_and_observed_proposals_only"
@@ -178,6 +181,9 @@ class _CandidateMechanismReceipt(_Model):
     def _complete_candidate_set(self) -> Self:
         keys = tuple(candidate.mechanism_key for candidate in self.candidates)
         ids = tuple(candidate.candidate_id for candidate in self.candidates)
+        expected_schema = "1.1" if self.rule_version == _LEGACY_RULE else "1.2"
+        if self.schema_version != expected_schema:
+            raise ValueError("candidate_registry_rule_schema_version_mismatch")
         if (
             self.candidate_count != len(self.candidates)
             or keys != tuple(sorted(keys))
@@ -294,12 +300,14 @@ def _execution_key(
     world: WorldModelRecord,
     context: dict[str, JsonValue],
     mechanism_registry: MechanismTypeRegistry,
+    *,
+    rule_version: _RuleVersion = _RULE,
 ) -> str:
     """Bind candidate evaluation to its exact pre-compile world and question basis."""
     views = world_model_artifact_views(world)
     return _hash(
         {
-            "rule_version": _RULE,
+            "rule_version": rule_version,
             "selection_ref": request.selection_ref.model_dump(mode="json"),
             "baseline_ref": request.baseline_ref.model_dump(mode="json"),
             "baseline_scope": context["baseline_scope"],
@@ -620,6 +628,8 @@ def _resolve_action(
     registry: MechanismTypeRegistry,
     metrics: tuple[str, ...],
     positions: dict[str, int],
+    *,
+    rule_version: _RuleVersion = _RULE,
 ) -> CandidateMechanismAction:
     framing = problem.nl_provenance.source_context[FRAMING_CONTEXT_KEY]
     populations = {
@@ -644,12 +654,13 @@ def _resolve_action(
     if lever_ref is not None:
         levers = tuple(lever for lever in levers if lever.lever_id == lever_ref)
     hinted = tuple(action.params[key] for key in _SLOT_FIELDS if key in action.params)
-    slots = {
-        lever.target_slot
+    matching_levers = tuple(
+        lever
         for lever in levers
         if all(hint == lever.target_slot for hint in hinted)
         and world.slot_binding(lever.target_slot) is not None
-    }
+    )
+    slots = {lever.target_slot for lever in matching_levers}
     outcome_slot = problem.outcome_of_interest.target_variable
     if not hinted and lever_ref is None:
         outcome_targets = {
@@ -659,7 +670,11 @@ def _resolve_action(
         }
         if len(outcome_targets) == 1:
             slots = outcome_targets
-    if len(slots) != 1:
+            matching_levers = tuple(
+                lever for lever in matching_levers if lever.target_slot in outcome_targets
+            )
+    instruments = {lever.instrument for lever in matching_levers}
+    if len(slots) != 1 or (rule_version == _RULE and len(instruments) != 1):
         raise ValueError("candidate_operator_or_world_slot_unresolved")
     for source in (action.params, action.measurement_expectations):
         if any(field in source and source[field] not in metrics for field in _METRIC_FIELDS):
@@ -689,19 +704,22 @@ def _resolve_action(
     except (ValueError, ArithmeticError) as exc:
         raise ValueError("candidate_mechanism_parameters_unresolved") from exc
     raw = action.model_dump(mode="json")
+    direct_change: dict[str, JsonValue] = {
+        "parameters": {
+            **(explicit.model_dump(mode="json")["config_overrides"] if explicit else {}),
+            **{key: raw["params"][key] for key in params},
+        },
+        "registered_mechanism": mechanism_id,
+    }
+    if rule_version == _RULE:
+        direct_change["selected_instrument"] = next(iter(instruments))
     return CandidateMechanismAction(
         operator=action.kind,
         target_slot=slot,
         reads_slots=tuple(sorted(mechanism.reads_slots)),
         writes_slots=tuple(sorted(mechanism.writes_slots)),
         target=_selector(raw["target"]),
-        direct_change={
-            "parameters": {
-                **(explicit.model_dump(mode="json")["config_overrides"] if explicit else {}),
-                **{key: raw["params"][key] for key in params},
-            },
-            "registered_mechanism": mechanism_id,
-        },
+        direct_change=direct_change,
         parameter_units={
             key: mechanism.params[key].unit_id if key in mechanism.params else None
             for key in sorted(
@@ -732,6 +750,8 @@ def _classify(
     origin: _Origin,
     derivation: _Derivation,
     source_ref: artifacts.ArtifactRef,
+    *,
+    rule_version: _RuleVersion = _RULE,
 ) -> CandidateMechanism:
     metrics = tuple(
         sorted(
@@ -746,7 +766,16 @@ def _classify(
         raise ValueError("candidate_active_mechanism_missing")
     positions = {action.intervention_id: index for index, action in enumerate(enabled)}
     resolved = tuple(
-        _resolve_action(action, policy, problem, world, registry, metrics, positions)
+        _resolve_action(
+            action,
+            policy,
+            problem,
+            world,
+            registry,
+            metrics,
+            positions,
+            rule_version=rule_version,
+        )
         for action in enabled
     )
     # Foundry lowers authored actions independently of their array order.
@@ -805,7 +834,7 @@ def _classify(
     )
     goal_basis = _problem_goal_basis(problem)
     semantics = {
-        "rule_version": _RULE,
+        "rule_version": rule_version,
         "policy_schema": policy.schema_version,
         "goals_and_constraints": goal_basis,
         "actions": [item.model_dump(mode="json") for item in actions],
@@ -954,6 +983,8 @@ def _assemble(
     world: WorldModelRecord,
     context: dict[str, JsonValue],
     model_ref: artifacts.ArtifactRef | None,
+    *,
+    rule_version: _RuleVersion = _RULE,
 ) -> _CandidateMechanismReceipt:
     observation, model_policy = _provider_observation(
         store, request, problem, gy_content_hash(context), model_ref
@@ -990,7 +1021,16 @@ def _assemble(
             "derivation": derivation,
         }
         try:
-            candidate = _classify(policy, problem, world, registry, origin, derivation, ref)
+            candidate = _classify(
+                policy,
+                problem,
+                world,
+                registry,
+                origin,
+                derivation,
+                ref,
+                rule_version=rule_version,
+            )
         except ValueError as exc:
             excluded.append(CandidateMechanismExclusion(**reference, reason_code=str(exc)))
             continue
@@ -1123,8 +1163,12 @@ def _assemble(
             ),
         )
     )
-    execution_key = _execution_key(request, problem, world, context, registry)
+    execution_key = _execution_key(
+        request, problem, world, context, registry, rule_version=rule_version
+    )
     return _CandidateMechanismReceipt(
+        schema_version="1.1" if rule_version == _LEGACY_RULE else "1.2",
+        rule_version=rule_version,
         request=request,
         baseline_scope=PolicySlice.model_validate(context["baseline_scope"]),
         baseline_knowledge_cutoff=datetime.fromisoformat(str(context["baseline_knowledge_cutoff"])),
@@ -1204,12 +1248,24 @@ def read_candidate_mechanism_registry(
     receipt = artifacts.validate_core_model_json_artifact(_CandidateMechanismReceipt, store, ref)
     manifest = store.get_manifest(ref)
     model_ref = receipt.provider.source_ref
-    if manifest.producer != _PRODUCER or list(manifest.inputs) != _input_refs(
-        receipt.request, model_ref
+    expected_producer = artifacts.ProducerInfo(component=__name__, version=receipt.rule_version)
+    if (
+        manifest.producer != expected_producer
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.version != receipt.schema_version
+        or list(manifest.inputs) != _input_refs(receipt.request, model_ref)
     ):
         raise ValueError("candidate_registry_owner_or_lineage_mismatch")
     problem, world, context = _open_basis(store, receipt.request, trust)
-    replay = _assemble(store, receipt.request, problem, world, context, model_ref)
+    replay = _assemble(
+        store,
+        receipt.request,
+        problem,
+        world,
+        context,
+        model_ref,
+        rule_version=receipt.rule_version,
+    )
     if replay != receipt:
         raise ValueError("candidate_registry_semantic_replay_mismatch")
     return CandidateMechanismRegistryRead(**replay.model_dump(), registry_ref=ref)

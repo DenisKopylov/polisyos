@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 
+from polisyos.runtime.quality import candidate_mechanism_registry as candidate_registry
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     execute_candidate_mechanism_registry,
     read_candidate_mechanism_registry,
 )
+from polisyos.runtime.quality.design_problem import CandidateLever
 from tests._helpers.candidate_mechanism_registry import (
     build_candidate_mechanism_case,
     district_funding_action,
@@ -60,6 +62,7 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
         assert employment.actions[0].operator == "labor_market"
         assert employment.actions[0].target_slot == "agents.income"
         assert "agents.is_employed" in employment.actions[0].writes_slots
+        assert employment.actions[0].direct_change["selected_instrument"] == "labor market"
         assert new_grammar in employment.source_refs
         assert readback.candidate_set_digest.startswith("sha256:")
         execution_keys.add(readback.execution_key)
@@ -99,5 +102,153 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
             and row.reason_code == "candidate_operator_or_world_slot_unresolved"
             for row in incompatible_readback.excluded
         )
+
+        problem, world, context = candidate_registry._open_basis(case.store, request, case.trust)
+        ambiguous_problem = problem.model_copy(
+            update={
+                "candidate_lever_space": problem.candidate_lever_space.model_copy(
+                    update={
+                        "candidate_levers": [
+                            *problem.candidate_lever_space.candidate_levers,
+                            CandidateLever(
+                                lever_id="labor_market_income_alt",
+                                operator_kind="labor_market",
+                                instrument="distinct employment instrument",
+                                target_slot="agents.income",
+                            ),
+                        ]
+                    }
+                )
+            }
+        )
+        mechanism_registry = candidate_registry.load_registry_bundle_content(
+            case.store,
+            candidate_registry.world_model_artifact_views(world).registry_bundle_ref,
+        ).mechanism_registry
+        with pytest.raises(ValueError, match="candidate_operator_or_world_slot_unresolved"):
+            candidate_registry._classify(
+                district_funding_policy("ambiguous_employment_pathway", new_action),
+                ambiguous_problem,
+                world,
+                mechanism_registry,
+                "grammar",
+                "authored",
+                new_grammar,
+            )
+        original_instrument_action = new_action.model_copy(
+            update={"params": {**new_action.params, "candidate_lever_id": "labor_market_0"}}
+        )
+        original_instrument = candidate_registry._classify(
+            district_funding_policy("selected_employment_pathway", original_instrument_action),
+            ambiguous_problem,
+            world,
+            mechanism_registry,
+            "grammar",
+            "authored",
+            new_grammar,
+        )
+        selected_action = new_action.model_copy(
+            update={
+                "params": {**new_action.params, "candidate_lever_id": "labor_market_income_alt"}
+            }
+        )
+        selected = candidate_registry._classify(
+            district_funding_policy("selected_employment_pathway", selected_action),
+            ambiguous_problem,
+            world,
+            mechanism_registry,
+            "grammar",
+            "authored",
+            new_grammar,
+        )
+        assert selected.actions[0].target_slot == "agents.income"
+        assert original_instrument.actions[0].direct_change["selected_instrument"] == "labor market"
+        assert (
+            selected.actions[0].direct_change["selected_instrument"]
+            == "distinct employment instrument"
+        )
+        assert original_instrument.mechanism_key != selected.mechanism_key
+        assert original_instrument.candidate_id != selected.candidate_id
+        assert original_instrument.policy == selected.policy
+        selected_params = selected.policy.interventions[0].params
+        assert "candidate_lever_id" not in selected_params
+        assert "target_world_slot" not in selected_params
+
+        renamed_problem = ambiguous_problem.model_copy(
+            update={
+                "candidate_lever_space": ambiguous_problem.candidate_lever_space.model_copy(
+                    update={
+                        "candidate_levers": [
+                            lever.model_copy(update={"lever_id": "renamed_labor_market_income_alt"})
+                            if lever.lever_id == "labor_market_income_alt"
+                            else lever
+                            for lever in ambiguous_problem.candidate_lever_space.candidate_levers
+                        ]
+                    }
+                )
+            }
+        )
+        renamed_action = new_action.model_copy(
+            update={
+                "params": {
+                    **new_action.params,
+                    "candidate_lever_id": "renamed_labor_market_income_alt",
+                }
+            }
+        )
+        renamed = candidate_registry._classify(
+            district_funding_policy("selected_employment_pathway", renamed_action),
+            renamed_problem,
+            world,
+            mechanism_registry,
+            "grammar",
+            "authored",
+            new_grammar,
+        )
+        assert renamed.mechanism_key == selected.mechanism_key
+        assert renamed.candidate_id == selected.candidate_id
+        assert renamed.policy == selected.policy
+
+        if index == 0:
+            legacy_receipt = candidate_registry._assemble(
+                case.store,
+                request,
+                problem,
+                world,
+                context,
+                None,
+                rule_version=candidate_registry._LEGACY_RULE,
+            )
+            legacy_ref = case.store.put_json(
+                legacy_receipt.model_dump(mode="json"),
+                candidate_registry.artifacts.PutOptions(
+                    kind=legacy_receipt.ARTIFACT_KIND,
+                    media_type=legacy_receipt.ARTIFACT_MEDIA_TYPE,
+                    schema=candidate_registry.artifacts.SchemaInfo(
+                        name=legacy_receipt.ARTIFACT_SCHEMA_NAME,
+                        version="1.1",
+                    ),
+                    producer=candidate_registry.artifacts.ProducerInfo(
+                        component=candidate_registry.__name__,
+                        version=candidate_registry._LEGACY_RULE,
+                    ),
+                    inputs=candidate_registry._input_refs(
+                        request, legacy_receipt.provider.source_ref
+                    ),
+                ),
+                canon_spec=candidate_registry.canon.CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+            legacy_readback = read_candidate_mechanism_registry(
+                case.store, legacy_ref, trust=case.trust
+            )
+            assert legacy_readback.rule_version == candidate_registry._LEGACY_RULE
+            assert case.store.get_manifest(legacy_ref).artifact_schema.version == "1.1"
+            legacy_employment = next(
+                row
+                for row in legacy_readback.candidates
+                if row.policy.policy_id == "indexed_employment_pathway"
+            )
+            assert "selected_instrument" not in legacy_employment.actions[0].direct_change
 
     assert len(execution_keys) == 2

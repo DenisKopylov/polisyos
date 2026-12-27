@@ -4342,7 +4342,11 @@ class JointSimulationHorizonController:
             if decision.decision == "selected":
                 try:
                     _physical_plan_identity(plan)
-                    _validate_atom_composition(plan, request.intervention_atoms)
+                    _validate_atom_composition(
+                        plan,
+                        request.intervention_atoms,
+                        steps=request.horizon.steps(),
+                    )
                     if plan.engine_kind == "ncm_parallel_worlds":
                         evidence, _ = _effective_evidence_state(request)
                         _resolved_ncm_evidence(evidence, plan)
@@ -5201,6 +5205,11 @@ class JointSimulationHorizonController:
     ) -> list[SimulationTrajectory]:
         if decision.method_fqn is None:
             return []
+        requested_steps = request.horizon.steps()
+        scheduled_atoms_by_step = _scheduled_atoms_by_step(
+            request.intervention_atoms,
+            requested_steps,
+        )
 
         def run_once(
             run_level: RunLevel,
@@ -5218,7 +5227,9 @@ class JointSimulationHorizonController:
                 exec_plan_ref=plan.exec_plan_ref,
             )
             method_execution_steps: list[dict[str, Any]] = []
-            for step in request.horizon.steps():
+            for step_index, step in enumerate(requested_steps):
+                active_ids = {atom.intervention_id for atom in scheduled_atoms_by_step[step_index]}
+                active_atoms = tuple(atom for atom in subset if atom.intervention_id in active_ids)
                 prestate_ref = plan.program_base_ref
                 if method_execution_capture is not None:
                     prestate_inputs = (
@@ -5258,7 +5269,7 @@ class JointSimulationHorizonController:
                         step=step,
                         seed=int(replication_seed) + int(step),
                         base_ref=prestate_ref,
-                        parameter_overrides=_program_parameter_overrides(subset, plan),
+                        parameter_overrides=_program_parameter_overrides(active_atoms, plan),
                         return_selected_profile=method_execution_capture is not None,
                         method_execution_capture=method_execution_capture,
                         method_input_state_source_ref=prestate_ref
@@ -5365,6 +5376,9 @@ class JointSimulationHorizonController:
                             "metrics_ref_produced": True,
                             "state_delta_artifact_ref": state_delta_payload,
                             "metrics_artifact_ref": metrics_payload,
+                            "active_intervention_ids": sorted(
+                                atom.intervention_id for atom in active_atoms
+                            ),
                             **(
                                 {"outcome_aggregation_basis": aggregation_basis}
                                 if aggregation_basis
@@ -6461,6 +6475,8 @@ def _atom_subsets(
 def _validate_atom_composition(
     plan: EnginePlan,
     atoms: Sequence[InterventionAtomBinding],
+    *,
+    steps: tuple[int, ...] | None = None,
 ) -> None:
     """Resolve the selected plan's complete write set before any producer runs."""
     if plan.engine_kind == "ncm_parallel_worlds":
@@ -6470,7 +6486,11 @@ def _validate_atom_composition(
     elif plan.engine_kind == "system_dynamics":
         _system_dynamics_state_for_subset(plan, atoms)
     elif plan.engine_kind == "program_graph":
-        _program_parameter_overrides(atoms, plan)
+        if steps is None:
+            _program_parameter_overrides(atoms, plan)
+        else:
+            for active_atoms in _scheduled_atoms_by_step(atoms, steps):
+                _program_parameter_overrides(active_atoms, plan)
     elif plan.engine_kind == "method_registry_estimator":
         _method_state_for_subset(plan, atoms)
 
@@ -7941,11 +7961,17 @@ def _scheduled_atoms_by_transition(
     atoms: Sequence[InterventionAtomBinding], steps: tuple[int, ...]
 ) -> tuple[tuple[InterventionAtomBinding, ...], ...]:
     """Resolve selected atom schedules against every requested state transition."""
-    from polisyos.ir.governance import ScheduleSpec, schedule_range
-
     if len(steps) < 2:
         return ()
-    transitions = steps[:-1]
+    return _scheduled_atoms_by_step(atoms, steps[:-1])
+
+
+def _scheduled_atoms_by_step(
+    atoms: Sequence[InterventionAtomBinding], steps: tuple[int, ...]
+) -> tuple[tuple[InterventionAtomBinding, ...], ...]:
+    """Resolve selected atom schedules against each requested execution step."""
+    from polisyos.ir.governance import ScheduleSpec, schedule_range
+
     parsed: list[tuple[InterventionAtomBinding, int, int]] = []
     for atom in atoms:
         try:
@@ -7957,7 +7983,7 @@ def _scheduled_atoms_by_transition(
         start, end = schedule_range(schedule)
         parsed.append((atom, start, end))
     return tuple(
-        tuple(atom for atom, start, end in parsed if start <= step <= end) for step in transitions
+        tuple(atom for atom, start, end in parsed if start <= step <= end) for step in steps
     )
 
 

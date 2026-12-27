@@ -622,6 +622,143 @@ def _program_graph_plan(
     )
 
 
+def _sequential_program_graph_plan(tmp_path: Path) -> EnginePlan:
+    import jax.numpy as jnp
+
+    from polisyos.core.contracts.foundry import ProgramEdge
+
+    store = FileSystemCAS(tmp_path / "sequential-program-cas")
+    ir_ref = store.put_json(
+        {"fixture": "ordered_policy_actions"},
+        PutOptions(
+            kind="ir.lowered_fixture",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.lowered_fixture", version="1.0"),
+        ),
+    )
+    lowered_ref = store.put_json(
+        LoweredIR(ir_ref=ir_ref),
+        PutOptions(
+            kind="foundry.lowered_ir",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.core.LoweredIR", version="0.2"),
+        ),
+    )
+    action_specs = (
+        (
+            "subsidy_a",
+            "tax_subsidy",
+            {"rate": Decimal("0.0")},
+            ("agents.income",),
+        ),
+        (
+            "income_tax_b",
+            "income_tax",
+            {"rate": Decimal("0.0")},
+            ("agents.reported_income",),
+        ),
+        (
+            "subsidy_c",
+            "tax_subsidy",
+            {"rate": Decimal("0.0")},
+            ("agents.income",),
+        ),
+    )
+    nodes = []
+    overrides: dict[str, dict[str, dict[str, float]]] = {}
+    for intervention_id, mechanism_type, params, inputs in action_specs:
+        params_ref = store.put_json(
+            {
+                "binding_id": f"binding.{intervention_id}",
+                "mechanism_id": mechanism_type,
+                "intervention_ids": [intervention_id],
+                "priority": 1,
+                "params": params,
+                "schedule": ScheduleSpec(start_step=0, duration_steps=4).model_dump(mode="json"),
+                "selector": SelectorPredicate(
+                    field="id",
+                    operator=SelectorOperator.EQUALS,
+                    value="all",
+                ).model_dump(mode="json"),
+                "selected_fidelity": "fluid",
+                "notes": ["ordered_policy_action_fixture"],
+            },
+            PutOptions(
+                kind="foundry.lowered_mechanism_payload",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.foundry.LoweredMechanismPayload", version="0.2.0"),
+            ),
+        )
+        nodes.append(
+            ProgramNode(
+                node_id=intervention_id,
+                node_kind="op",
+                mechanism_type=mechanism_type,
+                params_ref=params_ref,
+                op=ProgramOp(op_kind="apply_mechanism"),
+                inputs=list(inputs),
+                outputs=["agents.income", "government.balance"],
+            )
+        )
+    for intervention_id, node_id, rate in (
+        ("subsidy_a", "subsidy_a", 0.5),
+        ("income_tax_b", "income_tax_b", 0.2),
+        ("subsidy_c", "subsidy_c", 0.1),
+    ):
+        overrides[intervention_id] = {node_id: {"rate": rate}}
+    program_ref = store.put_json(
+        ProgramGraph(
+            ir_ref=ir_ref,
+            lowered_ir_ref=LoweredIRRef(artifact_id=lowered_ref.artifact_id),
+            nodes=nodes,
+            edges=[
+                ProgramEdge(src="subsidy_a", dst="income_tax_b"),
+                ProgramEdge(src="income_tax_b", dst="subsidy_c"),
+            ],
+        ),
+        PutOptions(
+            kind="foundry.program_graph",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.core.ProgramGraph", version="0.2.0"),
+        ),
+    )
+    exec_plan_ref = store.put_json(
+        ExecPlan(
+            program_ref=ProgramGraphRef(artifact_id=program_ref.artifact_id),
+            order=[item[0] for item in action_specs],
+        ),
+        PutOptions(
+            kind="foundry.exec_plan",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.core.ExecPlan", version="0.2.0"),
+        ),
+    )
+    base_state = GlobalState.empty(n_agents=2, n_firms=1)
+    base_state = base_state.replace(
+        agents=base_state.agents.replace(
+            income=jnp.asarray([100.0, 100.0], dtype=jnp.float32),
+            reported_income=jnp.asarray([20.0, 20.0], dtype=jnp.float32),
+        )
+    )
+    return EnginePlan(
+        engine_kind="program_graph",
+        objective_ref="objective://ordered-policy-actions",
+        eligibility_conditions=("acyclic", "state_transition"),
+        variable_map={"mean_income": "agents.income"},
+        program_store=store,
+        program_graph_ref=program_ref,
+        exec_plan_ref=exec_plan_ref,
+        program_base_state=base_state,
+        program_parameter_overrides_by_atom=overrides,
+        mechanism_registry=DEFAULT_MECHANISM_REGISTRY,
+        slot_registry=DEFAULT_SLOT_REGISTRY,
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        selector_field_registry=DEFAULT_SELECTOR_FIELD_REGISTRY,
+        constraint_registry=ConstraintRegistry(constraints={}),
+        outcome_aggregations={"mean_income": {"method": "mean", "unit": "usd"}},
+    )
+
+
 def test_runs_individual_pairwise_joint_on_real_ncm_with_content_bound_receipt() -> None:
     request = _request().model_copy(update={"horizon": HorizonSpec(start=0, end=0, step=1)})
     result = JointSimulationHorizonController().run(request)
@@ -3283,6 +3420,174 @@ def test_program_graph_plan_loops_real_shared_state_executor(tmp_path: Path) -> 
     )
     assert abs(result.interaction_terms[0].by_step[3]) > 1.0
     verify_simulation_receipt(result.receipt, result.content_bound_payload())
+
+
+def test_unpaired_program_graph_horizon_preserves_noncommuting_action_order(
+    tmp_path: Path,
+) -> None:
+    plan = _sequential_program_graph_plan(tmp_path)
+    base_request = _request()
+    action_ids = ("subsidy_a", "income_tax_b", "subsidy_c")
+
+    def request_for_order(order: tuple[str, ...]) -> JointSimulationRequest:
+        step_by_action = {action_id: index for index, action_id in enumerate(order)}
+        atoms = (
+            _atom(
+                intervention_id="subsidy_a",
+                causal_variable="agents.income",
+                engine_variable="income_delta",
+                value=0.5,
+                world_model_record_ref=base_request.world_model_record_ref,
+                schedule=ScheduleSpec(start_step=step_by_action["subsidy_a"], duration_steps=1),
+            ),
+            _atom(
+                intervention_id="income_tax_b",
+                causal_variable="government.balance",
+                engine_variable="balance_delta",
+                value=0.2,
+                world_model_record_ref=base_request.world_model_record_ref,
+                mechanism_kind="income_tax",
+                schedule=ScheduleSpec(start_step=step_by_action["income_tax_b"], duration_steps=1),
+            ),
+            _atom(
+                intervention_id="subsidy_c",
+                causal_variable="agents.income",
+                engine_variable="income_delta",
+                value=0.1,
+                world_model_record_ref=base_request.world_model_record_ref,
+                schedule=ScheduleSpec(start_step=step_by_action["subsidy_c"], duration_steps=1),
+            ),
+        )
+        return base_request.model_copy(
+            update={
+                "intervention_atoms": atoms,
+                "selected_outcomes": ("mean_income",),
+                "baseline_state": {"mean_income": 100.0},
+                "horizon": HorizonSpec(start=0, end=3, step=1),
+                "engine_plan": (plan,),
+            }
+        )
+
+    def independent_outcome(scope: frozenset[str], order: tuple[str, ...]) -> float:
+        income = 100.0
+        for action_id in order:
+            if action_id not in scope:
+                continue
+            if action_id == "subsidy_a":
+                income += income * 0.5
+            elif action_id == "income_tax_b":
+                income -= 20.0 * 0.2
+            elif action_id == "subsidy_c":
+                income += income * 0.1
+        return income
+
+    forward_order = ("subsidy_a", "income_tax_b", "subsidy_c")
+    reverse_order = ("income_tax_b", "subsidy_a", "subsidy_c")
+    try:
+        forward = JointSimulationHorizonController().run(request_for_order(forward_order))
+        reverse = JointSimulationHorizonController().run(request_for_order(reverse_order))
+
+        expected_scopes = {frozenset((item,)) for item in action_ids}
+        expected_scopes.update(
+            {
+                frozenset(("subsidy_a", "income_tax_b")),
+                frozenset(("subsidy_a", "subsidy_c")),
+                frozenset(("income_tax_b", "subsidy_c")),
+                frozenset(action_ids),
+            }
+        )
+        for result, order in ((forward, forward_order), (reverse, reverse_order)):
+            assert result.engine_decisions[0].engine_kind == "program_graph"
+            assert result.engine_decisions[0].decision == "selected"
+            assert {frozenset(item.atom_ids) for item in result.trajectories} == expected_scopes
+            for trajectory in result.trajectories:
+                assert trajectory.points[-1].outcomes["mean_income"] == pytest.approx(
+                    independent_outcome(frozenset(trajectory.atom_ids), order)
+                )
+
+        forward_joint = next(item for item in forward.trajectories if item.run_level == "joint")
+        reverse_joint = next(item for item in reverse.trajectories if item.run_level == "joint")
+        assert [point.outcomes["mean_income"] for point in forward_joint.points] == pytest.approx(
+            [150.0, 146.0, 160.6, 160.6]
+        )
+        assert [point.outcomes["mean_income"] for point in reverse_joint.points] == pytest.approx(
+            [96.0, 144.0, 158.4, 158.4]
+        )
+        assert [
+            point.engine_state["active_intervention_ids"] for point in forward_joint.points
+        ] == [
+            ["subsidy_a"],
+            ["income_tax_b"],
+            ["subsidy_c"],
+            [],
+        ]
+        assert [
+            point.engine_state["active_intervention_ids"] for point in reverse_joint.points
+        ] == [
+            ["income_tax_b"],
+            ["subsidy_a"],
+            ["subsidy_c"],
+            [],
+        ]
+        assert forward_joint.points[-1].outcomes["mean_income"] != pytest.approx(
+            reverse_joint.points[-1].outcomes["mean_income"]
+        )
+    finally:
+        close = getattr(plan.program_store, "close", None)
+        if callable(close):
+            close()
+
+
+def test_unpaired_program_graph_accepts_disjoint_scheduled_parameter_values(
+    tmp_path: Path,
+) -> None:
+    plan = _program_graph_plan(tmp_path, rates_by_atom=(0.1, 0.2))
+    base_request = _request()
+    atoms = (
+        _atom(
+            intervention_id="income_subsidy",
+            causal_variable="agents.income",
+            engine_variable="income_delta",
+            value=0.1,
+            world_model_record_ref=base_request.world_model_record_ref,
+            schedule=ScheduleSpec(start_step=0, duration_steps=1),
+        ),
+        _atom(
+            intervention_id="balance_grant",
+            causal_variable="government.balance",
+            engine_variable="balance_delta",
+            value=0.2,
+            world_model_record_ref=base_request.world_model_record_ref,
+            schedule=ScheduleSpec(start_step=1, duration_steps=1),
+        ),
+    )
+    request = base_request.model_copy(
+        update={
+            "intervention_atoms": atoms,
+            "selected_outcomes": ("mean_income",),
+            "baseline_state": {"mean_income": 1500.0},
+            "horizon": HorizonSpec(start=0, end=3, step=1),
+            "engine_plan": (plan,),
+        }
+    )
+
+    result = JointSimulationHorizonController().run(request)
+
+    assert result.engine_decisions[0].engine_kind == "program_graph"
+    assert result.engine_decisions[0].decision == "selected"
+    joint = result.trajectory_for("joint", ("income_subsidy", "balance_grant"))
+    assert [point.outcomes["mean_income"] for point in joint.points] == pytest.approx(
+        [1650.0, 1980.0, 1980.0, 1980.0]
+    )
+    assert [point.engine_state["active_intervention_ids"] for point in joint.points] == [
+        ["income_subsidy"],
+        ["balance_grant"],
+        [],
+        [],
+    ]
+    close = getattr(plan.program_store, "close", None)
+    if callable(close):
+        close()
 
 
 def test_program_graph_horizon_preserves_one_complete_method_capture(

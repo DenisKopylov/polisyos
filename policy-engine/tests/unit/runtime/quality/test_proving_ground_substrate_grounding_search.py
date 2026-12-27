@@ -1673,6 +1673,111 @@ def test_g1_warm_catalog_reopens_changed_native_generation(
     assert removed.corpus_snapshot_hash != missing.corpus_snapshot_hash
 
 
+def test_g1_catalog_growth_reopens_prior_miss_and_preserves_unrelated_results(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    g1 = _g1()
+    relative_catalog = Path("production_data/test_dcat/dataset_catalog.duckdb")
+    monkeypatch.setattr(g1, "L1_DCAT_PATH", relative_catalog)
+    monkeypatch.setattr(g1, "L1_DCAT_INDEX_DIR", relative_catalog.parent)
+    g1._search_l1_dcat_cached.cache_clear()
+    _write_gx_scope_data_home(tmp_path)
+    _write_minimal_dcat_metric_binding(tmp_path)
+    requests = tuple(
+        g1.Layer3G1SubstrateSearchRequest(
+            request_id=f"g1-growth-replay:{construct_ref}",
+            case_id=PINNED_CASE_ID,
+            construct_bundle_id=PINNED_CONSTRUCT_BUNDLE_ID,
+            request_shape="construct_to_metric_binding",
+            construct_ref=construct_ref,
+            metric_intent="identify a source measure for this construct",
+        )
+        for construct_ref in (
+            "qzryschoolarrivalinterval",
+            "solar_credit_gap",
+            "qzrywaterbenefitindex",
+        )
+    )
+
+    initial = g1.build_substrate_grounding_search_adapter(tmp_path, requests)
+    initial_by_construct = {result.construct_ref: result for result in initial}
+    target_before = initial_by_construct["qzryschoolarrivalinterval"]
+    partial_before = initial_by_construct["solar_credit_gap"]
+    unrelated_before = initial_by_construct["qzrywaterbenefitindex"]
+    assert target_before.search_ledgers[0].selected_candidate_refs == ()
+    assert partial_before.search_ledgers[0].selected_candidate_refs
+    assert partial_before.binding is None
+    assert unrelated_before.search_ledgers[0].selected_candidate_refs == ()
+    old_snapshot = target_before.search_ledgers[0].corpus_snapshot_hash
+    old_ledgers = tuple(ledger for result in initial for ledger in result.search_ledgers)
+
+    catalog = tmp_path / relative_catalog
+    with duckdb.connect(str(catalog)) as connection:
+        connection.execute(
+            "INSERT INTO ds_datasets VALUES (?, ?, ?, ?, ?)",
+            (
+                "dataset-school-wait",
+                "fixture",
+                "School arrival waiting intervals",
+                "fetchable",
+                "dist-school-wait",
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO ds_metric_bindings
+            (metric_id, dataset_id, distribution_id, connector_id, profile_id,
+             request_dataset_id, confidence, metric_inference_confidence,
+             default_filters, execution_tier, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "qzryschoolarrivalinterval",
+                "dataset-school-wait",
+                "dist-school-wait",
+                "fixture.connector",
+                "fixture_profile",
+                "school arrival waiting intervals",
+                0.91,
+                0.88,
+                "{}",
+                "fetchable",
+                "g1_growth_trial",
+            ),
+        )
+        connection.execute("CHECKPOINT")
+
+    refreshed = g1.build_substrate_grounding_search_adapter(tmp_path, requests)
+    refreshed_by_construct = {result.construct_ref: result for result in refreshed}
+    target_after = refreshed_by_construct["qzryschoolarrivalinterval"]
+    partial_after = refreshed_by_construct["solar_credit_gap"]
+    unrelated_after = refreshed_by_construct["qzrywaterbenefitindex"]
+    new_snapshot = target_after.search_ledgers[0].corpus_snapshot_hash
+
+    assert new_snapshot != old_snapshot
+    assert target_after.search_ledgers[0].selected_candidate_refs
+    assert target_after.binding is None
+    assert target_after.grounding_status != "grounded_binding"
+    assert (
+        partial_after.search_ledgers[0].selected_candidate_refs
+        == partial_before.search_ledgers[0].selected_candidate_refs
+    )
+    assert unrelated_after.search_ledgers[0].selected_candidate_refs == ()
+    assert {result.construct_ref for result in refreshed} == {
+        request.construct_ref for request in requests
+    }
+    assert all(
+        ledger.corpus_snapshot_hash == new_snapshot
+        for result in refreshed
+        for ledger in result.search_ledgers
+    )
+    stale = g1.validate_g1_search_recall_freshness(tmp_path, old_ledgers)
+    assert stale.index_freshness_status == "fail"
+    assert "layer3_g1_stale_index_blocks_domain_ceiling" in stale.issue_codes
+    assert target_before.search_ledgers[0].corpus_snapshot_hash == old_snapshot
+
+
 def test_task6_g1_canonical_overlay_seed_is_recall_only_not_grounding(
     tmp_path: Path,
     monkeypatch: Any,

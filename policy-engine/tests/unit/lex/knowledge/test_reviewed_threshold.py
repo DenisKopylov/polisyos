@@ -27,7 +27,8 @@ from polisyos.lex.knowledge.threshold_review import (
     LegalThresholdStatement,
     persist_legal_threshold_statement,
 )
-from tests._helpers.legal_corpus_review import make_legal_corpus_fixture
+from polisyos.lex.normpack.corpus_review import execute_legal_corpus_review
+from tests._helpers.legal_corpus_review import instant, make_legal_corpus_fixture
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -144,6 +145,33 @@ def _write_graph(db: Path, statement: LegalThresholdStatement) -> None:
         )
 
 
+def _review_as_known_at(corpus: LegalCorpusFixture, day: date) -> LegalCorpusFixture:
+    request = corpus.request.model_copy(update={"knowledge_cutoff": instant(day)})
+    review_ref = execute_legal_corpus_review(corpus.store, request, trust=corpus.trust)
+    return replace(corpus, request=request, review_ref=review_ref)
+
+
+def _resolve_threshold_at(
+    tmp_path: Path,
+    corpus: LegalCorpusFixture,
+    *,
+    legal_day: date,
+    version_label: str,
+    value: float,
+    case: str,
+):
+    access, statement, _ = _bind(
+        corpus, legal_day=legal_day, version_label=version_label, value=value
+    )
+    db = tmp_path / f"{case}.duckdb"
+    _write_graph(db, statement)
+    store = LegalKnowledgeStore(db, tmp_path, threshold_review=access)
+    try:
+        return store.resolve_rule_threshold(threshold_id=statement.threshold_id)
+    finally:
+        store.close()
+
+
 def test_signed_threshold_cold_read_and_scope_boundary(tmp_path: Path) -> None:
     corpus = make_legal_corpus_fixture(tmp_path)
     access, statement, _ = _bind(
@@ -211,6 +239,102 @@ def test_signed_threshold_cold_read_and_scope_boundary(tmp_path: Path) -> None:
             official_only.resolve_rule_threshold(threshold_id=statement.threshold_id)
     finally:
         official_only.close()
+
+
+def test_legal_and_knowledge_time_select_different_verified_thresholds(
+    tmp_path: Path,
+) -> None:
+    start = date(2026, 5, 1)
+    corpus = make_legal_corpus_fixture(tmp_path, start=start)
+    change_day = start + timedelta(days=31)
+    v2_known_day = start + timedelta(days=24)
+
+    before_v2_known = _review_as_known_at(corpus, v2_known_day - timedelta(days=1))
+    after_v2_known = _review_as_known_at(corpus, v2_known_day)
+    before_cutoff = _resolve_threshold_at(
+        tmp_path,
+        before_v2_known,
+        legal_day=change_day,
+        version_label="notice_v1",
+        value=14,
+        case="before-v2-known",
+    )
+    after_cutoff = _resolve_threshold_at(
+        tmp_path,
+        after_v2_known,
+        legal_day=change_day,
+        version_label="notice_v2",
+        value=21,
+        case="after-v2-known",
+    )
+    prior_legal_date = _resolve_threshold_at(
+        tmp_path,
+        after_v2_known,
+        legal_day=change_day - timedelta(days=1),
+        version_label="notice_v1",
+        value=14,
+        case="before-v2-effective",
+    )
+
+    assert before_cutoff is not None and before_cutoff.value_decimal == 14
+    assert before_cutoff.review_basis is not None
+    assert before_cutoff.review_basis.as_of == change_day
+    assert before_cutoff.review_basis.knowledge_cutoff == instant(v2_known_day - timedelta(days=1))
+    assert after_cutoff is not None and after_cutoff.value_decimal == 21
+    assert after_cutoff.review_basis is not None
+    assert after_cutoff.review_basis.as_of == change_day
+    assert after_cutoff.review_basis.knowledge_cutoff == instant(v2_known_day)
+    assert prior_legal_date is not None and prior_legal_date.value_decimal == 14
+    assert prior_legal_date.review_basis is not None
+    assert prior_legal_date.review_basis.knowledge_cutoff == instant(v2_known_day)
+
+    repeal_day = start + timedelta(days=62)
+    repeal_known_day = start + timedelta(days=96)
+    before_repeal_known = _review_as_known_at(corpus, repeal_known_day - timedelta(days=1))
+    after_repeal_known = _review_as_known_at(corpus, repeal_known_day)
+    before_repeal = _resolve_threshold_at(
+        tmp_path,
+        before_repeal_known,
+        legal_day=repeal_day,
+        version_label="notice_v2",
+        value=21,
+        case="before-repeal-known",
+    )
+    after_repeal_legal_but_before_effective = _resolve_threshold_at(
+        tmp_path,
+        after_repeal_known,
+        legal_day=repeal_day - timedelta(days=1),
+        version_label="notice_v2",
+        value=21,
+        case="before-repeal-effective",
+    )
+
+    assert before_repeal is not None and before_repeal.value_decimal == 21
+    assert before_repeal.review_basis is not None
+    assert before_repeal.review_basis.knowledge_cutoff == instant(
+        repeal_known_day - timedelta(days=1)
+    )
+    assert after_repeal_legal_but_before_effective is not None
+    assert after_repeal_legal_but_before_effective.value_decimal == 21
+    assert after_repeal_legal_but_before_effective.review_basis is not None
+    assert after_repeal_legal_but_before_effective.review_basis.as_of == repeal_day - timedelta(
+        days=1
+    )
+
+    access, statement, _ = _bind(
+        after_repeal_known, legal_day=repeal_day, version_label="notice_v2", value=21
+    )
+    db = tmp_path / "after-repeal-effective.duckdb"
+    _write_graph(db, statement)
+    store = LegalKnowledgeStore(db, tmp_path, threshold_review=access)
+    try:
+        with pytest.raises(
+            LegalThresholdReviewError,
+            match="legal_threshold_corpus_action_basis_unresolved",
+        ):
+            store.resolve_rule_threshold(threshold_id=statement.threshold_id)
+    finally:
+        store.close()
 
 
 def test_threshold_rejects_same_value_wrong_subject_signature_and_exceptions(

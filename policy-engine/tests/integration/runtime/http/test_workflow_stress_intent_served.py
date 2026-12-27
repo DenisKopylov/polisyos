@@ -196,9 +196,12 @@ def _rebind_fixture_job_creation_tenant(
                 assert payload["execution_scope"]["tenant_id"] == TENANT
                 payload["execution_scope"]["tenant_id"] = tenant_id
                 originals.append((write, raw, event_type))
-                assert connection.execute(
-                    write, (json.dumps(payload, sort_keys=True), job_id, event_type)
-                ).rowcount == 1
+                assert (
+                    connection.execute(
+                        write, (json.dumps(payload, sort_keys=True), job_id, event_type)
+                    ).rowcount
+                    == 1
+                )
         try:
             yield
         finally:
@@ -241,7 +244,12 @@ def _source_balances(
 
 
 def _assert_finite_terminal_workflow(
-    store: FileSystemCAS, runs_root: Path, run_id: str, job_id: str, report_ref: ArtifactRef
+    store: FileSystemCAS,
+    runs_root: Path,
+    run_id: str,
+    job_id: str,
+    report_ref: ArtifactRef,
+    workflow_ref: ArtifactRef,
 ) -> None:
     terminal = load_terminal_core_run_source(store=store, core_runs_root=runs_root, run_id=run_id)
     assert terminal.manifest.control_job_id == job_id
@@ -251,9 +259,9 @@ def _assert_finite_terminal_workflow(
         WorkflowStateFinalization, store, terminal.workflow_finalization_ref
     )
     state = validate_core_model_json_artifact(ExperimentState, store, receipt.final_state_ref)
-    workflow = validate_core_model_json_artifact(
-        WorkflowReport, store, state.reports_index["workflow_report"]
-    )
+    assert state.reports_index["workflow_report"] == workflow_ref
+    assert workflow_ref.manifest_profile_sha256 is not None
+    workflow = validate_core_model_json_artifact(WorkflowReport, store, workflow_ref)
     assert workflow.status == "ok"
     statuses = {node.alias: node.status for node in workflow.nodes}
     assert statuses["run_policy_blueprint_runtime"] == "ok"
@@ -359,6 +367,14 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
                 created.payload["workflow_stress_payload_artifact_ref"]
             )
 
+        # Recreate Runtime after the durable enqueue. The new service resumes
+        # the saved job and runs it against the original selected inputs.
+        with TestClient(new_app()) as resumed:
+            service = resumed.app.state._control_service
+            stop_embedded_control_worker(service)
+            pending = service._control_store.get_job(job_id)
+            assert pending is not None and pending.state == "pending"
+            assert pending.started_at is None
             assert (
                 dispatch_one_control_job(
                     store=service._control_store,
@@ -384,10 +400,19 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
                 assert response.json()["state"] == "completed"
                 authority = reader.get(f"/api/v1/runs/{run_id}/authority-values", headers=headers())
                 assert authority.status_code == 200, authority.text
-                return response.json()["progress"][_PROJECTION], authority.json()
+                workflow_response = reader.get(f"/api/v1/runs/{run_id}/workflow", headers=headers())
+                assert workflow_response.status_code == 200, workflow_response.text
+                workflow = workflow_response.json()["workflow"]
+                projection = response.json()["progress"][_PROJECTION]
+                assert workflow["run_id"] == run_id
+                assert workflow["summary"]["status"] == "ok"
+                assert workflow["workflow_report_ref"]["kind"] == "scientist.workflow_report"
+                assert workflow["nodes"]
+                return projection, authority.json(), workflow
 
-        projection, authority = fresh_projections()
+        projection, authority, workflow = fresh_projections()
         assert projection["predicate_status"] == "recomputed", projection
+        assert projection["report_ref"]["kind"] == "scientist.stress_test_report"
         assert projection["score_status"] == "available"
         assert projection["score_profile"] == "finite_binary_scenario_v1"
         assert projection["total_scenarios_evaluated"] == 2
@@ -430,7 +455,14 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
 
         fresh_store = FileSystemCAS(cas_root).for_tenant(TENANT, CELL)
         with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
-            _assert_finite_terminal_workflow(fresh_store, runs_root, run_id, job_id, report_ref)
+            _assert_finite_terminal_workflow(
+                fresh_store,
+                runs_root,
+                run_id,
+                job_id,
+                report_ref,
+                ArtifactRef.model_validate(workflow["workflow_report_ref"]),
+            )
             balances, metrics_ref = _source_balances(fresh_store, report_ref, intent_ref, intent)
             report = validate_core_model_json_artifact(StressTestReport, fresh_store, report_ref)
             [component] = report.score_components
@@ -464,14 +496,24 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
             withheld = view.with_suffix(".withheld")
             view.rename(withheld)
             try:
-                missing_evidence, unavailable = fresh_projections()
+                missing_evidence, unavailable, reopened_workflow = fresh_projections()
                 assert missing_evidence["predicate_status"] == "not_established", missing_evidence
                 assert missing_evidence.get("robustness_score") is None
+                if ref == metrics_ref:
+                    # The selected plan still resolves the report, but its score
+                    # cannot be reconstructed without the measured outcomes.
+                    assert ArtifactRef.model_validate(missing_evidence["report_ref"]) == report_ref
+                    assert missing_evidence["intent_ref"] == projection["intent_ref"]
+                else:
+                    # Without the selected plan the intent cannot be admitted.
+                    assert "report_ref" not in missing_evidence
+                    assert "intent_ref" not in missing_evidence
                 assert unavailable["values"] == authority["values"]
                 assert "stress_scenarios" not in unavailable
+                assert reopened_workflow == workflow
             finally:
                 withheld.rename(view)
-        assert fresh_projections() == (projection, authority)
+        assert fresh_projections() == (projection, authority, workflow)
 
         with (
             _rebind_fixture_job_creation_tenant(db_path, job_id=job_id, tenant_id=_OTHER_TENANT),
@@ -488,10 +530,13 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
             indexed = index.get_run(run_id)
             assert indexed.details.tenant_id == TENANT
             assert indexed.details.control_job_id == job_id
-            assert sum(
-                artifact_ref_identity_key(ref) == artifact_ref_identity_key(report_ref)
-                for ref in indexed.details.root_artifacts
-            ) == 1
+            assert (
+                sum(
+                    artifact_ref_identity_key(ref) == artifact_ref_identity_key(report_ref)
+                    for ref in indexed.details.root_artifacts
+                )
+                == 1
+            )
 
             def unexpected_foreign_projection(*_args: object, **_kwargs: object) -> None:
                 pytest.fail("The scoped reader reached the foreign terminal job projection")
@@ -508,7 +553,7 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
                 key: value for key, value in authority.items() if key != "stress_scenarios"
             }
 
-        assert fresh_projections() == (projection, authority)
+        assert fresh_projections() == (projection, authority, workflow)
         with TestClient(new_app()) as foreign_reader:
             stop_embedded_control_worker(foreign_reader.app.state._control_service)
             denied = foreign_reader.get(

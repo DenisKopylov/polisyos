@@ -19961,32 +19961,70 @@ class ControlPlaneService(
         )
 
         # A revocation or changed price during source access blocks downstream use.
-        with (
-            clear_tenant_context(),
-            tenant_scope(
-                None,
-                tenant_id=dispatch.tenant_id,
-                cell_id=dispatch.cell_id,
-            ),
-        ):
-            current_after_read = self._decision_validity_service.authorize_scheduled_monitoring_job(
-                str(dispatch.decision_packet_ref.artifact_id),
-                dispatch.lifecycle_job_id,
-                recipient_ref=dispatch.recipient_ref,
-                tenant_id=dispatch.tenant_id,
-                run_id=dispatch.run_id,
-                expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
-                expected_consent_record_ref=dispatch.consent_record_ref,
-                expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+        try:
+            with (
+                clear_tenant_context(),
+                tenant_scope(
+                    None,
+                    tenant_id=dispatch.tenant_id,
+                    cell_id=dispatch.cell_id,
+                ),
+            ):
+                current_after_read = (
+                    self._decision_validity_service.authorize_scheduled_monitoring_job(
+                        str(dispatch.decision_packet_ref.artifact_id),
+                        dispatch.lifecycle_job_id,
+                        recipient_ref=dispatch.recipient_ref,
+                        tenant_id=dispatch.tenant_id,
+                        run_id=dispatch.run_id,
+                        expected_monitoring_contract_ref=dispatch.monitoring_contract_ref,
+                        expected_consent_record_ref=dispatch.consent_record_ref,
+                        expected_cost_assessment_ref=dispatch.cost_assessment_ref,
+                    )
+                )
+            if (
+                content_hash(
+                    to_canonical_bytes(current_after_read.model_dump(mode="json")), prefix=True
+                )
+                != lifecycle_job_digest
+            ):
+                raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
+        except ValueError as exc:
+            # A provider call already returned a verified durable receipt. Preserve
+            # that physical outcome even when authority changed in flight. No report
+            # or feedback is created from the withdrawn observation.
+            failure_code = str(exc)
+            if not (
+                failure_code.startswith("decision_monitoring_")
+                and failure_code.isascii()
+                and failure_code.isidentifier()
+                and len(failure_code) <= 128
+            ):
+                failure_code = "decision_monitoring_authority_not_established"
+            self._control_store.fail_job(
+                job_id=job.job_id,
+                capability_manifest_ref=job.capability_manifest_ref,
+                error_message=(
+                    "decision_monitoring_source_read_completed_without_current_authority:"
+                    + failure_code
+                ),
+                progress={
+                    "state": "failed",
+                    "phase": "decision_monitoring_source_read_reconciled",
+                    "decision_monitoring": {
+                        "lifecycle_job_id": dispatch.lifecycle_job_id,
+                        "request_digest": request.content_digest(),
+                        "source_read_ref": source_read_ref.model_dump(mode="json"),
+                        "authority_status": "not_current",
+                        "authority_failure_code": failure_code,
+                        "metering_status": receipt.metering_status,
+                        "actual_cost_micro_usd": receipt.actual_cost_micro_usd,
+                    },
+                },
+                expected_lease_owner=job.lease_owner,
+                expected_attempt=job.attempt,
             )
-        if (
-            content_hash(
-                to_canonical_bytes(current_after_read.model_dump(mode="json")), prefix=True
-            )
-            != lifecycle_job_digest
-        ):
-            raise ValueError("decision_monitoring_job_current_lifecycle_binding_mismatch")
-
+            return
         samples: dict[str, list[float]] = {metric_id: [] for metric_id in expected_metric_ids}
         for observation in receipt.observations:
             samples[observation.metric_id].extend(observation.values)

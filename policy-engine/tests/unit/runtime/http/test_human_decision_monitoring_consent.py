@@ -687,11 +687,15 @@ class _FixtureMonitoringCostReader:
         return self._assessment
 
 
-@pytest.mark.parametrize("source_dispatch_enabled", [False, True])
+@pytest.mark.parametrize(
+    ("source_dispatch_enabled", "during_dispatch"),
+    [(False, None), (True, None), (True, "revoke"), (True, "changed_binding")],
+)
 def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     source_dispatch_enabled: bool,
+    during_dispatch: str | None,
 ) -> None:
     """The worker blocks without a port and cold-reads its fresh receipt with one."""
     from polisyos.scientist.validation import decision_validity
@@ -764,11 +768,45 @@ def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
     source_dispatcher = (
         _FixtureMonitoringSourceDispatcher(case["base"].store) if source_dispatch_enabled else None
     )
+    revocation_refs = []
     if source_dispatcher is not None:
         control._registry_providers = replace(
             control._registry_providers,
             decision_monitoring_source_dispatcher=source_dispatcher,
         )
+        if during_dispatch == "changed_binding":
+            authorize = validity.authorize_scheduled_monitoring_job
+
+            def update_after_dispatch(*args, **kwargs):
+                current = authorize(*args, **kwargs)
+                if source_dispatcher.calls:
+                    return current.model_copy(update={"reason": "changed_after_provider_read"})
+                return current
+
+            monkeypatch.setattr(
+                validity, "authorize_scheduled_monitoring_job", update_after_dispatch
+            )
+        if during_dispatch == "revoke":
+            dispatch_once = source_dispatcher.dispatch
+
+            def dispatch_then_revoke(request):
+                source_ref = dispatch_once(request)
+                _issue_distinct_revocation_request(case)
+                rejection = _create_decision(case, action="reject")
+                revocation_ref = artifact_ref_for_manifest(
+                    case["base"].store.get_manifest(rejection.record_ref)
+                )
+                validity.revoke_monitoring_consent(
+                    packet_id,
+                    request=case["request"],
+                    revocation_record_ref=revocation_ref,
+                    tenant_id=case["tenant_id"],
+                    run_id=case["run_id"],
+                )
+                revocation_refs.append(revocation_ref)
+                return source_ref
+
+            source_dispatcher.dispatch = dispatch_then_revoke
     try:
         assert control._control_store.get_job(lifecycle_job.job_id) is None
         assert control.reconcile_pending_decision_monitoring_jobs() == 1
@@ -837,6 +875,44 @@ def test_durable_monitoring_worker_scopes_and_dispatches_only_with_source_port(
             )
             assert lifecycle.payload["dispatch_status"] == "blocked"
             assert validity.list_pending_monitoring_jobs() == ()
+        elif during_dispatch == "changed_binding":
+            assert completed_job.state == "failed"
+            assert source_dispatcher.calls == 1
+            assert state.latest_monitoring_report_ref is None
+            outcome = completed_job.progress["decision_monitoring"]
+            assert outcome["request_digest"] == source_dispatcher.requests[0].content_digest()
+            assert outcome["authority_failure_code"] == (
+                "decision_monitoring_job_current_lifecycle_binding_mismatch"
+            )
+            verified = source_dispatcher._receipts[lifecycle_job.job_id][1]
+            assert outcome["source_read_ref"] == verified.model_dump(mode="json")
+            assert outcome["metering_status"] == "consumer_asserted"
+        elif during_dispatch == "revoke":
+            assert completed_job.state == "failed"
+            assert (
+                completed_job.error_message
+                == "decision_monitoring_source_read_completed_without_current_authority:"
+                "decision_monitoring_job_not_pending"
+            )
+            outcome = completed_job.progress["decision_monitoring"]
+            assert outcome["lifecycle_job_id"] == lifecycle_job.job_id
+            assert outcome["request_digest"] == source_dispatcher.requests[0].content_digest()
+            source_ref = source_dispatcher._receipts[lifecycle_job.job_id][1]
+            assert outcome["source_read_ref"]["artifact_id"] == str(source_ref.artifact_id)
+            assert outcome["authority_status"] == "not_current"
+            assert outcome["authority_failure_code"] == "decision_monitoring_job_not_pending"
+            assert outcome["metering_status"] == "consumer_asserted"
+            assert outcome["actual_cost_micro_usd"] == 0
+            assert len(revocation_refs) == 1
+            assert source_dispatcher.calls == 1
+            assert state.monitoring_consent_binding is not None
+            assert state.monitoring_consent_binding.revocation_record_ref == revocation_refs[0]
+            assert state.latest_monitoring_report_ref is None
+            assert lifecycle.state == "cancelled"
+            assert lifecycle.reason == "monitoring_consent_revoked"
+            assert lifecycle.completed_at is None
+            assert validity.list_pending_monitoring_jobs() == ()
+            assert control.reconcile_pending_decision_monitoring_jobs() == 0
         else:
             assert completed_job.state == "completed", completed_job.error_message
             assert completed_job.progress["state"] == "completed"

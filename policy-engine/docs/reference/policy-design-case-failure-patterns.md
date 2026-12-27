@@ -963,3 +963,40 @@ proposal. Keep template identity separate. Check each alias before folding equal
 and bases. Exercise opposite eligibility decisions in both orders at a one-slot limit,
 mutate a nested input after search, and require both journal and ranking to refuse it.
 A consistent candidate identity alone confers no right to reuse or release an evaluation.
+
+### P04/P33/P38 · A failed test stimulus can impersonate loss of authority
+
+**Diagnostic question.** Did the intended source change actually occur between the two
+consumer reads, or did the setup itself fail before entering the operation?
+
+**Repair.** Establish successful selection first. Change one fact through the governing
+owner and read back both that fact and the unchanged original. A completed job cannot
+return to the running state to simulate revocation. A second completion can test loss
+of uniqueness. It cannot establish withdrawal by the issuing institution. Check the
+specific reason at each consumer and verify that the operation under test ran.
+
+### P06/P07/P12 · Saving a request changes the selected input
+
+**Diagnostic question.** Can each accepted input be serialized, reopened, and used by
+a second planner with the same source, profile, version, options and meaning?
+A serializer can invent a forbidden selection by emitting an absent field as null,
+or inject workflow defaults that a direct method never accepted.
+
+**Repair.** Preserve presence at the owning boundary. Keep the input validator strict
+and use its consumed field set when projecting mutually exclusive inputs. Preserve
+user-supplied map values. Test Python and JSON replay, rejection of explicitly invalid
+values, field projection and a second real consumer. Check the published schema and
+generated client separately. Establish origin before interpreting older ambiguous rows.
+
+### P04/P10/P15 · A lost objection changes the decision
+
+**Diagnostic question.** Can matching a familiar word, accepting a contradictory
+verdict, or dropping an unreadable entry make the same design pass on replay?
+Can a model's unsupported objection by itself establish an institutional refusal?
+
+**Repair.** Keep the submitted verdict and the complete issue list. Recheck the
+actual subject and deterministic prerequisites independently. An unresolved
+objection can request review without establishing a prohibition. Resolve it against
+the cited field, version and applicable rule before changing its standing. Exercise
+a clean approval, a real blocker, an unsupported objection, a missing prerequisite,
+and a damaged or foreign result through the selected worker and downstream decision.

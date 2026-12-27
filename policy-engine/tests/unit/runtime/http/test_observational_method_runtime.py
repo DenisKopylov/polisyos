@@ -76,6 +76,7 @@ from polisyos.runtime.http.services.control.workspace_loop_transition import (
     _LegacyScientistWorkflowError,
     _WorkflowExecutionNonAuthorityError,
 )
+from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from tests.unit.runtime.http.observational_source_runtime import (
     scoped_source_runtime as scoped_source_runtime,
 )
@@ -3081,7 +3082,9 @@ def test_actual_execute_result_survives_later_scientist_node_failure(
     binding_ref = _selected_ref("foundry.method_metric_binding_set", "c", "3")
     execute_result = ExecuteResult(
         ok=True,
-        simulation_result_ref=simulation_ref,
+        simulation_result_ref=SimulationResultRef.model_validate(
+            simulation_ref.model_dump(mode="python")
+        ),
         derived_refs=[
             DerivedArtifact(role="method_execution_bundle", ref=bundle_ref),
             DerivedArtifact(role="method_metric_binding_set", ref=binding_ref),
@@ -3123,6 +3126,15 @@ def test_actual_execute_result_survives_later_scientist_node_failure(
     )
 
     class _TransitionFixture(ControlPlaneWorkspaceLoopTransitionMixin):
+        _protected_promotion_runtime = None
+        _workflow_continuation_profile = None
+        _catalog_serving_source = None
+        _workflow_checkpoint_execution_scope = (
+            ControlPlaneService._workflow_checkpoint_execution_scope
+        )
+        _configured_workflow_budget_middleware = (
+            ControlPlaneService._configured_workflow_budget_middleware
+        )
         _artifact_store = object()
         _epoch_certificate_issuance_owner = None
         _evaluation_safety_admission_verifier = None
@@ -3179,6 +3191,7 @@ def test_actual_execute_result_survives_later_scientist_node_failure(
         CompletedMethodMetricSelectionOwner,
     )
 
+    assert str(caught.value) == "later_scientist_node_failed"
     assert supplied_owners == [transition]
     assert isinstance(supplied_owners[0], CompletedMethodMetricSelectionOwner)
     cause = caught.value.__cause__
@@ -3475,8 +3488,9 @@ def test_completed_method_metric_lookup_joins_exact_candidate_and_owner_selectio
     class _OwnerService:
         @staticmethod
         def get_method_execution_selection(
-            *, run_id: str, tenant_id: str, cell_id: str | None
+            *, run_id: str, tenant_id: str, cell_id: str | None, aggregate_read_budget: None
         ) -> GraphMethodExecutionSelection:
+            assert aggregate_read_budget is None
             assert (run_id, tenant_id, cell_id) == (
                 "run-owner",
                 "tenant-owner",
@@ -3516,8 +3530,9 @@ def test_completed_method_metric_lookup_joins_exact_candidate_and_owner_selectio
     class _UnverifiedOwnerService:
         @staticmethod
         def get_method_execution_selection(
-            *, run_id: str, tenant_id: str, cell_id: str | None
+            *, run_id: str, tenant_id: str, cell_id: str | None, aggregate_read_budget: None
         ) -> GraphMethodExecutionSelection:
+            assert aggregate_read_budget is None
             return unverified_selection
 
     assert (
@@ -3533,6 +3548,7 @@ def test_completed_method_metric_lookup_joins_exact_candidate_and_owner_selectio
 
 
 def test_completed_selection_resolves_only_terminal_finalization_state_ref(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from polisyos.core import artifacts as artifacts_module
@@ -3608,10 +3624,15 @@ def test_completed_selection_resolves_only_terminal_finalization_state_ref(
         "validate_core_model_bounded_read",
         validate_bounded,
     )
-    service = SimpleNamespace(
-        _artifact_store=object(),
-        _core_runs_root=Path("/runtime/core-runs"),
-    )
+
+    class _TerminalReader:
+        _artifact_store = FileSystemCAS(tmp_path / "cas")
+        _core_runs_root = tmp_path / "core-runs"
+        _require_core_bounded_member_reader = (
+            ControlPlaneService._require_core_bounded_member_reader
+        )
+
+    service = _TerminalReader()
 
     selected = ControlPlaneService._terminal_experiment_state_ref_for_control_job(
         service,
@@ -3788,6 +3809,54 @@ def test_completed_method_metric_consumer_uses_runtime_owner_and_fails_closed_fo
     assert wrong_scope.limitations == ("completed_method_metric_source_not_established",)
 
 
+def _make_completed_workflow_selection_ambiguous(store: ControlPlaneStore, job_id: str) -> None:
+    """Remove unique selection in the test store without reopening the source job."""
+    original = store.get_job(job_id)
+    assert original is not None and original.state == "completed"
+    assert original.run_id and original.kind == "workflow_run"
+    assert (
+        store.get_unique_completed_job_by_run_and_kind(run_id=original.run_id, kind="workflow_run")
+        == original
+    )
+    # A separate writer owns the competing job. The planner's active fence
+    # must never be used to publish completion for another job.
+    assert store._sqlite_path is not None
+    writer = ControlPlaneStore(backend="sqlite", sqlite_path=store._sqlite_path)
+    other_id = f"{job_id}-competing-completion"
+    creation = writer.get_job_created_event_payload(job_id)
+    assert isinstance(creation, dict)
+    writer.create_job(
+        job_id=other_id,
+        kind="workflow_run",
+        run_id=original.run_id,
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="governed",
+        policy_flags={},
+        capability_manifest_ref=None,
+        payload_ref=None,
+        submitted_by="competing-completion-test",
+        creation_event_payload={
+            "job_id": other_id,
+            "job_kind": "workflow_run",
+            "run_id": original.run_id,
+            "execution_scope": creation["execution_scope"],
+        },
+    )
+    writer.mark_running(job_id=other_id, worker_id="competing-completion-test", lease_seconds=120)
+    claimed = writer.get_job(other_id)
+    assert claimed is not None and claimed.lease_owner is not None
+    writer.complete_job(
+        job_id=other_id,
+        run_id=original.run_id,
+        expected_lease_owner=claimed.lease_owner,
+        expected_attempt=claimed.attempt,
+    )
+    with pytest.raises(ValueError, match="control_job_completion_ambiguous"):
+        store.get_unique_completed_job_by_run_and_kind(run_id=original.run_id, kind="workflow_run")
+    assert store.get_job(job_id) == original
+
+
 def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
     runtime_api_env: dict[str, Any],
 ) -> None:
@@ -3802,6 +3871,7 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
         FINALIZATION_SCHEMA_VERSION,
         WorkflowStateFinalization,
     )
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
 
     app = runtime_api_env["app"]
     service = app.state._control_service
@@ -3811,29 +3881,46 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
     job_id = "job_e02_graph_metric_current_get"
     store = service._artifact_store
     registry_ref = runtime_api_env["registry_bundle_ref"]
-    state_ref = artifact_ref_for_manifest(
-        store.get_manifest(
-            ArtifactID.model_validate(runtime_api_env["experiment_state_artifact_id"])
-        )
-    )
-    workflow_spec_ref = artifact_ref_for_manifest(
-        store.get_manifest(ArtifactID.model_validate(runtime_api_env["workflow_spec_artifact_id"]))
-    )
-    graph_refs = tuple(
-        _put_selected_json(
-            store,
-            {"fixture": "bounded-graph-output"},
-            kind=kind,
-            schema=SchemaInfo(name=f"e02.{kind}", version="1.0"),
-        )
-        for kind in (
-            "foundry.simulation_result",
-            "foundry.method_execution_bundle",
-            "foundry.method_metric_binding_set",
-        )
-    )
-
+    owner = ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        workflow_spec_ref = artifact_ref_for_manifest(
+            store.get_manifest(
+                ArtifactID.model_validate(runtime_api_env["workflow_spec_artifact_id"])
+            )
+        )
+        graph_refs = tuple(
+            _put_selected_json(
+                store,
+                {"fixture": "bounded-graph-output"},
+                kind=kind,
+                schema=SchemaInfo(name=f"e02.{kind}", version="1.0"),
+                tenant_context=owner,
+            )
+            for kind in (
+                "foundry.simulation_result",
+                "foundry.method_execution_bundle",
+                "foundry.method_metric_binding_set",
+            )
+        )
+        final_state = ExperimentState(
+            run_id=run_id,
+            control_job_id=job_id,
+            artifacts_index={
+                "simulation_result_ref": graph_refs[0],
+                "method_execution_bundle_ref": graph_refs[1],
+                "method_metric_binding_set_ref": graph_refs[2],
+            },
+        )
+        state_ref = _put_selected_json(
+            store,
+            final_state.model_dump(mode="json"),
+            kind="scientist.experiment_state",
+            schema=SchemaInfo(
+                name="polisyos.scientist.orchestration.engine.ExperimentState",
+                version=final_state.schema_version,
+            ),
+            tenant_context=owner,
+        )
         service._control_store.create_job(
             job_id=job_id,
             kind="workflow_run",
@@ -3862,7 +3949,9 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
         assert current_job.lease_owner is not None
         execute_result = ExecuteResult(
             ok=True,
-            simulation_result_ref=graph_refs[0],
+            simulation_result_ref=SimulationResultRef.model_validate(
+                graph_refs[0].model_dump(mode="python")
+            ),
             derived_refs=[
                 DerivedArtifact(role="method_execution_bundle", ref=graph_refs[1]),
                 DerivedArtifact(role="method_metric_binding_set", ref=graph_refs[2]),
@@ -3878,15 +3967,7 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
         assert foundry_capture.execute(store=store, request=object()) is execute_result
         producer_receipt = foundry_capture.producer_receipt()
         assert producer_receipt is not None
-        graph_output_refs = _scientist_graph_output_refs(
-            {
-                "artifacts_index": {
-                    "simulation_result_ref": graph_refs[0].model_dump(mode="json"),
-                    "method_execution_bundle_ref": graph_refs[1].model_dump(mode="json"),
-                    "method_metric_binding_set_ref": graph_refs[2].model_dump(mode="json"),
-                }
-            }
-        )
+        graph_output_refs = _scientist_graph_output_refs(final_state.model_dump(mode="json"))
         captured_source_refs = _selected_graph_source_refs_from_receipt(
             graph_output_refs=graph_output_refs,
             receipt=producer_receipt,
@@ -3937,15 +4018,6 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
             prior_state_ref=state_ref,
             final_state_ref=state_ref,
         )
-        finalization_ref = _put_selected_json(
-            store,
-            workflow_finalization.model_dump(mode="json"),
-            kind=FINALIZATION_KIND,
-            schema=SchemaInfo(
-                name=FINALIZATION_SCHEMA_NAME,
-                version=FINALIZATION_SCHEMA_VERSION,
-            ),
-        )
         run = RunContext.start(
             store=store,
             registry_bundle=registry_ref,
@@ -3958,7 +4030,18 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
-        run.run_manifest.control_job_id = job_id
+        run.update_manifest(control_job_id=job_id)
+        finalization_ref = _put_selected_json(
+            store,
+            workflow_finalization.model_dump(mode="json"),
+            kind=FINALIZATION_KIND,
+            tenant_context=run.artifact_tenant_context(),
+            schema=SchemaInfo(
+                name=FINALIZATION_SCHEMA_NAME,
+                version=FINALIZATION_SCHEMA_VERSION,
+            ),
+        )
+        assert store.get_manifest(finalization_ref).tenant_context == owner
         run.add_output(state_ref)
         run.add_output(finalization_ref)
         run.finalize(status="completed", workflow_finalization_ref=finalization_ref)
@@ -3975,14 +4058,15 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
         runtime_context = app.state.runtime_container.runtime_api_context
     runtime_context.run_index.refresh(force=True)
 
-    assert (
-        service.get_method_execution_selection(
-            run_id=run_id,
-            tenant_id=tenant_id,
-            cell_id=cell_id,
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        assert (
+            service.get_method_execution_selection(
+                run_id=run_id,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+            == selection
         )
-        == selection
-    )
     fresh = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/method-metrics")
     assert fresh.status_code == 200, fresh.text
     assert fresh.json()["status"] == "verification_missing"
@@ -3990,19 +4074,15 @@ def test_synthetic_graph_capture_remains_limited_under_cold_protected_get(
     assert fresh.json()["observations"] == []
     assert fresh.json()["limitations"] == ["runtime_owner_has_no_verified_method_metric_projection"]
 
-    # The same HTTP route must see a later attempt as current and withhold the old row.
+    # A second completion makes the old selection ambiguous on a fresh read.
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        service._control_store.mark_running(
-            job_id=job_id,
-            worker_id="e02-revocation-probe",
-            lease_seconds=120,
-        )
+        _make_completed_workflow_selection_ambiguous(service._control_store, job_id)
     revoked = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/method-metrics")
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "verification_missing"
     assert revoked.json()["vector_ref"] is None
     assert revoked.json()["observations"] == []
-    assert revoked.json()["limitations"] == ["current_method_metric_selection_not_established"]
+    assert revoked.json()["limitations"] == ["current_method_execution_selection_not_established"]
 
 
 @pytest.mark.parametrize(
@@ -4054,6 +4134,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
     tenant_id = runtime_api_env["tenant_a"]
     cell_id = runtime_api_env["cell_a"]
 
+    owner = ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
     principal = RuntimePrincipal(
         subject="e02-public-execute-origin-test",
         tenant_id=tenant_id,
@@ -4062,13 +4143,25 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         authenticated=True,
     )
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        launch = service.launch_workflow_run(
-            WorkflowRunRequest(
-                data_source={"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
-                params={"control_plane_transition": "legacy_shadow"},
-            ),
-            principal=principal,
+        prepared = _exercise_public_execute_method_metric_source(
+            tmp_path,
+            monkeypatch,
+            artifact_store=store,
+            prepare_only=True,
+            canonical_compile=True,
         )
+        workflow = WorkflowRunRequest(
+            data_source={
+                "data_snapshot_ref": prepared["data_snapshot_ref"].model_dump(mode="json")
+            },
+            trinity_bundle_ref=prepared["trinity_ref"],
+            registry_bundle_ref=prepared["registry_ref"],
+            params={
+                "control_plane_transition": "legacy_shadow",
+                "candidate_entity_vector_inputs": prepared["candidate_entity_vector_inputs"],
+            },
+        )
+        launch = service.launch_workflow_run(workflow, principal=principal)
     job_id = launch.job_id
     run_id = launch.run_id
     observed: dict[str, Any] = {}
@@ -4101,6 +4194,8 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
             monkeypatch,
             artifact_store=store,
             foundry_port=foundry,
+            execution_tenant=owner,
+            canonical_compile=True,
             job_id=job_id,
             run_id=run_id,
             attempt=1,
@@ -4108,6 +4203,8 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
             request=request,
         )
         execute_result = producer["execute_result"]
+        assert foundry.selected_graph_result_captured is True
+        assert producer["candidate_ref"] == prepared["candidate_ref"]
         if capture_only:
             assert producer["compiled_program_graph_ref"] is not None
             assert producer["compiled_exec_plan_ref"] is not None
@@ -4132,6 +4229,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
             store,
             final_state.model_dump(mode="json"),
             kind="scientist.experiment_state",
+            tenant_context=owner,
             schema=SchemaInfo(
                 name="polisyos.scientist.orchestration.engine.ExperimentState",
                 version=final_state.schema_version,
@@ -4150,15 +4248,6 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
             prior_state_ref=state_ref,
             final_state_ref=state_ref,
         )
-        finalization_ref = _put_selected_json(
-            store,
-            workflow_finalization.model_dump(mode="json"),
-            kind=FINALIZATION_KIND,
-            schema=SchemaInfo(
-                name=FINALIZATION_SCHEMA_NAME,
-                version=FINALIZATION_SCHEMA_VERSION,
-            ),
-        )
         run = RunContext.start(
             store=store,
             registry_bundle=runtime_api_env["registry_bundle_ref"],
@@ -4171,7 +4260,18 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
-        run.run_manifest.control_job_id = job_id
+        run.update_manifest(control_job_id=job_id)
+        finalization_ref = _put_selected_json(
+            store,
+            workflow_finalization.model_dump(mode="json"),
+            kind=FINALIZATION_KIND,
+            tenant_context=run.artifact_tenant_context(),
+            schema=SchemaInfo(
+                name=FINALIZATION_SCHEMA_NAME,
+                version=FINALIZATION_SCHEMA_VERSION,
+            ),
+        )
+        assert store.get_manifest(finalization_ref).tenant_context == owner
         run.add_output(state_ref)
         run.add_output(finalization_ref)
         # This test stubs run_experiment, so model the normal executor's selected
@@ -4208,7 +4308,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
     assert current_job is not None
     assert current_job.run_id == run_id
     assert current_job.attempt == 1
-    assert current_job.state == "completed"
+    assert current_job.state == "completed", current_job.error_message
     producer = observed["producer"]
     execute_result = producer["execute_result"]
     assert execute_result is not None
@@ -4223,8 +4323,13 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
     assert isinstance(candidate_ref, ArtifactRef)
     experiment_state_ref = observed["experiment_state_ref"]
     assert isinstance(experiment_state_ref, ArtifactRef)
-    assert len(producer_receipts) == 1
-    producer_receipt = producer_receipts[0]
+    # Selected vector runs read the same receipt for the numerical-result
+    # check and again for completion. Neither read may add a second emission.
+    assert len(producer_receipts) == 2
+    producer_receipt, completion_receipt = producer_receipts
+    assert producer_receipt is not None
+    assert len(producer_receipt.emissions) == 1
+    assert completion_receipt == producer_receipt
     graph_output_refs = _scientist_graph_output_refs(observed["final_state"])
     source_refs = _selected_graph_source_refs_from_receipt(
         graph_output_refs=graph_output_refs,
@@ -4400,7 +4505,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         # This is the existing test-built Core-owner scaffold. It witnesses the
         # authorized current GET and score replay, not a full engine execution.
         candidate_score = payload["candidate_score"]
-        assert candidate_score["status"] == "selected"
+        assert candidate_score["status"] == "selected", candidate_score
         assert candidate_score["authority_status"] == "candidate_only"
         assert candidate_score["revalidation_required"] is True
         assert candidate_score["maximizing_coordinate"] == pytest.approx(1.0)
@@ -4439,11 +4544,7 @@ def test_registered_public_graph_execute_reaches_runtime_owner_and_cold_metric_g
         assert resolved.selection == selection
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        service._control_store.mark_running(
-            job_id=job_id,
-            worker_id="e02-public-execute-revocation-probe",
-            lease_seconds=120,
-        )
+        _make_completed_workflow_selection_ambiguous(service._control_store, job_id)
         revoked = runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/method-metrics")
     assert revoked.status_code == 200, revoked.text
     assert revoked.json()["status"] == "verification_missing"
@@ -5427,6 +5528,7 @@ def test_populated_comparison_authorizes_entire_owner_source_set(
                 artifact_store=service._artifact_store,
                 scenario_values=(13.0, 21.0, 45.0),
                 prepare_only=True,
+                canonical_compile=True,
             )
         actual = launch_completed_ex_ante_source(
             service, prepared, RuntimePrincipal.from_user_claims(claims)
@@ -5457,12 +5559,15 @@ def test_populated_comparison_authorizes_entire_owner_source_set(
     extra = make_source("extra-related-source", env["comparison_claims"])
     added = make_planner([*sources, extra])
     replaced = make_planner([sources[0], extra])
-    alternative_bases = [
-        service._read_current_completed_ex_ante_comparison_basis(
-            run_id=run.run_id, tenant_id=env["tenant_a"], cell_id=env["cell_a"]
-        )
-        for run in (added, replaced)
-    ]
+    # Only the preparing owner may reopen the two comparison records.
+    # Leave that scope before testing foreign sources and the cold reader.
+    with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=env["cell_a"]):
+        alternative_bases = [
+            service._read_current_completed_ex_ante_comparison_basis(
+                run_id=run.run_id, tenant_id=env["tenant_a"], cell_id=env["cell_a"]
+            )
+            for run in (added, replaced)
+        ]
     foreign_claims = [
         env["comparison_claims"].model_copy(update={"tenant_id": env["tenant_b"]}),
         env["comparison_claims"].model_copy(
@@ -5683,12 +5788,10 @@ def test_populated_comparison_authorizes_entire_owner_source_set(
             )
             policy.denied.clear()
 
-            # Real test-owned lifecycle staleness in B after policy for A, while A is unchanged.
+            # B loses unique completion after authorization for A. A remains unchanged.
             def stale_b() -> None:
-                service._control_store.mark_running(
-                    job_id=completed["source_job_ids"][0],
-                    worker_id="comparison-target-stale",
-                    lease_seconds=120,
+                _make_completed_workflow_selection_ambiguous(
+                    service._control_store, completed["source_job_ids"][0]
                 )
 
             policy.after_primary = stale_b
@@ -5713,7 +5816,7 @@ def test_two_real_completed_ex_ante_sources_are_reselected_by_fresh_planner(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Retain the original post-search and later fresh-GET revocation witness."""
+    """Loss of unique source selection reaches both post-search and fresh GET."""
     runtime_api_env = c48_authorized_comparison_runtime_api_env
     from _helpers.control_worker import dispatch_one_control_job
 
@@ -5740,16 +5843,14 @@ def test_two_real_completed_ex_ante_sources_are_reselected_by_fresh_planner(
     )
 
     original_run_search = HierarchicalPolicySearchAdapter.run_search
-    revoked_during_search = []
+    lost_selection_during_search = []
 
-    def revoke_then_run(adapter, *args, **kwargs):
-        service._control_store.mark_running(
-            job_id=source_job_ids[0], worker_id="candidate-comparison-revocation", lease_seconds=120
-        )
-        revoked_during_search.append(True)
+    def lose_selection_then_run(adapter, *args, **kwargs):
+        _make_completed_workflow_selection_ambiguous(service._control_store, source_job_ids[0])
+        lost_selection_during_search.append(True)
         return original_run_search(adapter, *args, **kwargs)
 
-    monkeypatch.setattr(HierarchicalPolicySearchAdapter, "run_search", revoke_then_run)
+    monkeypatch.setattr(HierarchicalPolicySearchAdapter, "run_search", lose_selection_then_run)
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         second_planner = service.launch_workflow_run(planner_request, principal=principal)
     assert (
@@ -5761,7 +5862,7 @@ def test_two_real_completed_ex_ante_sources_are_reselected_by_fresh_planner(
         == second_planner.job_id
     )
     second_job = service._control_store.get_job(second_planner.job_id)
-    assert revoked_during_search == [True]
+    assert lost_selection_during_search == [True]
     assert second_job is not None and second_job.state == "completed", second_job
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         second_ref = service._legacy_scientist_final_state_ref(job=second_job)

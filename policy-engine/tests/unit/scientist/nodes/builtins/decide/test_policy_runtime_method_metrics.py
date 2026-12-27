@@ -14,6 +14,7 @@ from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactManifest,
     ArtifactRef,
+    ArtifactTenantContextInfo,
     InputRef,
     SchemaInfo,
 )
@@ -981,6 +982,7 @@ def _exercise_public_execute_method_metric_source(
     *,
     artifact_store: ArtifactStore | None = None,
     foundry_port: object | None = None,
+    execution_tenant: ArtifactTenantContextInfo | None = None,
     execution_data_snapshot_ref: ArtifactRef | None = None,
     registered_sql_admission_ref: ArtifactRef | None = None,
     merge_registry_schema_override: str | None = None,
@@ -1012,7 +1014,11 @@ def _exercise_public_execute_method_metric_source(
     from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.core.canon import CanonSpec
-    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.execution_plan import (
+        ExecutionPlan,
+        MethodDagNode,
+        PreflightReport,
+    )
     from polisyos.core.contracts.fabric import DataSnapshot
     from polisyos.core.contracts.foundry import (
         ExecPlan,
@@ -1033,6 +1039,7 @@ def _exercise_public_execute_method_metric_source(
         SemanticHorizonStepContext,
         SimulationResult,
     )
+    from polisyos.core.contracts.model_input_requirements import ProgramGraphInputInvocation
     from polisyos.core.registry import build_registry_bundle
     from polisyos.core.run.context import RunContext
     from polisyos.fabric.data_plane.orchestrator import (
@@ -1043,6 +1050,7 @@ def _exercise_public_execute_method_metric_source(
         persist_evidence_bundle,
     )
     from polisyos.foundry.data_plane import build_input_bindings
+    from polisyos.foundry.data_plane.bindings import InputBindingsBuildResult
     from polisyos.foundry.execute.api import execute as execute_foundry
     from polisyos.foundry.methods.catalog.policy.evaluation import (
         ExAnteSimulationEstimator,
@@ -1092,12 +1100,17 @@ def _exercise_public_execute_method_metric_source(
     from polisyos.scientist.nodes.builtins.planning.build_execution_plan import (
         BuildExecutionPlanNode,
     )
+    from polisyos.scientist.nodes.builtins.planning.build_method_catalog_snapshot import (
+        BuildMethodCatalogSnapshotNode,
+    )
+    from polisyos.scientist.nodes.builtins.planning.run_preflight import RunPreflightNode
     from polisyos.scientist.nodes.builtins.state_keys import (
         ARTIFACT_EXEC_PLAN_REF,
         ARTIFACT_METHOD_METRIC_BINDING_SET_REF,
         ARTIFACT_PROGRAM_GRAPH_REF,
         INPUT_REGISTRY_BUNDLE_REF,
         INPUT_TRINITY_BUNDLE_REF,
+        REPORT_COMPILE_REPORT_REF,
     )
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
     from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -1201,7 +1214,8 @@ def _exercise_public_execute_method_metric_source(
         },
     )
     slots = dict(DEFAULT_SLOT_REGISTRY.slots)
-    if canonical_compile:
+    selected_inputs_required = canonical_compile or capture_only
+    if selected_inputs_required:
         for slot_id in ("baseline", "scenario"):
             slots[slot_id] = SlotSpec(
                 slot_id=slot_id,
@@ -1291,7 +1305,7 @@ def _exercise_public_execute_method_metric_source(
         "baseline": baseline.tolist(),
         "scenario": scenario.tolist(),
     }
-    if canonical_compile:
+    if selected_inputs_required:
         if baseline.shape != scenario.shape or baseline.ndim != 1:
             raise ValueError("selected_ex_ante_method_vectors_must_share_one_axis")
         source_payload = {
@@ -1346,7 +1360,7 @@ def _exercise_public_execute_method_metric_source(
             ),
         ]
     else:
-        sql_rules = [] if canonical_compile else None
+        sql_rules = [] if selected_inputs_required else None
     input_bindings = build_input_bindings(
         store,
         data_snapshot_ref=execution_data_snapshot_ref or data_snapshot_ref,
@@ -1358,7 +1372,7 @@ def _exercise_public_execute_method_metric_source(
     assert input_bindings.input_bindings_ref.manifest_profile_sha256 is not None
     assert input_bindings.bound_state_snapshot_ref.manifest_profile_sha256 is not None
     selected_vector_inputs = None
-    if canonical_compile:
+    if selected_inputs_required:
         from tests._helpers.selected_ex_ante_method_inputs import (
             prepare_selected_ex_ante_method_inputs,
         )
@@ -1474,6 +1488,88 @@ def _exercise_public_execute_method_metric_source(
             "method_version": method_signature.version,
             "method_backend": method_signature.execution_backend.value,
         }
+
+    def _bind_selected_vectors(
+        *, graph_ref: ArtifactRef, exec_plan_ref: ArtifactRef, report_ref: ArtifactRef
+    ) -> tuple[InputBindingsBuildResult, ProgramGraphInputInvocation, SemanticHorizonStepContext]:
+        """Materialize the actual compiler obligations before dispatch, even without a metric."""
+        from polisyos.core.contracts.model_input_requirements import (
+            load_model_input_obligation_set,
+        )
+        from polisyos.core.contracts.semantic_step_binding import ModelInputStepSubject
+        from polisyos.data_forge.read_api.catalog import (
+            prepare_registered_entity_vector_input_steps,
+        )
+        from tests._helpers.program_graph_tax_subsidy_input import (
+            ProgramGraphTaxSubsidyInputCase,
+        )
+        from tests._helpers.registered_derived_method_input import (
+            prepare_registered_method_input_preflight,
+        )
+        from tests._helpers.selected_method_entity_vector import vector_read_limits
+
+        assert selected_vector_inputs is not None
+        case = ProgramGraphTaxSubsidyInputCase(
+            store=store,
+            store_root=store.root,
+            source_ref=execution_payload_ref,
+            data_snapshot_ref=actual_snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            input_bindings_ref=input_bindings.input_bindings_ref,
+            bound_state_snapshot_ref=input_bindings.bound_state_snapshot_ref,
+            policy_candidate_ref=candidate_ref,
+            trinity_ref=trinity_ref,
+            compile_report_ref=report_ref,
+            exec_plan_ref=exec_plan_ref,
+            program_graph_ref=graph_ref,
+            model_input_port_declaration_ref=selected_vector_inputs.declaration_ref,
+            _owns_store=False,
+        )
+        preflight = prepare_registered_method_input_preflight(case, steps=(0,))
+        selected_set, obligations = load_model_input_obligation_set(
+            store, preflight.obligation_set_ref
+        )
+        obligation_refs_by_port = {
+            obligation.port.port_id: obligation_ref
+            for obligation_ref, obligation in zip(
+                selected_set.obligation_refs, obligations, strict=True
+            )
+        }
+        source_meanings_by_port = dict(selected_vector_inputs.source_meanings)
+        assert selected_set.required_step_scopes is not None
+        source_inputs = tuple(
+            (
+                ModelInputStepSubject(
+                    model_input_obligation_ref=obligation_refs_by_port[step_scope.port_id],
+                    step_scope=step_scope,
+                ),
+                source_meanings_by_port[step_scope.port_id],
+            )
+            for step_scope in selected_set.required_step_scopes
+        )
+        vector_manifest_ref = prepare_registered_entity_vector_input_steps(
+            store,
+            data_snapshot_ref=actual_snapshot_ref,
+            obligation_set_ref=preflight.obligation_set_ref,
+            source_inputs=source_inputs,
+            read_limits=vector_read_limits(),
+        )
+        bindings = build_input_bindings(
+            store,
+            data_snapshot_ref=actual_snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            resolved_binding_manifest_ref=vector_manifest_ref,
+            return_selected_profile=True,
+        )
+        step = SemanticHorizonStepContext(
+            obligation_set_ref=preflight.obligation_set_ref,
+            steps=selected_set.invocation.steps,
+            step_index=0,
+            replication_seed=execution_seed,
+            previous_result_ref=None,
+        )
+        return bindings, selected_set.invocation, step
+
     if capture_only:
         unseen_signature = replace(
             method_signature,
@@ -1505,18 +1601,13 @@ def _exercise_public_execute_method_metric_source(
         method_registry.register(unseen_method, override=False)
         method_signature = unseen_signature
 
-        class _LocalFoundryPort:
-            def compile(self, artifact_store, request):
-                from polisyos.foundry.compile.api import compile
+    if capture_only or (canonical_compile and foundry_port is not None):
+        from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
 
-                return compile(artifact_store, request)
-
-            def execute(self, artifact_store, request):
-                return execute_foundry(artifact_store, request)
-
-        active_foundry = foundry_port or _LocalFoundryPort()
+        active_foundry = foundry_port or DefaultFoundryPort()
         compile_run_id = f"{run_id}-method-compile"
         plan = ExecutionPlan(
+            schema_version="1.2",
             plan_id=f"{compile_run_id}-selected-plan",
             run_id=compile_run_id,
             method_dag=[
@@ -1528,6 +1619,10 @@ def _exercise_public_execute_method_metric_source(
                     params={"poverty_line": None},
                     reads_slots=["baseline", "scenario"],
                     writes_slots=["result"],
+                    input_ports={
+                        "baseline": {"source_kind": "registry_slot", "slot_id": "baseline"},
+                        "scenario": {"source_kind": "registry_slot", "slot_id": "scenario"},
+                    },
                 )
             ],
         )
@@ -1551,11 +1646,31 @@ def _exercise_public_execute_method_metric_source(
             },
             params={"execution_plan": plan.model_dump(mode="json")},
         )
+        if not capture_only:
+            initial_state.params["method_metric_bindings"] = [
+                {
+                    "objective_id": objective_id,
+                    "node_id": "ex_ante_node",
+                    "output_slot_id": "result",
+                }
+            ]
         built = BuildExecutionPlanNode().execute(compile_context, initial_state)
         assert built.status == "ok", built.error
+        catalogued = BuildMethodCatalogSnapshotNode().execute(compile_context, built.state)
+        assert catalogued.status == "ok", catalogued.error
+        preflight = RunPreflightNode().execute(compile_context, catalogued.state)
+        assert preflight.status == "ok", preflight.error
+        preflight_ref = preflight.state.preflight_report_ref
+        assert preflight_ref is not None
+        assert preflight_ref.manifest_profile_sha256 is not None
+        preflight_report = validate_core_model_json_artifact(PreflightReport, store, preflight_ref)
+        assert preflight_report.ready_to_run is True
+        assert preflight_report.plan_ref == preflight.state.execution_plan_ref
+        assert preflight_report.catalog_snapshot_ref == preflight.state.method_catalog_snapshot_ref
+        assert preflight_report.registry_bundle_ref == registry.bundle_ref
         selected_method_plan_ref = built.state.execution_plan_ref
         assert selected_method_plan_ref is not None
-        compiled = CompileFoundryNode().execute(compile_context, built.state)
+        compiled = CompileFoundryNode().execute(compile_context, preflight.state)
         assert compiled.status == "ok", compiled.error
         compiled_graph_ref = compiled.state.artifacts_index[ARTIFACT_PROGRAM_GRAPH_REF]
         compiled_exec_plan_ref = compiled.state.artifacts_index[ARTIFACT_EXEC_PLAN_REF]
@@ -1565,7 +1680,11 @@ def _exercise_public_execute_method_metric_source(
         compiled_binding_set = validate_core_model_json_artifact(
             MethodMetricBindingSet, store, compiled_binding_ref
         )
-        assert compiled_binding_set.bindings == []
+        if capture_only:
+            assert compiled_binding_set.bindings == []
+        else:
+            assert len(compiled_binding_set.bindings) == 1
+            assert compiled_binding_set.bindings[0].objective_id == objective_id
         assert compiled_binding_set.program_graph_ref == compiled_graph_ref
         source_plan_edges = [
             edge
@@ -1588,6 +1707,14 @@ def _exercise_public_execute_method_metric_source(
         assert (
             binding_edges[0].manifest_profile_sha256 == compiled_binding_ref.manifest_profile_sha256
         )
+        # The HTTP worker owns the selected input and recomputes the step
+        # under the job lease. Only the isolated producer prepares it here.
+        if foundry_port is None:
+            input_bindings, invocation, step = _bind_selected_vectors(
+                graph_ref=compiled_graph_ref,
+                exec_plan_ref=compiled_exec_plan_ref,
+                report_ref=compiled.state.reports_index[REPORT_COMPILE_REPORT_REF],
+            )
         request = ExecuteRequest(
             exec_plan_ref=compiled_exec_plan_ref,
             input_bindings_ref=input_bindings.input_bindings_ref,
@@ -1598,7 +1725,11 @@ def _exercise_public_execute_method_metric_source(
         execute = getattr(active_foundry, "execute", None)
         if not callable(execute):
             raise TypeError("public_execute_foundry_port_missing_execute")
-        result = execute(store, request)
+        if foundry_port is None:
+            result = execute(store, request, selected_step=(invocation, step))
+        else:
+            assert execution_tenant is not None
+            result = execute(store, request, derived_tenant_context=execution_tenant)
         assert result.ok is True
         assert result.schema_version == "1.1"
         assert result.method_execution_bundle_ref is not None
@@ -1607,19 +1738,22 @@ def _exercise_public_execute_method_metric_source(
         bundle = validate_core_model_json_artifact(MethodExecutionBundle, store, bundle_ref)
         occurrence = next(item for item in bundle.occurrences if item.node_id == "ex_ante_node")
         assert occurrence.method_fqn == method_signature.fqn
-        assert occurrence.method_fqn == "tests.capture_only.runtime_unseen_probe@1.0.0"
-        assert occurrence.method_version == "1.0.0"
         assert occurrence.dispatch is not None and occurrence.dispatch.outcome == "succeeded"
-        assert occurrence.output_slots == []
-        returned_result = next(
-            item for item in occurrence.returned_slots if item.slot_id == "result"
-        )
-        assert returned_result.returned == "returned"
-        assert returned_result.runtime_type == "builtins.dict"
-        assert len(method_execution_outputs) == 1
-        computed_result = method_execution_outputs[0]["result"]
-        assert computed_result["mean_change"] == pytest.approx(float(np.mean(scenario - baseline)))
-        assert computed_result["n_agents"] == len(baseline)
+        if capture_only:
+            assert occurrence.method_fqn == "tests.capture_only.runtime_unseen_probe@1.0.0"
+            assert occurrence.method_version == "1.0.0"
+            assert occurrence.output_slots == []
+            returned_result = next(
+                item for item in occurrence.returned_slots if item.slot_id == "result"
+            )
+            assert returned_result.returned == "returned"
+            assert returned_result.runtime_type == "builtins.dict"
+            assert len(method_execution_outputs) == 1
+            computed_result = method_execution_outputs[0]["result"]
+            assert computed_result["mean_change"] == pytest.approx(
+                float(np.mean(scenario - baseline))
+            )
+            assert computed_result["n_agents"] == len(baseline)
         derived_binding_refs = [
             item.ref for item in result.derived_refs if item.role == "method_metric_binding_set"
         ]
@@ -1645,24 +1779,10 @@ def _exercise_public_execute_method_metric_source(
             CompileRequest,
             MethodMetricBindingRequest,
         )
-        from polisyos.core.contracts.model_input_requirements import (
-            load_model_input_obligation_set,
-        )
-        from polisyos.core.contracts.semantic_step_binding import ModelInputStepSubject
-        from polisyos.data_forge.read_api.catalog import (
-            prepare_registered_entity_vector_input_steps,
-        )
         from polisyos.foundry.compile import compile as compile_actual
         from polisyos.scientist.orchestration.llm.cycle import (
             persist_candidate_execution_plan,
         )
-        from tests._helpers.program_graph_tax_subsidy_input import (
-            ProgramGraphTaxSubsidyInputCase,
-        )
-        from tests._helpers.registered_derived_method_input import (
-            prepare_registered_method_input_preflight,
-        )
-        from tests._helpers.selected_method_entity_vector import vector_read_limits
 
         selected_plan = ExecutionPlan(
             schema_version="1.2",
@@ -1715,59 +1835,11 @@ def _exercise_public_execute_method_metric_source(
             MethodMetricBindingSet, store, compiled_refs["method_metric_binding_set"]
         )
         assert len(compiled_bindings.bindings) == 1
-        assert selected_vector_inputs is not None
         assert compiled.exec_plan_ref is not None
-        case = ProgramGraphTaxSubsidyInputCase(
-            store=store,
-            store_root=store.root,
-            source_ref=execution_payload_ref,
-            data_snapshot_ref=actual_snapshot_ref,
-            registry_bundle_ref=registry.bundle_ref,
-            input_bindings_ref=input_bindings.input_bindings_ref,
-            bound_state_snapshot_ref=input_bindings.bound_state_snapshot_ref,
-            policy_candidate_ref=candidate_ref,
-            trinity_ref=trinity_ref,
-            compile_report_ref=compiled.compile_report_ref,
+        input_bindings, invocation, step = _bind_selected_vectors(
+            graph_ref=graph_ref,
             exec_plan_ref=compiled.exec_plan_ref,
-            program_graph_ref=graph_ref,
-            model_input_port_declaration_ref=selected_vector_inputs.declaration_ref,
-            _owns_store=False,
-        )
-        preflight = prepare_registered_method_input_preflight(case, steps=(0,))
-        selected_set, obligations = load_model_input_obligation_set(
-            store, preflight.obligation_set_ref
-        )
-        obligation_refs_by_port = {
-            obligation.port.port_id: obligation_ref
-            for obligation_ref, obligation in zip(
-                selected_set.obligation_refs, obligations, strict=True
-            )
-        }
-        source_meanings_by_port = dict(selected_vector_inputs.source_meanings)
-        assert selected_set.required_step_scopes is not None
-        source_inputs = tuple(
-            (
-                ModelInputStepSubject(
-                    model_input_obligation_ref=obligation_refs_by_port[step_scope.port_id],
-                    step_scope=step_scope,
-                ),
-                source_meanings_by_port[step_scope.port_id],
-            )
-            for step_scope in selected_set.required_step_scopes
-        )
-        vector_manifest_ref = prepare_registered_entity_vector_input_steps(
-            store,
-            data_snapshot_ref=actual_snapshot_ref,
-            obligation_set_ref=preflight.obligation_set_ref,
-            source_inputs=source_inputs,
-            read_limits=vector_read_limits(),
-        )
-        input_bindings = build_input_bindings(
-            store,
-            data_snapshot_ref=actual_snapshot_ref,
-            registry_bundle_ref=registry.bundle_ref,
-            resolved_binding_manifest_ref=vector_manifest_ref,
-            return_selected_profile=True,
+            report_ref=compiled.compile_report_ref,
         )
     else:
         lowered_ir = LoweredIR(ir_ref=trinity_ref, mechanisms=[], constraints=[])
@@ -1936,14 +2008,8 @@ def _exercise_public_execute_method_metric_source(
         result = execute_semantic_horizon_step(
             store,
             request,
-            expected_invocation=selected_set.invocation,
-            step=SemanticHorizonStepContext(
-                obligation_set_ref=preflight.obligation_set_ref,
-                steps=selected_set.invocation.steps,
-                step_index=0,
-                replication_seed=execution_seed,
-                previous_result_ref=None,
-            ),
+            expected_invocation=invocation,
+            step=step,
         )
     elif foundry_port is None:
         result = execute_foundry(store, request)
@@ -2889,6 +2955,21 @@ def _with_malformed_selected_output(store: ArtifactStore, source: dict[str, Any]
         "work": work,
         "malformed_output_ref": malformed_output_ref,
     }
+
+
+def test_capture_only_method_reaches_execution_without_metric_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    producer = _exercise_public_execute_method_metric_source(
+        tmp_path, monkeypatch, capture_only=True, request=request
+    )
+    assert producer["selected_method_plan_ref"] is not None
+    assert producer["compiled_exec_plan_ref"] is not None
+    assert producer["projection_admission"] is None
+    assert producer["projection"] is None
+    (output,) = producer["computed_method_outputs"]
+    assert output["result"]["mean_change"] == pytest.approx(1.0)
+    assert output["result"]["n_agents"] == 3
 
 
 def test_public_execute_source_is_admitted_and_missing_prestate_edge_is_refused(

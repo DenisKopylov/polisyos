@@ -545,6 +545,48 @@ export default function DecisionCardView({
                       unit={metric.reportedInterval ? metric.unit : undefined}
                     />
                   ) : null}
+                  {metric.conditionalModelSensitivity ? (
+                    <p
+                      className="text-muted mt-1 text-xs"
+                      data-gate-eligible="false"
+                      data-testid="conditional-model-sensitivity"
+                    >
+                      {t("pages.artifacts.decisionCard.conditionalModelRange", {
+                        lower: formatNumber(
+                          metric.conditionalModelSensitivity.lower,
+                          {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                            signDisplay: "always",
+                          },
+                          locale,
+                        ),
+                        upper: formatNumber(
+                          metric.conditionalModelSensitivity.upper,
+                          {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                            signDisplay: "always",
+                          },
+                          locale,
+                        ),
+                      })}
+                      {metric.unit ? ` ${metric.unit}` : ""}
+                      {" · "}
+                      {metric.conditionalModelSensitivity.scope ===
+                      "same_selected_observations"
+                        ? t(
+                            "pages.artifacts.decisionCard.conditionalModelSameSelectedObservations",
+                          )
+                        : t(
+                            "pages.artifacts.decisionCard.conditionalModelDeclaredOnly",
+                          )}
+                      {" · "}
+                      {t(
+                        "pages.artifacts.decisionCard.conditionalModelNotGateEligible",
+                      )}
+                    </p>
+                  ) : null}
                   {bands.length > 0 ? (
                     <UncertaintyBand
                       estimate={interval?.point ?? metric.value}

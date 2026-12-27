@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -27,6 +28,7 @@ from polisyos.foundry.methods.catalog import (
     ensure_all_methods_registered as ensure_causal_methods_registered,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import SCMQueryData
+from polisyos.ir import CausalQuery, CausalQueryResult, CausalResultKind
 from polisyos.ir.analytics.causal_discovery import load_causal_discovery_report
 from polisyos.ir.analytics.causal_ensemble import (
     CausalModelEnsemble,
@@ -41,12 +43,7 @@ from polisyos.ir.analytics.causal_graph import (
     load_causal_graph_model,
     persist_causal_graph_model,
 )
-from polisyos.ir.analytics.causal_queries import (
-    CausalQuery,
-    CausalQueryResult,
-    CausalResultKind,
-    load_causal_query_result,
-)
+from polisyos.ir.analytics.causal_queries import load_causal_query_result
 from polisyos.ir.analytics.structural_causal_model import (
     StructuralCausalModelSpec,
     load_structural_causal_model_spec,
@@ -197,6 +194,8 @@ class _ConditionalModelComparison(BaseModel):
     structural_count: int
     estimates: tuple[_ConditionalModelEstimate, ...]
     range: tuple[float, float] | None
+    range_semantics: Literal["member_mean_difference_given_declared_models"] | None = None
+    observation_basis_sha256: str | None = None
 
 
 def _policy_comparator_selected(query: CausalQuery) -> bool:
@@ -223,6 +222,20 @@ def _comparison_observation_basis(scm: StructuralCausalModelSpec) -> tuple[objec
     if scm.schema_version in {"1.1", "1.2"} and scm.fit_method == "gcm" and rows and fit:
         return (rows.source_ref, rows.row_sha256, rows.data_sha256, fit.resample_indices)
     return None
+
+
+def _comparison_observation_basis_sha256(basis: tuple[object, ...] | None) -> str | None:
+    """Fingerprint a shared data basis without copying private row identities."""
+    if basis is None:
+        return None
+    encoded = json.dumps(
+        basis,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _structure_identity(scm: StructuralCausalModelSpec) -> tuple[object, ...]:
@@ -292,8 +305,11 @@ def _conditional_model_comparison(
     else:
         status = "single_model" if model_count == 1 else "conditional_range"
         observation_scope = "declared_model_only" if basis is None else "same_selected_observations"
-        low, high = min(differences), max(differences)
-        conditional_range = (low, high) if model_count > 1 or low == high else None
+        conditional_range = (
+            (min(differences), max(differences))
+            if model_count > 1 and len(differences) == len(estimates)
+            else None
+        )
     return _ConditionalModelComparison(
         query=query,
         status=status,
@@ -302,6 +318,12 @@ def _conditional_model_comparison(
         structural_count=structure_count,
         estimates=tuple(estimates),
         range=conditional_range,
+        range_semantics=(
+            "member_mean_difference_given_declared_models"
+            if conditional_range is not None
+            else None
+        ),
+        observation_basis_sha256=(_comparison_observation_basis_sha256(basis) if matched else None),
     )
 
 

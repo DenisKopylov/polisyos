@@ -690,16 +690,19 @@ def test_same_observed_binary_table_supports_two_different_conditional_effects(
             )
         ],
     )
+    cas_root = tmp_path / "compatible-structures"
     randomized_ref, randomized_graph_ref = _produce(
-        tmp_path / "randomized",
+        cas_root,
         graph_model=randomized_graph,
     )
     common_cause_ref, common_cause_graph_ref = _produce(
-        tmp_path / "common-cause",
+        cas_root,
         graph_model=common_cause_graph,
     )
-    randomized_proof = _read(tmp_path / "randomized", randomized_ref, randomized_graph_ref)
-    common_cause_proof = _read(tmp_path / "common-cause", common_cause_ref, common_cause_graph_ref)
+    assert randomized_ref != common_cause_ref
+    assert randomized_graph_ref != common_cause_graph_ref
+    randomized_proof = _read(cas_root, randomized_ref, randomized_graph_ref)
+    common_cause_proof = _read(cas_root, common_cause_ref, common_cause_graph_ref)
 
     assert randomized_proof.proof_status == "identified"
     assert common_cause_proof.proof_status == "identified"

@@ -708,6 +708,51 @@ describe("DecisionCardView", () => {
     expect(screen.queryByText(/95%/)).toBeNull();
   });
 
+  it("shows the conditional model range as separate and not gate eligible", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_card"
+        payload={{
+          verdict: "REVIEW",
+          confidence: "MEDIUM",
+          policy_summary: "Conditional model range example",
+          key_metrics: [
+            {
+              name: "GDP Change",
+              metric_id: "gdp_change",
+              value: 2.5,
+              formatted: "+2.50",
+              unit: "%",
+              ci_lower: 2.1,
+              ci_upper: 3.1,
+              interval_semantics: "heuristic_range",
+              conditional_model_range: [-4, 9],
+              conditional_model_metric_id: "gdp_change",
+              conditional_model_unit: "%",
+              conditional_model_scope: "declared_model_only",
+              conditional_model_gate_eligible: false,
+              conditional_model_range_semantics:
+                "member_mean_difference_given_declared_models",
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("conditional-model-sensitivity")).toHaveAttribute(
+      "data-gate-eligible",
+      "false",
+    );
+    expect(
+      screen.getByText(
+        /Conditional model mean-difference range: [-−]4\.00 to \+9\.00 %/,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/declared models only.*not gate eligible/),
+    ).toBeVisible();
+  });
+
   it("does not draw a reported interval when its upper bound is missing", () => {
     renderWithProviders(
       <DecisionCardView

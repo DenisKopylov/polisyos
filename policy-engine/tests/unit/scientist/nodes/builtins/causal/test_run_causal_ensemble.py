@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,12 +12,17 @@ import polisyos.scientist.nodes.builtins.causal.run_causal_ensemble as ensemble_
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts._profiled_ref import profile_bound_ref
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.ir.analytics.causal_graph import CausalGraphModel
-from polisyos.ir.analytics.causal_queries import (
+from polisyos.ir import (
+    CausalContrastSpec,
+    CausalGraphModel,
     CausalQuery,
     CausalQueryResult,
+    CausalRegime,
+    CausalResultKind,
+    InterventionSpec,
     QueryType,
 )
+from polisyos.ir.analytics.causal_graph import GraphType
 from polisyos.ir.analytics.structural_causal_model import (
     MechanismFamily,
     MechanismSource,
@@ -28,6 +34,8 @@ from polisyos.runtime.http.resilience import guard_runtime_cas
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import (
     RunCausalEnsembleNode,
+    _conditional_model_comparison,
+    _ResolvedMember,
     _run_member_query,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
@@ -38,6 +46,147 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 from polisyos.scientist.orchestration.engine.state_branching import (
     branch_state as real_branch_state,
 )
+
+
+def test_conditional_model_range_keeps_observation_scope_and_exact_member_extrema(
+    artifact_ref_factory,
+) -> None:
+    query = CausalQuery(
+        query_type=QueryType.ATTRIBUTION,
+        treatment_variable="X",
+        treatment_value=1.0,
+        outcome_variable="Y",
+        contrast=CausalContrastSpec(
+            target=InterventionSpec(value=1.0),
+            comparator=CausalRegime(
+                kind="interventional", intervention=InterventionSpec(value=0.0)
+            ),
+        ),
+    )
+
+    def member(
+        index: int,
+        estimate: float,
+        *,
+        basis: tuple[str, str] | None,
+    ) -> _ResolvedMember:
+        graph = CausalGraphModel.model_validate(
+            {
+                "graph_type": GraphType.ADMG,
+                "nodes": ["X", "Y"],
+                "edges": [
+                    {
+                        "src": "X",
+                        "dst": "Y",
+                        **({"mark_src": "arrow", "mark_dst": "arrow"} if index else {}),
+                    }
+                ],
+            }
+        )
+        scm = SimpleNamespace(
+            graph=graph,
+            source_graph=None,
+            schema_version="1.2" if basis is not None else "1.0",
+            fit_method="gcm" if basis is not None else "manual",
+            training_rows=(
+                SimpleNamespace(
+                    source_ref="observations:case-1",
+                    row_sha256=basis[0],
+                    data_sha256=basis[1],
+                )
+                if basis is not None
+                else None
+            ),
+            fit_provenance=(
+                SimpleNamespace(resample_indices=(0, 1, 2)) if basis is not None else None
+            ),
+        )
+        graph_ref = artifact_ref_factory(kind="ir.causal_graph_model")
+        scm_ref = artifact_ref_factory(kind="ir.structural_causal_model_spec")
+        return _ResolvedMember(
+            member=ensemble_module.EnsembleMember(
+                graph_ref=str(graph_ref.artifact_id),
+                discovery_method="synthetic",
+                weight=0.5,
+                bootstrap_stability=1.0,
+            ),
+            graph=graph,
+            graph_artifact_ref=graph_ref,
+            query_result=CausalQueryResult(
+                query=query,
+                result_kind=CausalResultKind.ITE_DISTRIBUTION,
+                result_mean=estimate,
+                result_std=0.0,
+                result_ci=(estimate, estimate),
+                result_distribution=[estimate],
+            ),
+            raw_weight=1.0,
+            scm_ref=scm_ref,
+            scm_spec=scm,
+            replay_seed=index,
+        )
+
+    shared = ("rows-sha256", "data-sha256")
+    comparison = _conditional_model_comparison(
+        [member(0, -0.25, basis=shared), member(1, 0.75, basis=shared)]
+    )
+    assert comparison is not None
+    assert comparison.status == "conditional_range"
+    assert comparison.observation_scope == "same_selected_observations"
+    assert comparison.range == (-0.25, 0.75)
+    assert comparison.structural_count == 2
+    assert comparison.range_semantics == "member_mean_difference_given_declared_models"
+    assert comparison.observation_basis_sha256 is not None
+    assert len(comparison.observation_basis_sha256) == 64
+    assert {item.graph_ref.kind for item in comparison.estimates} == {"ir.causal_graph_model"}
+
+    declared_only = _conditional_model_comparison(
+        [member(0, -0.25, basis=None), member(1, 0.75, basis=None)]
+    )
+    assert declared_only is not None
+    assert declared_only.status == "conditional_range"
+    assert declared_only.observation_scope == "declared_model_only"
+    assert declared_only.range == (-0.25, 0.75)
+    assert declared_only.observation_basis_sha256 is None
+
+    repeated_models = _conditional_model_comparison(
+        [member(0, -0.25, basis=shared), member(0, 0.75, basis=shared)]
+    )
+    assert repeated_models is not None
+    assert repeated_models.model_count == 2
+    assert repeated_models.structural_count == 1
+    assert repeated_models.status == "conditional_range"
+    assert repeated_models.range == (-0.25, 0.75)
+
+    single_model_first = member(0, -0.25, basis=None)
+    single_model_second = replace(
+        member(1, 0.75, basis=None),
+        member=single_model_first.member,
+        graph=single_model_first.graph,
+        graph_artifact_ref=single_model_first.graph_artifact_ref,
+        scm_ref=single_model_first.scm_ref,
+        scm_spec=single_model_first.scm_spec,
+    )
+    single_model = _conditional_model_comparison([single_model_first, single_model_second])
+    assert single_model is not None
+    assert single_model.model_count == 1
+    assert single_model.structural_count == 1
+    assert single_model.status == "single_model"
+    assert single_model.range is None
+    assert single_model.range_semantics is None
+    assert [item.mean_difference for item in single_model.estimates] == [-0.25, 0.75]
+
+    mismatch = _conditional_model_comparison(
+        [
+            member(0, -0.25, basis=("rows-a", "data-a")),
+            member(1, 0.75, basis=("rows-b", "data-b")),
+        ]
+    )
+    assert mismatch is not None
+    assert mismatch.status == "scope_unmatched"
+    assert mismatch.observation_scope == "unmatched"
+    assert mismatch.range is None
+    assert mismatch.observation_basis_sha256 is None
 
 
 def test_skip_when_ensemble_not_enabled(execution_context, minimal_state):

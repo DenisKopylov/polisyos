@@ -63,6 +63,13 @@ class KeyMetric:
     interval_inference_method: str | None = None
     interval_source: str | None = None
     interval_envelope_ref: dict[str, str] | None = None
+    metric_id: str | None = None
+    conditional_model_range: tuple[float, float] | None = None
+    conditional_model_scope: str | None = None
+    conditional_model_gate_eligible: bool | None = None
+    conditional_model_range_semantics: str | None = None
+    conditional_model_metric_id: str | None = None
+    conditional_model_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -468,10 +475,12 @@ class DecisionCard:
             lines.append("## Uncertainty Summary")
             lines.append("")
             for metric, interval in metrics_with_intervals:
-                assert metric.ci_lower is not None
-                assert metric.ci_upper is not None
                 lines.append(f"- **{metric.name}:** {interval}")
-                if metric.value != 0:
+                if (
+                    metric.ci_lower is not None
+                    and metric.ci_upper is not None
+                    and metric.value != 0
+                ):
                     width = metric.ci_upper - metric.ci_lower
                     rel_width = width / abs(metric.value) * 100.0
                     if math.isfinite(rel_width):
@@ -923,25 +932,51 @@ def _compute_decision_grade_source_hash(
 
 def _format_interval(metric: KeyMetric) -> str | None:
     lower, upper = metric.ci_lower, metric.ci_upper
-    if lower is None or upper is None or not math.isfinite(lower) or not math.isfinite(upper):
-        return None
-    if lower > upper:
-        return None
-    meaning = (
-        metric.interval_semantics.replace("_", " ") if metric.interval_semantics else "interval"
+    pooled_interval_valid = (
+        lower is not None
+        and upper is not None
+        and math.isfinite(lower)
+        and math.isfinite(upper)
+        and lower <= upper
     )
-    if metric.ci_level is not None and 0 < metric.ci_level < 1:
-        meaning = f"{metric.ci_level * 100:g}% {meaning}"
-    elif metric.interval_semantics not in {"deterministic_bounds", "heuristic_range"}:
-        meaning = f"{meaning}, level unavailable"
-    details = [meaning]
-    if metric.interval_source:
-        details.append(metric.interval_source.replace("_", " "))
-    if metric.interval_inference_method:
-        details.append(metric.interval_inference_method.replace("_", " "))
-    if metric.interval_method and metric.interval_method != "none":
-        details.append(metric.interval_method.replace("_", " "))
-    return f"[{lower:+.2f}, {upper:+.2f}] ({', '.join(details)})"
+    rendered: str | None = None
+    if pooled_interval_valid:
+        meaning = (
+            metric.interval_semantics.replace("_", " ") if metric.interval_semantics else "interval"
+        )
+        if metric.ci_level is not None and 0 < metric.ci_level < 1:
+            meaning = f"{metric.ci_level * 100:g}% {meaning}"
+        elif metric.interval_semantics not in {"deterministic_bounds", "heuristic_range"}:
+            meaning = f"{meaning}, level unavailable"
+        details = [meaning]
+        if metric.interval_source:
+            details.append(metric.interval_source.replace("_", " "))
+        if metric.interval_inference_method:
+            details.append(metric.interval_inference_method.replace("_", " "))
+        if metric.interval_method and metric.interval_method != "none":
+            details.append(metric.interval_method.replace("_", " "))
+        rendered = f"[{lower:+.2f}, {upper:+.2f}] ({', '.join(details)})"
+    if (
+        metric.conditional_model_range is not None
+        and metric.metric_id == metric.conditional_model_metric_id
+        and metric.unit == metric.conditional_model_unit
+        and metric.conditional_model_scope in {"same_selected_observations", "declared_model_only"}
+        and metric.conditional_model_gate_eligible is False
+        and metric.conditional_model_range_semantics
+        == "member_mean_difference_given_declared_models"
+    ):
+        model_lower, model_upper = metric.conditional_model_range
+        scope = metric.conditional_model_scope.replace("_", " ")
+        structural_model_range = (
+            f"separate conditional structural-model range [{model_lower:+.2f}, "
+            f"{model_upper:+.2f}] ({scope}; not gate eligible)"
+        )
+        rendered = (
+            f"{rendered}; {structural_model_range}"
+            if rendered is not None
+            else structural_model_range
+        )
+    return rendered
 
 
 def _render_distributional(summary: DistributionalSummary) -> list[str]:
@@ -1133,6 +1168,12 @@ def _extract_key_metrics(
             continue
         raw_interval = intervals.get(key)
         interval = raw_interval if isinstance(raw_interval, dict) else {}
+        conditional_model = _extract_conditional_model_range(
+            interval,
+            metric_id=key,
+            metric_unit=unit,
+            scale=scale,
+        )
         lower, upper = _safe_float(interval.get("lower")), _safe_float(interval.get("upper"))
         raw_level = interval.get("confidence_level")
         level = _confidence_level(raw_level)
@@ -1159,6 +1200,7 @@ def _extract_key_metrics(
                 value=value,
                 formatted=f"{value:+.2f}",
                 unit=unit,
+                metric_id=key,
                 ci_lower=lower * scale if lower is not None else None,
                 ci_upper=upper * scale if upper is not None else None,
                 ci_level=level,
@@ -1167,10 +1209,79 @@ def _extract_key_metrics(
                 interval_inference_method=_read_text(interval.get("inference_method")),
                 interval_source=_read_text(interval.get("source")),
                 interval_envelope_ref=_string_mapping(interval.get("envelope_ref")),
+                conditional_model_range=conditional_model["range"],
+                conditional_model_scope=conditional_model["scope"],
+                conditional_model_gate_eligible=conditional_model["gate_eligible"],
+                conditional_model_range_semantics=conditional_model["range_semantics"],
+                conditional_model_metric_id=conditional_model["metric_id"],
+                conditional_model_unit=conditional_model["unit"],
             )
         )
 
     return metrics
+
+
+def _extract_conditional_model_range(
+    interval: Mapping[str, Any],
+    *,
+    metric_id: str,
+    metric_unit: str,
+    scale: float,
+) -> dict[str, Any]:
+    """Read an exact conditional model range without granting it gate authority."""
+    empty: dict[str, Any] = {
+        "range": None,
+        "scope": None,
+        "gate_eligible": None,
+        "range_semantics": None,
+        "metric_id": None,
+        "unit": None,
+    }
+    if (
+        interval.get("metric_id") != metric_id
+        or interval.get("source") != "ensemble"
+        or interval.get("interval_semantics") != "heuristic_range"
+        or interval.get("gate_eligible") is not False
+    ):
+        return empty
+    raw = interval.get("structural_model_sensitivity")
+    if (
+        not isinstance(raw, Mapping)
+        or raw.get("metric_id") != metric_id
+        or raw.get("range_unit_basis") != "same_as_pooled_interval"
+        or raw.get("gate_eligible") is not False
+    ):
+        return empty
+    scope = raw.get("observation_scope")
+    if scope not in {"same_selected_observations", "declared_model_only"}:
+        return empty
+    if raw.get("status") not in {"conditional_range", "single_model"}:
+        return empty
+    semantics = raw.get("range_semantics")
+    if semantics != "member_mean_difference_given_declared_models":
+        return empty
+    raw_range = raw.get("range")
+    if not isinstance(raw_range, (tuple, list)) or len(raw_range) != 2:
+        return empty
+    lower, upper = _safe_float(raw_range[0]), _safe_float(raw_range[1])
+    if (
+        lower is None
+        or upper is None
+        or not math.isfinite(lower)
+        or not math.isfinite(upper)
+        or lower > upper
+    ):
+        return empty
+    return {
+        # The range is produced by the same selected envelope and metric as the
+        # pooled interval; apply only that metric's existing display conversion.
+        "range": (lower * scale, upper * scale),
+        "scope": scope,
+        "gate_eligible": False,
+        "range_semantics": semantics,
+        "metric_id": metric_id,
+        "unit": metric_unit,
+    }
 
 
 def _extract_issues_summary(feedback: Any) -> IssuesSummary:

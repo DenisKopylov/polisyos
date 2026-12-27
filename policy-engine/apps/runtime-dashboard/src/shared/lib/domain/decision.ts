@@ -38,6 +38,7 @@ const METRIC_IDENTIFIABILITY_MEMBERS = {
 
 export type DecisionMetric = {
   name: string;
+  metricId?: string;
   value: number;
   formatted: string;
   unit: string;
@@ -54,6 +55,13 @@ export type DecisionMetric = {
   identifiability?: QuantityUncertainty["identifiability"];
   uncertaintyMethod?: QuantityUncertainty["method"];
   assumptionWarnings?: string[];
+  conditionalModelSensitivity?: {
+    lower: number;
+    upper: number;
+    scope: "same_selected_observations" | "declared_model_only";
+    gateEligible: false;
+    rangeSemantics: "member_mean_difference_given_declared_models";
+  };
 };
 
 export type DecisionDiagnosticBadge = {
@@ -731,8 +739,13 @@ function parseDecisionCardRecord(
           metric.interval_inference_method != null ||
           metric.interval_source != null ||
           metric.interval_envelope_ref != null;
+        const conditionalModelSensitivity =
+          parseConditionalModelSensitivity(metric);
         return {
           name: asString(metric.name) ?? "Metric",
+          ...(asString(metric.metric_id)
+            ? { metricId: asString(metric.metric_id) ?? undefined }
+            : {}),
           value: numeric,
           formatted:
             asString(metric.formatted) ??
@@ -743,6 +756,9 @@ function parseDecisionCardRecord(
           ciLevel: parseIntervalLevel(metric.ci_level),
           ...(hasIntervalProvenance && reportedInterval
             ? { reportedInterval }
+            : {}),
+          ...(conditionalModelSensitivity
+            ? { conditionalModelSensitivity }
             : {}),
           ...metricSignificanceFields(metric),
         };
@@ -761,6 +777,46 @@ function parseDecisionCardRecord(
       Math.round(asNumber(record.total_duration_ms) ?? 0),
     ),
     sourceKind: "decision_card",
+  };
+}
+
+function parseConditionalModelSensitivity(
+  metric: Record<string, unknown>,
+): DecisionMetric["conditionalModelSensitivity"] | undefined {
+  const range = asArray(metric.conditional_model_range);
+  const lower = asNumber(range[0]);
+  const upper = asNumber(range[1]);
+  const scope = metric.conditional_model_scope;
+  const metricId = asString(metric.metric_id);
+  const conditionalModelMetricId = asString(metric.conditional_model_metric_id);
+  const unit = typeof metric.unit === "string" ? metric.unit : "";
+  const conditionalModelUnit =
+    typeof metric.conditional_model_unit === "string"
+      ? metric.conditional_model_unit
+      : null;
+  if (
+    lower === null ||
+    upper === null ||
+    lower > upper ||
+    !Number.isFinite(lower) ||
+    !Number.isFinite(upper) ||
+    (scope !== "same_selected_observations" &&
+      scope !== "declared_model_only") ||
+    metricId === null ||
+    conditionalModelMetricId !== metricId ||
+    conditionalModelUnit !== unit ||
+    metric.conditional_model_gate_eligible !== false ||
+    metric.conditional_model_range_semantics !==
+      "member_mean_difference_given_declared_models"
+  ) {
+    return undefined;
+  }
+  return {
+    lower,
+    upper,
+    scope,
+    gateEligible: false,
+    rangeSemantics: "member_mean_difference_given_declared_models",
   };
 }
 

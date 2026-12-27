@@ -31,6 +31,117 @@ describe("decision domain", () => {
     },
   );
 
+  it("keeps conditional model range separate and gate-ineligible on decision cards", () => {
+    const parsed = parseDecisionCardPayload({
+      verdict: "REVIEW",
+      confidence: "MEDIUM",
+      policy_summary: "Conditional model range example",
+      key_metrics: [
+        {
+          name: "GDP Change",
+          metric_id: "gdp_change",
+          value: 2.5,
+          ci_lower: 2.1,
+          ci_upper: 3.1,
+          unit: "%",
+          interval_semantics: "heuristic_range",
+          conditional_model_range: [-4, 9],
+          conditional_model_metric_id: "gdp_change",
+          conditional_model_unit: "%",
+          conditional_model_scope: "declared_model_only",
+          conditional_model_gate_eligible: false,
+          conditional_model_range_semantics:
+            "member_mean_difference_given_declared_models",
+        },
+      ],
+    });
+
+    expect(parsed?.keyMetrics[0]).toMatchObject({
+      metricId: "gdp_change",
+      ciLower: 2.1,
+      ciUpper: 3.1,
+      conditionalModelSensitivity: {
+        lower: -4,
+        upper: 9,
+        scope: "declared_model_only",
+        gateEligible: false,
+        rangeSemantics: "member_mean_difference_given_declared_models",
+      },
+    });
+
+    const promoted = parseDecisionCardPayload({
+      verdict: "REVIEW",
+      confidence: "MEDIUM",
+      policy_summary: "Conditional model range example",
+      key_metrics: [
+        {
+          name: "GDP Change",
+          metric_id: "gdp_change",
+          value: 2.5,
+          unit: "%",
+          conditional_model_range: [-4, 9],
+          conditional_model_metric_id: "gdp_change",
+          conditional_model_unit: "%",
+          conditional_model_scope: "declared_model_only",
+          conditional_model_gate_eligible: true,
+          conditional_model_range_semantics:
+            "member_mean_difference_given_declared_models",
+        },
+      ],
+    });
+    expect(
+      promoted?.keyMetrics[0]?.conditionalModelSensitivity,
+    ).toBeUndefined();
+
+    const mismatchedMetric = parseDecisionCardPayload({
+      verdict: "REVIEW",
+      confidence: "MEDIUM",
+      policy_summary: "Mismatched model range example",
+      key_metrics: [
+        {
+          name: "GDP Change",
+          metric_id: "gdp_change",
+          value: 2.5,
+          unit: "%",
+          conditional_model_range: [-4, 9],
+          conditional_model_metric_id: "unemployment_change",
+          conditional_model_unit: "%",
+          conditional_model_scope: "declared_model_only",
+          conditional_model_gate_eligible: false,
+          conditional_model_range_semantics:
+            "member_mean_difference_given_declared_models",
+        },
+      ],
+    });
+    expect(
+      mismatchedMetric?.keyMetrics[0]?.conditionalModelSensitivity,
+    ).toBeUndefined();
+
+    const mismatchedUnit = parseDecisionCardPayload({
+      verdict: "REVIEW",
+      confidence: "MEDIUM",
+      policy_summary: "Mismatched model range example",
+      key_metrics: [
+        {
+          name: "GDP Change",
+          metric_id: "gdp_change",
+          value: 2.5,
+          unit: "%",
+          conditional_model_range: [-4, 9],
+          conditional_model_metric_id: "gdp_change",
+          conditional_model_unit: "fraction",
+          conditional_model_scope: "declared_model_only",
+          conditional_model_gate_eligible: false,
+          conditional_model_range_semantics:
+            "member_mean_difference_given_declared_models",
+        },
+      ],
+    });
+    expect(
+      mismatchedUnit?.keyMetrics[0]?.conditionalModelSensitivity,
+    ).toBeUndefined();
+  });
+
   it("projects admitted interval-only reports as evidence without creating a key metric", () => {
     const envelope_ref = {
       artifact_id: `sha256:${"a".repeat(64)}`,

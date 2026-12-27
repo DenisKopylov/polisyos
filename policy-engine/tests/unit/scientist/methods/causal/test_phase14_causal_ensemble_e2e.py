@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,6 +30,9 @@ from polisyos.ir.analytics.uncertainty import load_uncertainty_envelope
 from polisyos.scientist.nodes.builtins.causal.resolve_transport import RunTransportabilityNode
 from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import RunCausalEnsembleNode
 from polisyos.scientist.nodes.builtins.causal.run_causal_queries import RunCausalQueriesNode
+from polisyos.scientist.nodes.builtins.decide.decision_packet.uncertainty_sections import (
+    _load_selected_interval,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
     ARTIFACT_CAUSAL_ENVELOPE_REF,
@@ -217,6 +222,33 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool
         assert all(estimate["scm_ref"]["manifest_profile_sha256"] for estimate in estimates)
         assert not ensemble_envelope.gate_eligible
 
+        persisted_interval = _load_selected_interval(
+            SimpleNamespace(store=reader_store),
+            ensemble_outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF].model_dump(
+                mode="json"
+            ),
+            metric_id="Y",
+        )
+        assert persisted_interval["metric_id"] == "Y"
+        assert persisted_interval["gate_eligible"] is False
+        assert (
+            persisted_interval["lower"],
+            persisted_interval["upper"],
+        ) == ensemble_envelope.confidence_interval
+        persisted_sensitivity = persisted_interval["structural_model_sensitivity"]
+        assert persisted_sensitivity["range"] == (-4.0, 9.0)
+        assert persisted_sensitivity["observation_scope"] == "declared_model_only"
+        assert persisted_sensitivity["observation_basis_sha256"] is None
+        assert persisted_sensitivity["gate_eligible"] is False
+        assert [
+            estimate["mean_difference"] for estimate in persisted_sensitivity["estimates"]
+        ] == pytest.approx([2.0, -4.0, 9.0])
+        assert all(
+            estimate["scm_ref"]["manifest_profile_sha256"]
+            and estimate["graph_ref"]["manifest_profile_sha256"]
+            for estimate in persisted_sensitivity["estimates"]
+        )
+
         wrong_outcome = state.model_copy(deep=True)
         wrong_outcome.params["causal_query"] = {**query_payload, "outcome_variable": "M"}
         wrong_outcome_run = RunCausalQueriesNode().execute(ctx, wrong_outcome)
@@ -256,7 +288,21 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool
             single_scope.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF],
         ).metadata["conditional_model_comparison"]
         assert one_model["status"] == "single_model"
-        assert one_model["range"] == pytest.approx([2.0, 2.0])
+        assert one_model["range"] is None
+        replayed_one_model_interval = _load_selected_interval(
+            SimpleNamespace(store=reader_store),
+            single_scope.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF].model_dump(
+                mode="json"
+            ),
+            metric_id="Y",
+        )
+        assert replayed_one_model_interval["gate_eligible"] is False
+        assert replayed_one_model_interval["interval_semantics"] == "heuristic_range"
+        assert replayed_one_model_interval["metric_id"] == "Y"
+        assert replayed_one_model_interval["structural_model_sensitivity"]["status"] == (
+            "single_model"
+        )
+        assert replayed_one_model_interval["structural_model_sensitivity"]["range"] is None
         return
 
     assert comparison is None
@@ -296,3 +342,69 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool
     )
     assert updated_report.transport_result is not None
     assert updated_report.transport_result.id_confidence_under_pag is not None
+
+
+def test_transportability_without_verified_source_relation_persists_exact_refusal(
+    tmp_path,
+) -> None:
+    """The current legal gate clears stale PAG confidence and keeps its refusal."""
+    from polisyos.ir.analytics.causal_graph import persist_causal_graph_model
+    from polisyos.ir.analytics.transportability import load_transportability_result
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+        ARTIFACT_TRANSPORTABILITY_RESULT_REF,
+    )
+
+    run_id = "R_phase14_source_relation_refusal"
+    ctx = _build_ctx(tmp_path, run_id=run_id)
+    report_ref = persist_causal_effect_report(
+        _ensure_ir_artifact_store(ctx.store),
+        CausalEffectReport(
+            method=CausalMethod.DOWHY_BACKDOOR,
+            status=EstimationStatus.SUCCESS,
+            estimand="ATE",
+            point_estimate=1.0,
+            confidence_interval=(0.9, 1.1),
+            inference_method="backdoor.linear_regression",
+            sample_size=120,
+            n_treated=60,
+            n_control=60,
+            pre_periods=0,
+            post_periods=0,
+            method_params={"treatment": "X", "outcome": "Y"},
+        ),
+    )
+    graph_ref = persist_causal_graph_model(
+        _ensure_ir_artifact_store(ctx.store), _diamond_graph("pc")
+    )
+    transport_state = ExperimentState(
+        run_id=run_id,
+        artifacts_index={
+            ARTIFACT_CAUSAL_REPORT_REF: report_ref,
+            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
+        },
+        params={
+            "source_context": {"context_id": "DE", "income_level": "high"},
+            "target_context": {"context_id": "UA", "income_level": "lower_middle"},
+            "pag_identification_policy": "probabilistic",
+            "transportability_id_confidence_under_pag": 0.91,
+        },
+    )
+
+    outcome = RunTransportabilityNode().execute(ctx, transport_state)
+
+    assert outcome.status == "ok", outcome.error
+    assert transport_state.params["transportability_id_confidence_under_pag"] == Decimal("0.91")
+    assert "transportability_id_confidence_under_pag" not in outcome.state.params
+    transport_ref = outcome.state.artifacts_index[ARTIFACT_TRANSPORTABILITY_RESULT_REF]
+    transport = load_transportability_result(_ensure_ir_artifact_store(ctx.store), transport_ref)
+    assert transport.status.value == "unsupported"
+    assert transport.transport_mode.value == "none"
+    assert transport.unsupported_reason == "legal_source_relation_verification_not_established"
+    assert transport.metadata["legal_source_relation_refusal"] == {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing",
+    }
+    assert transport.id_confidence_under_pag is None
+    assert transport.final_confidence == 0.0
+    assert transport.feasible is False

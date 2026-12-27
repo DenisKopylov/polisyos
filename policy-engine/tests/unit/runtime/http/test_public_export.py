@@ -164,6 +164,7 @@ class _PublicationCase:
             self.decision_validity = ControlPlaneService.build_decision_validity_owner(
                 self.context.store
             )
+            census = self.context.store.for_tenant(_TENANT, cell_id=self.cell_id)
             self.claim_owner = replace(
                 self.claim_owner,
                 store=self.context.store,
@@ -171,12 +172,8 @@ class _PublicationCase:
                 issuance_verifier=replace(
                     self.claim_owner.issuance_verifier, store=self.context.store
                 ),
-                decision_packets=replace(
-                    self.claim_owner.decision_packets, store=self.context.store
-                ),
-                independent_walk=replace(
-                    self.claim_owner.independent_walk, store=self.context.store
-                ),
+                decision_packets=replace(self.claim_owner.decision_packets, store=census),
+                independent_walk=replace(self.claim_owner.independent_walk, store=census),
                 completed_batches=self.decision_validity,
             )
 
@@ -259,6 +256,9 @@ def _build_publication_case(
             )
         owner, _, packet_ref, _ = _build_packet_bound_owner_case(
             store=context.store,
+            # Both packet walks must see the same concrete tenant-bound CAS.
+            # The HTTP owner itself keeps the guarded Runtime store.
+            packet_census_store=context.store.for_tenant(_TENANT, cell_id=cell.cell_id),
             head_index_root=tmp_path / "heads",
             completed_batches=validity,
             evidence_refs=evidence_refs,

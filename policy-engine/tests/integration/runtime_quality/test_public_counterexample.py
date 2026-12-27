@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from decimal import localcontext
 from fractions import Fraction
 from typing import TYPE_CHECKING, cast
 from zoneinfo import ZoneInfo
@@ -30,12 +31,15 @@ from polisyos.runtime.quality.public_counterexample import (
     PublicCounterexampleOwner,
     PublicCounterexampleScope,
     PublicCounterexampleUnavailableError,
+    _assess,
+    _Submission,
     retain_public_counterexample_scope,
 )
 from polisyos.scientist.governance.continuous import (
     load_lifecycle_bridge_result,
     resolve_governance_monitor_event,
 )
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests.unit.runtime.http.test_public_export import (
     _TENANT,
     _build_publication_case,
@@ -68,7 +72,9 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
 ) -> None:
     original_initialize = test_head_index._initialize_owner_from_ledger
 
-    def initialize_coverage_ledger(*, ledger: ClaimLedger, owner, store):
+    def initialize_coverage_ledger(
+        *, ledger: ClaimLedger, owner, store, selected_packet: bool = False
+    ):
         claim = ledger.claims[0].model_copy(update={"text": _OPEN_CLAIM})
         independent = claim.model_copy(
             update={
@@ -77,12 +83,18 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
             }
         )
         exact_ledger = ledger.model_copy(update={"claims": [claim, independent]})
-        return original_initialize(ledger=exact_ledger, owner=owner, store=store)
+        return original_initialize(
+            ledger=exact_ledger,
+            owner=owner,
+            store=store,
+            selected_packet=selected_packet,
+        )
 
     monkeypatch.setattr(
         test_head_index, "_initialize_owner_from_ledger", initialize_coverage_ledger
     )
-    case = _build_publication_case(tmp_path / "publication", monkeypatch)
+    catalog_source = build_isolated_candidate_catalog(tmp_path)
+    case = _build_publication_case(tmp_path / "publication", monkeypatch, catalog_source)
     _prepare_and_authorize(case)
     custodian, reviewer = KeyPair.generate(), KeyPair.generate()
     events = FileSystemCAS(tmp_path / "counterexample-cas")
@@ -111,9 +123,9 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
             territory="north",
             cohort="open_trial",
             measure="service_coverage",
-            covered=(True, False, True, False),
+            covered=(True, True, False),
             baseline_minimum_percent=40,
-            permitted_minimum_percents=(40, 70),
+            permitted_minimum_percents=(40, 67),
             submission_limit=3,
             valid_from=start,
             valid_until=start + timedelta(minutes=5),
@@ -139,16 +151,35 @@ def test_public_counterexample_replays_exact_edition_with_independent_review(
         anonymous = author.get(_PUBLIC_GET, params={"record_id": record_id})
         assert anonymous.json()["public_document_digest"] == scope.public_document_digest
         view = owner.view(record_id)
-        assert view.permitted_minimum_percents == (40, 70)
+        assert view.permitted_minimum_percents == (40, 67)
         observed = Fraction(view.covered_count, view.population)
-        assert Fraction(view.baseline_minimum_percent, 100) <= observed < Fraction(70, 100)
+        assert Fraction(view.baseline_minimum_percent, 100) <= observed < Fraction(67, 100)
         planned = PublicCounterexampleInput(
             territory=view.territory,
             cohort=view.cohort,
-            minimum_percent=70,
+            minimum_percent=67,
             reproduced_count=view.covered_count,
             reproduced_population=view.population,
         )
+        assessment = _Submission(
+            scope_ref=scope_ref,
+            record_id=record_id,
+            receipt_digest="sha256:" + hashlib.sha256(b"coverage-assessment").hexdigest(),
+            input=planned,
+            submitted_at=current,
+        )
+        with localcontext() as decimal_context:
+            decimal_context.prec = 1
+            assert _assess(scope, assessment) == (
+                "accepted",
+                "signed_measurement_below_selected_bound",
+            )
+            assert _assess(
+                scope,
+                assessment.model_copy(
+                    update={"input": planned.model_copy(update={"minimum_percent": 40})}
+                ),
+            ) == ("rejected", "selected_bound_satisfied")
         for replacement in ({"cohort": "closed"}, {"territory": "east"}, {"minimum_percent": 71}):
             with pytest.raises(PublicCounterexampleUnavailableError, match="input_unavailable"):
                 owner.submit(record_id, planned.model_copy(update=replacement))
@@ -431,7 +462,9 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
     policy_ref = retain_counterexample_policy(events)
     initialize = test_head_index._initialize_owner_from_ledger
 
-    def bind_policy_to_real_claim(*, ledger: ClaimLedger, owner, store):
+    def bind_policy_to_real_claim(
+        *, ledger: ClaimLedger, owner, store, selected_packet: bool = False
+    ):
         assert retain_counterexample_policy(store) == policy_ref
         selected = ledger.claims[0]
         claim = selected.model_copy(
@@ -447,10 +480,12 @@ def test_exact_non_author_appointment_can_submit_and_read_local_counterexample(
             ledger=ledger.model_copy(update={"claims": [claim, neighbor]}),
             owner=owner,
             store=store,
+            selected_packet=selected_packet,
         )
 
     monkeypatch.setattr(test_head_index, "_initialize_owner_from_ledger", bind_policy_to_real_claim)
-    case = _build_publication_case(tmp_path / "run", monkeypatch)
+    catalog_source = build_isolated_candidate_catalog(tmp_path)
+    case = _build_publication_case(tmp_path / "run", monkeypatch, catalog_source)
     alias = "appointed-coverage-trial-v1"
     _prepare_and_authorize(case, discoverable_alias=alias)
     participant_claims = _claims(

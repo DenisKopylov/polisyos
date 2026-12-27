@@ -2221,6 +2221,7 @@ def _build_packet_bound_owner_case(
     evidence_refs: tuple[ArtifactRef, ...] | None = None,
     selected_packet: bool = False,
     additional_claims: tuple[ClaimRecord, ...] = (),
+    packet_census_store: FileSystemCAS | None = None,
 ) -> tuple[
     _RepositoryClaimLedgerOwner,
     PreparedClaimLedgerInitialization,
@@ -2228,6 +2229,10 @@ def _build_packet_bound_owner_case(
     ClaimLedgerHeadAdvanced,
 ]:
     """Build a configured synthetic owner using the caller's CAS and real denominator."""
+    census = store if packet_census_store is None else packet_census_store
+    if packet_census_store is not None:
+        assert census.root.samefile(store.root)
+        assert census.ownership_scope_evidence() == store.ownership_scope_evidence()
     policy = _fixture_policy(store)
     owner = _RepositoryClaimLedgerOwner(
         store=store,
@@ -2236,11 +2241,11 @@ def _build_packet_bound_owner_case(
         issuance_verifier=_FixtureIssuanceVerifier(store),
         head_index_root=head_index_root,
         decision_packets=ArtifactStoreDecisionPacketRootRepository(
-            store=store,
+            store=census,
             verifier_provenance_ref=policy.verifier_provenance_ref,
         ),
         independent_walk=FilesystemArtifactStoreClaimRootWalk(
-            store=store,
+            store=census,
             artifact_root=store.root,
         ),
         completed_batches=completed_batches,

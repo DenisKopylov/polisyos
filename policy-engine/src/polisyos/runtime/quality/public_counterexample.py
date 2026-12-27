@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from fractions import Fraction
 from typing import TYPE_CHECKING, Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -487,16 +488,17 @@ def _assess(
     count, population = sum(scope.covered), len(scope.covered)
     if (requested.reproduced_count, requested.reproduced_population) != (count, population):
         return "rejected", "participant_measurement_differs"
+    percent_digits = tuple(int(digit) for digit in str(requested.minimum_percent))
     condition = ConstraintSpec(
         constraint_id="minimum_coverage",
-        value=Decimal(requested.minimum_percent) / Decimal(100),
+        value=Decimal((0, percent_digits, -2)),
         slot_id="public.coverage",
         operator=">=",
     )
     bound = check_measured_hard_bound(
         condition,
         condition,
-        {"public.coverage": Decimal(count) / population},
+        {"public.coverage": Fraction(count, population)},
         group_matches=True,
     )
     if bound.status == "violated":

@@ -21,7 +21,11 @@ from polisyos.core.artifacts import (
     SchemaInfo,
     profile_bound_ref,
 )
-from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts.store import (
+    ArtifactOwnershipError,
+    CASManifestInventorySnapshot,
+    FileSystemCAS,
+)
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.contracts.c4_persisted_profiles import (
     C4_PERSISTED_PROFILE_SPECS,
@@ -2276,13 +2280,15 @@ def _unfinalized_packet_owner_case(
     tmp_path: Path,
     *,
     publishability: ClaimPublishability = ClaimPublishability.INTERNAL_ONLY,
+    store: FileSystemCAS | None = None,
 ) -> tuple[
     FileSystemCAS,
     _RepositoryClaimLedgerOwner,
     PreparedClaimLedgerInitialization,
     ArtifactRef,
 ]:
-    store = FileSystemCAS(tmp_path / "cas")
+    if store is None:
+        store = FileSystemCAS(tmp_path / "cas")
     policy = _fixture_policy(store)
     owner = _RepositoryClaimLedgerOwner(
         store=store,
@@ -2454,6 +2460,180 @@ def test_selected_default_packet_keeps_exact_root_and_legacy_census(
     assert isinstance(denied, ClaimLedgerHeadResolutionNonReceipt)
     assert denied.status == "rejected"
     assert denied.code == "claim_head_content_mismatch"
+
+
+def test_scoped_initial_root_ignores_packets_outside_tenant_and_cell_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared_store = FileSystemCAS(tmp_path / "shared-cas")
+    store_a = shared_store.for_tenant("tenant-a", "cell-a")
+    _store, owner, prepared, packet_ref = _unfinalized_packet_owner_case(
+        tmp_path,
+        publishability=ClaimPublishability.PUBLISHABLE,
+        store=store_a,
+    )
+    store_b = shared_store.for_tenant("tenant-b", "cell-b")
+    store_a_other_cell = shared_store.for_tenant("tenant-a", "cell-other")
+    foreign_payload = {
+        "schema_version": "fixture.decision-packet.v1",
+        "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+    }
+    foreign_b_ref = store_b.put_json(
+        {**foreign_payload, "owner": "tenant-b"},
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+    )
+    foreign_cell_ref = store_a_other_cell.put_json(
+        {**foreign_payload, "owner": "tenant-a-cell-other"},
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+    )
+    repository = owner.decision_packets
+    walk = owner.independent_walk
+    assert isinstance(repository, ArtifactStoreDecisionPacketRootRepository)
+    assert isinstance(walk, FilesystemArtifactStoreClaimRootWalk)
+    selected_ref = profile_bound_ref(store_a, packet_ref)
+    assert selected_ref.manifest_profile_sha256 is not None
+    owner_snapshot = repository.resolve_owner_snapshot()
+    assert [row.decision_packet_ref for row in owner_snapshot.statement.ordered_rows] == [
+        packet_ref
+    ]
+
+    inventory_calls: list[str] = []
+    original_inventory = store_a.manifest_inventory_snapshot
+
+    def observed_inventory(*, kind: str) -> CASManifestInventorySnapshot:
+        inventory_calls.append(kind)
+        return original_inventory(kind=kind)
+
+    monkeypatch.setattr(store_a, "manifest_inventory_snapshot", observed_inventory)
+    payload_reads: list[str] = []
+    original_get_bytes = store_a.get_bytes
+
+    def observed_get_bytes(artifact_id: ArtifactID | ArtifactRef | str) -> bytes:
+        ref = artifact_id.artifact_id if isinstance(artifact_id, ArtifactRef) else artifact_id
+        payload_reads.append(str(ref))
+        return original_get_bytes(artifact_id)
+
+    monkeypatch.setattr(store_a, "get_bytes", observed_get_bytes)
+    independent_rows = walk.enumerate_independently(selected_packet_ref=selected_ref)
+
+    assert [row.decision_packet_ref for row in independent_rows] == [selected_ref]
+    assert str(foreign_b_ref.artifact_id) not in payload_reads
+    assert str(foreign_cell_ref.artifact_id) not in payload_reads
+    assert inventory_calls == ["scientist.decision_packet"] * 2
+
+    advanced = owner.finalize_initial_root(
+        preparation_ref=prepared.preparation_ref,
+        decision_packet_ref=selected_ref,
+    )
+
+    assert isinstance(advanced, ClaimLedgerHeadAdvanced)
+    assert advanced.new_head.statement.generation == 0
+    assert advanced.new_head.statement.root_receipt_ref is not None
+    root = _read_profiled_statement(
+        store=store_a,
+        record="claim_ledger_root",
+        ref=advanced.new_head.statement.root_receipt_ref,
+        model=ClaimLedgerRootStatement,
+    )
+    assert isinstance(root, ClaimLedgerRootStatement)
+    basis = _read_profiled_statement(
+        store=store_a,
+        record="claim_ledger_root_basis",
+        ref=root.basis_ref,
+        model=ClaimLedgerRootBasisStatement,
+    )
+    assert isinstance(basis, ClaimLedgerRootBasisStatement)
+    assert basis.decision_packet_ref == selected_ref
+    assert repository.resolve_owner_snapshot() == owner_snapshot
+
+    def deny_unscoped_packet_read(*args, **kwargs):
+        pytest.fail("shared packet bytes were opened before scope admission")
+
+    monkeypatch.setattr(shared_store, "get_bytes", deny_unscoped_packet_read)
+    with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+        replace(walk, store=shared_store).enumerate_independently()
+    with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+        replace(repository, store=shared_store).resolve_owner_snapshot()
+
+
+@pytest.mark.parametrize("scope_state", ["unavailable", "changed"])
+def test_scoped_packet_walk_refuses_unavailable_or_changed_inventory_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope_state: str,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", "cell-a")
+    _store, owner, _prepared, packet_ref = _unfinalized_packet_owner_case(
+        tmp_path,
+        store=store,
+    )
+    walk = owner.independent_walk
+    assert isinstance(walk, FilesystemArtifactStoreClaimRootWalk)
+    original_inventory = store.manifest_inventory_snapshot
+    initial = original_inventory(kind="scientist.decision_packet")
+    assert initial.verdict == "pass"
+    calls = 0
+
+    def controlled_inventory(*, kind: str) -> CASManifestInventorySnapshot:
+        nonlocal calls
+        calls += 1
+        snapshot = original_inventory(kind=kind)
+        if scope_state == "unavailable":
+            return replace(snapshot, verdict="UNRUN", reason="fixture_scope_unavailable")
+        if calls == 2:
+            return replace(
+                snapshot,
+                owner_generation_sha256="sha256:" + "0" * 64,
+                reason="fixture_scope_changed",
+            )
+        return snapshot
+
+    monkeypatch.setattr(store, "manifest_inventory_snapshot", controlled_inventory)
+
+    with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+        walk.enumerate_independently(selected_packet_ref=profile_bound_ref(store, packet_ref))
+
+    assert calls == (1 if scope_state == "unavailable" else 2)
+
+
+def test_scoped_packet_walk_refuses_ownerless_packet_manifest(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas").for_tenant("tenant-a", "cell-a")
+    _store, owner, prepared, packet_ref = _unfinalized_packet_owner_case(
+        tmp_path,
+        store=store,
+    )
+    unscoped_store = FileSystemCAS(store.root)
+    ownerless_ref = unscoped_store.put_json(
+        {
+            "schema_version": "fixture.decision-packet.v1",
+            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "owner": "unscoped-writer",
+        },
+        ArtifactWriteOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(name="fixture.decision-packet", version="1"),
+        ),
+    )
+
+    walk = owner.independent_walk
+    assert isinstance(walk, FilesystemArtifactStoreClaimRootWalk)
+    with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+        walk.enumerate_independently(selected_packet_ref=profile_bound_ref(store, packet_ref))
+
+    with pytest.raises(ArtifactOwnershipError):
+        store.get_bytes(ownerless_ref)
 
 
 @pytest.mark.parametrize("selected", ["alternate", "missing"])

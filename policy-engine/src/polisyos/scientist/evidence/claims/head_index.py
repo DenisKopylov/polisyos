@@ -2242,6 +2242,28 @@ def _root_census_packet_ref(
     )
 
 
+def _packet_census_is_scoped(store: artifacts.FileSystemCAS) -> bool:
+    """Refuse an unscoped walk of a store containing tenant claims."""
+    failure = "claim_root_independent_scope_not_established"
+    if type(store) is not artifacts.FileSystemCAS:
+        raise ValueError(failure)
+    scope = store.ownership_scope_evidence()
+    if not scope:
+        evidence = store.ownership_evidence()
+        if evidence.get("artifact_count") != 0 or evidence.get("blob_reader_claim_count") != 0:
+            raise ValueError(failure)
+        return False
+    tenant, cell = scope.get("tenant_id"), scope.get("cell_id")
+    if (
+        not isinstance(tenant, str)
+        or not tenant
+        or (cell is not None and not isinstance(cell, str))
+        or not store.has_scoped_read_owner(tenant_id=tenant, cell_id=cell)
+    ):
+        raise ValueError(failure)
+    return True
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactStoreDecisionPacketRootRepository:
     """Snapshot decision packets selected by each artifact's default manifest.
@@ -2263,6 +2285,8 @@ class ArtifactStoreDecisionPacketRootRepository:
     ) -> DecisionPacketRootSnapshot:
         """Read the full census and qualify its requested default member when selected."""
 
+        if isinstance(self.store, artifacts.FileSystemCAS):
+            _packet_census_is_scoped(self.store)
         rows: list[DecisionPacketRootRow] = []
         for artifact_id in sorted(self.store.iter_artifact_ids(), key=str):
             manifest = self.store.get_manifest(artifact_id)
@@ -2340,6 +2364,30 @@ class FilesystemArtifactStoreClaimRootWalk:
                 "claim_root_filesystem_identity_not_established"
             ) from None
 
+    def _scoped_packet_manifests(self, root: Path) -> tuple[str, dict[Path, str]] | None:
+        """Bind filesystem eligibility to the current CAS reader, before opening packet bytes."""
+        failure = "claim_root_independent_scope_not_established"
+        if not isinstance(self.store, artifacts.FileSystemCAS):
+            raise ValueError(failure)
+        if not _packet_census_is_scoped(self.store):
+            return None
+        inventory = self.store.manifest_inventory_snapshot(kind="scientist.decision_packet")
+        if inventory.verdict != "pass" or not inventory.owner_generation_sha256:
+            raise ValueError(failure)
+        paths: dict[Path, str] = {}
+        for entry in inventory.entries:
+            key = entry.manifest.artifact_id.hex
+            suffix = ""
+            if isinstance(entry.artifact_ref, ArtifactRef):
+                if entry.artifact_ref.manifest_profile_sha256 != entry.manifest_profile_sha256:
+                    raise ValueError(failure)
+                suffix = ".view." + entry.manifest_profile_sha256.removeprefix("sha256:")
+            path = root / key[:2] / key[2:4] / f"{key}{suffix}.manifest.json"
+            if path in paths:
+                raise ValueError(failure)
+            paths[path] = entry.manifest_sha256
+        return inventory.owner_generation_sha256, paths
+
     def enumerate_independently(
         self,
         *,
@@ -2351,20 +2399,49 @@ class FilesystemArtifactStoreClaimRootWalk:
         default_packet_ids: set[str] = set()
         selected_packet_view_ids: set[str] = set()
         manifest_root = self._bound_artifact_root() / "artifacts" / "sha256"
+        # The directory is shared across cells. Let the verified ownership
+        # inventory select eligible views, then independently walk, compare
+        # manifest bytes and reparse the packets without the owner projection.
+        scoped = self._scoped_packet_manifests(manifest_root)
+        remaining = dict(scoped[1]) if scoped is not None else {}
         for manifest_path in sorted(manifest_root.glob("*/*/*.manifest.json")):
+            omitted = scoped is not None and manifest_path not in remaining
             try:
-                manifest = artifacts.ArtifactManifest.model_validate_json(
-                    manifest_path.read_text(encoding="utf-8")
-                )
+                raw = manifest_path.read_bytes()
+                if (
+                    not omitted
+                    and scoped is not None
+                    and _raw_content_hash(raw) != remaining.pop(manifest_path)
+                ):
+                    raise ValueError("claim_root_independent_manifest_digest_mismatch")
+                manifest = artifacts.ArtifactManifest.model_validate_json(raw)
             except (OSError, ValueError):
                 raise ValueError("claim_root_independent_manifest_unreadable") from None
             artifact_id = manifest.artifact_id
             artifact_id_text = str(artifact_id)
             artifact_directory = manifest_root / artifact_id.hex[:2] / artifact_id.hex[2:4]
             default_manifest_path = artifact_directory / f"{artifact_id.hex}.manifest.json"
+            if manifest.kind != "scientist.decision_packet":
+                continue
+            if omitted:
+                # An absent inventory entry is not evidence of foreign ownership.
+                # Verify the physical selector separately before skipping its payload.
+                profile = None
+                if manifest_path != default_manifest_path:
+                    profile = artifacts.artifact_manifest_profile_sha256(manifest)
+                    selected_path = artifact_directory / (
+                        f"{artifact_id.hex}.view.{profile.removeprefix('sha256:')}.manifest.json"
+                    )
+                    if manifest_path != selected_path:
+                        raise ValueError("claim_root_independent_manifest_path_mismatch")
+                if not isinstance(self.store, artifacts.FileSystemCAS) or not (
+                    self.store.manifest_owned_only_outside_scope(
+                        artifact_id, manifest_profile_sha256=profile
+                    )
+                ):
+                    raise ValueError("claim_root_independent_scope_not_established")
+                continue
             if manifest_path == default_manifest_path:
-                if manifest.kind != "scientist.decision_packet":
-                    continue
                 default_packet_ids.add(artifact_id_text)
                 row = _independent_packet_root_row(
                     store=self.store,
@@ -2374,8 +2451,6 @@ class FilesystemArtifactStoreClaimRootWalk:
                     rows.append(row)
                 continue
 
-            if manifest.kind != "scientist.decision_packet":
-                continue
             view_prefix = f"{artifact_id.hex}.view."
             manifest_suffix = ".manifest.json"
             if (
@@ -2414,6 +2489,8 @@ class FilesystemArtifactStoreClaimRootWalk:
                 )
             selected_packet_view_ids.add(artifact_id_text)
 
+        if remaining or self._scoped_packet_manifests(manifest_root) != scoped:
+            raise ValueError("claim_root_independent_scope_not_established")
         for artifact_id in selected_packet_view_ids:
             if artifact_id not in default_packet_ids:
                 raise _ClaimRootSelectedPacketViewNotEstablished(

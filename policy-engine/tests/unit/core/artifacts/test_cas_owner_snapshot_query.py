@@ -769,6 +769,33 @@ def test_callback_carrier_may_update_owner_without_lock_reentry(tmp_path: Path) 
     assert carrier_calls >= 3
 
 
+def test_foreign_manifest_exclusion_requires_exact_claim_and_excludes_coowners(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    scoped = store.for_tenant("tenant-a", "cell-a")
+    index = ArtifactOwnershipIndex(store.root)
+    artifact_id = ArtifactID.from_sha256_hex("c" * 64)
+    profile = "sha256:" + "d" * 64
+
+    def foreign(selector: str | None) -> bool:
+        return scoped.manifest_owned_only_outside_scope(
+            artifact_id, manifest_profile_sha256=selector
+        )
+
+    index.record_blob_reader(artifact_id, tenant_id="tenant-b", cell_id="cell-a")
+    assert not foreign(None) and not foreign(profile)
+    index.record_view_owner(artifact_id, profile, tenant_id="tenant-a", cell_id="cell-b")
+    assert not foreign(None) and foreign(profile)
+    assert not foreign("sha256:" + "e" * 64)
+    index.record_owner(artifact_id, tenant_id="tenant-b", cell_id="cell-a")
+    assert foreign(None) and foreign(profile)
+    index.record_view_owner(artifact_id, profile, tenant_id="tenant-a", cell_id="cell-a")
+    assert foreign(None) and not foreign(profile)
+    index.record_owner(artifact_id, tenant_id="tenant-a", cell_id="cell-a")
+    assert not foreign(None) and not foreign(profile)
+
+
 def test_owner_queries_revalidate_content_and_return_detached_rows(tmp_path: Path) -> None:
     index = ArtifactOwnershipIndex(tmp_path / "cas")
     artifact_id = ArtifactID.from_sha256_hex("a" * 64)

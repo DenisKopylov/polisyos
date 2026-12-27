@@ -1349,6 +1349,30 @@ class FileSystemCAS:
             _filesystem_read_owner_refusal(self, tenant_id=tenant_id, cell_id=cell_id) is None
         )
 
+    def manifest_owned_only_outside_scope(
+        self,
+        artifact_id: ArtifactID,
+        *,
+        manifest_profile_sha256: str | None,
+    ) -> bool:
+        """Confirm another scope exclusively owns this exact manifest selector.
+
+        A default manifest, a selected profile and a blob reader are distinct
+        claims. A missing claim or a co-owner within scope cannot excuse an
+        omission from a scoped inventory. No owner identity is returned.
+        """
+        tenant, cell = self._resolve_owner(required=True)
+        if not self.has_scoped_read_owner(tenant_id=tenant, cell_id=cell):
+            return False
+        claimed = False
+        for row in self._ownership_index.owners_for(artifact_id):
+            if row.get("manifest_profile_sha256") != manifest_profile_sha256:
+                continue
+            if row["tenant_id"] == tenant and _normal_cell_id(row.get("cell_id")) == cell:
+                return False
+            claimed = True
+        return claimed
+
     @classmethod
     def open_existing_read_only(cls, root: Path) -> ReadOnlyFileSystemCAS:
         """Open an existing CAS through only content-validating read methods.

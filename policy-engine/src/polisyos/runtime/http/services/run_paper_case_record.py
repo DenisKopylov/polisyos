@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, canon
@@ -13,6 +13,7 @@ from polisyos.pdc import (
     DesignRecordV0,
     RunBoundDesignRecordBinding,
     SearchLedger,
+    load_s2_search_ledger,
 )
 from polisyos.runtime.http.services.adapters.core_run import (
     TerminalCoreRunSource,
@@ -126,8 +127,9 @@ class RunBoundDesignRecordResolver:
             producer=binding.producer,
             role="SearchLedger",
         )
-        search_ledger = SearchLedger.model_validate(
-            self._load_payload(binding.search_ledger_ref, role="SearchLedger")
+        search_ledger = load_s2_search_ledger(
+            store=cast("artifacts.FileSystemCAS", self._store),
+            artifact_ref=binding.search_ledger_ref,
         )
         if design_record.record_id != binding.design_record_record_id:
             raise RunPaperSourceError("DesignRecord record identity does not match binding")

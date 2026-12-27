@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -1432,6 +1433,38 @@ def test_run_bound_case_resolver_uses_only_the_unique_terminal_trace_binding(
     assert resolved.design_record.record_id == persisted.binding.design_record_record_id
     assert resolved.search_ledger.ledger_id == persisted.binding.search_ledger_id
     assert resolved.search_ledger.case_id == persisted.binding.case_id
+
+
+def test_run_bound_case_resolver_rejects_missing_candidate_artifact_from_saved_ledger(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts import read_core_json_artifact
+    from polisyos.pdc import SearchLedger
+
+    store, core_runs_root, persisted, _manifest_ref = _build_bound_case_run(tmp_path)
+    ledger = SearchLedger.model_validate(
+        read_core_json_artifact(store, persisted.search_ledger_ref).value
+    )
+    assert ledger.candidate_artifacts_persisted is True
+    assert ledger.candidate_trace
+    candidate_ref = ledger.candidate_trace[0].candidate_artifact_ref
+    assert candidate_ref is not None
+
+    class _UnavailableCandidateArtifactStore:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(store, name)
+
+        def get_bytes(self, artifact_ref: CoreArtifactRef) -> bytes:
+            if artifact_ref.artifact_id == candidate_ref.artifact_id:
+                raise FileNotFoundError("candidate_artifact_missing")
+            return store.get_bytes(artifact_ref)
+
+    unavailable_candidate_store = _UnavailableCandidateArtifactStore()
+
+    with pytest.raises(RunPaperSourceError, match="candidate_artifact_missing"):
+        RunBoundDesignRecordResolver(unavailable_candidate_store, core_runs_root).resolve(
+            "R_bound-case"
+        )
 
 
 def test_run_bound_case_resolver_hashes_the_exact_manifest_bytes_it_parses(

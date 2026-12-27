@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from polisyos.data_forge.domains.catalog.batch.source_registry import load_source_registry
+from polisyos.data_forge.domains.catalog.registry import load_catalog_source_registry
 
 
 def test_source_registry_filters_and_waves() -> None:
@@ -72,3 +73,42 @@ def test_source_registry_filters_and_waves() -> None:
     assert "data_gov_ua_broad" in catalog_refresh
     assert "wikidata_sparql" in catalog_refresh
     assert "data_gov_ua_exec" not in catalog_refresh
+
+
+def test_unicef_entry_stays_disabled_catalog_only_in_both_registry_copies() -> None:
+    product_root = Path(__file__).resolve().parents[6]
+    canonical_path = product_root / "src/polisyos/data_forge/domains/catalog/source_registry.yaml"
+    batch_path = product_root / "src/polisyos/data_forge/domains/catalog/batch/source_registry.yaml"
+
+    canonical_registry = load_catalog_source_registry(canonical_path)
+    batch_registry = load_source_registry(batch_path)
+    canonical_unicef = canonical_registry.source_by_id("unicef")
+    batch_unicef = next(source for source in batch_registry.sources if source.name == "unicef")
+
+    assert canonical_unicef is not None
+    expected_endpoint = (
+        "https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/dataflow/all/all/latest/"
+        "?format=sdmx-2.1&detail=full&references=none"
+    )
+    assert canonical_unicef.endpoint == batch_unicef.endpoint == expected_endpoint
+    assert canonical_unicef.enabled is False
+    assert batch_unicef.enabled is False
+    assert canonical_unicef.execution_tier == batch_unicef.execution_tier == "catalog"
+    assert canonical_unicef.run_lane == batch_unicef.run_lane == "catalog"
+    assert canonical_unicef.publish_blocking is False
+    assert batch_unicef.publish_blocking is False
+    assert canonical_unicef.allow_manual_backfill is False
+    assert batch_unicef.allow_manual_backfill is False
+    assert canonical_unicef.connector_id == batch_unicef.connector_id == "sdmx.source"
+    assert canonical_unicef.profile_id == batch_unicef.profile_id == ""
+    assert canonical_unicef.agency_prefix == batch_unicef.agency_prefix == "UNICEF"
+
+    assert "unicef" not in {source.source_id for source in canonical_registry.enabled_sources()}
+    assert "unicef" not in {source.name for source in batch_registry.enabled_sources()}
+    assert "unicef" not in {
+        source.source_id
+        for source in canonical_registry.enabled_sources(run_profile="catalog_refresh")
+    }
+    assert "unicef" not in {
+        source.name for source in batch_registry.enabled_sources(run_profile="catalog_refresh")
+    }

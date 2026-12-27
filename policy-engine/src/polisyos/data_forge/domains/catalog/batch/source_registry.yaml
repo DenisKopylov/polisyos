@@ -303,7 +303,7 @@ sources:
   - name: unicef
     family: sdmx
     wave: D
-    endpoint: https://sdmx.data.unicef.org/ws/rest/dataflow/UNICEF
+    endpoint: https://sdmx.data.unicef.org/ws/public/sdmxapi/rest/dataflow/all/all/latest/?format=sdmx-2.1&detail=full&references=none
     connector_id: sdmx.source
     execution_tier: catalog
     run_lane: catalog
